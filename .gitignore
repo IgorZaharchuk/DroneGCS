@@ -1,0 +1,23 @@
+# Gradle
+.gradle/
+**/build/
+!gradle/wrapper/gradle-wrapper.jar
+!**/src/**/build/
+
+# Android Studio / IntelliJ
+.idea/
+*.iml
+local.properties
+.externalNativeBuild/
+.cxx/
+
+# Signing material and local configuration
+*.jks
+*.keystore
+keystore.properties
+.env
+.env.*
+
+# OS/editor
+.DS_Store
+Thumbs.db
