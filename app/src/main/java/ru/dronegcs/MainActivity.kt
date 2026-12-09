@@ -88,7 +88,8 @@ private fun UsbDeviceCard(device: UsbDevice) {
             Text(device.deviceName, style = MaterialTheme.typography.titleSmall)
             Text("VID: %04X  PID: %04X".format(device.vendorId, device.productId))
             Text("Interfaces: ${device.interfaceCount}")
-            device.interfaces.forEachIndexed { index, usbInterface ->
+            (0 until device.interfaceCount).forEach { index ->
+                val usbInterface = device.getInterface(index)
                 Text(
                     "Interface $index: class=%02X subclass=%02X protocol=%02X".format(
                         usbInterface.interfaceClass,
