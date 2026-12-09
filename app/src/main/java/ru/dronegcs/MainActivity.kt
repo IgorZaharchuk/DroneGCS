@@ -1,6 +1,7 @@
 package ru.dronegcs
 
 import android.content.Context
+import android.content.Intent
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Bundle
@@ -59,6 +60,15 @@ private fun UsbDiagnosticsScreen() {
 
             Button(onClick = { devices = readUsbDevices(context) }) {
                 Text("Refresh USB devices")
+            }
+
+            Button(
+                onClick = {
+                    context.startActivity(Intent(context, UvcCaptureActivity::class.java))
+                },
+                enabled = devices.any { it.vendorId == 0x1908 && it.productId == 0x2311 }
+            ) {
+                Text("Open UVC camera test")
             }
 
             if (devices.isEmpty()) {
