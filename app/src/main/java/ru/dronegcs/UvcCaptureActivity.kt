@@ -41,7 +41,7 @@ class UvcCaptureActivity : FragmentActivity() {
     }
 }
 
-private class UvcCaptureFragment : CameraFragment() {
+class UvcCaptureFragment : CameraFragment() {
     private lateinit var previewContainer: FrameLayout
     private lateinit var statusText: TextView
     private lateinit var frameStatsText: TextView
@@ -167,15 +167,15 @@ private class UvcCaptureFragment : CameraFragment() {
     ) {
         when (code) {
             ICameraStateCallBack.State.OPENED -> {
-                statusText.text = "UVC camera opened — receiving frames…"
                 addPreviewDataCallBack(previewCallback)
+                updateStatus("UVC camera opened — receiving frames…")
             }
             ICameraStateCallBack.State.CLOSED -> {
                 removePreviewDataCallBack(previewCallback)
-                statusText.text = "Camera closed"
+                updateStatus("Camera closed")
             }
             ICameraStateCallBack.State.ERROR -> {
-                statusText.text = "Camera error: ${msg ?: "unknown error"}"
+                updateStatus("Camera error: ${msg ?: "unknown error"}")
             }
         }
     }
@@ -183,6 +183,14 @@ private class UvcCaptureFragment : CameraFragment() {
     override fun clear() {
         removePreviewDataCallBack(previewCallback)
         super.clear()
+    }
+
+    private fun updateStatus(message: String) {
+        mainHandler.post {
+            if (isAdded && ::statusText.isInitialized) {
+                statusText.text = message
+            }
+        }
     }
 
     companion object {
