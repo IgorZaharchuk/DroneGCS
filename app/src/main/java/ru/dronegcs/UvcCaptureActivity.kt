@@ -14,8 +14,13 @@ import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
+import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.Spinner
+import android.widget.Switch
 import android.widget.TextView
 import androidx.fragment.app.FragmentActivity
 import com.jiangdg.ausbc.MultiCameraClient
@@ -28,7 +33,7 @@ import java.util.concurrent.atomic.AtomicLong
 
 class UvcCaptureActivity : FragmentActivity() {
     private lateinit var statusText: TextView
-    private lateinit var retryButton: android.widget.Button
+    private lateinit var retryButton: Button
     private val cameraContainerId = View.generateViewId()
     private var permissionReceiverRegistered = false
     private val permissionAction by lazy { "$packageName.USB_PERMISSION" }
@@ -78,7 +83,7 @@ class UvcCaptureActivity : FragmentActivity() {
             setTextColor(Color.WHITE)
             textSize = 16f
         }
-        retryButton = android.widget.Button(this).apply {
+        retryButton = Button(this).apply {
             text = "Request USB permission"
             setOnClickListener { requestCameraPermission() }
         }
@@ -171,6 +176,12 @@ class UvcCaptureActivity : FragmentActivity() {
         }
     }
 
+    internal fun restartCameraFragment() {
+        supportFragmentManager.beginTransaction()
+            .replace(cameraContainerId, UvcCaptureFragment(), "uvc-camera")
+            .commit()
+    }
+
     private fun showPermissionState(message: String) {
         statusText.text = message
         retryButton.visibility = View.VISIBLE
@@ -197,6 +208,10 @@ class UvcCaptureFragment : CameraFragment() {
     private lateinit var frameStatsText: TextView
     private lateinit var modesText: TextView
     private lateinit var previewView: AspectRatioTextureView
+    private lateinit var formatSpinner: Spinner
+    private lateinit var resolutionSpinner: Spinner
+    private lateinit var renderSpinner: Spinner
+    private lateinit var rawFramesSwitch: Switch
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val frameCount = AtomicLong(0)
@@ -205,6 +220,10 @@ class UvcCaptureFragment : CameraFragment() {
     @Volatile private var lastFrameFormat = "—"
     private var lastDisplayedFrameCount = 0L
     private var lastDisplayedAt = 0L
+
+    private val preferences by lazy {
+        requireContext().getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+    }
 
     private val previewCallback = object : IPreviewDataCallBack {
         override fun onPreviewData(
@@ -216,9 +235,7 @@ class UvcCaptureFragment : CameraFragment() {
             if (data == null) return
 
             val receivedCount = frameCount.incrementAndGet()
-            if (receivedCount == 1L) {
-                updateStatus("First UVC frame received")
-            }
+            if (receivedCount == 1L) updateStatus("First UVC frame received")
             lastFrameSize = data.size
             lastFrameFormat = format.name
 
@@ -241,63 +258,155 @@ class UvcCaptureFragment : CameraFragment() {
     }
 
     override fun getRootView(inflater: LayoutInflater, container: ViewGroup?): View {
-        val root = LinearLayout(requireContext()).apply {
+        val context = requireContext()
+        val root = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.BLACK)
-            setPadding(16, 16, 16, 16)
+            setPadding(12, 8, 12, 8)
         }
 
-        statusText = TextView(requireContext()).apply {
+        statusText = TextView(context).apply {
             setTextColor(Color.WHITE)
-            textSize = 16f
+            textSize = 15f
             text = "Waiting for USB permission and UVC camera…"
         }
-        frameStatsText = TextView(requireContext()).apply {
-            setTextColor(Color.LTGRAY)
-            textSize = 13f
-            text = "No frames received"
-            setPadding(0, 8, 0, 12)
+
+        formatSpinner = createSpinner(listOf("MJPEG", "YUYV"), selectedFormatLabel())
+        resolutionSpinner = createSpinner(listOf(selectedResolution()), selectedResolution())
+        renderSpinner = createSpinner(listOf("NORMAL", "OPENGL"), selectedRenderLabel())
+        rawFramesSwitch = Switch(context).apply {
+            text = "Raw frames callback"
+            setTextColor(Color.WHITE)
+            isChecked = preferences.getBoolean(KEY_RAW_FRAMES, true)
+            setOnCheckedChangeListener { _, checked ->
+                preferences.edit().putBoolean(KEY_RAW_FRAMES, checked).apply()
+                frameStatsText.text = if (checked) "Waiting for raw frames…" else "Raw frames callback disabled"
+            }
         }
-        modesText = TextView(requireContext()).apply {
+
+        val settings = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, 6, 0, 4)
+        }
+        addSettingRow(settings, "Format", formatSpinner)
+        addSettingRow(settings, "Resolution", resolutionSpinner)
+        addSettingRow(settings, "Rendering", renderSpinner)
+        settings.addView(rawFramesSwitch)
+
+        formatSpinner.onItemSelectedListener = preferenceListener(KEY_FORMAT) { label ->
+            if (label == "MJPEG") "FORMAT_MJPEG" else "FORMAT_YUYV"
+        }
+        resolutionSpinner.onItemSelectedListener = preferenceListener(KEY_RESOLUTION) { it }
+        renderSpinner.onItemSelectedListener = preferenceListener(KEY_RENDER) { it }
+
+        val applyButton = Button(context).apply {
+            text = "Apply and restart camera"
+            setOnClickListener {
+                updateStatus("Restarting camera with selected settings…")
+                (activity as? UvcCaptureActivity)?.restartCameraFragment()
+            }
+        }
+
+        frameStatsText = TextView(context).apply {
             setTextColor(Color.LTGRAY)
             textSize = 12f
-            text = "Supported UVC modes: waiting for camera open…"
-            setPadding(0, 0, 0, 8)
+            text = if (preferences.getBoolean(KEY_RAW_FRAMES, true)) {
+                "No frames received"
+            } else {
+                "Raw frames callback disabled"
+            }
+            setPadding(0, 4, 0, 6)
         }
-        previewContainer = FrameLayout(requireContext()).apply {
+        modesText = TextView(context).apply {
+            setTextColor(Color.LTGRAY)
+            textSize = 11f
+            text = "Camera modes: waiting for camera open…"
+            setPadding(0, 0, 0, 6)
+        }
+        previewContainer = FrameLayout(context).apply {
             setBackgroundColor(Color.BLACK)
         }
 
-        root.addView(
-            statusText,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        )
-        root.addView(
-            frameStatsText,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        )
-        root.addView(
-            modesText,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        )
-        root.addView(
-            previewContainer,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                0,
-                1f
-            )
-        )
+        root.addView(statusText)
+        root.addView(settings)
+        root.addView(applyButton)
+        root.addView(frameStatsText)
+        root.addView(modesText)
+        root.addView(previewContainer, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+        ))
         return root
+    }
+
+    private fun createSpinner(options: List<String>, selected: String): Spinner {
+        val spinner = Spinner(requireContext())
+        setSpinnerOptions(spinner, options, selected)
+        return spinner
+    }
+
+    private fun setSpinnerOptions(spinner: Spinner, options: List<String>, selected: String) {
+        val adapter = ArrayAdapter(
+            requireContext(),
+            android.R.layout.simple_spinner_item,
+            options
+        ).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+        spinner.adapter = adapter
+        val index = options.indexOf(selected).let { if (it >= 0) it else 0 }
+        spinner.setSelection(index, false)
+    }
+
+    private fun addSettingRow(parent: LinearLayout, label: String, spinner: Spinner) {
+        val row = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        row.addView(TextView(requireContext()).apply {
+            text = label
+            setTextColor(Color.LTGRAY)
+            textSize = 13f
+        }, LinearLayout.LayoutParams(104, ViewGroup.LayoutParams.WRAP_CONTENT))
+        row.addView(spinner, LinearLayout.LayoutParams(0, 42, 1f))
+        parent.addView(row)
+    }
+
+    private fun preferenceListener(
+        key: String,
+        transform: (String) -> String
+    ): AdapterView.OnItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+        override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+            val value = parent?.getItemAtPosition(position)?.toString() ?: return
+            preferences.edit().putString(key, transform(value)).apply()
+        }
+
+        override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+    }
+
+    private fun selectedFormatLabel(): String =
+        if (preferences.getString(KEY_FORMAT, "FORMAT_YUYV") == "FORMAT_MJPEG") "MJPEG" else "YUYV"
+
+    private fun selectedRenderLabel(): String =
+        preferences.getString(KEY_RENDER, "NORMAL") ?: "NORMAL"
+
+    private fun selectedResolution(): String =
+        preferences.getString(KEY_RESOLUTION, "640x480") ?: "640x480"
+
+    private fun refreshSupportedModes() {
+        val modes = getAllPreviewSizes()
+            ?.map { "${it.width}x${it.height}" }
+            ?.distinct()
+            .orEmpty()
+        mainHandler.post {
+            if (!isAdded || !::modesText.isInitialized) return@post
+            if (modes.isEmpty()) {
+                modesText.text = "Supported modes: not reported by AUSBC"
+            } else {
+                modesText.text = "Supported ${selectedFormatLabel()} modes: ${modes.joinToString(" · ")}"
+                val selected = selectedResolution()
+                val options = (modes + selected).distinct()
+                setSpinnerOptions(resolutionSpinner, options, selected)
+                resolutionSpinner.onItemSelectedListener = preferenceListener(KEY_RESOLUTION) { it }
+            }
+        }
     }
 
     override fun getCameraView(): AspectRatioTextureView {
@@ -317,12 +426,24 @@ class UvcCaptureFragment : CameraFragment() {
     }
 
     override fun getCameraRequest(): CameraRequest {
+        val format = when (preferences.getString(KEY_FORMAT, "FORMAT_YUYV")) {
+            "FORMAT_MJPEG" -> CameraRequest.PreviewFormat.FORMAT_MJPEG
+            else -> CameraRequest.PreviewFormat.FORMAT_YUYV
+        }
+        val renderMode = when (preferences.getString(KEY_RENDER, "NORMAL")) {
+            "OPENGL" -> CameraRequest.RenderMode.OPENGL
+            else -> CameraRequest.RenderMode.NORMAL
+        }
+        val resolution = selectedResolution().split("x")
+        val width = resolution.getOrNull(0)?.toIntOrNull() ?: 640
+        val height = resolution.getOrNull(1)?.toIntOrNull() ?: 480
+
         return CameraRequest.Builder()
-            .setPreviewWidth(640)
-            .setPreviewHeight(480)
-            .setRenderMode(CameraRequest.RenderMode.NORMAL)
-            .setPreviewFormat(CameraRequest.PreviewFormat.FORMAT_YUYV)
-            .setRawPreviewData(true)
+            .setPreviewWidth(width)
+            .setPreviewHeight(height)
+            .setRenderMode(renderMode)
+            .setPreviewFormat(format)
+            .setRawPreviewData(preferences.getBoolean(KEY_RAW_FRAMES, true))
             .setAudioSource(CameraRequest.AudioSource.NONE)
             .create()
     }
@@ -334,25 +455,20 @@ class UvcCaptureFragment : CameraFragment() {
     ) {
         when (code) {
             ICameraStateCallBack.State.OPENED -> {
-                addPreviewDataCallBack(previewCallback)
-                val supportedModes = getAllPreviewSizes()
-                    ?.joinToString(separator = "\n") { size -> "${size.width}×${size.height}" }
-                    .orEmpty()
-                mainHandler.post {
-                    if (::modesText.isInitialized) {
-                        modesText.text = if (supportedModes.isBlank()) {
-                            "Supported UVC modes: not reported by AUSBC"
-                        } else {
-                            "Supported YUYV modes:\n$supportedModes"
-                        }
-                    }
+                if (preferences.getBoolean(KEY_RAW_FRAMES, true)) {
+                    addPreviewDataCallBack(previewCallback)
                 }
-                updateStatus("UVC camera opened; waiting for first frame…")
-                mainHandler.postDelayed({
-                    if (isAdded && frameCount.get() == 0L) {
-                        updateStatus("Camera opened, but no frames arrived. Check supported modes and format.")
-                    }
-                }, 5000)
+                refreshSupportedModes()
+                updateStatus("UVC camera opened; checking preview…")
+                if (preferences.getBoolean(KEY_RAW_FRAMES, true)) {
+                    mainHandler.postDelayed({
+                        if (isAdded && frameCount.get() == 0L) {
+                            updateStatus("Camera opened, but no raw frames arrived.")
+                        }
+                    }, 5000)
+                } else {
+                    frameStatsText.text = "Raw frames callback disabled — check the preview image"
+                }
             }
             ICameraStateCallBack.State.CLOSED -> {
                 removePreviewDataCallBack(previewCallback)
@@ -371,14 +487,17 @@ class UvcCaptureFragment : CameraFragment() {
 
     private fun updateStatus(message: String) {
         mainHandler.post {
-            if (isAdded && ::statusText.isInitialized) {
-                statusText.text = message
-            }
+            if (isAdded && ::statusText.isInitialized) statusText.text = message
         }
     }
 
     companion object {
         private const val TARGET_VENDOR_ID = 0x1908
         private const val TARGET_PRODUCT_ID = 0x2311
+        private const val PREFERENCES_NAME = "uvc_camera_settings"
+        private const val KEY_FORMAT = "format"
+        private const val KEY_RESOLUTION = "resolution"
+        private const val KEY_RENDER = "render"
+        private const val KEY_RAW_FRAMES = "raw_frames"
     }
 }
