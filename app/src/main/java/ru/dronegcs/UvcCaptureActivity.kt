@@ -25,19 +25,120 @@ import com.jiangdg.ausbc.widget.AspectRatioTextureView
 import java.util.concurrent.atomic.AtomicLong
 
 class UvcCaptureActivity : FragmentActivity() {
+    private lateinit var statusText: TextView
+    private lateinit var retryButton: android.widget.Button
+    private val cameraContainerId = View.generateViewId()
+    private var permissionReceiverRegistered = false
+    private val permissionAction by lazy { "$packageName.USB_PERMISSION" }
+    private val permissionReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: android.content.Intent) {
+            if (intent.action != permissionAction) return
+            val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
+            if (granted) {
+                showCameraFragment()
+            } else {
+                showPermissionState("USB permission was denied. Tap below to request it again.")
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        val container = FrameLayout(this).apply {
-            id = View.generateViewId()
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(24, 24, 24, 24)
+            setBackgroundColor(Color.BLACK)
         }
-        setContentView(container)
+        statusText = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 16f
+        }
+        retryButton = android.widget.Button(this).apply {
+            text = "Request USB permission"
+            setOnClickListener { requestCameraPermission() }
+        }
+        val container = FrameLayout(this).apply {
+            id = cameraContainerId
+        }
+        root.addView(statusText)
+        root.addView(retryButton)
+        root.addView(container, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+        ))
+        setContentView(root)
 
         if (savedInstanceState == null) {
+            requestCameraPermission()
+        }
+    }
+
+    private fun requestCameraPermission() {
+        val usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
+        val device = usbManager.deviceList.values.firstOrNull {
+            it.vendorId == TARGET_VENDOR_ID && it.productId == TARGET_PRODUCT_ID
+        }
+        if (device == null) {
+            showPermissionState("UVC adapter not found (VID 1908 / PID 2311). Connect the adapter and try again.")
+            return
+        }
+
+        if (usbManager.hasPermission(device)) {
+            showCameraFragment()
+            return
+        }
+
+        try {
+            if (!permissionReceiverRegistered) {
+                val filter = android.content.IntentFilter(permissionAction)
+                if (android.os.Build.VERSION.SDK_INT >= 33) {
+                    registerReceiver(permissionReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+                } else {
+                    @Suppress("DEPRECATION")
+                    registerReceiver(permissionReceiver, filter)
+                }
+                permissionReceiverRegistered = true
+            }
+
+            val permissionIntent = android.content.Intent(permissionAction).setPackage(packageName)
+            val flags = android.app.PendingIntent.FLAG_UPDATE_CURRENT or
+                if (android.os.Build.VERSION.SDK_INT >= 31) android.app.PendingIntent.FLAG_MUTABLE else 0
+            val pendingIntent = android.app.PendingIntent.getBroadcast(
+                this, 19082311, permissionIntent, flags
+            )
+            showPermissionState("Requesting Android USB permission…")
+            usbManager.requestPermission(device, pendingIntent)
+        } catch (error: Exception) {
+            showPermissionState("USB permission request failed: ${error.javaClass.simpleName}: ${error.message}")
+        }
+    }
+
+    private fun showCameraFragment() {
+        retryButton.visibility = View.GONE
+        statusText.text = "USB permission granted. Starting UVC camera…"
+        if (supportFragmentManager.findFragmentByTag("uvc-camera") == null) {
             supportFragmentManager.beginTransaction()
-                .replace(container.id, UvcCaptureFragment())
+                .replace(cameraContainerId, UvcCaptureFragment(), "uvc-camera")
                 .commit()
         }
+    }
+
+    private fun showPermissionState(message: String) {
+        statusText.text = message
+        retryButton.visibility = View.VISIBLE
+    }
+
+    override fun onDestroy() {
+        if (permissionReceiverRegistered) {
+            unregisterReceiver(permissionReceiver)
+            permissionReceiverRegistered = false
+        }
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val TARGET_VENDOR_ID = 0x1908
+        private const val TARGET_PRODUCT_ID = 0x2311
     }
 }
 
