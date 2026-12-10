@@ -321,7 +321,7 @@ class UvcCaptureFragment : CameraFragment() {
             .setPreviewWidth(640)
             .setPreviewHeight(480)
             .setRenderMode(CameraRequest.RenderMode.NORMAL)
-            .setPreviewFormat(CameraRequest.PreviewFormat.FORMAT_MJPEG)
+            .setPreviewFormat(CameraRequest.PreviewFormat.FORMAT_YUYV)
             .setRawPreviewData(true)
             .setAudioSource(CameraRequest.AudioSource.NONE)
             .create()
@@ -343,7 +343,7 @@ class UvcCaptureFragment : CameraFragment() {
                         modesText.text = if (supportedModes.isBlank()) {
                             "Supported UVC modes: not reported by AUSBC"
                         } else {
-                            "Supported MJPEG modes:\n$supportedModes"
+                            "Supported YUYV modes:\n$supportedModes"
                         }
                     }
                 }
