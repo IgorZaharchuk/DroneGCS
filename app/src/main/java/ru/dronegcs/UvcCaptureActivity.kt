@@ -45,10 +45,32 @@ class UvcCaptureActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        window.statusBarColor = Color.BLACK
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+
+        val density = resources.displayMetrics.density
+        val horizontalPadding = (24 * density).toInt()
+        val baseTopPadding = (24 * density).toInt()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(24, 24, 24, 24)
+            setPadding(horizontalPadding, baseTopPadding, horizontalPadding, horizontalPadding)
             setBackgroundColor(Color.BLACK)
+            setOnApplyWindowInsetsListener { view, insets ->
+                val statusBarInset = if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    insets.getInsets(android.view.WindowInsets.Type.statusBars()).top
+                } else {
+                    @Suppress("DEPRECATION")
+                    insets.systemWindowInsetTop
+                }
+                view.setPadding(
+                    horizontalPadding,
+                    baseTopPadding + statusBarInset,
+                    horizontalPadding,
+                    horizontalPadding
+                )
+                insets
+            }
         }
         statusText = TextView(this).apply {
             setTextColor(Color.WHITE)
