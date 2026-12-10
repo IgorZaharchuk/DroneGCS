@@ -303,7 +303,7 @@ class UvcCaptureFragment : CameraFragment() {
         return CameraRequest.Builder()
             .setPreviewWidth(1280)
             .setPreviewHeight(720)
-            .setRenderMode(CameraRequest.RenderMode.OPENGL)
+            .setRenderMode(CameraRequest.RenderMode.NORMAL)
             .setPreviewFormat(CameraRequest.PreviewFormat.FORMAT_MJPEG)
             .setRawPreviewData(true)
             .setAudioSource(CameraRequest.AudioSource.NONE)
