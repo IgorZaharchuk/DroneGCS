@@ -1,6 +1,8 @@
 package ru.dronegcs
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.graphics.Color
@@ -96,6 +98,30 @@ class UvcCaptureActivity : FragmentActivity() {
     }
 
     private fun requestCameraPermission() {
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            showPermissionState("Camera permission is required for USB video. Tap below to allow it.")
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), CAMERA_PERMISSION_REQUEST)
+            return
+        }
+        requestUsbPermission()
+    }
+
+    @Deprecated("Use the permission result API")
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != CAMERA_PERMISSION_REQUEST) return
+        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            requestUsbPermission()
+        } else {
+            showPermissionState("Camera permission denied. Allow Camera access in Android app settings, then retry.")
+        }
+    }
+
+    private fun requestUsbPermission() {
         val usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
         val device = usbManager.deviceList.values.firstOrNull {
             it.vendorId == TARGET_VENDOR_ID && it.productId == TARGET_PRODUCT_ID
@@ -159,6 +185,7 @@ class UvcCaptureActivity : FragmentActivity() {
     }
 
     companion object {
+        private const val CAMERA_PERMISSION_REQUEST = 2311
         private const val TARGET_VENDOR_ID = 0x1908
         private const val TARGET_PRODUCT_ID = 0x2311
     }
