@@ -195,6 +195,7 @@ class UvcCaptureFragment : CameraFragment() {
     private lateinit var previewContainer: FrameLayout
     private lateinit var statusText: TextView
     private lateinit var frameStatsText: TextView
+    private lateinit var modesText: TextView
     private lateinit var previewView: AspectRatioTextureView
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -214,7 +215,10 @@ class UvcCaptureFragment : CameraFragment() {
         ) {
             if (data == null) return
 
-            frameCount.incrementAndGet()
+            val receivedCount = frameCount.incrementAndGet()
+            if (receivedCount == 1L) {
+                updateStatus("First UVC frame received")
+            }
             lastFrameSize = data.size
             lastFrameFormat = format.name
 
@@ -254,6 +258,12 @@ class UvcCaptureFragment : CameraFragment() {
             text = "No frames received"
             setPadding(0, 8, 0, 12)
         }
+        modesText = TextView(requireContext()).apply {
+            setTextColor(Color.LTGRAY)
+            textSize = 12f
+            text = "Supported UVC modes: waiting for camera open…"
+            setPadding(0, 0, 0, 8)
+        }
         previewContainer = FrameLayout(requireContext()).apply {
             setBackgroundColor(Color.BLACK)
         }
@@ -267,6 +277,13 @@ class UvcCaptureFragment : CameraFragment() {
         )
         root.addView(
             frameStatsText,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+        root.addView(
+            modesText,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -301,8 +318,8 @@ class UvcCaptureFragment : CameraFragment() {
 
     override fun getCameraRequest(): CameraRequest {
         return CameraRequest.Builder()
-            .setPreviewWidth(1280)
-            .setPreviewHeight(720)
+            .setPreviewWidth(640)
+            .setPreviewHeight(480)
             .setRenderMode(CameraRequest.RenderMode.NORMAL)
             .setPreviewFormat(CameraRequest.PreviewFormat.FORMAT_MJPEG)
             .setRawPreviewData(true)
@@ -318,7 +335,24 @@ class UvcCaptureFragment : CameraFragment() {
         when (code) {
             ICameraStateCallBack.State.OPENED -> {
                 addPreviewDataCallBack(previewCallback)
-                updateStatus("UVC camera opened — receiving frames…")
+                val supportedModes = getAllPreviewSizes()
+                    ?.joinToString(separator = "\n") { size -> "${size.width}×${size.height}" }
+                    .orEmpty()
+                mainHandler.post {
+                    if (::modesText.isInitialized) {
+                        modesText.text = if (supportedModes.isBlank()) {
+                            "Supported UVC modes: not reported by AUSBC"
+                        } else {
+                            "Supported MJPEG modes:\n$supportedModes"
+                        }
+                    }
+                }
+                updateStatus("UVC camera opened; waiting for first frame…")
+                mainHandler.postDelayed({
+                    if (isAdded && frameCount.get() == 0L) {
+                        updateStatus("Camera opened, but no frames arrived. Check supported modes and format.")
+                    }
+                }, 5000)
             }
             ICameraStateCallBack.State.CLOSED -> {
                 removePreviewDataCallBack(previewCallback)
