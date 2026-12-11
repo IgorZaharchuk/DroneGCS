@@ -66,4 +66,6 @@ if source.count(needle) != 1:
 camera_uvc.write_text(source.replace(needle, needle + addition))
 PY
 
-echo "Prepared AndroidUSBCamera ${VERSION} with negotiated UVC mode access."
+python3 scripts/patch_uvc_probe.py
+
+echo "Prepared AndroidUSBCamera ${VERSION} with UVC PROBE/COMMIT diagnostics."
