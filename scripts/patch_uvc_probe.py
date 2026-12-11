@@ -58,7 +58,7 @@ patch('uvc/libuvc/src/main/jni/UVCCamera/UVCPreview.cpp', 'void UVCPreview::do_p
       '\treturn std::string(info);\n}\n\n'
       'void UVCPreview::do_preview(uvc_stream_ctrl_t *ctrl) {')
 patch('uvc/libuvc/src/main/jni/UVCCamera/UVCCamera.h',
-      '\tint setPreviewSize(int width, int height, int min_fps, int max_fps, int mode, float bandwidth);\n',
+      '\tint setPreviewSize(int width, int height, int min_fps, int max_fps, int mode, float bandwidth = DEFAULT_BANDWIDTH);\n',
       '\tint setPreviewSize(int width, int height, int min_fps, int max_fps, int mode, float bandwidth);\n'
       '\tstd::string getNegotiatedStreamInfo() const;\n')
 patch('uvc/libuvc/src/main/jni/UVCCamera/UVCCamera.cpp',
