@@ -28,6 +28,7 @@ import com.jiangdg.ausbc.camera.bean.CameraRequest
 import com.jiangdg.ausbc.widget.AspectRatioTextureView
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.ArrayDeque
 
 private const val USB_VIDEO_CLASS = 0x0E
 private const val USB_VIDEO_STREAMING_SUBCLASS = 0x02
@@ -249,6 +250,10 @@ class UvcCaptureFragment : CameraFragment() {
     @Volatile private var lastFrameFormat = "—"
     private var lastDisplayedFrameCount = 0L
     private var lastDisplayedAt = 0L
+    private val frameTimingLock = Any()
+    private val frameIntervalsNanos = ArrayDeque<Long>()
+    private var lastCallbackFrameNanos = 0L
+    private var longFrameGaps = 0L
 
     private val preferences by lazy {
         requireContext().getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
@@ -273,6 +278,21 @@ class UvcCaptureFragment : CameraFragment() {
             }
             lastFrameSize = data.size
             lastFrameFormat = format.name
+
+            val frameNowNanos = SystemClock.elapsedRealtimeNanos()
+            synchronized(frameTimingLock) {
+                if (lastCallbackFrameNanos != 0L) {
+                    val interval = frameNowNanos - lastCallbackFrameNanos
+                    if (frameIntervalsNanos.size >= 8) {
+                        val sorted = frameIntervalsNanos.toList().sorted()
+                        val median = sorted[sorted.size / 2]
+                        if (median > 0L && interval > median * 1.8) longFrameGaps++
+                    }
+                    frameIntervalsNanos.addLast(interval)
+                    while (frameIntervalsNanos.size > 60) frameIntervalsNanos.removeFirst()
+                }
+                lastCallbackFrameNanos = frameNowNanos
+            }
 
             val now = SystemClock.elapsedRealtime()
             val previous = lastUiUpdate.get()
