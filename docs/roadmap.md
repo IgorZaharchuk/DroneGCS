@@ -13,7 +13,8 @@
 - [x] Deliver frames to application code, not only to a preview surface.
 - [ ] Record frame timestamps, measured FPS and dropped frames.
 - [ ] Test reconnect, unplug, app background/foreground and repeated open/close.
-- [ ] Expose the actual UVC Probe/Commit result instead of assuming the requested format was negotiated.
+- [x] Report the UVC format and dimensions accepted by the low-level camera API.
+- [ ] Expose raw UVC Probe/Commit details and the selected frame interval.
 
 See [video input detection and negotiation](video-input.md) for current behavior and limitations.
 
