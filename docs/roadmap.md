@@ -6,13 +6,16 @@
 - [ ] Add a minimal Compose screen and app-level diagnostics.
 
 ## Milestone 1 — UVC capture proof of concept
-- [ ] Review candidate UVC libraries and their licenses.
-- [ ] Verify USB host discovery and permission flow on the Galaxy S21+.
-- [ ] Enumerate capture formats, resolutions and frame rates.
-- [ ] Open the HDMI capture device and display a stable preview.
-- [ ] Deliver frames to application code, not only to a preview surface.
+- [x] Review the AUSBC candidate library and its Apache 2.0 license.
+- [x] Verify USB host discovery and permission flow on the Galaxy S21+ using a UVC webcam.
+- [ ] Enumerate format-specific capture descriptors, resolutions and frame intervals.
+- [ ] Open the intended Walksnail HDMI capture adapter and display a stable preview.
+- [x] Deliver frames to application code, not only to a preview surface.
 - [ ] Record frame timestamps, measured FPS and dropped frames.
 - [ ] Test reconnect, unplug, app background/foreground and repeated open/close.
+- [ ] Expose the actual UVC Probe/Commit result instead of assuming the requested format was negotiated.
+
+See [video input detection and negotiation](video-input.md) for current behavior and limitations.
 
 **Exit criteria:** repeatable capture from the intended HDMI-to-UVC adapter, with documented format/FPS and reliable frame delivery.
 
