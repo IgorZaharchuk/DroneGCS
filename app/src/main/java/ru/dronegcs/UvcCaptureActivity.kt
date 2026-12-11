@@ -179,8 +179,9 @@ class UvcCaptureActivity : FragmentActivity() {
     private fun showCameraFragment() {
         retryButton.visibility = View.GONE
         statusText.text = "UVC device detected. Negotiating video format and resolution…"
-        val preferred = preferences.getString(KEY_LAST_GOOD_FORMAT, FORMAT_MJPEG) ?: FORMAT_MJPEG
-        preferences.edit().putString(KEY_ACTIVE_FORMAT, preferred).apply()
+        // Start with MJPEG, then retry YUY2/YUYV if no frames arrive.
+        // AUSBC may silently fall back internally; do not persist an unverified transport format.
+        preferences.edit().putString(KEY_ACTIVE_FORMAT, FORMAT_MJPEG).apply()
         if (supportFragmentManager.findFragmentByTag(CAMERA_TAG) == null) {
             supportFragmentManager.beginTransaction()
                 .replace(cameraContainerId, UvcCaptureFragment(), CAMERA_TAG)
@@ -226,7 +227,6 @@ class UvcCaptureActivity : FragmentActivity() {
         private const val CAMERA_PERMISSION_REQUEST = 2311
         private const val CAMERA_TAG = "uvc-camera"
         private const val PREFERENCES_NAME = "uvc_camera_settings"
-        private const val KEY_LAST_GOOD_FORMAT = "last_good_format"
         internal const val KEY_ACTIVE_FORMAT = "active_format"
         internal const val FORMAT_MJPEG = "FORMAT_MJPEG"
         internal const val FORMAT_YUYV = "FORMAT_YUYV"
@@ -269,8 +269,7 @@ class UvcCaptureFragment : CameraFragment() {
 
             val receivedCount = frameCount.incrementAndGet()
             if (receivedCount == 1L) {
-                preferences.edit().putString(KEY_LAST_GOOD_FORMAT, requestedFormat).apply()
-                updateStatus("Video stream active")
+                updateStatus("Video stream active; decoded frames are arriving")
             }
             lastFrameSize = data.size
             lastFrameFormat = format.name
@@ -376,7 +375,7 @@ class UvcCaptureFragment : CameraFragment() {
         when (code) {
             ICameraStateCallBack.State.OPENED -> {
                 addPreviewDataCallBack(previewCallback)
-                val usbDevice = getDefaultCamera()
+                val usbDevice = getCurrentCamera()?.device ?: getDefaultCamera()
                 val deviceName = usbDevice?.productName ?: usbDevice?.deviceName ?: "UVC capture device"
                 val vendor = usbDevice?.vendorId?.toString(16)?.padStart(4, '0')
                 val product = usbDevice?.productId?.toString(16)?.padStart(4, '0')
@@ -421,9 +420,9 @@ class UvcCaptureFragment : CameraFragment() {
         mainHandler.post {
             if (!isAdded || !::modesText.isInitialized) return@post
             modesText.text = if (modes.isEmpty()) {
-                "UVC modes: not reported by camera library"
+                "UVC resolutions: not reported by AUSBC"
             } else {
-                "Available resolutions: ${modes.joinToString(" · ")}"
+                "Resolutions reported by AUSBC: ${modes.joinToString(" · ")}"
             }
         }
     }
