@@ -276,6 +276,7 @@ class UvcCaptureFragment : CameraFragment() {
             val receivedCount = frameCount.incrementAndGet()
             if (receivedCount == 1L) {
                 updateStatus("Video stream active; decoded frames are arriving")
+                mainHandler.post { if (isAdded) refreshSupportedModes() }
             }
             lastFrameSize = data.size
             lastFrameFormat = format.name
