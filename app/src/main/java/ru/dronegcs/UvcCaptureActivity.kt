@@ -22,6 +22,7 @@ import android.widget.TextView
 import androidx.fragment.app.FragmentActivity
 import com.jiangdg.ausbc.MultiCameraClient
 import com.jiangdg.ausbc.base.CameraFragment
+import com.jiangdg.ausbc.camera.CameraUVC
 import com.jiangdg.ausbc.callback.ICameraStateCallBack
 import com.jiangdg.ausbc.callback.IPreviewDataCallBack
 import com.jiangdg.ausbc.camera.bean.CameraRequest
@@ -445,13 +446,16 @@ class UvcCaptureFragment : CameraFragment() {
             ?.map { "${it.width}x${it.height}" }
             ?.distinct()
             .orEmpty()
+        val negotiated = (getCurrentCamera() as? CameraUVC)?.getNegotiatedPreviewInfo()
+            ?: "not exposed"
         mainHandler.post {
             if (!isAdded || !::modesText.isInitialized) return@post
-            modesText.text = if (modes.isEmpty()) {
-                "UVC resolutions: not reported by AUSBC"
+            val resolutions = if (modes.isEmpty()) {
+                "not reported by AUSBC"
             } else {
-                "Resolutions reported by AUSBC: ${modes.joinToString(" · ")}"
+                modes.joinToString(" · ")
             }
+            modesText.text = "Negotiated UVC: $negotiated\\nResolutions reported by AUSBC: $resolutions"
         }
     }
 
