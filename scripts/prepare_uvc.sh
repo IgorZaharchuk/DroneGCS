@@ -2,13 +2,14 @@
 set -euo pipefail
 
 VERSION="3.6.0"
+UPSTREAM_COMMIT="09df386a46e6aef22e4a020105246b2c9805ed05"
 WORK_DIR="${RUNNER_TEMP:-/tmp}/android-usb-camera-${VERSION}"
 ARCHIVE="${RUNNER_TEMP:-/tmp}/android-usb-camera-${VERSION}.tar.gz"
 
 rm -rf "$WORK_DIR" uvc/libausbc uvc/libuvc uvc/libnative
 mkdir -p "$WORK_DIR" uvc
 curl --fail --location --silent --show-error \
-  "https://github.com/ernestp/AndroidUSBCamera/archive/refs/tags/${VERSION}.tar.gz" \
+  "https://github.com/ernestp/AndroidUSBCamera/archive/${UPSTREAM_COMMIT}.tar.gz" \
   --output "$ARCHIVE"
 tar -xzf "$ARCHIVE" --strip-components=1 -C "$WORK_DIR"
 
