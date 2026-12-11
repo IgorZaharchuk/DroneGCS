@@ -1,5 +1,6 @@
 plugins {
     id("com.android.application")
+    id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
@@ -37,6 +38,6 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     debugImplementation("androidx.compose.ui:ui-tooling")
 
-    // UVC capture engine. Hardware integration follows the first CI build.
-    implementation("com.github.ernestp.AndroidUSBCamera:libausbc:3.6.0")
+    // Customized AUSBC source is prepared by scripts/prepare_uvc.sh in CI.
+    implementation(project(":libausbc"))
 }
