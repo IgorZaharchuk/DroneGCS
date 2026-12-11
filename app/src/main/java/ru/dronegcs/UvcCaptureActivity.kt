@@ -3,6 +3,7 @@ package ru.dronegcs
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.graphics.Color
@@ -14,13 +15,9 @@ import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.widget.AdapterView
-import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.Spinner
-import android.widget.Switch
 import android.widget.TextView
 import androidx.fragment.app.FragmentActivity
 import com.jiangdg.ausbc.MultiCameraClient
@@ -29,7 +26,19 @@ import com.jiangdg.ausbc.callback.ICameraStateCallBack
 import com.jiangdg.ausbc.callback.IPreviewDataCallBack
 import com.jiangdg.ausbc.camera.bean.CameraRequest
 import com.jiangdg.ausbc.widget.AspectRatioTextureView
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+
+private const val USB_VIDEO_CLASS = 0x0E
+private const val USB_VIDEO_STREAMING_SUBCLASS = 0x02
+
+private fun isUvcVideoDevice(device: UsbDevice): Boolean {
+    return (0 until device.interfaceCount).any { index ->
+        val usbInterface = device.getInterface(index)
+        usbInterface.interfaceClass == USB_VIDEO_CLASS &&
+            usbInterface.interfaceSubclass == USB_VIDEO_STREAMING_SUBCLASS
+    }
+}
 
 class UvcCaptureActivity : FragmentActivity() {
     private lateinit var statusText: TextView
@@ -37,6 +46,10 @@ class UvcCaptureActivity : FragmentActivity() {
     private val cameraContainerId = View.generateViewId()
     private var permissionReceiverRegistered = false
     private val permissionAction by lazy { "$packageName.USB_PERMISSION" }
+    private val preferences by lazy {
+        getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
+    }
+
     private val permissionReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: Context, intent: android.content.Intent) {
             if (intent.action != permissionAction) return
@@ -44,7 +57,7 @@ class UvcCaptureActivity : FragmentActivity() {
             if (granted) {
                 showCameraFragment()
             } else {
-                showPermissionState("USB permission was denied. Tap below to request it again.")
+                showPermissionState("USB permission denied. Connect the capture device and retry.")
             }
         }
     }
@@ -79,17 +92,18 @@ class UvcCaptureActivity : FragmentActivity() {
                 insets
             }
         }
+
         statusText = TextView(this).apply {
             setTextColor(Color.WHITE)
-            textSize = 16f
+            textSize = 15f
+            text = "Detecting USB video capture device…"
         }
         retryButton = Button(this).apply {
-            text = "Request USB permission"
+            text = "Retry detection"
             setOnClickListener { requestCameraPermission() }
         }
-        val container = FrameLayout(this).apply {
-            id = cameraContainerId
-        }
+        val container = FrameLayout(this).apply { id = cameraContainerId }
+
         root.addView(statusText)
         root.addView(retryButton)
         root.addView(container, LinearLayout.LayoutParams(
@@ -97,14 +111,12 @@ class UvcCaptureActivity : FragmentActivity() {
         ))
         setContentView(root)
 
-        if (savedInstanceState == null) {
-            requestCameraPermission()
-        }
+        if (savedInstanceState == null) requestCameraPermission()
     }
 
     private fun requestCameraPermission() {
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            showPermissionState("Camera permission is required for USB video. Tap below to allow it.")
+            showPermissionState("Camera permission is required for USB video. Allow it to continue.")
             requestPermissions(arrayOf(Manifest.permission.CAMERA), CAMERA_PERMISSION_REQUEST)
             return
         }
@@ -122,17 +134,15 @@ class UvcCaptureActivity : FragmentActivity() {
         if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
             requestUsbPermission()
         } else {
-            showPermissionState("Camera permission denied. Allow Camera access in Android app settings, then retry.")
+            showPermissionState("Camera permission denied. Allow Camera access in Android settings, then retry.")
         }
     }
 
     private fun requestUsbPermission() {
         val usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
-        val device = usbManager.deviceList.values.firstOrNull {
-            it.vendorId == TARGET_VENDOR_ID && it.productId == TARGET_PRODUCT_ID
-        }
+        val device = usbManager.deviceList.values.firstOrNull(::isUvcVideoDevice)
         if (device == null) {
-            showPermissionState("UVC adapter not found (VID 1908 / PID 2311). Connect the adapter and try again.")
+            showPermissionState("No USB UVC video capture device found. Connect the HDMI-to-USB adapter.")
             return
         }
 
@@ -157,9 +167,9 @@ class UvcCaptureActivity : FragmentActivity() {
             val flags = android.app.PendingIntent.FLAG_UPDATE_CURRENT or
                 if (android.os.Build.VERSION.SDK_INT >= 31) android.app.PendingIntent.FLAG_MUTABLE else 0
             val pendingIntent = android.app.PendingIntent.getBroadcast(
-                this, 19082311, permissionIntent, flags
+                this, device.deviceId, permissionIntent, flags
             )
-            showPermissionState("Requesting Android USB permission…")
+            showPermissionState("Requesting USB permission for ${device.productName ?: "UVC capture device"}…")
             usbManager.requestPermission(device, pendingIntent)
         } catch (error: Exception) {
             showPermissionState("USB permission request failed: ${error.javaClass.simpleName}: ${error.message}")
@@ -168,18 +178,35 @@ class UvcCaptureActivity : FragmentActivity() {
 
     private fun showCameraFragment() {
         retryButton.visibility = View.GONE
-        statusText.text = "USB permission granted. Starting UVC camera…"
-        if (supportFragmentManager.findFragmentByTag("uvc-camera") == null) {
+        statusText.text = "UVC device detected. Negotiating video format and resolution…"
+        val preferred = preferences.getString(KEY_LAST_GOOD_FORMAT, FORMAT_MJPEG) ?: FORMAT_MJPEG
+        preferences.edit().putString(KEY_ACTIVE_FORMAT, preferred).apply()
+        if (supportFragmentManager.findFragmentByTag(CAMERA_TAG) == null) {
             supportFragmentManager.beginTransaction()
-                .replace(cameraContainerId, UvcCaptureFragment(), "uvc-camera")
+                .replace(cameraContainerId, UvcCaptureFragment(), CAMERA_TAG)
                 .commit()
         }
     }
 
-    internal fun restartCameraFragment() {
-        supportFragmentManager.beginTransaction()
-            .replace(cameraContainerId, UvcCaptureFragment(), "uvc-camera")
-            .commit()
+    internal fun retryWithNextFormat(currentFormat: String, reason: String) {
+        val nextFormat = when (currentFormat) {
+            FORMAT_MJPEG -> FORMAT_YUYV
+            else -> null
+        }
+        if (nextFormat == null) {
+            statusText.text = "Automatic UVC setup failed. Last attempt: $reason"
+            return
+        }
+
+        statusText.text = "MJPEG did not produce frames. Retrying with YUY2/YUYV…"
+        preferences.edit().putString(KEY_ACTIVE_FORMAT, nextFormat).apply()
+        Handler(Looper.getMainLooper()).postDelayed({
+            if (!isFinishing && !isDestroyed) {
+                supportFragmentManager.beginTransaction()
+                    .replace(cameraContainerId, UvcCaptureFragment(), CAMERA_TAG)
+                    .commit()
+            }
+        }, 500)
     }
 
     private fun showPermissionState(message: String) {
@@ -197,8 +224,12 @@ class UvcCaptureActivity : FragmentActivity() {
 
     companion object {
         private const val CAMERA_PERMISSION_REQUEST = 2311
-        private const val TARGET_VENDOR_ID = 0x1908
-        private const val TARGET_PRODUCT_ID = 0x2311
+        private const val CAMERA_TAG = "uvc-camera"
+        private const val PREFERENCES_NAME = "uvc_camera_settings"
+        private const val KEY_LAST_GOOD_FORMAT = "last_good_format"
+        internal const val KEY_ACTIVE_FORMAT = "active_format"
+        internal const val FORMAT_MJPEG = "FORMAT_MJPEG"
+        internal const val FORMAT_YUYV = "FORMAT_YUYV"
     }
 }
 
@@ -206,16 +237,14 @@ class UvcCaptureFragment : CameraFragment() {
     private lateinit var previewContainer: FrameLayout
     private lateinit var statusText: TextView
     private lateinit var frameStatsText: TextView
+    private lateinit var deviceInfoText: TextView
     private lateinit var modesText: TextView
     private lateinit var previewView: AspectRatioTextureView
-    private lateinit var formatSpinner: Spinner
-    private lateinit var resolutionSpinner: Spinner
-    private lateinit var renderSpinner: Spinner
-    private lateinit var rawFramesSwitch: Switch
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val frameCount = AtomicLong(0)
     private val lastUiUpdate = AtomicLong(0)
+    private val fallbackStarted = AtomicBoolean(false)
     @Volatile private var lastFrameSize = 0
     @Volatile private var lastFrameFormat = "—"
     private var lastDisplayedFrameCount = 0L
@@ -224,6 +253,10 @@ class UvcCaptureFragment : CameraFragment() {
     private val preferences by lazy {
         requireContext().getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
     }
+
+    private val requestedFormat: String
+        get() = preferences.getString(UvcCaptureActivity.KEY_ACTIVE_FORMAT, UvcCaptureActivity.FORMAT_MJPEG)
+            ?: UvcCaptureActivity.FORMAT_MJPEG
 
     private val previewCallback = object : IPreviewDataCallBack {
         override fun onPreviewData(
@@ -235,7 +268,10 @@ class UvcCaptureFragment : CameraFragment() {
             if (data == null) return
 
             val receivedCount = frameCount.incrementAndGet()
-            if (receivedCount == 1L) updateStatus("First UVC frame received")
+            if (receivedCount == 1L) {
+                preferences.edit().putString(KEY_LAST_GOOD_FORMAT, requestedFormat).apply()
+                updateStatus("Video stream active")
+            }
             lastFrameSize = data.size
             lastFrameFormat = format.name
 
@@ -268,145 +304,35 @@ class UvcCaptureFragment : CameraFragment() {
         statusText = TextView(context).apply {
             setTextColor(Color.WHITE)
             textSize = 15f
-            text = "Waiting for USB permission and UVC camera…"
+            text = "Waiting for UVC stream…"
         }
-
-        formatSpinner = createSpinner(listOf("MJPEG", "YUYV"), selectedFormatLabel())
-        resolutionSpinner = createSpinner(listOf(selectedResolution()), selectedResolution())
-        renderSpinner = createSpinner(listOf("NORMAL", "OPENGL"), selectedRenderLabel())
-        rawFramesSwitch = Switch(context).apply {
-            text = "Raw frames callback"
-            setTextColor(Color.WHITE)
-            isChecked = preferences.getBoolean(KEY_RAW_FRAMES, true)
-            setOnCheckedChangeListener { _, checked ->
-                preferences.edit().putBoolean(KEY_RAW_FRAMES, checked).apply()
-                frameStatsText.text = if (checked) "Waiting for raw frames…" else "Raw frames callback disabled"
-            }
+        deviceInfoText = TextView(context).apply {
+            setTextColor(Color.LTGRAY)
+            textSize = 12f
+            text = "USB video device: detecting…"
         }
-
-        val settings = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, 6, 0, 4)
-        }
-        addSettingRow(settings, "Format", formatSpinner)
-        addSettingRow(settings, "Resolution", resolutionSpinner)
-        addSettingRow(settings, "Rendering", renderSpinner)
-        settings.addView(rawFramesSwitch)
-
-        formatSpinner.onItemSelectedListener = preferenceListener(KEY_FORMAT) { label ->
-            if (label == "MJPEG") "FORMAT_MJPEG" else "FORMAT_YUYV"
-        }
-        resolutionSpinner.onItemSelectedListener = preferenceListener(KEY_RESOLUTION) { it }
-        renderSpinner.onItemSelectedListener = preferenceListener(KEY_RENDER) { it }
-
-        val applyButton = Button(context).apply {
-            text = "Apply and restart camera"
-            setOnClickListener {
-                updateStatus("Restarting camera with selected settings…")
-                (activity as? UvcCaptureActivity)?.restartCameraFragment()
-            }
-        }
-
         frameStatsText = TextView(context).apply {
             setTextColor(Color.LTGRAY)
             textSize = 12f
-            text = if (preferences.getBoolean(KEY_RAW_FRAMES, true)) {
-                "No frames received"
-            } else {
-                "Raw frames callback disabled"
-            }
+            text = "Waiting for first video frame…"
             setPadding(0, 4, 0, 6)
         }
         modesText = TextView(context).apply {
             setTextColor(Color.LTGRAY)
             textSize = 11f
-            text = "Camera modes: waiting for camera open…"
+            text = "Negotiated UVC modes: reading…"
             setPadding(0, 0, 0, 6)
         }
-        previewContainer = FrameLayout(context).apply {
-            setBackgroundColor(Color.BLACK)
-        }
+        previewContainer = FrameLayout(context).apply { setBackgroundColor(Color.BLACK) }
 
         root.addView(statusText)
-        root.addView(settings)
-        root.addView(applyButton)
+        root.addView(deviceInfoText)
         root.addView(frameStatsText)
         root.addView(modesText)
         root.addView(previewContainer, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
         ))
         return root
-    }
-
-    private fun createSpinner(options: List<String>, selected: String): Spinner {
-        val spinner = Spinner(requireContext())
-        setSpinnerOptions(spinner, options, selected)
-        return spinner
-    }
-
-    private fun setSpinnerOptions(spinner: Spinner, options: List<String>, selected: String) {
-        val adapter = ArrayAdapter(
-            requireContext(),
-            android.R.layout.simple_spinner_item,
-            options
-        ).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
-        spinner.adapter = adapter
-        val index = options.indexOf(selected).let { if (it >= 0) it else 0 }
-        spinner.setSelection(index, false)
-    }
-
-    private fun addSettingRow(parent: LinearLayout, label: String, spinner: Spinner) {
-        val row = LinearLayout(requireContext()).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        row.addView(TextView(requireContext()).apply {
-            text = label
-            setTextColor(Color.LTGRAY)
-            textSize = 13f
-        }, LinearLayout.LayoutParams(104, ViewGroup.LayoutParams.WRAP_CONTENT))
-        row.addView(spinner, LinearLayout.LayoutParams(0, 42, 1f))
-        parent.addView(row)
-    }
-
-    private fun preferenceListener(
-        key: String,
-        transform: (String) -> String
-    ): AdapterView.OnItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-        override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-            val value = parent?.getItemAtPosition(position)?.toString() ?: return
-            preferences.edit().putString(key, transform(value)).apply()
-        }
-
-        override fun onNothingSelected(parent: AdapterView<*>?) = Unit
-    }
-
-    private fun selectedFormatLabel(): String =
-        if (preferences.getString(KEY_FORMAT, "FORMAT_YUYV") == "FORMAT_MJPEG") "MJPEG" else "YUYV"
-
-    private fun selectedRenderLabel(): String =
-        preferences.getString(KEY_RENDER, "NORMAL") ?: "NORMAL"
-
-    private fun selectedResolution(): String =
-        preferences.getString(KEY_RESOLUTION, "640x480") ?: "640x480"
-
-    private fun refreshSupportedModes() {
-        val modes = getAllPreviewSizes()
-            ?.map { "${it.width}x${it.height}" }
-            ?.distinct()
-            .orEmpty()
-        mainHandler.post {
-            if (!isAdded || !::modesText.isInitialized) return@post
-            if (modes.isEmpty()) {
-                modesText.text = "Supported modes: not reported by AUSBC"
-            } else {
-                modesText.text = "Supported ${selectedFormatLabel()} modes: ${modes.joinToString(" · ")}"
-                val selected = selectedResolution()
-                val options = (modes + selected).distinct()
-                setSpinnerOptions(resolutionSpinner, options, selected)
-                resolutionSpinner.onItemSelectedListener = preferenceListener(KEY_RESOLUTION) { it }
-            }
-        }
     }
 
     override fun getCameraView(): AspectRatioTextureView {
@@ -420,30 +346,24 @@ class UvcCaptureFragment : CameraFragment() {
 
     override fun getDefaultCamera(): UsbDevice? {
         val usbManager = requireContext().getSystemService(Context.USB_SERVICE) as UsbManager
-        return usbManager.deviceList.values.firstOrNull {
-            it.vendorId == TARGET_VENDOR_ID && it.productId == TARGET_PRODUCT_ID
-        }
+        return usbManager.deviceList.values.firstOrNull(::isUvcVideoDevice)
     }
 
     override fun getCameraRequest(): CameraRequest {
-        val format = when (preferences.getString(KEY_FORMAT, "FORMAT_YUYV")) {
-            "FORMAT_MJPEG" -> CameraRequest.PreviewFormat.FORMAT_MJPEG
-            else -> CameraRequest.PreviewFormat.FORMAT_YUYV
+        val format = if (requestedFormat == UvcCaptureActivity.FORMAT_YUYV) {
+            CameraRequest.PreviewFormat.FORMAT_YUYV
+        } else {
+            CameraRequest.PreviewFormat.FORMAT_MJPEG
         }
-        val renderMode = when (preferences.getString(KEY_RENDER, "NORMAL")) {
-            "OPENGL" -> CameraRequest.RenderMode.OPENGL
-            else -> CameraRequest.RenderMode.NORMAL
-        }
-        val resolution = selectedResolution().split("x")
-        val width = resolution.getOrNull(0)?.toIntOrNull() ?: 640
-        val height = resolution.getOrNull(1)?.toIntOrNull() ?: 480
 
+        // AUSBC chooses the closest supported mode not exceeding this target.
+        // 1080p is a useful ceiling for the Walksnail HDMI capture path.
         return CameraRequest.Builder()
-            .setPreviewWidth(width)
-            .setPreviewHeight(height)
-            .setRenderMode(renderMode)
+            .setPreviewWidth(1920)
+            .setPreviewHeight(1080)
+            .setRenderMode(CameraRequest.RenderMode.NORMAL)
             .setPreviewFormat(format)
-            .setRawPreviewData(preferences.getBoolean(KEY_RAW_FRAMES, true))
+            .setRawPreviewData(true)
             .setAudioSource(CameraRequest.AudioSource.NONE)
             .create()
     }
@@ -455,27 +375,36 @@ class UvcCaptureFragment : CameraFragment() {
     ) {
         when (code) {
             ICameraStateCallBack.State.OPENED -> {
-                if (preferences.getBoolean(KEY_RAW_FRAMES, true)) {
-                    addPreviewDataCallBack(previewCallback)
-                }
+                addPreviewDataCallBack(previewCallback)
+                val camera = self.getCurrentCamera()
+                val usbDevice = camera?.device
+                val deviceName = usbDevice?.productName ?: usbDevice?.deviceName ?: "UVC capture device"
+                val vendor = usbDevice?.vendorId?.toString(16)?.padStart(4, '0')
+                val product = usbDevice?.productId?.toString(16)?.padStart(4, '0')
+                deviceInfoText.text = "Device: $deviceName  |  VID:PID ${vendor ?: "????"}:${product ?: "????"}"
+                updateStatus("Camera opened; negotiating ${requestedFormat.removePrefix("FORMAT_")} stream…")
                 refreshSupportedModes()
-                updateStatus("UVC camera opened; checking preview…")
-                if (preferences.getBoolean(KEY_RAW_FRAMES, true)) {
-                    mainHandler.postDelayed({
-                        if (isAdded && frameCount.get() == 0L) {
-                            updateStatus("Camera opened, but no raw frames arrived.")
-                        }
-                    }, 5000)
-                } else {
-                    frameStatsText.text = "Raw frames callback disabled — check the preview image"
-                }
+
+                mainHandler.postDelayed({
+                    if (isAdded && frameCount.get() == 0L && fallbackStarted.compareAndSet(false, true)) {
+                        (activity as? UvcCaptureActivity)?.retryWithNextFormat(
+                            requestedFormat,
+                            "camera opened but no frames arrived"
+                        )
+                    }
+                }, 7000)
             }
             ICameraStateCallBack.State.CLOSED -> {
                 removePreviewDataCallBack(previewCallback)
-                updateStatus("Camera closed")
+                updateStatus("UVC camera closed")
             }
             ICameraStateCallBack.State.ERROR -> {
-                updateStatus("Camera error: ${msg ?: "unknown error"}")
+                if (fallbackStarted.compareAndSet(false, true)) {
+                    (activity as? UvcCaptureActivity)?.retryWithNextFormat(
+                        requestedFormat,
+                        msg ?: "camera open error"
+                    )
+                }
             }
         }
     }
@@ -485,6 +414,21 @@ class UvcCaptureFragment : CameraFragment() {
         super.clear()
     }
 
+    private fun refreshSupportedModes() {
+        val modes = getAllPreviewSizes()
+            ?.map { "${it.width}x${it.height}" }
+            ?.distinct()
+            .orEmpty()
+        mainHandler.post {
+            if (!isAdded || !::modesText.isInitialized) return@post
+            modesText.text = if (modes.isEmpty()) {
+                "UVC modes: not reported by camera library"
+            } else {
+                "Available resolutions: ${modes.joinToString(" · ")}"
+            }
+        }
+    }
+
     private fun updateStatus(message: String) {
         mainHandler.post {
             if (isAdded && ::statusText.isInitialized) statusText.text = message
@@ -492,12 +436,7 @@ class UvcCaptureFragment : CameraFragment() {
     }
 
     companion object {
-        private const val TARGET_VENDOR_ID = 0x1908
-        private const val TARGET_PRODUCT_ID = 0x2311
         private const val PREFERENCES_NAME = "uvc_camera_settings"
-        private const val KEY_FORMAT = "format"
-        private const val KEY_RESOLUTION = "resolution"
-        private const val KEY_RENDER = "render"
-        private const val KEY_RAW_FRAMES = "raw_frames"
+        private const val KEY_LAST_GOOD_FORMAT = "last_good_format"
     }
 }
