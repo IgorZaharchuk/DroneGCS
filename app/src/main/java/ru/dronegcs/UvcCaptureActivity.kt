@@ -446,8 +446,9 @@ class UvcCaptureFragment : CameraFragment() {
             ?.map { "${it.width}x${it.height}" }
             ?.distinct()
             .orEmpty()
-        val negotiated = (getCurrentCamera() as? CameraUVC)?.getNegotiatedPreviewInfo()
-            ?: "not exposed"
+        val camera = getCurrentCamera() as? CameraUVC
+        val negotiated = camera?.getNegotiatedPreviewInfo() ?: "not exposed"
+        val streamInfo = camera?.getNegotiatedStreamInfo() ?: "waiting for native PROBE"
         mainHandler.post {
             if (!isAdded || !::modesText.isInitialized) return@post
             val resolutions = if (modes.isEmpty()) {
@@ -455,7 +456,7 @@ class UvcCaptureFragment : CameraFragment() {
             } else {
                 modes.joinToString(" · ")
             }
-            modesText.text = "Negotiated UVC: $negotiated\\nResolutions reported by AUSBC: $resolutions"
+            modesText.text = "Negotiated UVC: $negotiated\\n$streamInfo\\nResolutions reported by AUSBC: $resolutions"
         }
     }
 
