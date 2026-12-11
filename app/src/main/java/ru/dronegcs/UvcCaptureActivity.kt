@@ -305,8 +305,16 @@ class UvcCaptureFragment : CameraFragment() {
                     else (count - lastDisplayedFrameCount) * 1000.0 / elapsed
                     lastDisplayedFrameCount = count
                     lastDisplayedAt = now
+                    val timingSnapshot = synchronized(frameTimingLock) {
+                        val sorted = frameIntervalsNanos.toList().sorted()
+                        val medianMs = if (sorted.isEmpty()) 0.0 else sorted[sorted.size / 2] / 1_000_000.0
+                        longFrameGaps to medianMs
+                    }
                     frameStatsText.text =
-                        "Frames: $count  |  FPS: %.1f\nFrame: ${width}×${height}  |  ${lastFrameFormat}  |  ${lastFrameSize} bytes".format(fps)
+                        ("Frames: $count  |  FPS: %.1f\n" +
+                            "Frame: ${width}×${height}  |  ${lastFrameFormat}  |  ${lastFrameSize} bytes\n" +
+                            "Long gaps: ${timingSnapshot.first}  |  Median interval: %.1f ms")
+                            .format(fps, timingSnapshot.second)
                 }
             }
         }
