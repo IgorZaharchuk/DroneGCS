@@ -49,7 +49,7 @@ patch('uvc/libuvc/src/main/jni/UVCCamera/UVCPreview.cpp', 'void UVCPreview::do_p
       '\n'
       '\tif (!info || infoSize == 0) return;\n\tif (!mProbeSucceeded) { snprintf(info, infoSize, "PROBE: not completed"); return; }\n'
       '\tconst double fps = mNegotiatedFrameInterval > 0 ? 10000000.0 / mNegotiatedFrameInterval : 0.0;\n'
-      '\tsnprintf(info, sizeof(info), "PROBE: OK; format index: %u; frame index: %u; interval: %u x100ns (%.2f fps); max frame: %u B; max payload: %u B; COMMIT/start: %s (code %d)",\n'
+      '\tsnprintf(info, infoSize, "PROBE: OK; format index: %u; frame index: %u; interval: %u x100ns (%.2f fps); max frame: %u B; max payload: %u B; COMMIT/start: %s (code %d)",\n'
       '\t\t(unsigned)mNegotiatedFormatIndex, (unsigned)mNegotiatedFrameIndex,\n'
       '\t\t(unsigned)mNegotiatedFrameInterval, fps, (unsigned)mNegotiatedMaxFrameSize,\n'
       '\t\t(unsigned)mNegotiatedMaxPayloadSize,\n'
