@@ -21,6 +21,8 @@ AUSBC 3.6.0 can internally retry the other UVC transport format when setting the
 
 For that reason the app must not persist or report the initially requested MJPEG/YUY2 mode as the confirmed negotiated mode. The current UI reports received frame format and dimensions; the transport format remains unconfirmed.
 
+The app now builds a local, customized copy of AUSBC 3.6.0 as part of CI. The preparation script downloads a pinned upstream commit and adds read-only getters for the low-level camera's current format and dimensions. After a successful native `setPreviewSize` call, the app displays this accepted mode as `Negotiated UVC`. This is stronger evidence than the originally requested mode, but it is not a dump of the raw UVC Probe/Commit structures and does not expose the selected frame interval.
+
 The library's available-resolution list is also not a complete per-format/per-frame-rate descriptor report. It must not be presented as proof that every listed resolution is available in both MJPEG and YUY2.
 
 ## HDMI capture and Walksnail
@@ -37,7 +39,7 @@ The USB webcam is a development/test source only. The exit test for this milesto
 
 ## Next engineering steps
 
-1. Inspect and, if necessary, extend or replace the capture backend so it exposes the actual UVC Probe/Commit result: format, frame size and frame interval.
+1. Expose the raw UVC Probe/Commit result and selected frame interval; current local getters report the format and dimensions accepted by the low-level camera API.
 2. Enumerate format-specific frame descriptors rather than relying on one aggregated resolution list.
 3. Select a mode from the real descriptor set, then confirm it by receiving frames.
 4. Add reconnect handling and tests for unplug/replug, background/foreground and repeated start/stop.
