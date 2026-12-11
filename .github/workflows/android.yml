@@ -33,12 +33,15 @@ jobs:
           packages: "platform-tools"
 
       - name: Install Android SDK packages
-        run: sdkmanager "platforms;android-37.2" "build-tools;37.0.0"
+        run: sdkmanager "platforms;android-37.2" "build-tools;37.0.0" "ndk;28.1.13356709" "cmake;3.22.1"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: "9.6.0"
+
+      - name: Prepare customized AUSBC modules
+        run: bash scripts/prepare_uvc.sh
 
       - name: Build APK
         run: gradle --no-daemon assembleDebug
