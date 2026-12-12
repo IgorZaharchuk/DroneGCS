@@ -257,6 +257,10 @@ class UvcCaptureFragment : CameraFragment() {
     private val frameIntervalsNanos = ArrayDeque<Long>()
     private var lastCallbackFrameNanos = 0L
     private var longFrameGaps = 0L
+    @Volatile private var worstFrameIntervalMs = 0.0
+    @Volatile private var worstCallbackOverheadMs = 0.0
+    @Volatile private var peakAppCpuPercent = 0.0
+    @Volatile private var minimumFps = Double.POSITIVE_INFINITY
 
     private val preferences by lazy {
         requireContext().getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
@@ -300,6 +304,7 @@ class UvcCaptureFragment : CameraFragment() {
             }
 
             val callbackOverheadMs = (SystemClock.elapsedRealtimeNanos() - callbackStartedNanos) / 1_000_000.0
+            worstCallbackOverheadMs = maxOf(worstCallbackOverheadMs, callbackOverheadMs)
             val now = SystemClock.elapsedRealtime()
             val previous = lastUiUpdate.get()
             if (now - previous >= 1000 && lastUiUpdate.compareAndSet(previous, now)) {
@@ -309,10 +314,14 @@ class UvcCaptureFragment : CameraFragment() {
                 } else {
                     val wallDelta = (now - lastCpuSampleAtMs).coerceAtLeast(1L)
                     val cpuDelta = (processCpuNowMs - lastProcessCpuTimeMs).coerceAtLeast(0L)
-                    cpuDelta * 100.0 / wallDelta
+                    (cpuDelta * 100.0 / wallDelta /
+                        Runtime.getRuntime().availableProcessors().coerceAtLeast(1)).coerceIn(0.0, 100.0)
                 }
                 lastCpuSampleAtMs = now
                 lastProcessCpuTimeMs = processCpuNowMs
+                if (appCpuPercent != null) {
+                    peakAppCpuPercent = maxOf(peakAppCpuPercent, appCpuPercent)
+                }
                 mainHandler.post {
                     if (!isAdded || !::frameStatsText.isInitialized) return@post
                     val count = frameCount.get()
@@ -321,6 +330,7 @@ class UvcCaptureFragment : CameraFragment() {
                     else (count - lastDisplayedFrameCount) * 1000.0 / elapsed
                     lastDisplayedFrameCount = count
                     lastDisplayedAt = now
+                    if (lastDisplayedAt > 0L) minimumFps = minOf(minimumFps, fps)
                     val timingSnapshot = synchronized(frameTimingLock) {
                         val sorted = frameIntervalsNanos.toList().sorted()
                         val medianMs = if (sorted.isEmpty()) 0.0 else sorted[sorted.size / 2] / 1_000_000.0
