@@ -251,6 +251,8 @@ class UvcCaptureFragment : CameraFragment() {
     @Volatile private var lastFrameFormat = "—"
     private var lastDisplayedFrameCount = 0L
     private var lastDisplayedAt = 0L
+    private var lastCpuSampleAtMs = 0L
+    private var lastProcessCpuTimeMs = 0L
     private val frameTimingLock = Any()
     private val frameIntervalsNanos = ArrayDeque<Long>()
     private var lastCallbackFrameNanos = 0L
@@ -272,6 +274,7 @@ class UvcCaptureFragment : CameraFragment() {
             format: IPreviewDataCallBack.DataFormat
         ) {
             if (data == null) return
+            val callbackStartedNanos = SystemClock.elapsedRealtimeNanos()
 
             val receivedCount = frameCount.incrementAndGet()
             if (receivedCount == 1L) {
@@ -296,9 +299,20 @@ class UvcCaptureFragment : CameraFragment() {
                 lastCallbackFrameNanos = frameNowNanos
             }
 
+            val callbackOverheadMs = (SystemClock.elapsedRealtimeNanos() - callbackStartedNanos) / 1_000_000.0
             val now = SystemClock.elapsedRealtime()
             val previous = lastUiUpdate.get()
             if (now - previous >= 1000 && lastUiUpdate.compareAndSet(previous, now)) {
+                val processCpuNowMs = android.os.Process.getElapsedCpuTime()
+                val appCpuPercent = if (lastCpuSampleAtMs == 0L) {
+                    null
+                } else {
+                    val wallDelta = (now - lastCpuSampleAtMs).coerceAtLeast(1L)
+                    val cpuDelta = (processCpuNowMs - lastProcessCpuTimeMs).coerceAtLeast(0L)
+                    cpuDelta * 100.0 / wallDelta
+                }
+                lastCpuSampleAtMs = now
+                lastProcessCpuTimeMs = processCpuNowMs
                 mainHandler.post {
                     if (!isAdded || !::frameStatsText.isInitialized) return@post
                     val count = frameCount.get()
@@ -312,11 +326,13 @@ class UvcCaptureFragment : CameraFragment() {
                         val medianMs = if (sorted.isEmpty()) 0.0 else sorted[sorted.size / 2] / 1_000_000.0
                         longFrameGaps to medianMs
                     }
+                    val cpuLabel = appCpuPercent?.let { "%.1f%%".format(it) } ?: "sampling…"
                     frameStatsText.text =
                         ("Frames: $count  |  FPS: %.1f\n" +
                             "Frame: ${width}×${height}  |  ${lastFrameFormat}  |  ${lastFrameSize} bytes\n" +
-                            "Long gaps: ${timingSnapshot.first}  |  Median interval: %.1f ms")
-                            .format(fps, timingSnapshot.second)
+                            "Long gaps: ${timingSnapshot.first}  |  Median interval: %.1f ms\n" +
+                            "App CPU: $cpuLabel  |  Callback overhead: %.2f ms")
+                            .format(fps, timingSnapshot.second, callbackOverheadMs)
                 }
             }
         }
