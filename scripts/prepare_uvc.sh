@@ -66,6 +66,67 @@ if source.count(needle) != 1:
 camera_uvc.write_text(source.replace(needle, needle + addition))
 PY
 
+python3 - <<'PY'
+from pathlib import Path
+p = Path("uvc/libuvc/src/main/java/com/jiangdg/uvc/UVCCamera.java")
+s = p.read_text()
+old = '''\t\t\tif (result != 0)
+\t\t\t\tthrow new IllegalArgumentException("Failed to set preview size");'''
+new = '''\t\t\tif (result != 0)
+\t\t\t\tthrow new IllegalArgumentException(
+\t\t\t\t\t"Failed to set preview size: " + width + "x" + height +
+\t\t\t\t\t", format=" + frameFormat + ", fps=" + min_fps + "-" + max_fps +
+\t\t\t\t\t", bandwidth=" + bandwidthFactor + ", nativeResult=" + result);'''
+if s.count(old) != 1: raise SystemExit("UVCCamera error anchor not found")
+p.write_text(s.replace(old, new))
+
+p = Path("uvc/libausbc/src/main/java/com/jiangdg/ausbc/camera/CameraUVC.kt")
+s = p.read_text()
+old = '''                Logger.e(TAG, " setPreviewSize failed(format is $previewFormat), try to use other format...")
+                mUvcCamera?.setPreviewSize(
+                    previewSize.width,
+                    previewSize.height,
+                    MIN_FS,
+                    MAX_FPS,
+                    if (previewFormat == UVCCamera.FRAME_FORMAT_YUYV) {
+                        UVCCamera.FRAME_FORMAT_MJPEG
+                    } else {
+                        UVCCamera.FRAME_FORMAT_YUYV
+                    },
+                    UVCCamera.DEFAULT_BANDWIDTH
+                )
+            } catch (e: Exception) {
+                closeCamera()
+                postStateEvent(ICameraStateCallBack.State.ERROR, "err: ${e.localizedMessage}")
+                Logger.e(TAG, " setPreviewSize failed, even using yuv format", e)
+                return
+            }'''
+new = '''                val fallbackFormat = if (previewFormat == UVCCamera.FRAME_FORMAT_YUYV) {
+                    UVCCamera.FRAME_FORMAT_MJPEG
+                } else {
+                    UVCCamera.FRAME_FORMAT_YUYV
+                }
+                Logger.e(TAG, "setPreviewSize failed for format=$previewFormat; retrying $fallbackFormat", e)
+                mUvcCamera?.setPreviewSize(
+                    previewSize.width, previewSize.height, MIN_FS, MAX_FPS,
+                    fallbackFormat, UVCCamera.DEFAULT_BANDWIDTH
+                )
+            } catch (fallbackError: Exception) {
+                val supported = mUvcCamera?.supportedSizeList?.joinToString { "${it.width}x${it.height}" }
+                    ?: "unavailable"
+                closeCamera()
+                val detail = "requested=${previewSize.width}x${previewSize.height}, " +
+                    "requestedFormat=$previewFormat, fallbackFormat=$fallbackFormat, " +
+                    "firstError=${e.localizedMessage}, fallbackError=${fallbackError.localizedMessage}, " +
+                    "advertisedMjpegSizes=$supported"
+                postStateEvent(ICameraStateCallBack.State.ERROR, "UVC preview setup failed: $detail")
+                Logger.e(TAG, "setPreviewSize failed for both formats: $detail", fallbackError)
+                return
+            }'''
+if s.count(old) != 1: raise SystemExit("CameraUVC fallback anchor not found")
+p.write_text(s.replace(old, new))
+PY
+
 python3 scripts/patch_uvc_probe.py
 
 echo "Prepared AndroidUSBCamera ${VERSION} with UVC PROBE/COMMIT diagnostics."
