@@ -28,6 +28,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 
+private const val USB_VIDEO_CLASS = 0x0E
+private const val USB_VIDEO_STREAMING_SUBCLASS = 0x02
+
+private fun UsbDevice.hasUvcStreamingInterface(): Boolean =
+    (0 until interfaceCount).any { index ->
+        val usbInterface = getInterface(index)
+        usbInterface.interfaceClass == USB_VIDEO_CLASS &&
+            usbInterface.interfaceSubclass == USB_VIDEO_STREAMING_SUBCLASS
+    }
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -66,7 +76,7 @@ private fun UsbDiagnosticsScreen() {
                 onClick = {
                     context.startActivity(Intent(context, UvcCaptureActivity::class.java))
                 },
-                enabled = devices.any { it.vendorId == 0x1908 && it.productId == 0x2311 }
+                enabled = devices.any { it.hasUvcStreamingInterface() }
             ) {
                 Text("Open UVC camera test")
             }
