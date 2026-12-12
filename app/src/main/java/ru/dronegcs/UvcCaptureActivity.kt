@@ -350,43 +350,98 @@ class UvcCaptureFragment : CameraFragment() {
 
     override fun getRootView(inflater: LayoutInflater, container: ViewGroup?): View {
         val context = requireContext()
-        val root = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
+        val density = resources.displayMetrics.density
+        fun dp(value: Int) = (value * density).toInt()
+
+        val root = FrameLayout(context).apply {
             setBackgroundColor(Color.BLACK)
-            setPadding(12, 8, 12, 8)
         }
+
+        // The camera preview now occupies the complete available screen area.
+        previewContainer = FrameLayout(context).apply {
+            setBackgroundColor(Color.BLACK)
+        }
+        root.addView(previewContainer, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        ))
 
         statusText = TextView(context).apply {
             setTextColor(Color.WHITE)
-            textSize = 15f
+            textSize = 14f
             text = "Waiting for UVC stream…"
         }
         deviceInfoText = TextView(context).apply {
             setTextColor(Color.LTGRAY)
-            textSize = 12f
+            textSize = 11f
             text = "USB video device: detecting…"
         }
         frameStatsText = TextView(context).apply {
-            setTextColor(Color.LTGRAY)
-            textSize = 12f
+            setTextColor(Color.WHITE)
+            textSize = 11f
             text = "Waiting for first video frame…"
-            setPadding(0, 4, 0, 6)
+            setPadding(0, dp(3), 0, dp(4))
         }
         modesText = TextView(context).apply {
             setTextColor(Color.LTGRAY)
-            textSize = 11f
+            textSize = 10f
             text = "Negotiated UVC modes: reading…"
-            setPadding(0, 0, 0, 6)
         }
-        previewContainer = FrameLayout(context).apply { setBackgroundColor(Color.BLACK) }
 
-        root.addView(statusText)
-        root.addView(deviceInfoText)
-        root.addView(frameStatsText)
-        root.addView(modesText)
-        root.addView(previewContainer, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
-        ))
+        val diagnosticsPanel = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setBackgroundColor(Color.argb(190, 0, 0, 0))
+            addView(statusText)
+            addView(deviceInfoText)
+            addView(frameStatsText)
+            addView(modesText)
+        }
+        val panelParams = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP
+        ).apply {
+            setMargins(dp(8), dp(8), dp(8), 0)
+        }
+        root.addView(diagnosticsPanel, panelParams)
+
+        val showDiagnosticsButton = Button(context).apply {
+            text = "DIAG"
+            textSize = 10f
+            minWidth = dp(52)
+            minHeight = dp(40)
+            setPadding(dp(6), 0, dp(6), 0)
+            visibility = View.GONE
+            setOnClickListener {
+                diagnosticsPanel.visibility = View.VISIBLE
+                visibility = View.GONE
+            }
+        }
+        val hideDiagnosticsButton = Button(context).apply {
+            text = "×"
+            textSize = 20f
+            minWidth = dp(44)
+            minHeight = dp(40)
+            setPadding(0, 0, 0, 0)
+            setOnClickListener {
+                diagnosticsPanel.visibility = View.GONE
+                showDiagnosticsButton.visibility = View.VISIBLE
+            }
+        }
+        val hideParams = FrameLayout.LayoutParams(
+            dp(44), dp(40), Gravity.TOP or Gravity.END
+        ).apply {
+            setMargins(0, dp(8), dp(8), 0)
+        }
+        root.addView(hideDiagnosticsButton, hideParams)
+        val showParams = FrameLayout.LayoutParams(
+            dp(58), dp(44), Gravity.TOP or Gravity.END
+        ).apply {
+            setMargins(0, dp(8), dp(8), 0)
+        }
+        root.addView(showDiagnosticsButton, showParams)
+
         return root
     }
 
