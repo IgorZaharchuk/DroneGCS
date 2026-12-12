@@ -326,11 +326,12 @@ class UvcCaptureFragment : CameraFragment() {
                     if (!isAdded || !::frameStatsText.isInitialized) return@post
                     val count = frameCount.get()
                     val elapsed = (now - lastDisplayedAt).coerceAtLeast(1)
-                    val fps = if (lastDisplayedAt == 0L) 0.0
+                    val hasPreviousFpsSample = lastDisplayedAt != 0L
+                    val fps = if (!hasPreviousFpsSample) 0.0
                     else (count - lastDisplayedFrameCount) * 1000.0 / elapsed
                     lastDisplayedFrameCount = count
                     lastDisplayedAt = now
-                    if (lastDisplayedAt > 0L) minimumFps = minOf(minimumFps, fps)
+                    if (hasPreviousFpsSample) minimumFps = minOf(minimumFps, fps)
                     val timingSnapshot = synchronized(frameTimingLock) {
                         val sorted = frameIntervalsNanos.toList().sorted()
                         val medianMs = if (sorted.isEmpty()) 0.0 else sorted[sorted.size / 2] / 1_000_000.0
