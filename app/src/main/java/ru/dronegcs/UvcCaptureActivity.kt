@@ -328,11 +328,10 @@ class UvcCaptureFragment : CameraFragment() {
                     }
                     val cpuLabel = appCpuPercent?.let { "%.1f%%".format(it) } ?: "sampling…"
                     frameStatsText.text =
-                        ("Frames: $count  |  FPS: %.1f\n" +
+                        "Frames: $count  |  FPS: ${"%.1f".format(fps)}\n" +
                             "Frame: ${width}×${height}  |  ${lastFrameFormat}  |  ${lastFrameSize} bytes\n" +
-                            "Long gaps: ${timingSnapshot.first}  |  Median interval: %.1f ms\n" +
-                            "App CPU: $cpuLabel  |  Callback overhead: %.2f ms")
-                            .format(fps, timingSnapshot.second, callbackOverheadMs)
+                            "Long gaps: ${timingSnapshot.first}  |  Median interval: ${"%.1f".format(timingSnapshot.second)} ms\n" +
+                            "App CPU: $cpuLabel  |  Callback overhead: ${"%.2f".format(callbackOverheadMs)} ms"
                 }
             }
         }
