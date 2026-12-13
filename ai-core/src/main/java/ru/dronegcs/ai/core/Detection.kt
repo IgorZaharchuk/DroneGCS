@@ -1,0 +1,28 @@
+package ru.dronegcs.ai.core
+
+/** Bounding box normalized to the original source frame. */
+data class NormalizedBox(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+) {
+    init {
+        require(left in 0f..1f && top in 0f..1f)
+        require(right in left..1f && bottom in top..1f)
+    }
+}
+
+data class Detection(
+    val classId: Int,
+    val label: String,
+    val confidence: Float,
+    val box: NormalizedBox,
+)
+
+data class InferenceResult(
+    val frameTimestampNs: Long,
+    val inferenceStartedNs: Long,
+    val inferenceCompletedNs: Long,
+    val detections: List<Detection>,
+)
