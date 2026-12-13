@@ -1,6 +1,5 @@
 package ru.dronegcs.ai.preprocess
 
-import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
