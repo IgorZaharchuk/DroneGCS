@@ -16,7 +16,17 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "DroneGCS"
-include(":app", ":libausbc", ":libuvc", ":libnative")
+include(
+    ":app",
+    ":libausbc",
+    ":libuvc",
+    ":libnative",
+    ":ai-core",
+    ":ai-preprocess",
+    ":ai-yolo",
+    ":ai-backend-ncnn",
+    ":ai-backend-litert",
+)
 
 project(":libausbc").projectDir = file("uvc/libausbc")
 project(":libuvc").projectDir = file("uvc/libuvc")
