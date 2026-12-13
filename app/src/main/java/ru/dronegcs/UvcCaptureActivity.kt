@@ -45,6 +45,7 @@ private fun isUvcVideoDevice(device: UsbDevice): Boolean {
 class UvcCaptureActivity : FragmentActivity() {
     private lateinit var statusText: TextView
     private lateinit var retryButton: Button
+    private lateinit var statusOverlay: LinearLayout
     private val cameraContainerId = View.generateViewId()
     private var permissionReceiverRegistered = false
     private val permissionAction by lazy { "$packageName.USB_PERMISSION" }
@@ -78,28 +79,17 @@ class UvcCaptureActivity : FragmentActivity() {
                 View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
 
         val density = resources.displayMetrics.density
-        val horizontalPadding = (24 * density).toInt()
-        val baseTopPadding = (24 * density).toInt()
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(horizontalPadding, baseTopPadding, horizontalPadding, horizontalPadding)
+        fun dp(value: Int) = (value * density).toInt()
+        val root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
-            setOnApplyWindowInsetsListener { view, insets ->
-                val statusBarInset = if (android.os.Build.VERSION.SDK_INT >= 30) {
-                    insets.getInsets(android.view.WindowInsets.Type.statusBars()).top
-                } else {
-                    @Suppress("DEPRECATION")
-                    insets.systemWindowInsetTop
-                }
-                view.setPadding(
-                    horizontalPadding,
-                    baseTopPadding + statusBarInset,
-                    horizontalPadding,
-                    horizontalPadding
-                )
-                insets
-            }
         }
+
+        // Keep the camera host edge-to-edge; permission/status UI is only an overlay.
+        val container = FrameLayout(this).apply { id = cameraContainerId }
+        root.addView(container, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        ))
 
         statusText = TextView(this).apply {
             setTextColor(Color.WHITE)
@@ -110,13 +100,20 @@ class UvcCaptureActivity : FragmentActivity() {
             text = "Retry detection"
             setOnClickListener { requestCameraPermission() }
         }
-        val container = FrameLayout(this).apply { id = cameraContainerId }
-
-        root.addView(statusText)
-        root.addView(retryButton)
-        root.addView(container, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
-        ))
+        statusOverlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setBackgroundColor(Color.argb(190, 0, 0, 0))
+            addView(statusText)
+            addView(retryButton)
+        }
+        root.addView(statusOverlay, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP
+        ).apply {
+            setMargins(dp(8), dp(8), dp(8), 0)
+        })
         setContentView(root)
 
         if (savedInstanceState == null) requestCameraPermission()
@@ -185,8 +182,7 @@ class UvcCaptureActivity : FragmentActivity() {
     }
 
     private fun showCameraFragment() {
-        retryButton.visibility = View.GONE
-        statusText.text = "UVC device detected. Negotiating video format and resolution…"
+        statusOverlay.visibility = View.GONE
         // Start with MJPEG, then retry YUY2/YUYV if no frames arrive.
         // AUSBC may silently fall back internally; do not persist an unverified transport format.
         preferences.edit().putString(KEY_ACTIVE_FORMAT, FORMAT_MJPEG).apply()
@@ -221,6 +217,7 @@ class UvcCaptureActivity : FragmentActivity() {
     private fun showPermissionState(message: String) {
         statusText.text = message
         retryButton.visibility = View.VISIBLE
+        statusOverlay.visibility = View.VISIBLE
     }
 
     override fun onDestroy() {
