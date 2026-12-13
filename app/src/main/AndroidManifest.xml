@@ -7,6 +7,10 @@
         android:name="android.hardware.usb.host"
         android:required="false" />
 
+    <uses-native-library
+        android:name="libcdsprpc.so"
+        android:required="false" />
+
     <application
         android:allowBackup="false"
         android:label="DroneGCS"
