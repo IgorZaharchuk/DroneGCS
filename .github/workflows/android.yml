@@ -44,10 +44,10 @@ jobs:
         run: bash scripts/prepare_uvc.sh
 
       - name: Install QAIRT archive reader
-        run: python3 -m pip install --user remotezip==0.12.3
+        run: python3 -m venv .venv-qairt && .venv-qairt/bin/pip install remotezip==0.12.3
 
       - name: Download and stage Qualcomm QAIRT 2.50 libraries
-        run: python3 scripts/prepare_qairt.py --output build/qairt-2.50
+        run: .venv-qairt/bin/python scripts/prepare_qairt.py --output build/qairt-2.50
 
       - name: Build debug APK with LiteRT Qualcomm runtime
         run: gradle --no-daemon assembleDebug -Pnpu.libs="$GITHUB_WORKSPACE/build/qairt-2.50"
