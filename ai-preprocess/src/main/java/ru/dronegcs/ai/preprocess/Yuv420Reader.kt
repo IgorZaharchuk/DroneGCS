@@ -74,8 +74,18 @@ class Yuv420Reader {
             "${frame.pixelFormat} requires $expected plane(s), got ${frame.planes.size}"
         }
         if (frame.pixelFormat == PixelFormat.NV21) {
+            require(frame.width % 2 == 0 && frame.height % 2 == 0) {
+                "NV21 requires even frame dimensions"
+            }
             require(frame.planes[0].pixelStride == 1) {
                 "NV21 luma/chroma plane must have pixelStride=1"
+            }
+            require(frame.planes[0].rowStride >= frame.width) {
+                "NV21 rowStride must be at least the frame width"
+            }
+        } else {
+            require(frame.planes[0].rowStride >= frame.width) {
+                "Y plane rowStride must be at least the frame width"
             }
         }
     }
