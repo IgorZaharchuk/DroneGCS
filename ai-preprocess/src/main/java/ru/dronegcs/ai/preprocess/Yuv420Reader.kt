@@ -50,6 +50,7 @@ class Yuv420Reader {
                 val chromaX = x and -2
                 val chromaY = y / 2
                 val chromaBase = plane.buffer.position() +
+                    frame.height * plane.rowStride +
                     chromaY * plane.rowStride + chromaX
                 val v = absoluteUnsigned(plane, chromaBase)
                 val u = absoluteUnsigned(plane, chromaBase + 1)
