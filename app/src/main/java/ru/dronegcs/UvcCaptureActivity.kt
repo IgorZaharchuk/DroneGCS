@@ -68,6 +68,75 @@ class UvcCaptureActivity : FragmentActivity() {
         }
     }
 
+    private var usbLifecycleReceiverRegistered = false
+    private val usbLifecycleReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val device = getUsbDeviceExtra(intent) ?: return
+            if (!isUvcVideoDevice(device)) return
+
+            when (intent.action) {
+                UsbManager.ACTION_USB_DEVICE_DETACHED -> handleUvcDeviceDetached()
+                UsbManager.ACTION_USB_DEVICE_ATTACHED -> {
+                    Handler(Looper.getMainLooper()).postDelayed({
+                        if (isFinishing || isDestroyed) return@postDelayed
+                        val usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
+                        if (usbManager.deviceList.values.any(::isUvcVideoDevice)) {
+                            showCameraFragment()
+                        }
+                    }, 500)
+                }
+            }
+        }
+    }
+
+    private fun getUsbDeviceExtra(intent: Intent): UsbDevice? {
+        return if (android.os.Build.VERSION.SDK_INT >= 33) {
+            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (!usbLifecycleReceiverRegistered) {
+            val filter = android.content.IntentFilter().apply {
+                addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+                addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(usbLifecycleReceiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                registerReceiver(usbLifecycleReceiver, filter)
+            }
+            usbLifecycleReceiverRegistered = true
+        }
+    }
+
+    override fun onStop() {
+        if (usbLifecycleReceiverRegistered) {
+            unregisterReceiver(usbLifecycleReceiver)
+            usbLifecycleReceiverRegistered = false
+        }
+        super.onStop()
+    }
+
+    private fun handleUvcDeviceDetached() {
+        val cameraFragment = supportFragmentManager.findFragmentByTag(CAMERA_TAG)
+        if (cameraFragment != null && !supportFragmentManager.isStateSaved) {
+            supportFragmentManager.beginTransaction()
+                .remove(cameraFragment)
+                .commitNow()
+        } else if (cameraFragment != null) {
+            supportFragmentManager.beginTransaction()
+                .remove(cameraFragment)
+                .commitAllowingStateLoss()
+        }
+        showPermissionState("USB capture device disconnected. UVC stream stopped; camera resources released.")
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -236,6 +305,10 @@ class UvcCaptureActivity : FragmentActivity() {
         if (permissionReceiverRegistered) {
             unregisterReceiver(permissionReceiver)
             permissionReceiverRegistered = false
+        }
+        if (usbLifecycleReceiverRegistered) {
+            unregisterReceiver(usbLifecycleReceiver)
+            usbLifecycleReceiverRegistered = false
         }
         super.onDestroy()
     }
