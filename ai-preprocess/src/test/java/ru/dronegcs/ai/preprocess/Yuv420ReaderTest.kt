@@ -55,6 +55,34 @@ class Yuv420ReaderTest {
     }
 
     @Test
+    fun nv21UsesVuChromaOrder() {
+        // BT.601 red sample: NV21 stores V first, then U.
+        val bytes = byteArrayOf(
+            82, 82, 82, 82,
+            240.toByte(), 90.toByte(),
+        )
+        val plane = FramePlane(ByteBuffer.wrap(bytes), 2, 1)
+        val tensor = reader.toRgbTensor(FakeFrame(2, 2, PixelFormat.NV21, listOf(plane)))
+        assertEquals(1f, tensor.red(0, 0), 0.02f)
+        assertEquals(0f, tensor.green(0, 0), 0.02f)
+        assertEquals(0f, tensor.blue(0, 0), 0.02f)
+    }
+
+    @Test
+    fun supportsBt709LimitedRange() {
+        // BT.709 limited-range red: Y=63, U=102, V=240.
+        val y = FramePlane(ByteBuffer.wrap(byteArrayOf(63, 63, 63, 63)), 2, 1)
+        val u = FramePlane(ByteBuffer.wrap(byteArrayOf(102.toByte())), 1, 1)
+        val v = FramePlane(ByteBuffer.wrap(byteArrayOf(240.toByte())), 1, 1)
+        val tensor = Yuv420Reader(YuvColorMatrix.BT709_LIMITED).toRgbTensor(
+            FakeFrame(2, 2, PixelFormat.YUV_420_888, listOf(y, u, v)),
+        )
+        assertEquals(1f, tensor.red(0, 0), 0.02f)
+        assertEquals(0f, tensor.green(0, 0), 0.02f)
+        assertEquals(0f, tensor.blue(0, 0), 0.02f)
+    }
+
+    @Test
     fun rejectsMissingPlanes() {
         val frame = FakeFrame(2, 2, PixelFormat.YUV_420_888,
             listOf(FramePlane(ByteBuffer.allocate(4), 2, 1)))
