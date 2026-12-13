@@ -37,23 +37,11 @@ class Yuv420Reader(
 
         for (y in 0 until height) {
             for (x in 0 until width) {
-                val (yy, u, v) = readYuv(frame, x, y)
-                val c = max(0, yy - 16)
-                val d = u - 128
-                val e = v - 128
-
-                val (r, g, b) = when (colorMatrix) {
-                    YuvColorMatrix.BT601_LIMITED -> Triple(
-                        clamp8((298 * c + 409 * e + 128) shr 8),
-                        clamp8((298 * c - 100 * d - 208 * e + 128) shr 8),
-                        clamp8((298 * c + 516 * d + 128) shr 8),
-                    )
-                    YuvColorMatrix.BT709_LIMITED -> Triple(
-                        clamp8((298 * c + 459 * e + 128) shr 8),
-                        clamp8((298 * c - 55 * d - 136 * e + 128) shr 8),
-                        clamp8((298 * c + 541 * d + 128) shr 8),
-                    )
-                }
+                val yuv = readYuv(frame, x, y)
+                val rgb = yuvToRgb(yuv)
+                val r = (rgb ushr 16) and 0xFF
+                val g = (rgb ushr 8) and 0xFF
+                val b = rgb and 0xFF
 
                 val index = y * width + x
                 output[index] = r / 255f
@@ -64,27 +52,55 @@ class Yuv420Reader(
         return RgbTensor(width, height, output)
     }
 
-    private fun readYuv(frame: VideoFrame, x: Int, y: Int): Triple<Int, Int, Int> {
-        return when (frame.pixelFormat) {
+    /** Packs Y, U, V into one Int to avoid per-pixel object allocation. */
+    private fun readYuv(frame: VideoFrame, x: Int, y: Int): Int {
+        val yy: Int
+        val u: Int
+        val v: Int
+        when (frame.pixelFormat) {
             PixelFormat.NV21 -> {
                 val plane = frame.planes[0]
-                val yValue = sample(plane, x, y)
+                yy = sample(plane, x, y)
                 val chromaX = x and -2
                 val chromaY = y / 2
                 val chromaBase = plane.buffer.position() +
                     frame.height * plane.rowStride +
                     chromaY * plane.rowStride + chromaX
-                val v = absoluteUnsigned(plane, chromaBase)
-                val u = absoluteUnsigned(plane, chromaBase + 1)
-                Triple(yValue, u, v)
+                v = absoluteUnsigned(plane, chromaBase)
+                u = absoluteUnsigned(plane, chromaBase + 1)
             }
             PixelFormat.YUV_420_888 -> {
-                val yValue = sample(frame.planes[0], x, y)
-                val u = sample(frame.planes[1], x / 2, y / 2)
-                val v = sample(frame.planes[2], x / 2, y / 2)
-                Triple(yValue, u, v)
+                yy = sample(frame.planes[0], x, y)
+                u = sample(frame.planes[1], x / 2, y / 2)
+                v = sample(frame.planes[2], x / 2, y / 2)
             }
         }
+        return (yy shl 16) or (u shl 8) or v
+    }
+
+    private fun yuvToRgb(packedYuv: Int): Int {
+        val yy = (packedYuv ushr 16) and 0xFF
+        val u = (packedYuv ushr 8) and 0xFF
+        val v = packedYuv and 0xFF
+        val c = max(0, yy - 16)
+        val d = u - 128
+        val e = v - 128
+        val r: Int
+        val g: Int
+        val b: Int
+        when (colorMatrix) {
+            YuvColorMatrix.BT601_LIMITED -> {
+                r = clamp8((298 * c + 409 * e + 128) shr 8)
+                g = clamp8((298 * c - 100 * d - 208 * e + 128) shr 8)
+                b = clamp8((298 * c + 516 * d + 128) shr 8)
+            }
+            YuvColorMatrix.BT709_LIMITED -> {
+                r = clamp8((298 * c + 459 * e + 128) shr 8)
+                g = clamp8((298 * c - 55 * d - 136 * e + 128) shr 8)
+                b = clamp8((298 * c + 541 * d + 128) shr 8)
+            }
+        }
+        return (r shl 16) or (g shl 8) or b
     }
 
     private fun validatePlanes(frame: VideoFrame) {
