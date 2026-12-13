@@ -30,6 +30,8 @@ import com.jiangdg.ausbc.callback.ICameraStateCallBack
 import com.jiangdg.ausbc.callback.IPreviewDataCallBack
 import com.jiangdg.ausbc.camera.bean.CameraRequest
 import com.jiangdg.ausbc.widget.AspectRatioTextureView
+import io.github.gd182.yolokit.YoloKit
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.ArrayDeque
@@ -436,6 +438,8 @@ class UvcCaptureFragment : CameraFragment() {
     private lateinit var frameStatsText: TextView
     private lateinit var deviceInfoText: TextView
     private lateinit var modesText: TextView
+    private lateinit var aiBackendText: TextView
+    private val aiStatusExecutor = Executors.newSingleThreadExecutor()
     private lateinit var previewView: AspectRatioTextureView
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -609,6 +613,12 @@ class UvcCaptureFragment : CameraFragment() {
             addView(deviceInfoText)
             addView(frameStatsText)
             addView(modesText)
+            aiBackendText = TextView(context).apply {
+                setTextColor(Color.LTGRAY)
+                textSize = 10f
+                text = "AI backend: checking device support…"
+            }
+            addView(aiBackendText)
         }
         val panelParams = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -709,6 +719,7 @@ class UvcCaptureFragment : CameraFragment() {
                 deviceInfoText.text = "Device: $deviceName  |  VID:PID ${vendor ?: "????"}:${product ?: "????"}"
                 updateStatus("Camera opened; negotiating ${requestedFormat.removePrefix("FORMAT_")} stream…")
                 refreshSupportedModes()
+                refreshAiBackendStatus()
 
                 mainHandler.postDelayed({
                     if (isAdded && frameCount.get() == 0L && fallbackStarted.compareAndSet(false, true)) {
@@ -736,7 +747,27 @@ class UvcCaptureFragment : CameraFragment() {
 
     override fun clear() {
         removePreviewDataCallBack(previewCallback)
+        aiStatusExecutor.shutdownNow()
         super.clear()
+    }
+
+    private fun refreshAiBackendStatus() {
+        val appContext = requireContext().applicationContext
+        aiStatusExecutor.execute {
+            val qnnSupported = runCatching {
+                YoloKit.isQnnAvailable(appContext)
+            }.getOrDefault(false)
+            val message = if (qnnSupported) {
+                "AI: Qualcomm QNN/HTP detected; device-specific model/context not loaded"
+            } else {
+                "AI: QNN unavailable; ncnn backend can use Vulkan or CPU"
+            }
+            mainHandler.post {
+                if (isAdded && ::aiBackendText.isInitialized) {
+                    aiBackendText.text = message
+                }
+            }
+        }
     }
 
     private fun refreshSupportedModes() {
