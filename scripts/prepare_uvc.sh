@@ -116,7 +116,8 @@ new = '''                val fallbackFormat = if (previewFormat == UVCCamera.FRA
                     ?: "unavailable"
                 closeCamera()
                 val detail = "requested=${previewSize.width}x${previewSize.height}, " +
-                    "requestedFormat=$previewFormat, fallbackFormat=$fallbackFormat, " +
+                    "requestedFormat=$previewFormat, fallbackFormat=" +
+                    (if (previewFormat == UVCCamera.FRAME_FORMAT_YUYV) UVCCamera.FRAME_FORMAT_MJPEG else UVCCamera.FRAME_FORMAT_YUYV) + ", " +
                     "firstError=${e.localizedMessage}, fallbackError=${fallbackError.localizedMessage}, " +
                     "advertisedMjpegSizes=$supported"
                 postStateEvent(ICameraStateCallBack.State.ERROR, "UVC preview setup failed: $detail")
