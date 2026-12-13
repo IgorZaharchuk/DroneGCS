@@ -21,27 +21,20 @@ class LatestFrameProcessor(
 ) : AutoCloseable {
     private val lock = Any()
     private var pendingFrame: VideoFrame? = null
-    private var workerScheduled = false
+    private var workerScheduled = true
     private var closed = false
 
-    @Volatile
-    var submittedFrames: Long = 0
+    @Volatile var submittedFrames: Long = 0
         private set
-
-    @Volatile
-    var replacedFrames: Long = 0
+    @Volatile var replacedFrames: Long = 0
         private set
-
-    @Volatile
-    var processedFrames: Long = 0
+    @Volatile var processedFrames: Long = 0
         private set
-
-    @Volatile
-    var failedFrames: Long = 0
+    @Volatile var failedFrames: Long = 0
         private set
 
     init {
-        // Detector initialization happens on the same worker as inference.
+        // Initialization and inference share one worker and never run on UI/camera threads.
         executor.execute {
             try {
                 detector.initialize()
@@ -50,25 +43,22 @@ class LatestFrameProcessor(
                 failInitialization(error)
             }
         }
-        synchronized(lock) {
-            workerScheduled = true
-        }
     }
 
     /**
-     * Transfers ownership of [frame] to this processor. This method is safe
-     * to call from a camera callback and never waits for inference.
+     * Transfers ownership of [frame] to this processor. Safe for camera callbacks:
+     * it only swaps a reference and closes a stale frame; it never waits for inference.
      */
     fun submit(frame: VideoFrame) {
-        var replaced: VideoFrame? = null
+        var toClose: VideoFrame? = null
         var scheduleWorker = false
         synchronized(lock) {
             if (closed) {
-                replaced = frame
+                toClose = frame
             } else {
                 submittedFrames++
-                replaced = pendingFrame
-                if (replaced != null) replacedFrames++
+                toClose = pendingFrame
+                if (toClose != null) replacedFrames++
                 pendingFrame = frame
                 if (!workerScheduled) {
                     workerScheduled = true
@@ -76,7 +66,7 @@ class LatestFrameProcessor(
                 }
             }
         }
-        replaced?.close()
+        toClose?.close()
         if (scheduleWorker) {
             try {
                 executor.execute { drainFrames() }
@@ -124,6 +114,11 @@ class LatestFrameProcessor(
         }
         abandoned?.close()
         onErrorSafely(error)
+        try {
+            detector.close()
+        } catch (closeError: Throwable) {
+            onErrorSafely(closeError)
+        }
         executor.shutdown()
     }
 
@@ -142,7 +137,7 @@ class LatestFrameProcessor(
             pendingFrame.also { pendingFrame = null }
         }
         abandoned?.close()
-        // The worker finishes the in-flight frame before closing the detector.
+        // The executor serializes this after initialization/in-flight inference.
         try {
             executor.execute {
                 try {
