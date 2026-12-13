@@ -1,3 +1,7 @@
+import java.security.MessageDigest
+import java.io.File
+import java.net.URL
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -10,7 +14,7 @@ val downloadYoloKitAar = tasks.register("downloadYoloKitAar") {
     doLast {
         val target = yoloKitAar.asFile
         fun sha256(file: java.io.File): String =
-            java.security.MessageDigest.getInstance("SHA-256")
+            MessageDigest.getInstance("SHA-256")
                 .digest(file.readBytes())
                 .joinToString("") { "%02x".format(it) }
 
@@ -18,9 +22,9 @@ val downloadYoloKitAar = tasks.register("downloadYoloKitAar") {
         if (target.isFile && sha256(target) == expectedSha256) return@doLast
 
         target.parentFile.mkdirs()
-        val temporary = java.io.File(target.parentFile, "${target.name}.download")
+        val temporary = File(target.parentFile, "${target.name}.download")
         temporary.delete()
-        java.net.URL("https://github.com/gd182/YoloKit/releases/download/v0.2.0/yolokit-v0.2.0.aar")
+        URL("https://github.com/gd182/YoloKit/releases/download/v0.2.0/yolokit-v0.2.0.aar")
             .openStream().use { input ->
                 temporary.outputStream().use { output -> input.copyTo(output) }
             }
