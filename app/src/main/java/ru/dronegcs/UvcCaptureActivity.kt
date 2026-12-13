@@ -66,7 +66,7 @@ class UvcCaptureActivity : FragmentActivity() {
         override fun onReceive(context: Context, intent: android.content.Intent) {
             if (intent.action != permissionAction) return
             val requestGeneration = intent.getIntExtra(EXTRA_SESSION_GENERATION, -1)
-            val requestedDeviceId = intent.getIntExtra(UsbManager.EXTRA_DEVICE, -1)
+            val requestedDeviceId = intent.getIntExtra(EXTRA_DEVICE_ID, -1)
             if (requestGeneration != reconnectGeneration) return
 
             val usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
@@ -330,7 +330,7 @@ class UvcCaptureActivity : FragmentActivity() {
             val permissionIntent = android.content.Intent(permissionAction)
                 .setPackage(packageName)
                 .putExtra(EXTRA_SESSION_GENERATION, requestGeneration)
-                .putExtra(UsbManager.EXTRA_DEVICE, device.deviceId)
+                .putExtra(EXTRA_DEVICE_ID, device.deviceId)
             val flags = android.app.PendingIntent.FLAG_UPDATE_CURRENT or
                 if (android.os.Build.VERSION.SDK_INT >= 31) android.app.PendingIntent.FLAG_MUTABLE else 0
             val pendingIntent = android.app.PendingIntent.getBroadcast(
@@ -421,6 +421,7 @@ class UvcCaptureActivity : FragmentActivity() {
     companion object {
         private const val CAMERA_PERMISSION_REQUEST = 2311
         private const val EXTRA_SESSION_GENERATION = "extra_usb_session_generation"
+        private const val EXTRA_DEVICE_ID = "extra_usb_device_id"
         private const val CAMERA_TAG = "uvc-camera"
         private const val PREFERENCES_NAME = "uvc_camera_settings"
         internal const val KEY_ACTIVE_FORMAT = "active_format"
