@@ -8,6 +8,9 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.graphics.Color
 import android.os.Bundle
+import android.os.BatteryManager
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -263,6 +266,7 @@ class UvcCaptureFragment : CameraFragment() {
     @Volatile private var lastFrameFormat = "—"
     private var lastDisplayedFrameCount = 0L
     private var lastDisplayedAt = 0L
+    @Volatile private var testStartedAtMs = 0L
     private var lastCpuSampleAtMs = 0L
     private var lastProcessCpuTimeMs = 0L
     private val frameTimingLock = Any()
@@ -294,6 +298,7 @@ class UvcCaptureFragment : CameraFragment() {
 
             val receivedCount = frameCount.incrementAndGet()
             if (receivedCount == 1L) {
+                testStartedAtMs = SystemClock.elapsedRealtime()
                 updateStatus("Video stream active; decoded frames are arriving")
                 mainHandler.post { if (isAdded) refreshSupportedModes() }
             }
@@ -304,6 +309,7 @@ class UvcCaptureFragment : CameraFragment() {
             synchronized(frameTimingLock) {
                 if (lastCallbackFrameNanos != 0L) {
                     val interval = frameNowNanos - lastCallbackFrameNanos
+                    worstFrameIntervalMs = maxOf(worstFrameIntervalMs, interval / 1_000_000.0)
                     if (frameIntervalsNanos.size >= 8) {
                         val sorted = frameIntervalsNanos.toList().sorted()
                         val median = sorted[sorted.size / 2]
@@ -347,14 +353,29 @@ class UvcCaptureFragment : CameraFragment() {
                     val timingSnapshot = synchronized(frameTimingLock) {
                         val sorted = frameIntervalsNanos.toList().sorted()
                         val medianMs = if (sorted.isEmpty()) 0.0 else sorted[sorted.size / 2] / 1_000_000.0
-                        longFrameGaps to medianMs
+                        Triple(longFrameGaps, medianMs, worstFrameIntervalMs)
                     }
+                    val elapsedMinutes = ((now - testStartedAtMs).coerceAtLeast(1L)) / 60_000.0
+                    val gapsPerMinute = timingSnapshot.first / elapsedMinutes
                     val cpuLabel = appCpuPercent?.let { "%.1f%%".format(it) } ?: "sampling…"
+                    val peakCpuLabel = if (peakAppCpuPercent > 0.0) "%.1f%%".format(peakAppCpuPercent) else "—"
+                    val minFpsLabel = if (minimumFps.isFinite()) "%.1f".format(minimumFps) else "sampling…"
+                    val batteryIntent = requireContext().registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                    val batteryTempTenths = batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
+                        ?: Int.MIN_VALUE
+                    val batteryTempLabel = if (batteryTempTenths != Int.MIN_VALUE) {
+                        "%.1f°C".format(batteryTempTenths / 10.0)
+                    } else {
+                        "n/a"
+                    }
                     frameStatsText.text =
-                        "Frames: $count  |  FPS: ${"%.1f".format(fps)}\n" +
+                        "Frames: $count  |  FPS: ${"%.1f".format(fps)}  |  Min: $minFpsLabel\n" +
                             "Frame: ${width}×${height}  |  ${lastFrameFormat}  |  ${lastFrameSize} bytes\n" +
-                            "Long gaps: ${timingSnapshot.first}  |  Median interval: ${"%.1f".format(timingSnapshot.second)} ms\n" +
-                            "App CPU: $cpuLabel  |  Callback overhead: ${"%.2f".format(callbackOverheadMs)} ms"
+                            "Long gaps: ${timingSnapshot.first}  |  ${"%.1f".format(gapsPerMinute)}/min\n" +
+                            "Median interval: ${"%.1f".format(timingSnapshot.second)} ms  |  Max: ${"%.1f".format(timingSnapshot.third)} ms\n" +
+                            "App CPU: $cpuLabel  |  Peak: $peakCpuLabel\n" +
+                            "Callback: ${"%.2f".format(callbackOverheadMs)} ms  |  Max: ${"%.2f".format(worstCallbackOverheadMs)} ms\n" +
+                            "Battery temperature: $batteryTempLabel"
                 }
             }
         }
