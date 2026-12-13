@@ -14,7 +14,7 @@ val downloadYoloKitAar = tasks.register("downloadYoloKitAar") {
                 .digest(file.readBytes())
                 .joinToString("") { "%02x".format(it) }
 
-        const val expectedSha256 = "df208f1468348d762f710a3e6eb1f47c2dd12f45fddf9f42f4c6c3c706f6b536"
+        val expectedSha256 = "df208f1468348d762f710a3e6eb1f47c2dd12f45fddf9f42f4c6c3c706f6b536"
         if (target.isFile && sha256(target) == expectedSha256) return@doLast
 
         target.parentFile.mkdirs()
