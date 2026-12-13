@@ -40,4 +40,11 @@ dependencies {
 
     // Customized AUSBC source is prepared by scripts/prepare_uvc.sh in CI.
     implementation(project(":libausbc"))
+
+    // Modular AI engine foundation; capture remains in the existing UVC modules.
+    implementation(project(":ai-core"))
+    implementation(project(":ai-preprocess"))
+    implementation(project(":ai-yolo"))
+    implementation(project(":ai-backend-ncnn"))
+    implementation(project(":ai-backend-litert"))
 }
