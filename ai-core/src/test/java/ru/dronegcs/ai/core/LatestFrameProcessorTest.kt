@@ -13,8 +13,9 @@ class LatestFrameProcessorTest {
     fun replacesStalePendingFrameAndClosesEveryFrame() {
         val firstStarted = CountDownLatch(1)
         val releaseFirst = CountDownLatch(1)
+        val allClosed = CountDownLatch(3)
         val processed = Collections.synchronizedList(mutableListOf<Long>())
-        val frames = (1L..3L).map(::FakeFrame)
+        val frames = (1L..3L).map { FakeFrame(it, allClosed) }
         val detector = object : Detector {
             override val backendName = "test"
             override fun initialize() = Unit
@@ -38,6 +39,7 @@ class LatestFrameProcessorTest {
         releaseFirst.countDown()
 
         assertTrue(completed.await(2, TimeUnit.SECONDS))
+        assertTrue(allClosed.await(2, TimeUnit.SECONDS))
         processor.close()
         assertEquals(listOf(1L, 3L), processed.toList())
         assertEquals(1L, processor.replacedFrames)
@@ -60,13 +62,21 @@ class LatestFrameProcessorTest {
         assertTrue(frame.closed)
     }
 
-    private class FakeFrame(override val timestampNs: Long) : VideoFrame {
+    private class FakeFrame(
+        override val timestampNs: Long,
+        private val closeLatch: CountDownLatch? = null,
+    ) : VideoFrame {
         override val width = 2
         override val height = 2
         override val pixelFormat = PixelFormat.NV21
         override val planes = listOf(FramePlane(ByteBuffer.allocate(6), 2, 1))
         @Volatile var closed = false
             private set
-        override fun close() { closed = true }
+        override fun close() {
+            if (!closed) {
+                closed = true
+                closeLatch?.countDown()
+            }
+        }
     }
 }
