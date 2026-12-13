@@ -25,4 +25,6 @@ data class InferenceResult(
     val inferenceStartedNs: Long,
     val inferenceCompletedNs: Long,
     val detections: List<Detection>,
+    val sourceWidth: Int = 0,
+    val sourceHeight: Int = 0,
 )
