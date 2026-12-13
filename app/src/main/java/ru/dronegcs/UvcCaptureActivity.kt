@@ -68,15 +68,7 @@ class UvcCaptureActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        window.statusBarColor = Color.BLACK
-        @Suppress("DEPRECATION")
-        window.decorView.systemUiVisibility =
-            View.SYSTEM_UI_FLAG_FULLSCREEN or
-                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
-                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
-                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
-                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+        applyImmersiveMode()
 
         val density = resources.displayMetrics.density
         fun dp(value: Int) = (value * density).toInt()
@@ -117,6 +109,23 @@ class UvcCaptureActivity : FragmentActivity() {
         setContentView(root)
 
         if (savedInstanceState == null) requestCameraPermission()
+    }
+
+    private fun applyImmersiveMode() {
+        window.statusBarColor = Color.BLACK
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility =
+            View.SYSTEM_UI_FLAG_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) applyImmersiveMode()
     }
 
     private fun requestCameraPermission() {
@@ -475,6 +484,8 @@ class UvcCaptureFragment : CameraFragment() {
             .setPreviewWidth(1920)
             .setPreviewHeight(1080)
             .setRenderMode(CameraRequest.RenderMode.NORMAL)
+            // Disable AUSBC's aspect-ratio measurement: keep TextureView full-screen.
+            .setAspectRatioShow(false)
             .setPreviewFormat(format)
             .setRawPreviewData(true)
             .setAudioSource(CameraRequest.AudioSource.NONE)
