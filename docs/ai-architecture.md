@@ -15,6 +15,29 @@ The app connects the existing UVC output and a temporary CameraX source to the
 same `VideoFrame` contract. The phone-camera test source is only an input
 adapter, not a second capture engine.
 
+## Independent video and inference pipelines
+
+The on-screen video path has priority and preserves the best format supported
+by the complete HDMI/UVC/display chain. The target is full-frame 1920x1080 at
+60 FPS (1080p60); this is a target, not a claim that the currently tested
+capture adapter has already demonstrated 60 FPS. The existing verified mode
+is 1920x1080 at 30 FPS. Do not reduce preview resolution, crop the displayed
+frame, or throttle preview to satisfy AI inference.
+
+AI inference is a separate, best-effort consumer of captured frames. It may
+choose its own model input dimensions, tensor format, and inference rate
+according to detection quality and device load. If inference cannot keep up,
+drop stale AI frames and process the newest available frame; never queue an
+unbounded backlog and never block UVC capture, decoding, or display. Prefer
+reducing AI inference frequency before changing its input dimensions. Model
+input sizing (including 640, 960, or 1280 square inputs) remains an empirical
+benchmark decision and must not be hardcoded as a video-preview setting.
+
+Each inference result must retain the source frame timestamp, in addition to
+inference start and completion timestamps, so detections and overlays can be
+associated with the frame that produced them rather than the time inference
+finished.
+
 ## Frame ownership and latency
 
 A `VideoFrame` exposes the original plane layout, row stride, pixel stride,
@@ -33,4 +56,4 @@ be required; zero-copy is not assumed.
 3. Add YOLO output decoding and NMS.
 4. Implement LiteRT/QNN and ncnn adapters independently.
 5. Connect CameraX first, then adapt UVC frames without changing capture/preview.
-6. Benchmark on Galaxy Z Fold 7 before selecting defaults.
+6. Benchmark on Galaxy Z Fold 7 before selecting AI input-size and inference-rate defaults.
