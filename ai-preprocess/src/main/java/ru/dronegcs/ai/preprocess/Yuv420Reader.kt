@@ -37,8 +37,7 @@ class Yuv420Reader(
 
         for (y in 0 until height) {
             for (x in 0 until width) {
-                val yuv = readYuv(frame, x, y)
-                val rgb = yuvToRgb(yuv)
+                val rgb = readRgb(frame, x, y)
                 val r = (rgb ushr 16) and 0xFF
                 val g = (rgb ushr 8) and 0xFF
                 val b = rgb and 0xFF
@@ -51,6 +50,15 @@ class Yuv420Reader(
         }
         return RgbTensor(width, height, output)
     }
+
+    internal fun validateFrame(frame: VideoFrame) {
+        require(frame.width > 0 && frame.height > 0) { "Invalid frame dimensions" }
+        validatePlanes(frame)
+    }
+
+    /** Packed RGB value, avoiding per-pixel object allocation. */
+    internal fun readRgb(frame: VideoFrame, x: Int, y: Int): Int =
+        yuvToRgb(readYuv(frame, x, y))
 
     /** Packs Y, U, V into one Int to avoid per-pixel object allocation. */
     private fun readYuv(frame: VideoFrame, x: Int, y: Int): Int {
