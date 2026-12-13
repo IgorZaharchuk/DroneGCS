@@ -4,6 +4,33 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val yoloKitAar = layout.projectDirectory.file("libs/yolokit-v0.2.0.aar")
+val downloadYoloKitAar = tasks.register("downloadYoloKitAar") {
+    outputs.file(yoloKitAar)
+    doLast {
+        val target = yoloKitAar.asFile
+        fun sha256(file: java.io.File): String =
+            java.security.MessageDigest.getInstance("SHA-256")
+                .digest(file.readBytes())
+                .joinToString("") { "%02x".format(it) }
+
+        const val expectedSha256 = "df208f1468348d762f710a3e6eb1f47c2dd12f45fddf9f42f4c6c3c706f6b536"
+        if (target.isFile && sha256(target) == expectedSha256) return@doLast
+
+        target.parentFile.mkdirs()
+        val temporary = java.io.File(target.parentFile, "${target.name}.download")
+        temporary.delete()
+        java.net.URL("https://github.com/gd182/YoloKit/releases/download/v0.2.0/yolokit-v0.2.0.aar")
+            .openStream().use { input ->
+                temporary.outputStream().use { output -> input.copyTo(output) }
+            }
+        check(sha256(temporary) == expectedSha256) {
+            "YoloKit AAR SHA-256 verification failed"
+        }
+        check(temporary.renameTo(target)) { "Could not install downloaded YoloKit AAR" }
+    }
+}
+
 android {
     namespace = "ru.dronegcs"
     compileSdk = 37
@@ -22,9 +49,19 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-
     buildFeatures {
         compose = true
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+            excludes += listOf(
+                "**/libQnnDsp*.so",
+                "**/libQnnGpu.so",
+                "**/libQnnHtpPrepare.so",
+            )
+        }
     }
 }
 
@@ -40,4 +77,8 @@ dependencies {
 
     // Customized AUSBC source is prepared by scripts/prepare_uvc.sh in CI.
     implementation(project(":libausbc"))
+
+    // YoloKit v0.2.0: ncnn/Vulkan fallback plus optional Qualcomm QNN/HTP.
+    implementation(files(yoloKitAar).builtBy(downloadYoloKitAar))
+    implementation("com.qualcomm.qti:qnn-runtime:2.50.0")
 }
