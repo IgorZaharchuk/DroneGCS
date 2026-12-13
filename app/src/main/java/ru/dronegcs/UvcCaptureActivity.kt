@@ -414,7 +414,7 @@ class UvcCaptureFragment : CameraFragment() {
             ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.TOP
         ).apply {
-            setMargins(dp(8), dp(8), dp(8), 0)
+            setMargins(dp(8), dp(40), dp(8), 0)
         }
         root.addView(diagnosticsPanel, panelParams)
 
@@ -444,13 +444,13 @@ class UvcCaptureFragment : CameraFragment() {
         val hideParams = FrameLayout.LayoutParams(
             dp(44), dp(40), Gravity.TOP or Gravity.END
         ).apply {
-            setMargins(0, dp(8), dp(8), 0)
+            setMargins(0, dp(40), dp(8), 0)
         }
         root.addView(hideDiagnosticsButton, hideParams)
         val showParams = FrameLayout.LayoutParams(
             dp(58), dp(44), Gravity.TOP or Gravity.END
         ).apply {
-            setMargins(0, dp(8), dp(8), 0)
+            setMargins(0, dp(40), dp(8), 0)
         }
         root.addView(showDiagnosticsButton, showParams)
 
