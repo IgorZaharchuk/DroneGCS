@@ -56,16 +56,162 @@ class UvcCaptureActivity : FragmentActivity() {
         getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
     }
 
+    private var usbLifecycleReceiverRegistered = false
+    private var reconnectGeneration = 0
+    private var activeUsbDeviceId: Int? = null
+    private var pendingFormatRetry: Runnable? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+
     private val permissionReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: Context, intent: android.content.Intent) {
             if (intent.action != permissionAction) return
+            val requestGeneration = intent.getIntExtra(EXTRA_SESSION_GENERATION, -1)
+            val requestedDeviceId = intent.getIntExtra(EXTRA_DEVICE_ID, -1)
+            if (requestGeneration != reconnectGeneration) return
+
+            val usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
+            val currentDevice = usbManager.deviceList.values.firstOrNull {
+                it.deviceId == requestedDeviceId && isUvcVideoDevice(it)
+            }
+            if (currentDevice == null) {
+                showPermissionState("USB device disconnected before permission was granted.")
+                return
+            }
+
             val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-            if (granted) {
-                showCameraFragment()
+            if (granted && usbManager.hasPermission(currentDevice)) {
+                showCameraFragment(requestGeneration, requestedDeviceId)
             } else {
                 showPermissionState("USB permission denied. Connect the capture device and retry.")
             }
         }
+    }
+    private val usbLifecycleReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val device = getUsbDeviceExtra(intent) ?: return
+            if (!isUvcVideoDevice(device)) return
+
+            when (intent.action) {
+                UsbManager.ACTION_USB_DEVICE_DETACHED -> handleUvcDeviceDetached()
+                UsbManager.ACTION_USB_DEVICE_ATTACHED -> scheduleUvcReconnect()
+            }
+        }
+    }
+
+    private fun scheduleUvcReconnect() {
+        val generation = ++reconnectGeneration
+
+        fun checkForDevice(attempt: Int) {
+            if (generation != reconnectGeneration || isFinishing || isDestroyed ||
+                !usbLifecycleReceiverRegistered
+            ) return
+
+            val usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
+            val device = usbManager.deviceList.values.firstOrNull(::isUvcVideoDevice)
+            if (device != null) {
+                // A detach/attach cycle requires a fresh AUSBC session and fresh USB permission check.
+                val oldFragment = supportFragmentManager.findFragmentByTag(CAMERA_TAG)
+                if (oldFragment != null) {
+                    supportFragmentManager.beginTransaction()
+                        .remove(oldFragment)
+                        .commitNowAllowingStateLoss()
+                }
+                requestCameraPermission()
+                return
+            }
+
+            if (attempt < 20) {
+                mainHandler.postDelayed({ checkForDevice(attempt + 1) }, 300)
+            } else {
+                showPermissionState("USB device did not become available. Connect it and tap Retry detection.")
+            }
+        }
+
+        mainHandler.postDelayed({ checkForDevice(0) }, 250)
+    }
+
+    private fun getUsbDeviceExtra(intent: Intent): UsbDevice? {
+        return if (android.os.Build.VERSION.SDK_INT >= 33) {
+            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (!usbLifecycleReceiverRegistered) {
+            val filter = android.content.IntentFilter().apply {
+                addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+                addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+            }
+            if (android.os.Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(usbLifecycleReceiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                registerReceiver(usbLifecycleReceiver, filter)
+            }
+            usbLifecycleReceiverRegistered = true
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        reconcileUsbSession()
+    }
+
+    override fun onStop() {
+        if (usbLifecycleReceiverRegistered) {
+            unregisterReceiver(usbLifecycleReceiver)
+            usbLifecycleReceiverRegistered = false
+        }
+        super.onStop()
+    }
+
+    private fun reconcileUsbSession() {
+        if (!::statusOverlay.isInitialized || isFinishing || isDestroyed) return
+        val usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
+        val currentDevice = usbManager.deviceList.values.firstOrNull(::isUvcVideoDevice)
+        val currentId = currentDevice?.deviceId
+        val fragment = supportFragmentManager.findFragmentByTag(CAMERA_TAG)
+
+        if (activeUsbDeviceId != null && currentId != activeUsbDeviceId) {
+            invalidatePendingCameraWork()
+            if (fragment != null) {
+                supportFragmentManager.beginTransaction()
+                    .remove(fragment)
+                    .commitNowAllowingStateLoss()
+            }
+            activeUsbDeviceId = null
+            if (currentDevice == null) {
+                showPermissionState("USB capture device is not connected.")
+            } else {
+                requestCameraPermission()
+            }
+        } else if (activeUsbDeviceId == null && currentDevice != null &&
+            fragment == null && statusOverlay.visibility == View.GONE
+        ) {
+            requestCameraPermission()
+        }
+    }
+
+    private fun invalidatePendingCameraWork() {
+        reconnectGeneration++
+        pendingFormatRetry?.let(mainHandler::removeCallbacks)
+        pendingFormatRetry = null
+    }
+
+    private fun handleUvcDeviceDetached() {
+        invalidatePendingCameraWork()
+        activeUsbDeviceId = null
+        val cameraFragment = supportFragmentManager.findFragmentByTag(CAMERA_TAG)
+        if (cameraFragment != null) {
+            supportFragmentManager.beginTransaction()
+                .remove(cameraFragment)
+                .commitNowAllowingStateLoss()
+        }
+        showPermissionState("USB capture device disconnected. UVC stream stopped; camera resources released.")
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -156,6 +302,7 @@ class UvcCaptureActivity : FragmentActivity() {
     }
 
     private fun requestUsbPermission() {
+        val requestGeneration = reconnectGeneration
         val usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
         val device = usbManager.deviceList.values.firstOrNull(::isUvcVideoDevice)
         if (device == null) {
@@ -164,7 +311,7 @@ class UvcCaptureActivity : FragmentActivity() {
         }
 
         if (usbManager.hasPermission(device)) {
-            showCameraFragment()
+            showCameraFragment(requestGeneration, device.deviceId)
             return
         }
 
@@ -180,7 +327,10 @@ class UvcCaptureActivity : FragmentActivity() {
                 permissionReceiverRegistered = true
             }
 
-            val permissionIntent = android.content.Intent(permissionAction).setPackage(packageName)
+            val permissionIntent = android.content.Intent(permissionAction)
+                .setPackage(packageName)
+                .putExtra(EXTRA_SESSION_GENERATION, requestGeneration)
+                .putExtra(EXTRA_DEVICE_ID, device.deviceId)
             val flags = android.app.PendingIntent.FLAG_UPDATE_CURRENT or
                 if (android.os.Build.VERSION.SDK_INT >= 31) android.app.PendingIntent.FLAG_MUTABLE else 0
             val pendingIntent = android.app.PendingIntent.getBroadcast(
@@ -193,7 +343,20 @@ class UvcCaptureActivity : FragmentActivity() {
         }
     }
 
-    private fun showCameraFragment() {
+    private fun showCameraFragment(expectedGeneration: Int, expectedDeviceId: Int) {
+        if (expectedGeneration != reconnectGeneration) return
+        val usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
+        val currentDevice = usbManager.deviceList.values.firstOrNull {
+            it.deviceId == expectedDeviceId && isUvcVideoDevice(it)
+        } ?: run {
+            showPermissionState("USB device is no longer available. Reconnect it and retry.")
+            return
+        }
+        if (!usbManager.hasPermission(currentDevice)) {
+            showPermissionState("USB permission is no longer available. Retry detection.")
+            return
+        }
+        activeUsbDeviceId = expectedDeviceId
         statusOverlay.visibility = View.GONE
         // Start with MJPEG, then retry YUY2/YUYV if no frames arrive.
         // AUSBC may silently fall back internally; do not persist an unverified transport format.
@@ -217,13 +380,23 @@ class UvcCaptureActivity : FragmentActivity() {
 
         statusText.text = "MJPEG did not produce frames. Retrying with YUY2/YUYV…"
         preferences.edit().putString(KEY_ACTIVE_FORMAT, nextFormat).apply()
-        Handler(Looper.getMainLooper()).postDelayed({
-            if (!isFinishing && !isDestroyed) {
-                supportFragmentManager.beginTransaction()
-                    .replace(cameraContainerId, UvcCaptureFragment(), CAMERA_TAG)
-                    .commit()
+        pendingFormatRetry?.let(mainHandler::removeCallbacks)
+        val retryGeneration = reconnectGeneration
+        val retry = Runnable {
+            pendingFormatRetry = null
+            if (retryGeneration != reconnectGeneration || isFinishing || isDestroyed) return@Runnable
+            val usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
+            val device = usbManager.deviceList.values.firstOrNull(::isUvcVideoDevice)
+            if (device == null || device.deviceId != activeUsbDeviceId || !usbManager.hasPermission(device)) {
+                showPermissionState("USB device is no longer available. Reconnect it and retry.")
+                return@Runnable
             }
-        }, 500)
+            supportFragmentManager.beginTransaction()
+                .replace(cameraContainerId, UvcCaptureFragment(), CAMERA_TAG)
+                .commit()
+        }
+        pendingFormatRetry = retry
+        mainHandler.postDelayed(retry, 500)
     }
 
     private fun showPermissionState(message: String) {
@@ -233,15 +406,22 @@ class UvcCaptureActivity : FragmentActivity() {
     }
 
     override fun onDestroy() {
+        invalidatePendingCameraWork()
         if (permissionReceiverRegistered) {
             unregisterReceiver(permissionReceiver)
             permissionReceiverRegistered = false
+        }
+        if (usbLifecycleReceiverRegistered) {
+            unregisterReceiver(usbLifecycleReceiver)
+            usbLifecycleReceiverRegistered = false
         }
         super.onDestroy()
     }
 
     companion object {
         private const val CAMERA_PERMISSION_REQUEST = 2311
+        private const val EXTRA_SESSION_GENERATION = "extra_usb_session_generation"
+        private const val EXTRA_DEVICE_ID = "extra_usb_device_id"
         private const val CAMERA_TAG = "uvc-camera"
         private const val PREFERENCES_NAME = "uvc_camera_settings"
         internal const val KEY_ACTIVE_FORMAT = "active_format"

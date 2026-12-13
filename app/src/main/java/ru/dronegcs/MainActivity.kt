@@ -1,10 +1,15 @@
 package ru.dronegcs
 
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
@@ -20,10 +25,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -39,23 +40,79 @@ private fun UsbDevice.hasUvcStreamingInterface(): Boolean =
     }
 
 class MainActivity : ComponentActivity() {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var usbReceiverRegistered = false
+    private val usbDevices = androidx.compose.runtime.mutableStateOf<List<UsbDevice>>(emptyList())
+
+    private val usbReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            // Android may update deviceList slightly after delivering the USB broadcast.
+            refreshUsbDevices()
+            mainHandler.postDelayed({ refreshUsbDevices() }, 350)
+            mainHandler.postDelayed({ refreshUsbDevices() }, 1000)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        refreshUsbDevices()
         setContent {
             MaterialTheme {
-                UsbDiagnosticsScreen()
+                UsbDiagnosticsScreen(
+                    devices = usbDevices.value,
+                    onRefresh = ::refreshUsbDevices,
+                    onOpenCamera = {
+                        startActivity(Intent(this, UvcCaptureActivity::class.java))
+                    }
+                )
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (!usbReceiverRegistered) {
+            val filter = IntentFilter().apply {
+                addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+                addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+            }
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(usbReceiver, filter, Context.RECEIVER_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                registerReceiver(usbReceiver, filter)
+            }
+            usbReceiverRegistered = true
+        }
+        refreshUsbDevices()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshUsbDevices()
+    }
+
+    override fun onStop() {
+        if (usbReceiverRegistered) {
+            unregisterReceiver(usbReceiver)
+            usbReceiverRegistered = false
+        }
+        super.onStop()
+    }
+
+    private fun refreshUsbDevices() {
+        usbDevices.value = readUsbDevices(this)
     }
 }
 
 @Composable
-private fun UsbDiagnosticsScreen() {
+private fun UsbDiagnosticsScreen(
+    devices: List<UsbDevice>,
+    onRefresh: () -> Unit,
+    onOpenCamera: () -> Unit
+) {
     val context = LocalContext.current
-    val usbHostSupported = remember {
-        context.packageManager.hasSystemFeature("android.hardware.usb.host")
-    }
-    var devices by remember { mutableStateOf(readUsbDevices(context)) }
+    val usbHostSupported = context.packageManager.hasSystemFeature("android.hardware.usb.host")
 
     Surface(modifier = Modifier.fillMaxSize()) {
         Column(
@@ -68,14 +125,12 @@ private fun UsbDiagnosticsScreen() {
             Text("USB / UVC diagnostics", style = MaterialTheme.typography.titleMedium)
             Text("USB Host: ${if (usbHostSupported) "supported" else "not reported"}")
 
-            Button(onClick = { devices = readUsbDevices(context) }) {
+            Button(onClick = onRefresh) {
                 Text("Refresh USB devices")
             }
 
             Button(
-                onClick = {
-                    context.startActivity(Intent(context, UvcCaptureActivity::class.java))
-                },
+                onClick = onOpenCamera,
                 enabled = devices.any { it.hasUvcStreamingInterface() }
             ) {
                 Text("Open UVC camera test")
