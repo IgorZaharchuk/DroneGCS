@@ -49,11 +49,19 @@ queue or block the UVC callback.
 Bitmap is not part of the public API. Backend-specific tensor copies may still
 be required; zero-copy is not assumed.
 
+## Current prototype status
+
+- `ai-core`: source-independent frame/result contracts and the bounded latest-frame processor are implemented.
+- `ai-preprocess`: stride-aware YUV readers, color conversion, letterbox transforms and tests are implemented.
+- The CameraX test activity feeds phone-camera frames into the same frame contract and reports pipeline throughput. It currently uses a diagnostic probe detector; it does not load a model or perform inference.
+- `ai-yolo`, `ai-backend-litert` and `ai-backend-ncnn` are module foundations; real model decoding and backend inference remain to be implemented.
+- Existing UVC capture and preview remain separate and unchanged.
+
 ## Implementation order
 
-1. Stabilize and test the frame contract.
-2. Implement NV21 and YUV_420_888 preprocessing with stride-aware tests.
-3. Add YOLO output decoding and NMS.
-4. Implement LiteRT/QNN and ncnn adapters independently.
-5. Connect CameraX first, then adapt UVC frames without changing capture/preview.
-6. Benchmark on Galaxy Z Fold 7 before selecting AI input-size and inference-rate defaults.
+1. Keep the frame ownership/lifecycle contract stable and cover races with tests.
+2. Implement YOLO output decoding, coordinate mapping and NMS with reference-output tests.
+3. Implement LiteRT/QNN inference and verify actual HTP execution on Galaxy Z Fold 7.
+4. Implement ncnn Vulkan/CPU using the same detector contract.
+5. Route UVC frames into the AI consumer without modifying capture, decode or preview behavior.
+6. Benchmark detection quality, confidence, frame age, inference FPS, power and thermal behavior on Galaxy Z Fold 7. Select AI input dimensions and inference-rate defaults from those measurements.
