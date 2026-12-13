@@ -6,7 +6,7 @@ remain the only UVC capture implementation. AI modules must not depend on them.
 ## Modules
 
 - `:ai-core`: source-independent frame, detector, and detection contracts.
-- `:ai-preprocess`: stride-aware YUV/NV21 preprocessing and tensor preparation.
+- `:ai-preprocess`: stride-aware NV21/YUV_420_888 reading, configurable BT.601/BT.709 limited-range conversion, CHW RGB tensors, and bilinear letterbox resize with inverse coordinate mapping.
 - `:ai-yolo`: model-output decoding, coordinate mapping, and NMS.
 - `:ai-backend-litert`: LiteRT with Qualcomm QNN/HTP execution.
 - `:ai-backend-ncnn`: ncnn Vulkan/CPU execution.
