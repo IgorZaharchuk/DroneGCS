@@ -13,6 +13,11 @@
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
 
+        <!-- Optional Qualcomm DSP transport required by the QNN HTP backend on Android 12+. -->
+        <uses-native-library
+            android:name="libcdsprpc.so"
+            android:required="false" />
+
         <activity
             android:name=".UvcCaptureActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"
