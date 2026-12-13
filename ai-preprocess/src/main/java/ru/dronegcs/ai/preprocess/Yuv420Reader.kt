@@ -14,6 +14,9 @@ import kotlin.math.max
 class Yuv420Reader {
     fun toRgbTensor(frame: VideoFrame): RgbTensor {
         require(frame.width > 0 && frame.height > 0) { "Invalid frame dimensions" }
+        require(frame.width <= Int.MAX_VALUE / frame.height / 3) {
+            "Frame is too large for an RGB float tensor"
+        }
         validatePlanes(frame)
 
         val width = frame.width
