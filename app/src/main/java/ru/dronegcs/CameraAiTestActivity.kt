@@ -101,7 +101,7 @@ class CameraAiTestActivity : ComponentActivity() {
                             runOnUiThread {
                                 statusView.text =
                                     "Phone camera input test\n" +
-                                    "Frames: $receivedFrames  |  AI ingress: %.1f FPS\n".format(fps) +
+                                    "Frames: $receivedFrames  |  Pipeline: %.1f FPS\n".format(fps) +
                                     "Frame: ${result.sourceWidth}×${result.sourceHeight}\n" +
                                     "Model: not loaded — this screen tests frame delivery only."
                             }
