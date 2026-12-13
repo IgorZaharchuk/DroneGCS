@@ -70,8 +70,12 @@ class LatestFrameProcessor(
         if (scheduleWorker) {
             try {
                 executor.execute { drainFrames() }
-            } catch (error: Throwable) {
-                failInitialization(error)
+            } catch (error: java.util.concurrent.RejectedExecutionException) {
+                // A concurrent close() may shut down the executor after submit()
+                // releases the lock but before it schedules this drain. close()
+                // has already queued detector.close(); never close the backend here,
+                // because this code may be running on a camera callback thread.
+                onErrorSafely(error)
             }
         }
     }
