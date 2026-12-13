@@ -41,6 +41,20 @@ class Yuv420ReaderTest {
     }
 
     @Test
+    fun convertsBt601LimitedRangeRedSample() {
+        // BT.601 limited-range red: Y=82, U=90, V=240.
+        val y = FramePlane(ByteBuffer.wrap(byteArrayOf(82, 82, 82, 82)), 2, 1)
+        val u = FramePlane(ByteBuffer.wrap(byteArrayOf(90.toByte())), 1, 1)
+        val v = FramePlane(ByteBuffer.wrap(byteArrayOf(240.toByte())), 1, 1)
+        val tensor = reader.toRgbTensor(
+            FakeFrame(2, 2, PixelFormat.YUV_420_888, listOf(y, u, v)),
+        )
+        assertEquals(1f, tensor.red(0, 0), 0.02f)
+        assertEquals(0f, tensor.green(0, 0), 0.02f)
+        assertEquals(0f, tensor.blue(0, 0), 0.02f)
+    }
+
+    @Test
     fun rejectsMissingPlanes() {
         val frame = FakeFrame(2, 2, PixelFormat.YUV_420_888,
             listOf(FramePlane(ByteBuffer.allocate(4), 2, 1)))
