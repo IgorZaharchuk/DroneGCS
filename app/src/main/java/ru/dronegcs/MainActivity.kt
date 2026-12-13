@@ -129,6 +129,12 @@ private fun UsbDiagnosticsScreen(
                 Text("Refresh USB devices")
             }
 
+            Button(onClick = {
+                context.startActivity(Intent(context, CameraAiTestActivity::class.java))
+            }) {
+                Text("Open phone camera AI input test")
+            }
+
             Button(
                 onClick = onOpenCamera,
                 enabled = devices.any { it.hasUvcStreamingInterface() }
