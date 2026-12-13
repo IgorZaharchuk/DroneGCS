@@ -11,7 +11,7 @@ data class RgbTensor(
 ) {
     init {
         require(width > 0 && height > 0)
-        require(data.size == width * height * 3)
+        require(data.size.toLong() == width.toLong() * height * 3L)
     }
 
     fun red(x: Int, y: Int): Float = data[y * width + x]
