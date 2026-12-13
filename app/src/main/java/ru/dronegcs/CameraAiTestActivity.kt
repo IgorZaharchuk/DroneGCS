@@ -145,13 +145,22 @@ class CameraAiTestActivity : ComponentActivity() {
     private class CameraXVideoFrame(
         private val image: ImageProxy,
     ) : VideoFrame {
-        override val width: Int get() = image.width
-        override val height: Int get() = image.height
+        private val crop = image.cropRect
+        override val width: Int = crop.width()
+        override val height: Int = crop.height()
         override val pixelFormat: PixelFormat = PixelFormat.YUV_420_888
         override val timestampNs: Long get() = image.imageInfo.timestamp
-        override val planes: List<FramePlane> = image.planes.map { plane ->
+        override val planes: List<FramePlane> = image.planes.mapIndexed { index, plane ->
+            // ImageProxy planes describe the full buffer. Shift each plane view
+            // to the crop origin while retaining its original row/pixel strides.
+            val chromaPlane = index > 0
+            val left = if (chromaPlane) crop.left / 2 else crop.left
+            val top = if (chromaPlane) crop.top / 2 else crop.top
+            val buffer = plane.buffer.duplicate().apply {
+                position(position() + top * plane.rowStride + left * plane.pixelStride)
+            }
             FramePlane(
-                buffer = plane.buffer,
+                buffer = buffer,
                 rowStride = plane.rowStride,
                 pixelStride = plane.pixelStride,
             )
