@@ -31,7 +31,7 @@ android {
     }
 
     if (qnnLibsDir != null) {
-        sourceSets["main"].jniLibs.srcDir(qnnStage)
+        sourceSets["main"].jniLibs.srcDir(qnnStage.get().asFile)
         packaging {
             jniLibs {
                 useLegacyPackaging = true
