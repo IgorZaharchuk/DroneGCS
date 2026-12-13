@@ -43,8 +43,8 @@ jobs:
       - name: Prepare customized AUSBC modules
         run: bash scripts/prepare_uvc.sh
 
-      - name: Run AI preprocessing unit tests
-        run: gradle --no-daemon :ai-preprocess:testDebugUnitTest
+      - name: Run AI core and preprocessing unit tests
+        run: gradle --no-daemon :ai-core:testDebugUnitTest :ai-preprocess:testDebugUnitTest
 
       - name: Build APK
         run: gradle --no-daemon assembleDebug
