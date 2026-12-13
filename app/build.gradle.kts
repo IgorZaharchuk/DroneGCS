@@ -4,6 +4,10 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val liteRtVersion = "2.3.0"
+val qnnLibsDir = providers.gradleProperty("npu.libs").orNull?.takeIf { it.isNotBlank() }
+val qnnStage = layout.buildDirectory.dir("qnnJniLibs")
+
 android {
     namespace = "ru.dronegcs"
     compileSdk = 37
@@ -22,10 +26,31 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-
     buildFeatures {
         compose = true
     }
+
+    if (qnnLibsDir != null) {
+        sourceSets["main"].jniLibs.srcDir(qnnStage)
+        packaging {
+            jniLibs {
+                useLegacyPackaging = true
+                keepDebugSymbols += "**/*.so"
+            }
+        }
+    }
+}
+
+if (qnnLibsDir != null) {
+    val stageQnnLibs by tasks.registering(Sync::class) {
+        from(qnnLibsDir) {
+            include("**/libQnn*.so")
+            eachFile { relativePath = RelativePath(true, name) }
+        }
+        includeEmptyDirs = false
+        into(qnnStage.map { it.dir("arm64-v8a") })
+    }
+    tasks.named("preBuild") { dependsOn(stageQnnLibs) }
 }
 
 dependencies {
@@ -37,6 +62,13 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.ui:ui-tooling-preview")
     debugImplementation("androidx.compose.ui:ui-tooling")
+
+    // LiteRT CompiledModel. Qualcomm's proprietary QNN binaries are staged from
+    // QAIRT 2.50 in CI and are never committed to source control.
+    implementation("com.google.ai.edge.litert:litert:$liteRtVersion")
+    if (qnnLibsDir != null) {
+        implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:$liteRtVersion")
+    }
 
     // Customized AUSBC source is prepared by scripts/prepare_uvc.sh in CI.
     implementation(project(":libausbc"))
