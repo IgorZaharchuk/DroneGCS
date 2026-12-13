@@ -43,13 +43,19 @@ jobs:
       - name: Prepare customized AUSBC modules
         run: bash scripts/prepare_uvc.sh
 
-      - name: Build APK
-        run: gradle --no-daemon assembleDebug
+      - name: Install QAIRT archive reader
+        run: python3 -m pip install --user remotezip==0.12.3
+
+      - name: Download and stage Qualcomm QAIRT 2.50 libraries
+        run: python3 scripts/prepare_qairt.py --output build/qairt-2.50
+
+      - name: Build debug APK with LiteRT Qualcomm runtime
+        run: gradle --no-daemon assembleDebug -Pnpu.libs="$GITHUB_WORKSPACE/build/qairt-2.50"
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: DroneGCS-debug
+          name: DroneGCS-LiteRT-QNN-debug
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
