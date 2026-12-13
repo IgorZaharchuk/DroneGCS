@@ -1,0 +1,93 @@
+package ru.dronegcs.ai.preprocess
+
+import ru.dronegcs.ai.core.FramePlane
+import ru.dronegcs.ai.core.PixelFormat
+import ru.dronegcs.ai.core.VideoFrame
+import kotlin.math.max
+
+/**
+ * Stride-aware YUV420 reader.
+ *
+ * Supports Android YUV_420_888 (three planes) and NV21 (one Y+VU plane).
+ * No Bitmap or packed intermediate image is created.
+ */
+class Yuv420Reader {
+    fun toRgbTensor(frame: VideoFrame): RgbTensor {
+        require(frame.width > 0 && frame.height > 0) { "Invalid frame dimensions" }
+        validatePlanes(frame)
+
+        val width = frame.width
+        val height = frame.height
+        val pixelCount = width * height
+        val output = FloatArray(pixelCount * 3)
+
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                val (yy, u, v) = readYuv(frame, x, y)
+                val c = max(0, yy - 16)
+                val d = u - 128
+                val e = v - 128
+
+                // ITU-R BT.601 limited-range YUV to RGB.
+                val r = clamp8((298 * c + 409 * e + 128) shr 8)
+                val g = clamp8((298 * c - 100 * d - 208 * e + 128) shr 8)
+                val b = clamp8((298 * c + 516 * d + 128) shr 8)
+
+                val index = y * width + x
+                output[index] = r / 255f
+                output[pixelCount + index] = g / 255f
+                output[2 * pixelCount + index] = b / 255f
+            }
+        }
+        return RgbTensor(width, height, output)
+    }
+
+    private fun readYuv(frame: VideoFrame, x: Int, y: Int): Triple<Int, Int, Int> {
+        return when (frame.pixelFormat) {
+            PixelFormat.NV21 -> {
+                val plane = frame.planes[0]
+                val yValue = sample(plane, x, y)
+                val chromaX = x and -2
+                val chromaY = y / 2
+                val chromaBase = plane.buffer.position() +
+                    chromaY * plane.rowStride + chromaX
+                val v = absoluteUnsigned(plane, chromaBase)
+                val u = absoluteUnsigned(plane, chromaBase + 1)
+                Triple(yValue, u, v)
+            }
+            PixelFormat.YUV_420_888 -> {
+                val yValue = sample(frame.planes[0], x, y)
+                val u = sample(frame.planes[1], x / 2, y / 2)
+                val v = sample(frame.planes[2], x / 2, y / 2)
+                Triple(yValue, u, v)
+            }
+        }
+    }
+
+    private fun validatePlanes(frame: VideoFrame) {
+        val expected = if (frame.pixelFormat == PixelFormat.NV21) 1 else 3
+        require(frame.planes.size == expected) {
+            "${frame.pixelFormat} requires $expected plane(s), got ${frame.planes.size}"
+        }
+        if (frame.pixelFormat == PixelFormat.NV21) {
+            require(frame.planes[0].pixelStride == 1) {
+                "NV21 luma/chroma plane must have pixelStride=1"
+            }
+        }
+    }
+
+    private fun sample(plane: FramePlane, x: Int, y: Int): Int {
+        val index = plane.buffer.position() + y * plane.rowStride + x * plane.pixelStride
+        return absoluteUnsigned(plane, index)
+    }
+
+    private fun absoluteUnsigned(plane: FramePlane, index: Int): Int {
+        val buffer = plane.buffer
+        require(index >= buffer.position() && index < buffer.limit()) {
+            "Plane buffer underflow: index=$index, position=${buffer.position()}, limit=${buffer.limit()}"
+        }
+        return buffer.get(index).toInt() and 0xFF
+    }
+
+    private fun clamp8(value: Int): Int = value.coerceIn(0, 255)
+}
