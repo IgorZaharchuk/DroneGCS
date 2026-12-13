@@ -11,7 +11,18 @@ import kotlin.math.max
  * Supports Android YUV_420_888 (three planes) and NV21 (one Y+VU plane).
  * No Bitmap or packed intermediate image is created.
  */
-class Yuv420Reader {
+enum class YuvColorMatrix {
+    BT601_LIMITED,
+    BT709_LIMITED,
+}
+
+/**
+ * Color conversion is explicit because HDMI/UVC and phone-camera sources may
+ * use different YUV matrices. The default matches common camera YUV output.
+ */
+class Yuv420Reader(
+    private val colorMatrix: YuvColorMatrix = YuvColorMatrix.BT601_LIMITED,
+) {
     fun toRgbTensor(frame: VideoFrame): RgbTensor {
         require(frame.width > 0 && frame.height > 0) { "Invalid frame dimensions" }
         require(frame.width <= Int.MAX_VALUE / frame.height / 3) {
@@ -31,10 +42,18 @@ class Yuv420Reader {
                 val d = u - 128
                 val e = v - 128
 
-                // ITU-R BT.601 limited-range YUV to RGB.
-                val r = clamp8((298 * c + 409 * e + 128) shr 8)
-                val g = clamp8((298 * c - 100 * d - 208 * e + 128) shr 8)
-                val b = clamp8((298 * c + 516 * d + 128) shr 8)
+                val (r, g, b) = when (colorMatrix) {
+                    YuvColorMatrix.BT601_LIMITED -> Triple(
+                        clamp8((298 * c + 409 * e + 128) shr 8),
+                        clamp8((298 * c - 100 * d - 208 * e + 128) shr 8),
+                        clamp8((298 * c + 516 * d + 128) shr 8),
+                    )
+                    YuvColorMatrix.BT709_LIMITED -> Triple(
+                        clamp8((298 * c + 459 * e + 128) shr 8),
+                        clamp8((298 * c - 55 * d - 136 * e + 128) shr 8),
+                        clamp8((298 * c + 541 * d + 128) shr 8),
+                    )
+                }
 
                 val index = y * width + x
                 output[index] = r / 255f
