@@ -27,7 +27,7 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Python for the pinned model export
+      - name: Set up Python for model export and QAIRT staging
         uses: actions/setup-python@v6
         with:
           python-version: "3.11"
@@ -35,8 +35,11 @@ jobs:
       - name: Export and verify YOLO11n COCO LiteRT model
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "ultralytics[export-litert]==8.4.83"
+          python -m pip install "ultralytics[export-litert]==8.4.83" remotezip==0.12.3
           python scripts/prepare_yolo11n.py
+
+      - name: Download and stage Qualcomm QAIRT 2.51.1 libraries
+        run: python scripts/prepare_qairt.py --output "$GITHUB_WORKSPACE/build/qairt-2.51.1"
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
@@ -57,13 +60,32 @@ jobs:
       - name: Run AI core, preprocessing and YOLO unit tests
         run: gradle --no-daemon :ai-core:testDebugUnitTest :ai-preprocess:testDebugUnitTest :ai-yolo:testDebugUnitTest
 
-      - name: Build APK
-        run: gradle --no-daemon assembleDebug
+      - name: Build debug APK with Qualcomm QAIRT runtime
+        run: gradle --no-daemon assembleDebug -Pnpu.libs="$GITHUB_WORKSPACE/build/qairt-2.51.1"
+
+      - name: Verify Qualcomm HTP libraries are packaged
+        shell: bash
+        run: |
+          APK="$(find app/build/outputs/apk/debug -name '*.apk' -print -quit)"
+          test -n "$APK"
+          unzip -l "$APK" | tee /tmp/apk-native-libs.txt
+          for library in \
+            libQnnSystem.so \
+            libQnnHtp.so \
+            libQnnHtpPrepare.so \
+            libQnnHtpV79Stub.so \
+            libQnnHtpV79Skel.so \
+            libLiteRtCompilerPlugin_Qualcomm.so; do
+            if ! grep -Fq "$library" /tmp/apk-native-libs.txt; then
+              echo "ERROR: $library is missing from $APK"
+              exit 1
+            fi
+          done
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: DroneGCS-debug
+          name: DroneGCS-LiteRT-QNN-debug
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
