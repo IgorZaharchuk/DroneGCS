@@ -82,7 +82,7 @@ class Yolo11nLiteRtDetector(
             model.run(inputBuffers, outputBuffers)
             val warmupOutput = outputBuffers[0].readFloat()
             check(warmupOutput.size == OUTPUT_ELEMENTS) {
-                "Unexpected YOLO11n output size: ${warmupOutput.size}; expected $OUTPUT_ELEMENTS"
+                "Unexpected YOLO11n output size: " + warmupOutput.size + "; expected " + OUTPUT_ELEMENTS
             }
         } catch (error: Throwable) {
             close()
@@ -91,7 +91,7 @@ class Yolo11nLiteRtDetector(
     }
 
     override fun detect(frame: ru.dronegcs.ai.core.VideoFrame): InferenceResult {
-        val model = checkNotNull(compiledModel) { "Detector is not initialized" }
+        checkNotNull(compiledModel) { "Detector is not initialized" }
         val startedNs = SystemClock.elapsedRealtimeNanos()
 
         var stageStartedNs = SystemClock.elapsedRealtimeNanos()
@@ -102,28 +102,36 @@ class Yolo11nLiteRtDetector(
         letterboxed.tensor.data.copyInto(chwInput)
         val copyMs = elapsedMs(stageStartedNs)
 
-        stageStartedNs = SystemClock.elapsedRealtimeNanos()
-        val inputStats = summarizeInput(chwInput)
-        val inputStatsMs = elapsedMs(stageStartedNs)
+        var inputStats = ""
+        var inputStatsMs = 0.0
+        if (ENABLE_TENSOR_DIAGNOSTICS) {
+            stageStartedNs = SystemClock.elapsedRealtimeNanos()
+            inputStats = summarizeInput(chwInput)
+            inputStatsMs = elapsedMs(stageStartedNs)
+        }
 
         stageStartedNs = SystemClock.elapsedRealtimeNanos()
         inputBuffers[0].writeFloat(chwInput)
         val inputWriteMs = elapsedMs(stageStartedNs)
 
         stageStartedNs = SystemClock.elapsedRealtimeNanos()
-        model.run(inputBuffers, outputBuffers)
+        compiledModel!!.run(inputBuffers, outputBuffers)
         val modelRunMs = elapsedMs(stageStartedNs)
 
         stageStartedNs = SystemClock.elapsedRealtimeNanos()
         val rawOutput = outputBuffers[0].readFloat()
         check(rawOutput.size == OUTPUT_ELEMENTS) {
-            "Unexpected YOLO11n output size: ${rawOutput.size}; expected $OUTPUT_ELEMENTS"
+            "Unexpected YOLO11n output size: " + rawOutput.size + "; expected " + OUTPUT_ELEMENTS
         }
         val outputReadMs = elapsedMs(stageStartedNs)
 
-        stageStartedNs = SystemClock.elapsedRealtimeNanos()
-        val outputStats = summarizeOutput(rawOutput)
-        val outputStatsMs = elapsedMs(stageStartedNs)
+        var outputStats = ""
+        var outputStatsMs = 0.0
+        if (ENABLE_TENSOR_DIAGNOSTICS) {
+            stageStartedNs = SystemClock.elapsedRealtimeNanos()
+            outputStats = summarizeOutput(rawOutput)
+            outputStatsMs = elapsedMs(stageStartedNs)
+        }
 
         stageStartedNs = SystemClock.elapsedRealtimeNanos()
         val detections = decoder.decode(
@@ -140,6 +148,11 @@ class Yolo11nLiteRtDetector(
             preprocessMs, copyMs, inputWriteMs, modelRunMs, outputReadMs,
             inputStatsMs + outputStatsMs, decodeMs,
         )
+        val diagnostics = if (ENABLE_TENSOR_DIAGNOSTICS) {
+            "$timings\n$inputStats\n$outputStats"
+        } else {
+            timings
+        }
         return InferenceResult(
             frameTimestampNs = frame.timestampNs,
             inferenceStartedNs = startedNs,
@@ -148,7 +161,7 @@ class Yolo11nLiteRtDetector(
             sourceWidth = frame.width,
             sourceHeight = frame.height,
             sourceRotationDegrees = frame.rotationDegrees,
-            diagnostics = "$timings\n$inputStats\n$outputStats",
+            diagnostics = diagnostics,
         )
     }
 
@@ -275,5 +288,6 @@ class Yolo11nLiteRtDetector(
         const val INPUT_ELEMENTS = INPUT_SIZE * INPUT_SIZE * 3
         const val OUTPUT_ELEMENTS = 84 * 8400
         const val CANDIDATE_COUNT = 8400
+        const val ENABLE_TENSOR_DIAGNOSTICS = false
     }
 }
