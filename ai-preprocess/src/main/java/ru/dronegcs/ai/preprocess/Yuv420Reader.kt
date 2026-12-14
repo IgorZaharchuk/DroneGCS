@@ -24,6 +24,8 @@ enum class YuvColorMatrix {
 class Yuv420Reader(
     private val colorMatrix: YuvColorMatrix = YuvColorMatrix.BT601_LIMITED,
 ) {
+    internal val supportsNativeBt601: Boolean get() = colorMatrix == YuvColorMatrix.BT601_LIMITED
+
     fun toRgbTensor(frame: VideoFrame): RgbTensor {
         require(frame.width > 0 && frame.height > 0) { "Invalid frame dimensions" }
         require(frame.width <= Int.MAX_VALUE / frame.height / 3) {
