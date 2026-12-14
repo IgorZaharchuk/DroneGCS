@@ -93,3 +93,7 @@ pixels, 80 class scores, and no additional objectness channel.
 4. Verify Qualcomm QNN/HTP partitioning on Galaxy Z Fold 7 from runtime logs (`DispatchDelegate` versus CPU/XNNPACK), then benchmark actual NPU latency and CPU fallback partitions.
 5. Implement ncnn Vulkan/CPU using the same detector contract.
 6. Benchmark detection quality, confidence, frame age, inference FPS, power and thermal behavior on Galaxy Z Fold 7. Select AI input dimensions and inference-rate defaults from those measurements.
+
+## Native YOLO score reduction
+
+For the YOLO11n channels-first output `[1,84,8400]`, the ARM NEON score reducer scans each class plane sequentially across candidates. It maintains per-candidate best scores and class indices in reusable output arrays, then compacts only candidates meeting the confidence threshold. Geometry mapping and NMS remain in Kotlin. The native path is used only for class-only, non-activated channels-first scores; all other model contracts retain the generic Kotlin decoder. The scalar native tail/fallback preserves first-class tie behavior and ignores non-finite scores. Performance claims require on-device profiling against the Kotlin baseline.
