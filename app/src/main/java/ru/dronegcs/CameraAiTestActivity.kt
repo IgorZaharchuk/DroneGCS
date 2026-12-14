@@ -49,6 +49,7 @@ class CameraAiTestActivity : ComponentActivity() {
     private var receivedFrames = 0L
     private var lastUpdateMs = 0L
     private var lastCount = 0L
+    private val deviceDiagnostics by lazy { DeviceDiagnostics(this) }
 
     private val permissionRequest =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -159,7 +160,8 @@ class CameraAiTestActivity : ComponentActivity() {
                                     "Frame: ${result.sourceWidth}×${result.sourceHeight}\n" +
                                     "YOLO11n / LiteRT NPU-only diagnostic: %.1f ms\n".format(inferenceMs) +
                                     "Objects: ${detections.size}\n$previewText\n" +
-                                    (result.diagnostics ?: "No backend diagnostics")
+                                    (result.diagnostics ?: "No backend diagnostics") + "\n\n" +
+                                    deviceDiagnostics.snapshot()
                             }
                         }
                     },
