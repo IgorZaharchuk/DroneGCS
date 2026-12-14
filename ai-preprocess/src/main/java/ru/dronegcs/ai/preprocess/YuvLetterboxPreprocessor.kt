@@ -5,9 +5,9 @@ import ru.dronegcs.ai.core.VideoFrame
 import kotlin.math.roundToInt
 
 /**
- * Fused YUV/NV21 -> RGB -> resize/letterbox path.
- * Uses the native implementation for direct BT.601 buffers and keeps the
- * stride-aware Kotlin implementation as a portable correctness fallback.
+ * Fused YUV -> RGB -> resize/letterbox path.
+ * Native acceleration is restricted to validated direct YUV_420_888 planes.
+ * NV21 uses the stride- and limit-checked Kotlin implementation.
  */
 class YuvLetterboxPreprocessor(
     private val reader: Yuv420Reader = Yuv420Reader(),
@@ -29,27 +29,20 @@ class YuvLetterboxPreprocessor(
         val output = FloatArray(targetPixels * 3)
 
         val nativeDone = if (
+            frame.pixelFormat == PixelFormat.YUV_420_888 &&
             NativeYuvPreprocessor.available &&
             reader.supportsNativeBt601 &&
             frame.planes.all { it.buffer.isDirect }
         ) {
             val y = frame.planes[0]
-            if (frame.pixelFormat == PixelFormat.NV21) {
-                NativeYuvPreprocessor.process(
-                    y.buffer, y.buffer.position(), y.rowStride, y.pixelStride,
-                    null, 0, 0, 0, null, 0, 0, 0,
-                    frame.width, frame.height, 0, output, targetWidth, targetHeight, padValue,
-                )
-            } else {
-                val u = frame.planes[1]
-                val v = frame.planes[2]
-                NativeYuvPreprocessor.process(
-                    y.buffer, y.buffer.position(), y.rowStride, y.pixelStride,
-                    u.buffer, u.buffer.position(), u.rowStride, u.pixelStride,
-                    v.buffer, v.buffer.position(), v.rowStride, v.pixelStride,
-                    frame.width, frame.height, 1, output, targetWidth, targetHeight, padValue,
-                )
-            }
+            val u = frame.planes[1]
+            val v = frame.planes[2]
+            NativeYuvPreprocessor.process(
+                y.buffer, y.buffer.position(), y.buffer.limit(), y.rowStride, y.pixelStride,
+                u.buffer, u.buffer.position(), u.buffer.limit(), u.rowStride, u.pixelStride,
+                v.buffer, v.buffer.position(), v.buffer.limit(), v.rowStride, v.pixelStride,
+                frame.width, frame.height, 1, output, targetWidth, targetHeight, padValue,
+            )
         } else false
 
         if (!nativeDone) {
