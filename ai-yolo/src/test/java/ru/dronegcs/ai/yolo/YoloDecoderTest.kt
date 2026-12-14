@@ -110,6 +110,36 @@ class YoloDecoderTest {
     }
 
     @Test
+    fun decodesNormalizedCenterXywhCoordinatesFromLiteRtYolo11() {
+        val letterbox = Letterbox().apply(
+            RgbTensor(200, 100, FloatArray(200 * 100 * 3)),
+            100,
+            100,
+        ).transform
+        // YOLO11 LiteRT output uses center-x, center-y, width and height in [0, 1].
+        // The 200x100 source is letterboxed into a 100x100 canvas (25px top/bottom).
+        val output = tensor(
+            intArrayOf(1, 1, 6),
+            floatArrayOf(0.5f, 0.5f, 0.5f, 0.5f, 0.9f, 0.1f),
+        )
+        val config = YoloDecoderConfig(
+            classCount = 2,
+            classNames = listOf("person", "car"),
+            boxFormat = YoloBoxFormat.CENTER_XY_WIDTH_HEIGHT,
+            coordinateUnits = YoloCoordinateUnits.NORMALIZED,
+        )
+
+        val detections = YoloDecoder(config).decode(output, letterbox)
+
+        assertEquals(1, detections.size)
+        val box = detections.single().box
+        assertEquals(0.25f, box.left, 0.001f)
+        assertEquals(0.75f, box.right, 0.001f)
+        assertEquals(0f, box.top, 0.001f)
+        assertEquals(1f, box.bottom, 0.001f)
+    }
+
+    @Test
     fun nmsCanBeClassAgnosticAndHonorsMaximum() {
         val first = detection(0, 0.9f)
         val second = detection(1, 0.8f)
