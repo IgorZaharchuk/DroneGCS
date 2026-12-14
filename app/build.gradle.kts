@@ -26,6 +26,13 @@ android {
     buildFeatures {
         compose = true
     }
+
+    packaging {
+        jniLibs {
+            // Qualcomm HTP runtime libraries need real filesystem paths for DSP loading.
+            useLegacyPackaging = true
+        }
+    }
 }
 
 dependencies {
