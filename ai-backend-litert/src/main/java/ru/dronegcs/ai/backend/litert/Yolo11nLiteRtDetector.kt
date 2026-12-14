@@ -98,9 +98,10 @@ class Yolo11nLiteRtDetector(
         val letterboxed = preprocessor.process(frame, INPUT_SIZE, INPUT_SIZE)
         val preprocessMs = elapsedMs(stageStartedNs)
 
-        stageStartedNs = SystemClock.elapsedRealtimeNanos()
-        letterboxed.tensor.data.copyInto(chwInput)
-        val copyMs = elapsedMs(stageStartedNs)
+        // The preprocessor already returns the exact contiguous CHW tensor.
+        // Pass it directly to LiteRT instead of copying another 4.9 MB per frame.
+        val modelInput = letterboxed.tensor.data
+        val copyMs = 0.0
 
         var inputStats = ""
         var inputStatsMs = 0.0
@@ -111,7 +112,7 @@ class Yolo11nLiteRtDetector(
         }
 
         stageStartedNs = SystemClock.elapsedRealtimeNanos()
-        inputBuffers[0].writeFloat(chwInput)
+        inputBuffers[0].writeFloat(modelInput)
         val inputWriteMs = elapsedMs(stageStartedNs)
 
         stageStartedNs = SystemClock.elapsedRealtimeNanos()
