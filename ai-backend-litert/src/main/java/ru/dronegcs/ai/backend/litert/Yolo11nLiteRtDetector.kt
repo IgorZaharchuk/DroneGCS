@@ -127,7 +127,7 @@ class Yolo11nLiteRtDetector(
         val outputReadMs = elapsedMs(stageStartedNs)
 
         stageStartedNs = SystemClock.elapsedRealtimeNanos()
-        val detections = decoder.decode(
+        val decodeProfile = decoder.decodeProfiled(
             YoloOutputTensor(
                 shape = intArrayOf(1, 84, 8400),
                 values = rawOutput,
@@ -135,10 +135,20 @@ class Yolo11nLiteRtDetector(
             letterboxed.transform,
         )
         val decodeMs = elapsedMs(stageStartedNs)
+        val detections = decodeProfile.detections
 
         val completedNs = SystemClock.elapsedRealtimeNanos()
-        val timings = "Stages ms: prep=%.1f write=%.1f run=%.1f read=%.1f decode=%.1f".format(
-            preprocessMs, inputWriteMs, modelRunMs, outputReadMs, decodeMs,
+        val timings = (
+            "Stages ms: prep=%.1f write=%.1f run=%.1f read=%.1f decode=%.1f\n".format(
+                preprocessMs, inputWriteMs, modelRunMs, outputReadMs, decodeMs,
+            ) +
+            "Decode ms: scores=%.1f boxes=%.1f nms=%.1f candidates=%d/%d".format(
+                decodeProfile.scoreScanMs,
+                decodeProfile.boxMapMs,
+                decodeProfile.nmsMs,
+                decodeProfile.candidatesAboveThreshold,
+                decodeProfile.candidatesScanned,
+            )
         )
         val diagnostics = "${RuntimeEnvironment.status}\n$timings"
         return InferenceResult(
