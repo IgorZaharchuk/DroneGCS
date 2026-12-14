@@ -38,8 +38,8 @@ jobs:
           python -m pip install "ultralytics[export-litert]==8.4.83" remotezip==0.12.3
           python scripts/prepare_yolo11n.py
 
-      - name: Download and stage Qualcomm QAIRT 2.51.1 libraries
-        run: python scripts/prepare_qairt.py --output "$GITHUB_WORKSPACE/build/qairt-2.51.1"
+      - name: Download and stage Qualcomm QAIRT 2.52.0 libraries
+        run: python scripts/prepare_qairt.py --output "$GITHUB_WORKSPACE/build/qairt-2.52.0"
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
@@ -61,7 +61,7 @@ jobs:
         run: gradle --no-daemon :ai-core:testDebugUnitTest :ai-preprocess:testDebugUnitTest :ai-yolo:testDebugUnitTest
 
       - name: Build debug APK with Qualcomm QAIRT runtime
-        run: gradle --no-daemon assembleDebug -Pnpu.libs="$GITHUB_WORKSPACE/build/qairt-2.51.1"
+        run: gradle --no-daemon assembleDebug -Pnpu.libs="$GITHUB_WORKSPACE/build/qairt-2.52.0"
 
       - name: Verify Qualcomm HTP libraries are packaged exactly once
         shell: bash
