@@ -3,6 +3,7 @@
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 
 #if defined(__aarch64__) || defined(__ARM_NEON)
 #include <arm_neon.h>
@@ -42,54 +43,46 @@ Java_ru_dronegcs_ai_preprocess_NativeYoloScoreReducer_nativeReduce(
         return -1;
     }
 
-    jint accepted = 0;
-    jint candidate = 0;
+    // Reuse the output arrays as scratch storage: no per-frame native allocation.
+    std::fill(outConfidences, outConfidences + candidateCount, -INFINITY);
+    std::fill(outClasses, outClasses + candidateCount, -1);
 
+    // Traverse one class plane at a time. This is sequential memory access over
+    // all 8400 candidates; NEON updates four candidate maxima per vector.
+    for (jint cls = 0; cls < classCount; ++cls) {
+        const float* plane = data + (4LL + cls) * candidateCount;
+        jint candidate = 0;
 #if defined(__aarch64__) || defined(__ARM_NEON)
-    // Candidate-parallel NEON: each class plane is contiguous in [84, 8400].
-    const float32x4_t negativeInfinity = vdupq_n_f32(-INFINITY);
-    const float32x4_t maxFinite = vdupq_n_f32(FLT_MAX);
-    const float32x4_t minFinite = vdupq_n_f32(-FLT_MAX);
-    for (; candidate + 4 <= candidateCount; candidate += 4) {
-        float32x4_t best = negativeInfinity;
-        int32x4_t bestClass = vdupq_n_s32(-1);
-        for (jint cls = 0; cls < classCount; ++cls) {
-            const float32x4_t score = vld1q_f32(data + (4LL + cls) * candidateCount + candidate);
-            const uint32x4_t finiteMask = vandq_u32(vcleq_f32(score, maxFinite), vcgeq_f32(score, minFinite));
+        const float32x4_t maxFinite = vdupq_n_f32(FLT_MAX);
+        const float32x4_t minFinite = vdupq_n_f32(-FLT_MAX);
+        const int32x4_t classVector = vdupq_n_s32(cls);
+        for (; candidate + 4 <= candidateCount; candidate += 4) {
+            const float32x4_t score = vld1q_f32(plane + candidate);
+            const float32x4_t best = vld1q_f32(outConfidences + candidate);
+            const int32x4_t oldClass = vld1q_s32(outClasses + candidate);
+            const uint32x4_t finiteMask = vandq_u32(
+                vcleq_f32(score, maxFinite), vcgeq_f32(score, minFinite));
             const uint32x4_t better = vandq_u32(finiteMask, vcgtq_f32(score, best));
-            best = vbslq_f32(better, score, best);
-            bestClass = vbslq_s32(better, vdupq_n_s32(cls), bestClass);
+            vst1q_f32(outConfidences + candidate, vbslq_f32(better, score, best));
+            vst1q_s32(outClasses + candidate, vbslq_s32(better, classVector, oldClass));
         }
-        alignas(16) float scores[4];
-        alignas(16) int classes[4];
-        vst1q_f32(scores, best);
-        vst1q_s32(classes, bestClass);
-        for (int lane = 0; lane < 4; ++lane) {
-            if (classes[lane] >= 0 && scores[lane] >= threshold) {
-                outIndices[accepted] = candidate + lane;
-                outClasses[accepted] = classes[lane];
-                outConfidences[accepted] = std::min(1.0f, std::max(0.0f, scores[lane]));
-                ++accepted;
+#endif
+        for (; candidate < candidateCount; ++candidate) {
+            const float score = plane[candidate];
+            if (std::isfinite(score) && score > outConfidences[candidate]) {
+                outConfidences[candidate] = score;
+                outClasses[candidate] = cls;
             }
         }
     }
-#endif
 
-    // Scalar tail and portable fallback. Preserve first-class tie behavior.
-    for (; candidate < candidateCount; ++candidate) {
-        float best = -INFINITY;
-        jint bestClass = -1;
-        for (jint cls = 0; cls < classCount; ++cls) {
-            const float score = data[(4LL + cls) * candidateCount + candidate];
-            if (std::isfinite(score) && score > best) {
-                best = score;
-                bestClass = cls;
-            }
-        }
-        if (bestClass >= 0 && best >= threshold) {
+    jint accepted = 0;
+    for (jint candidate = 0; candidate < candidateCount; ++candidate) {
+        const float score = outConfidences[candidate];
+        if (outClasses[candidate] >= 0 && score >= threshold) {
             outIndices[accepted] = candidate;
-            outClasses[accepted] = bestClass;
-            outConfidences[accepted] = std::min(1.0f, std::max(0.0f, best));
+            outClasses[accepted] = outClasses[candidate];
+            outConfidences[accepted] = std::min(1.0f, std::max(0.0f, score));
             ++accepted;
         }
     }
