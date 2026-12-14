@@ -124,7 +124,7 @@ class YoloDecoder(
             config.scoreActivation == YoloScoreActivation.NONE
         if (nativeEligible) {
             acceptedCount = NativeYoloScoreReducer.reduceChannelsFirst(
-                tensor.values,
+                output.values,
                 tensor.candidateCount,
                 config.classCount,
                 config.confidenceThreshold,
