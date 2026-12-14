@@ -6,8 +6,8 @@ import kotlin.math.roundToInt
 /**
  * Fused YUV/NV21 -> RGB -> resize/letterbox path.
  *
- * Only the model-sized output tensor is allocated. This avoids creating a
- * full-resolution Float RGB tensor and then allocating a second resized copy.
+ * Only the model-sized output tensor is allocated. Bilinear interpolation is
+ * performed in YUV space so each output pixel needs only one RGB conversion.
  */
 class YuvLetterboxPreprocessor(
     private val reader: Yuv420Reader = Yuv420Reader(),
@@ -50,23 +50,12 @@ class YuvLetterboxPreprocessor(
                 val x1 = minOf(x0 + 1, frame.width - 1)
                 val wx = sourceX - x0
 
-                val rgb00 = reader.readRgb(frame, x0, y0)
-                val rgb10 = reader.readRgb(frame, x1, y0)
-                val rgb01 = reader.readRgb(frame, x0, y1)
-                val rgb11 = reader.readRgb(frame, x1, y1)
+                val rgb = reader.readBilinearRgb(frame, x0, y0, x1, y1, wx, wy)
                 val targetIndex = (padTop + dy) * targetWidth + padLeft + dx
 
-                for (channel in 0..2) {
-                    val shift = 16 - channel * 8
-                    val p00 = (rgb00 ushr shift) and 0xFF
-                    val p10 = (rgb10 ushr shift) and 0xFF
-                    val p01 = (rgb01 ushr shift) and 0xFF
-                    val p11 = (rgb11 ushr shift) and 0xFF
-                    val top = p00 + (p10 - p00) * wx
-                    val bottom = p01 + (p11 - p01) * wx
-                    output[channel * targetPixels + targetIndex] =
-                        (top + (bottom - top) * wy) / 255f
-                }
+                output[targetIndex] = ((rgb ushr 16) and 0xFF) / 255f
+                output[targetPixels + targetIndex] = ((rgb ushr 8) and 0xFF) / 255f
+                output[2 * targetPixels + targetIndex] = (rgb and 0xFF) / 255f
             }
         }
 
