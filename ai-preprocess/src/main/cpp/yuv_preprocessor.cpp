@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstddef>
 
 namespace {
 inline uint8_t sample(const uint8_t* p, int row, int pixel, int x, int y) {
