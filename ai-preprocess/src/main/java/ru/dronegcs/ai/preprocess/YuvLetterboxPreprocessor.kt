@@ -20,9 +20,13 @@ class YuvLetterboxPreprocessor(
         require(targetWidth > 0 && targetHeight > 0)
         require(targetWidth <= Int.MAX_VALUE / targetHeight / 3) { "Target tensor is too large" }
 
-        val scale = minOf(targetWidth.toFloat() / frame.width, targetHeight.toFloat() / frame.height)
-        val resizedWidth = (frame.width * scale).roundToInt().coerceIn(1, targetWidth)
-        val resizedHeight = (frame.height * scale).roundToInt().coerceIn(1, targetHeight)
+        val rotation = ((frame.rotationDegrees % 360) + 360) % 360
+        require(rotation == 0 || rotation == 90 || rotation == 180 || rotation == 270) { "Unsupported frame rotation: $rotation" }
+        val sourceWidth = if (rotation == 90 || rotation == 270) frame.height else frame.width
+        val sourceHeight = if (rotation == 90 || rotation == 270) frame.width else frame.height
+        val scale = minOf(targetWidth.toFloat() / sourceWidth, targetHeight.toFloat() / sourceHeight)
+        val resizedWidth = (sourceWidth * scale).roundToInt().coerceIn(1, targetWidth)
+        val resizedHeight = (sourceHeight * scale).roundToInt().coerceIn(1, targetHeight)
         val padLeft = (targetWidth - resizedWidth) / 2
         val padTop = (targetHeight - resizedHeight) / 2
         val targetPixels = targetWidth * targetHeight
@@ -41,25 +45,25 @@ class YuvLetterboxPreprocessor(
                 y.buffer, y.buffer.position(), y.buffer.limit(), y.rowStride, y.pixelStride,
                 u.buffer, u.buffer.position(), u.buffer.limit(), u.rowStride, u.pixelStride,
                 v.buffer, v.buffer.position(), v.buffer.limit(), v.rowStride, v.pixelStride,
-                frame.width, frame.height, 1, output, targetWidth, targetHeight, padValue,
+                frame.width, frame.height, 1, rotation, output, targetWidth, targetHeight, padValue,
             )
         } else false
 
         if (!nativeDone) {
             output.fill(padValue)
             for (dy in 0 until resizedHeight) {
-                val sourceY = ((dy + 0.5f) * frame.height / resizedHeight - 0.5f)
-                    .coerceIn(0f, (frame.height - 1).toFloat())
+                val sourceY = ((dy + 0.5f) * sourceHeight / resizedHeight - 0.5f)
+                    .coerceIn(0f, (sourceHeight - 1).toFloat())
                 val y0 = sourceY.toInt()
                 val y1 = minOf(y0 + 1, frame.height - 1)
                 val wy = sourceY - y0
                 for (dx in 0 until resizedWidth) {
-                    val sourceX = ((dx + 0.5f) * frame.width / resizedWidth - 0.5f)
-                        .coerceIn(0f, (frame.width - 1).toFloat())
+                    val sourceX = ((dx + 0.5f) * sourceWidth / resizedWidth - 0.5f)
+                        .coerceIn(0f, (sourceWidth - 1).toFloat())
                     val x0 = sourceX.toInt()
                     val x1 = minOf(x0 + 1, frame.width - 1)
                     val wx = sourceX - x0
-                    val rgb = reader.readBilinearRgb(frame, x0, y0, x1, y1, wx, wy)
+                    val rgb = readRotatedBilinearRgb(frame, x0, y0, x1, y1, wx, wy, rotation)
                     val index = (padTop + dy) * targetWidth + padLeft + dx
                     output[index] = ((rgb ushr 16) and 0xFF) / 255f
                     output[targetPixels + index] = ((rgb ushr 8) and 0xFF) / 255f
@@ -69,7 +73,7 @@ class YuvLetterboxPreprocessor(
         }
 
         val transform = LetterboxTransform(
-            sourceWidth = frame.width, sourceHeight = frame.height,
+            sourceWidth = sourceWidth, sourceHeight = sourceHeight,
             targetWidth = targetWidth, targetHeight = targetHeight,
             resizedWidth = resizedWidth, resizedHeight = resizedHeight,
             scaleX = resizedWidth.toFloat() / frame.width,
@@ -78,4 +82,35 @@ class YuvLetterboxPreprocessor(
         )
         return LetterboxedTensor(RgbTensor(targetWidth, targetHeight, output), transform)
     }
+    private fun readRotatedBilinearRgb(
+        frame: VideoFrame, x0: Int, y0: Int, x1: Int, y1: Int,
+        wx: Float, wy: Float, rotation: Int,
+    ): Int {
+        fun packed(x: Int, y: Int): Long {
+            val sx: Int
+            val sy: Int
+            when (rotation) {
+                90 -> { sx = y; sy = frame.height - 1 - x }
+                180 -> { sx = frame.width - 1 - x; sy = frame.height - 1 - y }
+                270 -> { sx = frame.width - 1 - y; sy = x }
+                else -> { sx = x; sy = y }
+            }
+            return (sx.toLong() shl 32) or (sy.toLong() and 0xFFFFFFFFL)
+        }
+        fun read(x: Int, y: Int): Int {
+            val p = packed(x, y)
+            return reader.readRgb(frame, (p ushr 32).toInt(), p.toInt())
+        }
+        val c00 = read(x0, y0); val c10 = read(x1, y0)
+        val c01 = read(x0, y1); val c11 = read(x1, y1)
+        fun channel(shift: Int): Int {
+            val a = (c00 ushr shift) and 255; val b = (c10 ushr shift) and 255
+            val c = (c01 ushr shift) and 255; val d = (c11 ushr shift) and 255
+            val top = a + (b - a) * wx
+            val bottom = c + (d - c) * wx
+            return (top + (bottom - top) * wy).roundToInt().coerceIn(0, 255)
+        }
+        return (channel(16) shl 16) or (channel(8) shl 8) or channel(0)
+    }
+
 }
