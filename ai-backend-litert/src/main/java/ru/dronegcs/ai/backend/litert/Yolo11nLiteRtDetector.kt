@@ -123,7 +123,6 @@ class Yolo11nLiteRtDetector(
         stageStartedNs = SystemClock.elapsedRealtimeNanos()
         compiledModel!!.run(inputBuffers, outputBuffers)
         val modelRunMs = elapsedMs(stageStartedNs)
-        val nativeExecutionMs = compiledModel!!.lastNativeInferenceDurationNanoseconds / 1_000_000.0
 
         stageStartedNs = SystemClock.elapsedRealtimeNanos()
         val rawOutput = outputBuffers[0].readFloat()
@@ -151,8 +150,8 @@ class Yolo11nLiteRtDetector(
         val decodeMs = elapsedMs(stageStartedNs)
 
         val completedNs = SystemClock.elapsedRealtimeNanos()
-        val timings = "Stages ms: prep=%.1f write=%.1f run=%.1f native=%.1f read=%.1f decode=%.1f".format(
-            preprocessMs, inputWriteMs, modelRunMs, nativeExecutionMs, outputReadMs, decodeMs,
+        val timings = "Stages ms: prep=%.1f write=%.1f run=%.1f read=%.1f decode=%.1f".format(
+            preprocessMs, inputWriteMs, modelRunMs, outputReadMs, decodeMs,
         )
         val runtimeStatus = RuntimeEnvironment.status
         val diagnostics = if (ENABLE_TENSOR_DIAGNOSTICS) {
