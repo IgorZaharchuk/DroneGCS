@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Size
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -13,6 +14,8 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
@@ -81,10 +84,24 @@ class CameraAiTestActivity : ComponentActivity() {
                 val provider = providerFuture.get()
                 cameraProvider = provider
 
-                val preview = Preview.Builder().build().also {
+                // Request Full HD for both use cases. CameraX may negotiate a lower
+                // size when the camera cannot provide this combination concurrently.
+                val fullHdSelector = ResolutionSelector.Builder()
+                    .setResolutionStrategy(
+                        ResolutionStrategy(
+                            Size(1920, 1080),
+                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+                        )
+                    )
+                    .build()
+
+                val preview = Preview.Builder()
+                    .setResolutionSelector(fullHdSelector)
+                    .build().also {
                     it.surfaceProvider = previewView.surfaceProvider
                 }
                 val analysis = ImageAnalysis.Builder()
+                    .setResolutionSelector(fullHdSelector)
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
 
@@ -127,7 +144,7 @@ class CameraAiTestActivity : ComponentActivity() {
                     preview,
                     analysis,
                 )
-                statusView.text = "Starting phone camera…"
+                statusView.text = "Starting phone camera…\nRequested: 1920×1080 (actual size will be reported below)."
             } catch (error: Exception) {
                 statusView.text = "Camera start failed: ${error.message}"
             }
