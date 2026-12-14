@@ -197,7 +197,7 @@ class Yuv420Reader(
     private fun validatePlanes(frame: VideoFrame) {
         val expected = if (frame.pixelFormat == PixelFormat.NV21) 1 else 3
         require(frame.planes.size == expected) {
-            "\${frame.pixelFormat} requires $expected plane(s), got \${frame.planes.size}"
+            "${frame.pixelFormat} requires $expected plane(s), got ${frame.planes.size}"
         }
         if (frame.pixelFormat == PixelFormat.NV21) {
             require(frame.width % 2 == 0 && frame.height % 2 == 0) {
@@ -224,7 +224,7 @@ class Yuv420Reader(
     private fun absoluteUnsigned(plane: FramePlane, index: Int): Int {
         val buffer = plane.buffer
         require(index >= buffer.position() && index < buffer.limit()) {
-            "Plane buffer underflow: index=$index, position=\${buffer.position()}, limit=\${buffer.limit()}"
+            "Plane buffer underflow: index=$index, position=${buffer.position()}, limit=${buffer.limit()}"
         }
         return buffer.get(index).toInt() and 0xFF
     }
