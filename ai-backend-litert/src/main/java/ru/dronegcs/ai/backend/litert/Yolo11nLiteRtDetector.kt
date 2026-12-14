@@ -66,6 +66,7 @@ class Yolo11nLiteRtDetector(
             // misleading successful CPU execution.
             disableAutoFallbackToCpu()
             qualcommOptions = CompiledModel.QualcommOptions(
+                enableJustInTime = true,
                 htpPerformanceMode = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST,
                 profiling = CompiledModel.QualcommOptions.Profiling.BASIC,
             )
@@ -109,7 +110,6 @@ class Yolo11nLiteRtDetector(
         // The preprocessor already returns the exact contiguous CHW tensor.
         // Pass it directly to LiteRT instead of copying another 4.9 MB per frame.
         val modelInput = letterboxed.tensor.data
-        val copyMs = 0.0
 
         stageStartedNs = SystemClock.elapsedRealtimeNanos()
         inputBuffers[0].writeFloat(modelInput)
@@ -199,7 +199,7 @@ class Yolo11nLiteRtDetector(
                         "LiteRT Qualcomm NPU provider libraries are not ready"
                     }
 
-                    status = "Qualcomm HTP requested; CPU fallback disabled; deviceSupported=$supported libraryReady=$ready"
+                    status = "Qualcomm HTP requested; CPU fallback disabled; JIT enabled; deviceSupported=$supported libraryReady=$ready"
                     // Never construct a default CPU environment in NPU-only mode.
                     Environment.create(appContext, provider).also { instance = it }
                 }
