@@ -43,7 +43,7 @@ jobs:
       - name: Prepare customized AUSBC modules
         run: bash scripts/prepare_uvc.sh
 
-      - name: Run AI core and preprocessing unit tests
+      - name: Run AI core, preprocessing and YOLO unit tests
         run: gradle --no-daemon :ai-core:testDebugUnitTest :ai-preprocess:testDebugUnitTest :ai-yolo:testDebugUnitTest
 
       - name: Build APK
