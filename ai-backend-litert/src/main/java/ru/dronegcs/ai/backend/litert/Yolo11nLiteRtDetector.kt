@@ -119,7 +119,7 @@ class Yolo11nLiteRtDetector(
             detections = detections,
             sourceWidth = frame.width,
             sourceHeight = frame.height,
-            diagnostics = "$inputStats\\n$outputStats",
+            diagnostics = "$inputStats\n$outputStats",
         )
     }
 
@@ -189,9 +189,9 @@ class Yolo11nLiteRtDetector(
             append("Output: min=%.3f max=%.3f finite=%d/%d".format(
                 outputMin, outputMax, outputFinite, values.size
             ))
-            append("\\nClass scores: min=%.3f max=%.3f".format(scoreMin, scoreMax))
-            append("\\nCandidates best-class >= .01/.10/.25: $above001/$above010/$above025")
-            append("\\nTop candidates: $top")
+            append("\nClass scores: min=%.3f max=%.3f".format(scoreMin, scoreMax))
+            append("\nCandidates best-class >= .01/.10/.25: $above001/$above010/$above025")
+            append("\nTop candidates: $top")
         }
     }
 

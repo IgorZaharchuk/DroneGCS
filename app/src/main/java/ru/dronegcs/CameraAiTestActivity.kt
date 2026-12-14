@@ -63,10 +63,10 @@ class CameraAiTestActivity : ComponentActivity() {
         statusView = TextView(this).apply {
             text = "Phone camera AI test\\nLoading YOLO11n COCO / LiteRT CPU…"
             setTextColor(Color.WHITE)
-            textSize = 11f
+            textSize = 10f
             typeface = Typeface.MONOSPACE
             includeFontPadding = false
-            maxLines = 12
+            maxLines = 14
             setPadding(12, 9, 12, 9)
             setBackgroundColor(0xB3000000.toInt())
             layoutParams = FrameLayout.LayoutParams(
