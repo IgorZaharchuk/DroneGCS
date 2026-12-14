@@ -5,8 +5,11 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Size
+import android.graphics.Color
+import android.graphics.Typeface
+import android.view.Gravity
 import android.view.ViewGroup
-import android.widget.LinearLayout
+import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -51,17 +54,30 @@ class CameraAiTestActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         previewView = PreviewView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
             )
             scaleType = PreviewView.ScaleType.FILL_CENTER
         }
         statusView = TextView(this).apply {
-            text = "Phone camera AI test\nLoading YOLO11n COCO / LiteRT CPU…"
-            setPadding(16, 12, 16, 16)
+            text = "Phone camera AI test\\nLoading YOLO11n COCO / LiteRT CPU…"
+            setTextColor(Color.WHITE)
+            textSize = 13f
+            typeface = Typeface.MONOSPACE
+            includeFontPadding = false
+            maxLines = 6
+            setPadding(12, 9, 12, 9)
+            setBackgroundColor(0xB3000000.toInt())
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL,
+            ).apply {
+                setMargins(8, 8, 8, 0)
+            }
         }
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        val root = FrameLayout(this).apply {
             addView(previewView)
             addView(statusView)
         }
