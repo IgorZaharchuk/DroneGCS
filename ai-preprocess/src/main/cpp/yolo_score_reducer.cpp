@@ -22,22 +22,22 @@ Java_ru_dronegcs_ai_preprocess_NativeYoloScoreReducer_nativeReduce(
         env->GetArrayLength(classesArray) < candidateCount ||
         env->GetArrayLength(confidencesArray) < candidateCount) return -1;
 
-    auto* data = static_cast<jfloat*>(env->GetPrimitiveArrayCritical(tensorArray, nullptr));
+    auto* data = static_cast<jfloat*>(env->GetFloatArrayElements(tensorArray, nullptr));
     if (!data) return -1;
-    auto* outIndices = static_cast<jint*>(env->GetPrimitiveArrayCritical(indicesArray, nullptr));
+    auto* outIndices = static_cast<jint*>(env->GetIntArrayElements(indicesArray, nullptr));
     if (!outIndices) {
-        env->ReleasePrimitiveArrayCritical(tensorArray, data, JNI_ABORT);
+        env->ReleaseFloatArrayElements(tensorArray, data, JNI_ABORT);
         return -1;
     }
-    auto* outClasses = static_cast<jint*>(env->GetPrimitiveArrayCritical(classesArray, nullptr));
+    auto* outClasses = static_cast<jint*>(env->GetIntArrayElements(classesArray, nullptr));
     if (!outClasses) {
-        env->ReleasePrimitiveArrayCritical(indicesArray, outIndices, 0);
+        env->ReleaseIntArrayElements(indicesArray, outIndices, 0);
         env->ReleasePrimitiveArrayCritical(tensorArray, data, JNI_ABORT);
         return -1;
     }
-    auto* outConfidences = static_cast<jfloat*>(env->GetPrimitiveArrayCritical(confidencesArray, nullptr));
+    auto* outConfidences = static_cast<jfloat*>(env->GetFloatArrayElements(confidencesArray, nullptr));
     if (!outConfidences) {
-        env->ReleasePrimitiveArrayCritical(classesArray, outClasses, 0);
+        env->ReleaseIntArrayElements(classesArray, outClasses, 0);
         env->ReleasePrimitiveArrayCritical(indicesArray, outIndices, 0);
         env->ReleasePrimitiveArrayCritical(tensorArray, data, JNI_ABORT);
         return -1;
@@ -87,7 +87,7 @@ Java_ru_dronegcs_ai_preprocess_NativeYoloScoreReducer_nativeReduce(
         }
     }
 
-    env->ReleasePrimitiveArrayCritical(confidencesArray, outConfidences, 0);
+    env->ReleaseFloatArrayElements(confidencesArray, outConfidences, 0);
     env->ReleasePrimitiveArrayCritical(classesArray, outClasses, 0);
     env->ReleasePrimitiveArrayCritical(indicesArray, outIndices, 0);
     env->ReleasePrimitiveArrayCritical(tensorArray, data, JNI_ABORT);
