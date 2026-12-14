@@ -19,9 +19,8 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
-import ru.dronegcs.ai.core.Detector
+import ru.dronegcs.ai.backend.litert.Yolo11nLiteRtDetector
 import ru.dronegcs.ai.core.FramePlane
-import ru.dronegcs.ai.core.InferenceResult
 import ru.dronegcs.ai.core.LatestFrameProcessor
 import ru.dronegcs.ai.core.PixelFormat
 import ru.dronegcs.ai.core.VideoFrame
@@ -29,8 +28,8 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /**
- * Temporary phone-camera input for validating the source-independent AI frame path.
- * This intentionally uses a probe detector: no model/backend is loaded yet.
+ * Temporary phone-camera input for validating real YOLO inference independently
+ * from the HDMI/UVC path. Preview and analysis remain separate CameraX use cases.
  */
 class CameraAiTestActivity : ComponentActivity() {
     private lateinit var previewView: PreviewView
@@ -58,7 +57,7 @@ class CameraAiTestActivity : ComponentActivity() {
             scaleType = PreviewView.ScaleType.FILL_CENTER
         }
         statusView = TextView(this).apply {
-            text = "Phone camera input test\nNo AI model loaded — checking frame delivery only."
+            text = "Phone camera AI test\nLoading YOLO11n COCO / LiteRT CPU…"
             setPadding(16, 12, 16, 16)
         }
         val root = LinearLayout(this).apply {
@@ -98,15 +97,15 @@ class CameraAiTestActivity : ComponentActivity() {
                 val preview = Preview.Builder()
                     .setResolutionSelector(fullHdSelector)
                     .build().also {
-                    it.surfaceProvider = previewView.surfaceProvider
-                }
+                        it.surfaceProvider = previewView.surfaceProvider
+                    }
                 val analysis = ImageAnalysis.Builder()
                     .setResolutionSelector(fullHdSelector)
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
 
                 frameProcessor = LatestFrameProcessor(
-                    detector = FrameIngressProbe(),
+                    detector = Yolo11nLiteRtDetector(this),
                     onResult = { result ->
                         receivedFrames++
                         val now = SystemClock.elapsedRealtime()
@@ -115,18 +114,25 @@ class CameraAiTestActivity : ComponentActivity() {
                                 (now - lastUpdateMs).coerceAtLeast(1)
                             lastCount = receivedFrames
                             lastUpdateMs = now
+                            val inferenceMs =
+                                (result.inferenceCompletedNs - result.inferenceStartedNs) / 1_000_000.0
+                            val detections = result.detections
+                            val previewText = detections.take(5).joinToString(", ") {
+                                "${it.label} ${(it.confidence * 100).toInt()}%"
+                            }.ifEmpty { "none" }
                             runOnUiThread {
                                 statusView.text =
-                                    "Phone camera input test\n" +
-                                    "Frames: $receivedFrames  |  Pipeline: %.1f FPS\n".format(fps) +
+                                    "Phone camera AI test\n" +
+                                    "Frames: $receivedFrames  |  Inference: %.1f FPS\n".format(fps) +
                                     "Frame: ${result.sourceWidth}×${result.sourceHeight}\n" +
-                                    "Model: not loaded — this screen tests frame delivery only."
+                                    "YOLO11n / LiteRT CPU: %.1f ms\n".format(inferenceMs) +
+                                    "Objects: ${detections.size}\n$previewText"
                             }
                         }
                     },
                     onError = { error ->
                         runOnUiThread {
-                            statusView.text = "AI frame pipeline error: ${error.message}"
+                            statusView.text = "YOLO / LiteRT error: ${error.message}"
                         }
                     },
                 )
@@ -144,7 +150,9 @@ class CameraAiTestActivity : ComponentActivity() {
                     preview,
                     analysis,
                 )
-                statusView.text = "Starting phone camera…\nRequested: 1920×1080 (actual size will be reported below)."
+                statusView.text =
+                    "Phone camera AI test\nLoading YOLO11n COCO / LiteRT CPU…\n" +
+                    "Requested: 1920×1080 (actual size will be reported below)."
             } catch (error: Exception) {
                 statusView.text = "Camera start failed: ${error.message}"
             }
@@ -184,26 +192,5 @@ class CameraAiTestActivity : ComponentActivity() {
         }
 
         override fun close() = image.close()
-    }
-
-    private class FrameIngressProbe : Detector {
-        override val backendName: String = "CameraX frame-ingress probe"
-        override fun initialize() = Unit
-
-        override fun detect(frame: VideoFrame): InferenceResult {
-            val started = SystemClock.elapsedRealtimeNanos()
-            // No model or pixel processing: validate ownership, timestamps and frame delivery.
-            val completed = SystemClock.elapsedRealtimeNanos()
-            return InferenceResult(
-                frameTimestampNs = frame.timestampNs,
-                inferenceStartedNs = started,
-                inferenceCompletedNs = completed,
-                detections = emptyList(),
-                sourceWidth = frame.width,
-                sourceHeight = frame.height,
-            )
-        }
-
-        override fun close() = Unit
     }
 }

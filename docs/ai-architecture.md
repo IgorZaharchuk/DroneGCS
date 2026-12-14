@@ -8,12 +8,22 @@ remain the only UVC capture implementation. AI modules must not depend on them.
 - `:ai-core`: source-independent frame, detector, and detection contracts.
 - `:ai-preprocess`: stride-aware NV21/YUV_420_888 reading, configurable BT.601/BT.709 limited-range conversion, CHW RGB tensors, and bilinear letterbox resize with inverse coordinate mapping.
 - `:ai-yolo`: explicit YOLO output tensor contracts, YOLOv5-style objectness and YOLOv8-style class-score decoding, coordinate mapping, and class-aware or class-agnostic NMS.
-- `:ai-backend-litert`: LiteRT with Qualcomm QNN/HTP execution.
-- `:ai-backend-ncnn`: ncnn Vulkan/CPU execution.
+- `:ai-backend-litert`: LiteRT CompiledModel backend; the first real detector is YOLO11n COCO on CPU. Qualcomm QNN/HTP acceleration is a separate qualification step.
+- `:ai-backend-ncnn`: ncnn Vulkan/CPU execution foundation; inference is not yet connected.
 
-The app connects the existing UVC output and a temporary CameraX source to the
-same `VideoFrame` contract. The phone-camera test source is only an input
-adapter, not a second capture engine.
+## Models and export
+
+The CI workflow exports the pinned Ultralytics YOLO11n COCO checkpoint to a
+640x640 FP32 LiteRT model and places the generated `yolo11n.tflite` in the
+app assets directory before Android compilation. The export script verifies
+the exact model contract expected by the Kotlin adapter: NHWC RGB float32
+input `[1,640,640,3]` and raw detection output `[1,84,8400]`.
+The binary model is generated in CI and is not committed to the repository.
+
+YOLO11 is distributed by Ultralytics under AGPL-3.0 by default, including
+pretrained checkpoints. Review the model license before redistributing builds
+or using it in a closed-source product; Ultralytics offers a separate
+Enterprise license.
 
 ## Independent video and inference pipelines
 
@@ -24,16 +34,16 @@ capture adapter has already demonstrated 60 FPS. The existing verified mode
 is 1920x1080 at 30 FPS. Do not reduce preview resolution, crop the displayed
 frame, or throttle preview to satisfy AI inference.
 
-AI inference is a separate, best-effort consumer of captured frames. It may
-choose its own model input dimensions, tensor format, and inference rate
-according to detection quality and device load. If inference cannot keep up,
-drop stale AI frames and process the newest available frame; never queue an
-unbounded backlog and never block UVC capture, decoding, or display. Prefer
-reducing AI inference frequency before changing its input dimensions. Model
-input sizing (including 640, 960, or 1280 square inputs) remains an empirical
-benchmark decision and must not be hardcoded as a video-preview setting.
+AI inference is a separate, best-effort consumer. It may choose its own model
+input dimensions, tensor format, and inference rate according to detection
+quality and device load. If inference cannot keep up, drop stale AI frames and
+process the newest available frame; never queue an unbounded backlog and never
+block UVC capture, decoding, or display. Prefer reducing inference frequency
+before changing its input dimensions. Model input sizing (including 640, 960,
+or 1280 square inputs) remains an empirical benchmark decision and must not be
+hardcoded as a video-preview setting.
 
-Each inference result must retain the source frame timestamp, in addition to
+Each inference result retains the source frame timestamp, in addition to
 inference start and completion timestamps, so detections and overlays can be
 associated with the frame that produced them rather than the time inference
 finished.
@@ -42,9 +52,9 @@ finished.
 
 A `VideoFrame` exposes the original plane layout, row stride, pixel stride,
 and monotonic source timestamp. The source owns its buffers until `close()`;
-the consumer must close every accepted or dropped frame. The pipeline will
-use a bounded latest-frame policy so inference cannot build an unbounded
-queue or block the UVC callback.
+the consumer must close every accepted or dropped frame. The pipeline uses a
+bounded latest-frame policy so inference cannot build an unbounded queue or
+block the camera callback.
 
 Bitmap is not part of the public API. Backend-specific tensor copies may still
 be required; zero-copy is not assumed.
@@ -61,25 +71,25 @@ Decoded boxes are mapped through the exact preprocessing letterbox transform
 to normalized source-frame coordinates before NMS. NMS can be class-aware
 (default) or class-agnostic.
 
-The backend adapter must match this contract to the actual exported model.
-Other output structures (multi-head/anchor outputs, segmentation, pose, OBB,
-or model-specific decoded outputs) require explicit adapters rather than
-implicit shape guessing.
+The YOLO11n adapter explicitly matches the exported model's verified
+`[1,84,8400]` output: channels-first, center/width/height boxes in model
+pixels, 80 class scores, and no additional objectness channel.
 
 ## Current prototype status
 
-- `ai-core`: source-independent frame/result contracts and the bounded latest-frame processor are implemented.
-- `ai-preprocess`: stride-aware YUV readers, color conversion, letterbox transforms and tests are implemented.
-- The CameraX test activity feeds phone-camera frames into the same frame contract and reports pipeline throughput. It currently uses a diagnostic probe detector; it does not load a model or perform inference.
-- `ai-yolo`: backend-independent decoding and NMS are implemented and covered by unit tests. No model is loaded yet.
-- `ai-backend-litert` and `ai-backend-ncnn` remain module foundations; real backend inference remains to be implemented.
+- `:ai-core`: source-independent frame/result contracts and the bounded latest-frame processor are implemented.
+- `:ai-preprocess`: stride-aware YUV readers, color conversion, letterbox transforms and tests are implemented.
+- `:ai-yolo`: backend-independent decoding and NMS are implemented and covered by unit tests.
+- `:ai-backend-litert`: YOLO11n COCO inference is implemented with LiteRT CompiledModel on CPU; the generated model's input/output contract is checked during CI export.
+- The CameraX test activity now sends phone-camera frames through real YOLO11n inference and reports inference FPS, latency, and detections. Bounding-box overlay and camera/preview coordinate alignment remain a follow-up.
+- `:ai-backend-ncnn` remains a module foundation; real inference is not yet implemented.
 - Existing UVC capture and preview remain separate and unchanged.
 
 ## Implementation order
 
 1. Keep the frame ownership/lifecycle contract stable and cover races with tests.
-2. Implement and validate the model-specific output adapter against the actual exported YOLO model.
-3. Implement LiteRT/QNN inference and verify actual HTP execution on Galaxy Z Fold 7.
-4. Implement ncnn Vulkan/CPU using the same detector contract.
-5. Route UVC frames into the AI consumer without modifying capture, decode or preview behavior.
+2. Validate real YOLO11n CPU inference and detections using the phone camera.
+3. Add a timestamp-correct bounding-box overlay, then connect UVC frames without modifying capture, decode, or preview behavior.
+4. Qualify actual Qualcomm QNN/HTP execution on Galaxy Z Fold 7; a successful NPU model creation alone is not proof that all operations execute on the NPU.
+5. Implement ncnn Vulkan/CPU using the same detector contract.
 6. Benchmark detection quality, confidence, frame age, inference FPS, power and thermal behavior on Galaxy Z Fold 7. Select AI input dimensions and inference-rate defaults from those measurements.
