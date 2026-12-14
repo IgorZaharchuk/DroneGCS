@@ -56,12 +56,12 @@ class Yolo11nLiteRtDetector(
     private var outputBuffers: List<TensorBuffer> = emptyList()
     private val chwInput = FloatArray(INPUT_ELEMENTS)
 
-    override val backendName: String = "LiteRT NPU (Qualcomm HTP requested) -> CPU fallback / YOLO11n COCO"
+    override val backendName: String = "LiteRT Qualcomm HTP NPU-only / YOLO11n COCO"
 
     override fun initialize() {
         check(compiledModel == null) { "Detector is already initialized" }
 
-        val options = CompiledModel.Options(Accelerator.NPU, Accelerator.CPU).apply {
+        val options = CompiledModel.Options(Accelerator.NPU).apply {
             cpuOptions = CompiledModel.CpuOptions(numThreads = cpuThreads)
             qualcommOptions = CompiledModel.QualcommOptions(
                 htpPerformanceMode = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST,
@@ -289,7 +289,7 @@ class Yolo11nLiteRtDetector(
                     val provider = BuiltinNpuAcceleratorProvider(appContext)
                     val supported = provider.isDeviceSupported()
                     val ready = provider.isLibraryReady()
-                    status = "NPU deviceSupported=$supported libraryReady=$ready; NPU requested, CPU fallback enabled"
+                    status = "NPU-only requested; CPU fallback DISABLED; deviceSupported=$supported libraryReady=$ready"
                     val environment = if (supported && ready) {
                         Environment.create(appContext, provider)
                     } else {
