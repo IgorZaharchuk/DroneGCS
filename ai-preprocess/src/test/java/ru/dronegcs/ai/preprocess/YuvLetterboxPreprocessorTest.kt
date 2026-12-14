@@ -36,8 +36,8 @@ class YuvLetterboxPreprocessorTest {
                     116, 118, 120, 122,
                     118, 120, 122, 124,
                 ).map { it.toByte() }.toByteArray()), 4, 1),
-                FramePlane(ByteBuffer.wrap(byteArrayOf(124, 126, 128, 130).map { it.toByte() }.toByteArray()), 2, 1),
-                FramePlane(ByteBuffer.wrap(byteArrayOf(130, 128, 126, 124).map { it.toByte() }.toByteArray()), 2, 1),
+                FramePlane(ByteBuffer.wrap(intArrayOf(124, 126, 128, 130).map { it.toByte() }.toByteArray()), 2, 1),
+                FramePlane(ByteBuffer.wrap(intArrayOf(130, 128, 126, 124).map { it.toByte() }.toByteArray()), 2, 1),
             ),
         )
         assertMatchesReference(frame, tolerance = 0.01f)
