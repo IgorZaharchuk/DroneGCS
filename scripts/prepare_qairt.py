@@ -13,7 +13,9 @@ from pathlib import Path
 
 from remotezip import RemoteZip
 
-QAIRT_VERSION = "2.51.1.261002"
+# LiteRT's Qualcomm plugin requires QNN System API >= 1.16.0.
+# Qualcomm's API history maps QNN System 1.16.0 to QAIRT SDK 2.52.0.
+QAIRT_VERSION = "2.52.0.261104"
 QAIRT_URL = (
     "https://softwarecenter.qualcomm.com/api/download/software/sdks/"
     f"Qualcomm_AI_Runtime_Community/All/{QAIRT_VERSION}/v{QAIRT_VERSION}.zip"
@@ -34,7 +36,7 @@ REQUIRED = {
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--output", default="build/qairt-2.51.1")
+    parser.add_argument("--output", default="build/qairt-2.52.0")
     args = parser.parse_args()
     output = Path(args.output).resolve()
     if output.exists():
