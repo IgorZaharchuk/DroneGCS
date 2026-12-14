@@ -4,6 +4,7 @@ import ru.dronegcs.ai.core.FramePlane
 import ru.dronegcs.ai.core.PixelFormat
 import ru.dronegcs.ai.core.VideoFrame
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 /**
  * Stride-aware YUV420 reader.
@@ -60,6 +61,53 @@ class Yuv420Reader(
     internal fun readRgb(frame: VideoFrame, x: Int, y: Int): Int =
         yuvToRgb(readYuv(frame, x, y))
 
+    /**
+     * Bilinearly interpolates Y, U and V before one RGB conversion.
+     *
+     * YUV-to-RGB is linear apart from output clipping/rounding, so this avoids
+     * four separate RGB conversions for every resized model pixel.
+     */
+    internal fun readBilinearRgb(
+        frame: VideoFrame,
+        x0: Int,
+        y0: Int,
+        x1: Int,
+        y1: Int,
+        wx: Float,
+        wy: Float,
+    ): Int {
+        val yuv00 = readYuv(frame, x0, y0)
+        val yuv10 = readYuv(frame, x1, y0)
+        val yuv01 = readYuv(frame, x0, y1)
+        val yuv11 = readYuv(frame, x1, y1)
+
+        val yy = bilinear(
+            (yuv00 ushr 16) and 0xFF,
+            (yuv10 ushr 16) and 0xFF,
+            (yuv01 ushr 16) and 0xFF,
+            (yuv11 ushr 16) and 0xFF,
+            wx,
+            wy,
+        )
+        val u = bilinear(
+            (yuv00 ushr 8) and 0xFF,
+            (yuv10 ushr 8) and 0xFF,
+            (yuv01 ushr 8) and 0xFF,
+            (yuv11 ushr 8) and 0xFF,
+            wx,
+            wy,
+        )
+        val v = bilinear(
+            yuv00 and 0xFF,
+            yuv10 and 0xFF,
+            yuv01 and 0xFF,
+            yuv11 and 0xFF,
+            wx,
+            wy,
+        )
+        return yuvToRgb(yy, u, v)
+    }
+
     /** Packs Y, U, V into one Int to avoid per-pixel object allocation. */
     private fun readYuv(frame: VideoFrame, x: Int, y: Int): Int {
         val yy: Int
@@ -111,10 +159,45 @@ class Yuv420Reader(
         return (r shl 16) or (g shl 8) or b
     }
 
+    private fun yuvToRgb(y: Float, u: Float, v: Float): Int {
+        val c = max(0f, y - 16f)
+        val d = u - 128f
+        val e = v - 128f
+        val r: Int
+        val g: Int
+        val b: Int
+        when (colorMatrix) {
+            YuvColorMatrix.BT601_LIMITED -> {
+                r = clamp8(((298f * c + 409f * e) / 256f).roundToInt())
+                g = clamp8(((298f * c - 100f * d - 208f * e) / 256f).roundToInt())
+                b = clamp8(((298f * c + 516f * d) / 256f).roundToInt())
+            }
+            YuvColorMatrix.BT709_LIMITED -> {
+                r = clamp8(((298f * c + 459f * e) / 256f).roundToInt())
+                g = clamp8(((298f * c - 55f * d - 136f * e) / 256f).roundToInt())
+                b = clamp8(((298f * c + 541f * d) / 256f).roundToInt())
+            }
+        }
+        return (r shl 16) or (g shl 8) or b
+    }
+
+    private fun bilinear(
+        p00: Int,
+        p10: Int,
+        p01: Int,
+        p11: Int,
+        wx: Float,
+        wy: Float,
+    ): Float {
+        val top = p00 + (p10 - p00) * wx
+        val bottom = p01 + (p11 - p01) * wx
+        return top + (bottom - top) * wy
+    }
+
     private fun validatePlanes(frame: VideoFrame) {
         val expected = if (frame.pixelFormat == PixelFormat.NV21) 1 else 3
         require(frame.planes.size == expected) {
-            "${frame.pixelFormat} requires $expected plane(s), got ${frame.planes.size}"
+            "\${frame.pixelFormat} requires $expected plane(s), got \${frame.planes.size}"
         }
         if (frame.pixelFormat == PixelFormat.NV21) {
             require(frame.width % 2 == 0 && frame.height % 2 == 0) {
@@ -141,7 +224,7 @@ class Yuv420Reader(
     private fun absoluteUnsigned(plane: FramePlane, index: Int): Int {
         val buffer = plane.buffer
         require(index >= buffer.position() && index < buffer.limit()) {
-            "Plane buffer underflow: index=$index, position=${buffer.position()}, limit=${buffer.limit()}"
+            "Plane buffer underflow: index=$index, position=\${buffer.position()}, limit=\${buffer.limit()}"
         }
         return buffer.get(index).toInt() and 0xFF
     }
