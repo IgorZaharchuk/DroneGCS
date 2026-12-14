@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(dronegcs_yuv_preprocess LANGUAGES CXX)
+add_library(dronegcs_yuv_preprocess SHARED yuv_preprocessor.cpp)
+target_compile_features(dronegcs_yuv_preprocess PRIVATE cxx_std_17)
+target_compile_options(dronegcs_yuv_preprocess PRIVATE -O3 -ffast-math -fno-exceptions -fno-rtti)
