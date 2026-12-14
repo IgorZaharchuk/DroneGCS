@@ -43,7 +43,6 @@ class YuvLetterboxPreprocessorTest {
         assertMatchesReference(frame, tolerance = 0.01f)
     }
 
-
     @Test
     fun rotationIsAppliedBeforeLetterboxAndSwapsSourceDimensions() {
         val frame = FakeFrame(
@@ -52,7 +51,8 @@ class YuvLetterboxPreprocessorTest {
             pixelFormat = PixelFormat.YUV_420_888,
             planes = listOf(
                 FramePlane(ByteBuffer.wrap(byteArrayOf(
-                    90, 100, 110, 120, 130, 140, 150, 160
+                    90.toByte(), 100.toByte(), 110.toByte(), 120.toByte(),
+                    130.toByte(), 140.toByte(), 150.toByte(), 160.toByte(),
                 )), 4, 1),
                 FramePlane(ByteBuffer.wrap(byteArrayOf(128.toByte(), 128.toByte())), 2, 1),
                 FramePlane(ByteBuffer.wrap(byteArrayOf(128.toByte(), 128.toByte())), 2, 1),
