@@ -80,17 +80,43 @@ data class YoloDecoderConfig(
  * conversion, inverse letterbox mapping, clipping, and NMS. Model-specific
  * output tensor creation remains the responsibility of each inference backend.
  */
+data class YoloDecodeProfile(
+    val detections: List<Detection>,
+    val scoreScanMs: Double,
+    val boxMapMs: Double,
+    val nmsMs: Double,
+    val candidatesScanned: Int,
+    val candidatesAboveThreshold: Int,
+)
+
+/**
+ * Decodes common YOLO detection heads into the app-wide Detection contract.
+ */
 class YoloDecoder(
     private val config: YoloDecoderConfig,
 ) {
     fun decode(
         output: YoloOutputTensor,
         transform: LetterboxTransform,
-    ): List<Detection> {
+    ): List<Detection> = decodeProfiled(output, transform).detections
+
+    /**
+     * Profiled two-pass decoder. The score pass scans the 80 class channels once;
+     * the geometry pass touches only candidates that passed the confidence gate.
+     * Tensor shape is validated once by TensorView, so hot-loop reads are unchecked.
+     */
+    fun decodeProfiled(
+        output: YoloOutputTensor,
+        transform: LetterboxTransform,
+    ): YoloDecodeProfile {
         require(transform.targetWidth > 0 && transform.targetHeight > 0)
         val tensor = TensorView(output, config)
-        val candidates = ArrayList<Detection>(minOf(tensor.candidateCount, config.maxDetections))
+        val candidateIndices = IntArray(tensor.candidateCount)
+        val bestClasses = IntArray(tensor.candidateCount)
+        val confidences = FloatArray(tensor.candidateCount)
+        var acceptedCount = 0
 
+        val scoreStartedNs = System.nanoTime()
         for (candidateIndex in 0 until tensor.candidateCount) {
             val objectness = if (config.scoreFormat == YoloScoreFormat.OBJECTNESS_AND_CLASS_SCORES) {
                 activate(tensor.value(candidateIndex, 4))
@@ -115,26 +141,39 @@ class YoloDecoder(
             }
 
             val confidence = objectness * bestClassScore
-            if (bestClass < 0 || !confidence.isFinite() || confidence < config.confidenceThreshold) {
-                continue
+            if (bestClass >= 0 && confidence.isFinite() && confidence >= config.confidenceThreshold) {
+                candidateIndices[acceptedCount] = candidateIndex
+                bestClasses[acceptedCount] = bestClass
+                confidences[acceptedCount] = confidence.coerceIn(0f, 1f)
+                acceptedCount++
             }
+        }
+        val scoreScanMs = (System.nanoTime() - scoreStartedNs) / 1_000_000.0
 
+        val candidates = ArrayList<Detection>(acceptedCount)
+        val boxStartedNs = System.nanoTime()
+        val scaleX = if (config.coordinateUnits == YoloCoordinateUnits.NORMALIZED) {
+            transform.targetWidth.toFloat()
+        } else {
+            1f
+        }
+        val scaleY = if (config.coordinateUnits == YoloCoordinateUnits.NORMALIZED) {
+            transform.targetHeight.toFloat()
+        } else {
+            1f
+        }
+        val contentLeft = transform.padLeft.toFloat()
+        val contentTop = transform.padTop.toFloat()
+        val contentRight = (transform.padLeft + transform.resizedWidth).toFloat()
+        val contentBottom = (transform.padTop + transform.resizedHeight).toFloat()
+
+        for (acceptedIndex in 0 until acceptedCount) {
+            val candidateIndex = candidateIndices[acceptedIndex]
             val raw0 = tensor.value(candidateIndex, 0)
             val raw1 = tensor.value(candidateIndex, 1)
             val raw2 = tensor.value(candidateIndex, 2)
             val raw3 = tensor.value(candidateIndex, 3)
             if (!raw0.isFinite() || !raw1.isFinite() || !raw2.isFinite() || !raw3.isFinite()) continue
-
-            val scaleX = if (config.coordinateUnits == YoloCoordinateUnits.NORMALIZED) {
-                transform.targetWidth.toFloat()
-            } else {
-                1f
-            }
-            val scaleY = if (config.coordinateUnits == YoloCoordinateUnits.NORMALIZED) {
-                transform.targetHeight.toFloat()
-            } else {
-                1f
-            }
 
             val left: Float
             val top: Float
@@ -161,11 +200,6 @@ class YoloDecoder(
                 }
             }
 
-            // Ignore detections fully inside letterbox padding and clip partial overlaps.
-            val contentLeft = transform.padLeft.toFloat()
-            val contentTop = transform.padTop.toFloat()
-            val contentRight = (transform.padLeft + transform.resizedWidth).toFloat()
-            val contentBottom = (transform.padTop + transform.resizedHeight).toFloat()
             val clippedLeft = maxOf(left, contentLeft)
             val clippedTop = maxOf(top, contentTop)
             val clippedRight = minOf(right, contentRight)
@@ -182,19 +216,32 @@ class YoloDecoder(
             )
             if (box.right <= box.left || box.bottom <= box.top) continue
 
+            val bestClass = bestClasses[acceptedIndex]
             candidates += Detection(
                 classId = bestClass,
                 label = config.classNames.getOrNull(bestClass) ?: bestClass.toString(),
-                confidence = confidence.coerceIn(0f, 1f),
+                confidence = confidences[acceptedIndex],
                 box = box,
             )
         }
+        val boxMapMs = (System.nanoTime() - boxStartedNs) / 1_000_000.0
 
-        return NonMaximumSuppression.apply(
+        val nmsStartedNs = System.nanoTime()
+        val detections = NonMaximumSuppression.apply(
             detections = candidates,
             iouThreshold = config.iouThreshold,
             maxDetections = config.maxDetections,
             classAware = config.classAwareNms,
+        )
+        val nmsMs = (System.nanoTime() - nmsStartedNs) / 1_000_000.0
+
+        return YoloDecodeProfile(
+            detections = detections,
+            scoreScanMs = scoreScanMs,
+            boxMapMs = boxMapMs,
+            nmsMs = nmsMs,
+            candidatesScanned = tensor.candidateCount,
+            candidatesAboveThreshold = acceptedCount,
         )
     }
 
@@ -249,8 +296,7 @@ class YoloDecoder(
         }
 
         fun value(candidate: Int, attribute: Int): Float {
-            require(candidate in 0 until candidateCount)
-            require(attribute in 0 until attributeCount)
+            // Callers iterate only within dimensions validated in TensorView.init.
             val index = if (channelsFirst) {
                 attribute * candidateCount + candidate
             } else {
