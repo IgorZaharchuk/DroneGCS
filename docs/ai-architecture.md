@@ -8,7 +8,7 @@ remain the only UVC capture implementation. AI modules must not depend on them.
 - `:ai-core`: source-independent frame, detector, and detection contracts.
 - `:ai-preprocess`: stride-aware NV21/YUV_420_888 reading, configurable BT.601/BT.709 limited-range conversion, CHW RGB tensors, and bilinear letterbox resize with inverse coordinate mapping.
 - `:ai-yolo`: explicit YOLO output tensor contracts, YOLOv5-style objectness and YOLOv8-style class-score decoding, coordinate mapping, and class-aware or class-agnostic NMS.
-- `:ai-backend-litert`: LiteRT CompiledModel backend; the first real detector is YOLO11n COCO on CPU. Qualcomm QNN/HTP acceleration is a separate qualification step.
+- `:ai-backend-litert`: LiteRT CompiledModel backend; YOLO11n requests Qualcomm NPU/HTP first and allows CPU fallback. Runtime readiness is reported separately; actual HTP partition execution still requires on-device Logcat verification.
 - `:ai-backend-ncnn`: ncnn Vulkan/CPU execution foundation; inference is not yet connected.
 
 ## Models and export
@@ -80,7 +80,7 @@ pixels, 80 class scores, and no additional objectness channel.
 - `:ai-core`: source-independent frame/result contracts and the bounded latest-frame processor are implemented.
 - `:ai-preprocess`: stride-aware YUV readers, color conversion, letterbox transforms and tests are implemented.
 - `:ai-yolo`: backend-independent decoding and NMS are implemented and covered by unit tests.
-- `:ai-backend-litert`: YOLO11n COCO inference is implemented with LiteRT CompiledModel on CPU; the generated model's input/output contract is checked during CI export.
+- `:ai-backend-litert`: YOLO11n COCO inference uses LiteRT CompiledModel with Qualcomm NPU/HTP requested first and CPU fallback. The generated model's input/output contract is checked during CI export. `native` timing reports LiteRT's native graph execution interval; it does not by itself prove HTP delegation.
 - The CameraX test activity now sends phone-camera frames through real YOLO11n inference and reports inference FPS, latency, and detections. Bounding-box overlay and camera/preview coordinate alignment remain a follow-up.
 - `:ai-backend-ncnn` remains a module foundation; real inference is not yet implemented.
 - Existing UVC capture and preview remain separate and unchanged.
@@ -90,6 +90,6 @@ pixels, 80 class scores, and no additional objectness channel.
 1. Keep the frame ownership/lifecycle contract stable and cover races with tests.
 2. Validate real YOLO11n CPU inference and detections using the phone camera.
 3. Add a timestamp-correct bounding-box overlay, then connect UVC frames without modifying capture, decode, or preview behavior.
-4. Qualify actual Qualcomm QNN/HTP execution on Galaxy Z Fold 7; a successful NPU model creation alone is not proof that all operations execute on the NPU.
+4. Verify Qualcomm QNN/HTP partitioning on Galaxy Z Fold 7 from runtime logs (`DispatchDelegate` versus CPU/XNNPACK), then benchmark actual NPU latency and CPU fallback partitions.
 5. Implement ncnn Vulkan/CPU using the same detector contract.
 6. Benchmark detection quality, confidence, frame age, inference FPS, power and thermal behavior on Galaxy Z Fold 7. Select AI input dimensions and inference-rate defaults from those measurements.
