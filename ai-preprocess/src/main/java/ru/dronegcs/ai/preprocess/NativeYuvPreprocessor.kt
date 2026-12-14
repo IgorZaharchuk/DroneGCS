@@ -17,7 +17,7 @@ internal object NativeYuvPreprocessor {
         yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
         uBuffer: ByteBuffer, uPosition: Int, uLimit: Int, uRowStride: Int, uPixelStride: Int,
         vBuffer: ByteBuffer, vPosition: Int, vLimit: Int, vRowStride: Int, vPixelStride: Int,
-        width: Int, height: Int, format: Int,
+        width: Int, height: Int, format: Int, rotationDegrees: Int,
         output: FloatArray, targetWidth: Int, targetHeight: Int, padValue: Float,
     ): Boolean
 }
