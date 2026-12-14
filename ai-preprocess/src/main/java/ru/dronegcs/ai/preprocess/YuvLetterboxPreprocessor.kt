@@ -55,13 +55,13 @@ class YuvLetterboxPreprocessor(
                 val sourceY = ((dy + 0.5f) * sourceHeight / resizedHeight - 0.5f)
                     .coerceIn(0f, (sourceHeight - 1).toFloat())
                 val y0 = sourceY.toInt()
-                val y1 = minOf(y0 + 1, frame.height - 1)
+                val y1 = minOf(y0 + 1, sourceHeight - 1)
                 val wy = sourceY - y0
                 for (dx in 0 until resizedWidth) {
                     val sourceX = ((dx + 0.5f) * sourceWidth / resizedWidth - 0.5f)
                         .coerceIn(0f, (sourceWidth - 1).toFloat())
                     val x0 = sourceX.toInt()
-                    val x1 = minOf(x0 + 1, frame.width - 1)
+                    val x1 = minOf(x0 + 1, sourceWidth - 1)
                     val wx = sourceX - x0
                     val rgb = readRotatedBilinearRgb(frame, x0, y0, x1, y1, wx, wy, rotation)
                     val index = (padTop + dy) * targetWidth + padLeft + dx
@@ -76,8 +76,8 @@ class YuvLetterboxPreprocessor(
             sourceWidth = sourceWidth, sourceHeight = sourceHeight,
             targetWidth = targetWidth, targetHeight = targetHeight,
             resizedWidth = resizedWidth, resizedHeight = resizedHeight,
-            scaleX = resizedWidth.toFloat() / frame.width,
-            scaleY = resizedHeight.toFloat() / frame.height,
+            scaleX = resizedWidth.toFloat() / sourceWidth,
+            scaleY = resizedHeight.toFloat() / sourceHeight,
             padLeft = padLeft, padTop = padTop,
         )
         return LetterboxedTensor(RgbTensor(targetWidth, targetHeight, output), transform)
