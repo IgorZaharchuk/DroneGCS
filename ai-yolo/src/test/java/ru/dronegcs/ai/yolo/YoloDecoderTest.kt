@@ -30,11 +30,12 @@ class YoloDecoderTest {
         val detections = decoder().decode(output, transform)
 
         assertEquals(2, detections.size)
-        assertEquals("person", detections[0].label)
-        assertEquals("car", detections[1].label)
-        assertEquals(0.90f, detections[0].confidence, 0.0001f)
-        assertEquals(0.30f, detections[0].box.left, 0.0001f)
-        assertEquals(0.70f, detections[0].box.right, 0.0001f)
+        // Results are sorted by descending confidence.
+        assertEquals("car", detections[0].label)
+        assertEquals("person", detections[1].label)
+        assertEquals(0.95f, detections[0].confidence, 0.0001f)
+        assertEquals(0.30f, detections[1].box.left, 0.0001f)
+        assertEquals(0.70f, detections[1].box.right, 0.0001f)
     }
 
     @Test
@@ -54,8 +55,9 @@ class YoloDecoderTest {
         val detections = decoder(YoloOutputLayout.CHANNELS_FIRST).decode(output, transform)
 
         assertEquals(2, detections.size)
-        assertEquals(0, detections[0].classId)
-        assertEquals(1, detections[1].classId)
+        // Candidate 2 has the higher confidence and is returned first.
+        assertEquals(1, detections[0].classId)
+        assertEquals(0, detections[1].classId)
     }
 
     @Test
