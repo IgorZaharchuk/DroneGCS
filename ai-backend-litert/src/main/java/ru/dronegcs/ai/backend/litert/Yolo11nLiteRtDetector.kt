@@ -119,6 +119,7 @@ class Yolo11nLiteRtDetector(
             detections = detections,
             sourceWidth = frame.width,
             sourceHeight = frame.height,
+            sourceRotationDegrees = frame.rotationDegrees,
             diagnostics = "$inputStats\n$outputStats",
         )
     }

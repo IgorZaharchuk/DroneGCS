@@ -5,9 +5,13 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Size
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.TextView
@@ -23,6 +27,7 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import ru.dronegcs.ai.backend.litert.Yolo11nLiteRtDetector
+import ru.dronegcs.ai.core.Detection
 import ru.dronegcs.ai.core.FramePlane
 import ru.dronegcs.ai.core.LatestFrameProcessor
 import ru.dronegcs.ai.core.PixelFormat
@@ -37,6 +42,7 @@ import java.util.concurrent.Executors
 class CameraAiTestActivity : ComponentActivity() {
     private lateinit var previewView: PreviewView
     private lateinit var statusView: TextView
+    private lateinit var detectionOverlay: DetectionOverlayView
     private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var frameProcessor: LatestFrameProcessor? = null
     private var cameraProvider: ProcessCameraProvider? = null
@@ -77,8 +83,10 @@ class CameraAiTestActivity : ComponentActivity() {
                 setMargins(8, (64 * resources.displayMetrics.density).toInt(), 8, 0)
             }
         }
+        detectionOverlay = DetectionOverlayView(this)
         val root = FrameLayout(this).apply {
             addView(previewView)
+            addView(detectionOverlay)
             addView(statusView)
         }
         setContentView(root)
@@ -133,6 +141,14 @@ class CameraAiTestActivity : ComponentActivity() {
                             val inferenceMs =
                                 (result.inferenceCompletedNs - result.inferenceStartedNs) / 1_000_000.0
                             val detections = result.detections
+                            runOnUiThread {
+                                detectionOverlay.setDetections(
+                                    detections = detections,
+                                    sourceWidth = result.sourceWidth,
+                                    sourceHeight = result.sourceHeight,
+                                    rotationDegrees = result.sourceRotationDegrees,
+                                )
+                            }
                             val previewText = detections.take(5).joinToString(", ") {
                                 "${it.label} ${(it.confidence * 100).toInt()}%"
                             }.ifEmpty { "none" }
@@ -192,6 +208,7 @@ class CameraAiTestActivity : ComponentActivity() {
         override val height: Int = crop.height()
         override val pixelFormat: PixelFormat = PixelFormat.YUV_420_888
         override val timestampNs: Long get() = image.imageInfo.timestamp
+        override val rotationDegrees: Int get() = image.imageInfo.rotationDegrees
         override val planes: List<FramePlane> = image.planes.mapIndexed { index, plane ->
             // ImageProxy planes describe the full buffer. Shift each plane view
             // to the crop origin while retaining its original row/pixel strides.
@@ -209,5 +226,92 @@ class CameraAiTestActivity : ComponentActivity() {
         }
 
         override fun close() = image.close()
+    }
+}
+
+
+/** Draws source-frame detections in the same center-cropped space as PreviewView. */
+private class DetectionOverlayView(context: android.content.Context) : View(context) {
+    private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.GREEN
+        style = Paint.Style.STROKE
+        strokeWidth = 3f * resources.displayMetrics.density
+    }
+    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textSize = 12f * resources.displayMetrics.density
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    private val labelBackgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xCC00A000.toInt()
+        style = Paint.Style.FILL
+    }
+    private var detections: List<Detection> = emptyList()
+    private var sourceWidth = 0
+    private var sourceHeight = 0
+    private var rotationDegrees = 0
+
+    fun setDetections(
+        detections: List<Detection>,
+        sourceWidth: Int,
+        sourceHeight: Int,
+        rotationDegrees: Int,
+    ) {
+        this.detections = detections
+        this.sourceWidth = sourceWidth
+        this.sourceHeight = sourceHeight
+        this.rotationDegrees = ((rotationDegrees % 360) + 360) % 360
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        if (sourceWidth <= 0 || sourceHeight <= 0 || width <= 0 || height <= 0) return
+
+        val rotated = rotationDegrees == 90 || rotationDegrees == 270
+        val frameWidth = if (rotated) sourceHeight.toFloat() else sourceWidth.toFloat()
+        val frameHeight = if (rotated) sourceWidth.toFloat() else sourceHeight.toFloat()
+        // PreviewView.ScaleType.FILL_CENTER: scale uniformly, then crop the excess.
+        val scale = maxOf(width / frameWidth, height / frameHeight)
+        val offsetX = (width - frameWidth * scale) / 2f
+        val offsetY = (height - frameHeight * scale) / 2f
+
+        detections.forEach { detection ->
+            val box = detection.box
+            val corners = arrayOf(
+                rotate(box.left, box.top),
+                rotate(box.right, box.top),
+                rotate(box.right, box.bottom),
+                rotate(box.left, box.bottom),
+            )
+            val left = corners.minOf { offsetX + it.first * frameWidth * scale }
+            val top = corners.minOf { offsetY + it.second * frameHeight * scale }
+            val right = corners.maxOf { offsetX + it.first * frameWidth * scale }
+            val bottom = corners.maxOf { offsetY + it.second * frameHeight * scale }
+            if (right <= left || bottom <= top) return@forEach
+
+            val rect = RectF(left, top, right, bottom)
+            canvas.drawRect(rect, boxPaint)
+
+            val label = "${detection.label} ${(detection.confidence * 100).toInt()}%"
+            val textWidth = labelPaint.measureText(label)
+            val textHeight = labelPaint.textSize
+            val labelTop = (top - textHeight - 8f).coerceAtLeast(0f)
+            canvas.drawRect(
+                left,
+                labelTop,
+                left + textWidth + 12f,
+                labelTop + textHeight + 8f,
+                labelBackgroundPaint,
+            )
+            canvas.drawText(label, left + 6f, labelTop + textHeight + 2f, labelPaint)
+        }
+    }
+
+    private fun rotate(x: Float, y: Float): Pair<Float, Float> = when (rotationDegrees) {
+        90 -> (1f - y) to x
+        180 -> (1f - x) to (1f - y)
+        270 -> y to (1f - x)
+        else -> x to y
     }
 }

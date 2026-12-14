@@ -12,6 +12,8 @@ interface VideoFrame : AutoCloseable {
     val pixelFormat: PixelFormat
     /** Monotonic capture timestamp in nanoseconds. */
     val timestampNs: Long
+    /** Clockwise rotation needed to display the source frame upright. */
+    val rotationDegrees: Int get() = 0
     val planes: List<FramePlane>
 
     override fun close()

@@ -29,4 +29,6 @@ data class InferenceResult(
     val sourceHeight: Int = 0,
     /** Optional backend-specific diagnostics for development/test screens. */
     val diagnostics: String? = null,
+    /** Clockwise rotation from source-buffer coordinates to upright preview coordinates. */
+    val sourceRotationDegrees: Int = 0,
 )
