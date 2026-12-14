@@ -182,7 +182,14 @@ class Yolo11nLiteRtDetector(
             .joinToString(" | ") { candidate ->
                 val classId = bestClasses[candidate]
                 val label = Yolo11CocoLabels.names.getOrNull(classId) ?: "class-$classId"
-                "$label#$candidate:%.3f".format(bestScores[candidate])
+                val boxOffset = candidate
+                val x = values[boxOffset]
+                val y = values[CANDIDATE_COUNT + boxOffset]
+                val w = values[2 * CANDIDATE_COUNT + boxOffset]
+                val h = values[3 * CANDIDATE_COUNT + boxOffset]
+                "$label#$candidate:%.3f xywh=%.3f,%.3f,%.3f,%.3f".format(
+                    bestScores[candidate], x, y, w, h
+                )
             }
             .ifEmpty { "none (no finite class scores)" }
 
