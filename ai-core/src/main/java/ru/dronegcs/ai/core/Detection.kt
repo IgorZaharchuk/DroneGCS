@@ -27,4 +27,6 @@ data class InferenceResult(
     val detections: List<Detection>,
     val sourceWidth: Int = 0,
     val sourceHeight: Int = 0,
+    /** Optional backend-specific diagnostics for development/test screens. */
+    val diagnostics: String? = null,
 )

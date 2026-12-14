@@ -63,10 +63,10 @@ class CameraAiTestActivity : ComponentActivity() {
         statusView = TextView(this).apply {
             text = "Phone camera AI test\\nLoading YOLO11n COCO / LiteRT CPU…"
             setTextColor(Color.WHITE)
-            textSize = 13f
+            textSize = 11f
             typeface = Typeface.MONOSPACE
             includeFontPadding = false
-            maxLines = 6
+            maxLines = 12
             setPadding(12, 9, 12, 9)
             setBackgroundColor(0xB3000000.toInt())
             layoutParams = FrameLayout.LayoutParams(
@@ -142,7 +142,8 @@ class CameraAiTestActivity : ComponentActivity() {
                                     "Frames: $receivedFrames  |  Inference: %.1f FPS\n".format(fps) +
                                     "Frame: ${result.sourceWidth}×${result.sourceHeight}\n" +
                                     "YOLO11n / LiteRT CPU: %.1f ms\n".format(inferenceMs) +
-                                    "Objects: ${detections.size}\n$previewText"
+                                    "Objects: ${detections.size}\n$previewText\n" +
+                                    (result.diagnostics ?: "No backend diagnostics")
                             }
                         }
                     },

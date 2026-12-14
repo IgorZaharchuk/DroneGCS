@@ -94,6 +94,7 @@ class Yolo11nLiteRtDetector(
         val startedNs = SystemClock.elapsedRealtimeNanos()
         val letterboxed = preprocessor.process(frame, INPUT_SIZE, INPUT_SIZE)
         letterboxed.tensor.data.copyInto(chwInput)
+        val inputStats = summarizeInput(chwInput)
 
         inputBuffers[0].writeFloat(chwInput)
         model.run(inputBuffers, outputBuffers)
@@ -102,6 +103,7 @@ class Yolo11nLiteRtDetector(
             "Unexpected YOLO11n output size: ${rawOutput.size}; expected $OUTPUT_ELEMENTS"
         }
 
+        val outputStats = summarizeOutput(rawOutput)
         val detections = decoder.decode(
             YoloOutputTensor(
                 shape = intArrayOf(1, 84, 8400),
@@ -117,7 +119,80 @@ class Yolo11nLiteRtDetector(
             detections = detections,
             sourceWidth = frame.width,
             sourceHeight = frame.height,
+            diagnostics = "$inputStats\\n$outputStats",
         )
+    }
+
+    private fun summarizeInput(values: FloatArray): String {
+        var min = Float.POSITIVE_INFINITY
+        var max = Float.NEGATIVE_INFINITY
+        var sum = 0.0
+        var finite = 0
+        for (value in values) {
+            if (!value.isFinite()) continue
+            min = minOf(min, value)
+            max = maxOf(max, value)
+            sum += value
+            finite++
+        }
+        val mean = if (finite > 0) sum / finite else Double.NaN
+        return "Input RGB: min=%.3f max=%.3f mean=%.3f finite=%d/%d".format(
+            min, max, mean, finite, values.size
+        )
+    }
+
+    private fun summarizeOutput(values: FloatArray): String {
+        var outputMin = Float.POSITIVE_INFINITY
+        var outputMax = Float.NEGATIVE_INFINITY
+        var outputFinite = 0
+        var scoreMin = Float.POSITIVE_INFINITY
+        var scoreMax = Float.NEGATIVE_INFINITY
+        val bestScores = FloatArray(CANDIDATE_COUNT) { Float.NEGATIVE_INFINITY }
+        val bestClasses = IntArray(CANDIDATE_COUNT) { -1 }
+
+        for (value in values) {
+            if (value.isFinite()) {
+                outputMin = minOf(outputMin, value)
+                outputMax = maxOf(outputMax, value)
+                outputFinite++
+            }
+        }
+        for (classId in 0 until CLASS_COUNT) {
+            val channelOffset = (4 + classId) * CANDIDATE_COUNT
+            for (candidate in 0 until CANDIDATE_COUNT) {
+                val score = values[channelOffset + candidate]
+                if (!score.isFinite()) continue
+                scoreMin = minOf(scoreMin, score)
+                scoreMax = maxOf(scoreMax, score)
+                if (score > bestScores[candidate]) {
+                    bestScores[candidate] = score
+                    bestClasses[candidate] = classId
+                }
+            }
+        }
+
+        val above001 = bestScores.count { it >= 0.01f }
+        val above010 = bestScores.count { it >= 0.10f }
+        val above025 = bestScores.count { it >= 0.25f }
+        val top = bestScores.indices
+            .filter { bestScores[it].isFinite() }
+            .sortedByDescending { bestScores[it] }
+            .take(5)
+            .joinToString(" | ") { candidate ->
+                val classId = bestClasses[candidate]
+                val label = Yolo11CocoLabels.names.getOrNull(classId) ?: "class-$classId"
+                "$label#$candidate:%.3f".format(bestScores[candidate])
+            }
+            .ifEmpty { "none (no finite class scores)" }
+
+        return buildString {
+            append("Output: min=%.3f max=%.3f finite=%d/%d".format(
+                outputMin, outputMax, outputFinite, values.size
+            ))
+            append("\\nClass scores: min=%.3f max=%.3f".format(scoreMin, scoreMax))
+            append("\\nCandidates best-class >= .01/.10/.25: $above001/$above010/$above025")
+            append("\\nTop candidates: $top")
+        }
     }
 
     override fun close() {
@@ -160,5 +235,6 @@ class Yolo11nLiteRtDetector(
         const val CLASS_COUNT = 80
         const val INPUT_ELEMENTS = INPUT_SIZE * INPUT_SIZE * 3
         const val OUTPUT_ELEMENTS = 84 * 8400
+        const val CANDIDATE_COUNT = 8400
     }
 }
