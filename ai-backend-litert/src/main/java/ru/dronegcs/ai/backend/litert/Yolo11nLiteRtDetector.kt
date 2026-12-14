@@ -21,10 +21,10 @@ import ru.dronegcs.ai.yolo.YoloCoordinateUnits
 /**
  * YOLO11n COCO detector using LiteRT CompiledModel on CPU.
  *
- * The model contract is checked by scripts/prepare_yolo11n.py before the APK
- * is assembled: float32 NHWC RGB input [1,640,640,3] and raw YOLO output
- * [1,84,8400]. All lifecycle and inference calls are made by
- * LatestFrameProcessor on its single background worker.
+ * The CI export check pins the model contract to float32 NCHW RGB input
+ * [1,3,640,640] and raw YOLO output [1,84,8400]. The shared preprocessor
+ * already produces contiguous CHW planes, so no layout conversion is needed.
+ * All lifecycle and inference calls run on LatestFrameProcessor's worker.
  */
 class Yolo11nLiteRtDetector(
     context: Context,
@@ -52,7 +52,7 @@ class Yolo11nLiteRtDetector(
     private var compiledModel: CompiledModel? = null
     private var inputBuffers: List<TensorBuffer> = emptyList()
     private var outputBuffers: List<TensorBuffer> = emptyList()
-    private val nhwcInput = FloatArray(INPUT_ELEMENTS)
+    private val chwInput = FloatArray(INPUT_ELEMENTS)
 
     override val backendName: String = "LiteRT CPU / YOLO11n COCO"
 
@@ -77,7 +77,7 @@ class Yolo11nLiteRtDetector(
             check(outputBuffers.size == 1) { "YOLO11n expects one output tensor" }
 
             // Warm up the runtime away from the camera callback and UI thread.
-            inputBuffers[0].writeFloat(nhwcInput)
+            inputBuffers[0].writeFloat(chwInput)
             model.run(inputBuffers, outputBuffers)
             val warmupOutput = outputBuffers[0].readFloat()
             check(warmupOutput.size == OUTPUT_ELEMENTS) {
@@ -93,18 +93,9 @@ class Yolo11nLiteRtDetector(
         val model = checkNotNull(compiledModel) { "Detector is not initialized" }
         val startedNs = SystemClock.elapsedRealtimeNanos()
         val letterboxed = preprocessor.process(frame, INPUT_SIZE, INPUT_SIZE)
-        val chw = letterboxed.tensor.data
-        val planeSize = INPUT_SIZE * INPUT_SIZE
+        letterboxed.tensor.data.copyInto(chwInput)
 
-        // Ultralytics LiteRT export uses NHWC RGB float32 input; the shared
-        // preprocessor intentionally keeps its backend-neutral CHW contract.
-        for (pixel in 0 until planeSize) {
-            nhwcInput[pixel * 3] = chw[pixel]
-            nhwcInput[pixel * 3 + 1] = chw[planeSize + pixel]
-            nhwcInput[pixel * 3 + 2] = chw[2 * planeSize + pixel]
-        }
-
-        inputBuffers[0].writeFloat(nhwcInput)
+        inputBuffers[0].writeFloat(chwInput)
         model.run(inputBuffers, outputBuffers)
         val rawOutput = outputBuffers[0].readFloat()
         check(rawOutput.size == OUTPUT_ELEMENTS) {

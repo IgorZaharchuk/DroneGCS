@@ -16,8 +16,8 @@ remain the only UVC capture implementation. AI modules must not depend on them.
 The CI workflow exports the pinned Ultralytics YOLO11n COCO checkpoint to a
 640x640 FP32 LiteRT model and places the generated `yolo11n.tflite` in the
 app assets directory before Android compilation. The export script verifies
-the exact model contract expected by the Kotlin adapter: NHWC RGB float32
-input `[1,640,640,3]` and raw detection output `[1,84,8400]`.
+the exact model contract expected by the Kotlin adapter: NCHW RGB float32
+input `[1,3,640,640]` and raw detection output `[1,84,8400]`.
 The binary model is generated in CI and is not committed to the repository.
 
 YOLO11 is distributed by Ultralytics under AGPL-3.0 by default, including

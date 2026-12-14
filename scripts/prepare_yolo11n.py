@@ -25,6 +25,7 @@ def main() -> None:
     if not exported_path.is_file():
         raise FileNotFoundError(f"Ultralytics did not produce a model file: {exported_path}")
 
+    # Ultralytics LiteRT export preserves the PyTorch BCHW/NCHW input layout.
     # Verify the exact tensor contract expected by Yolo11nLiteRtDetector.
     interpreter = Interpreter(model_path=str(exported_path))
     interpreter.allocate_tensors()
@@ -37,7 +38,7 @@ def main() -> None:
 
     input_shape = tuple(int(value) for value in inputs[0]["shape"])
     output_shape = tuple(int(value) for value in outputs[0]["shape"])
-    if input_shape != (1, 640, 640, 3):
+    if input_shape != (1, 3, 640, 640):
         raise RuntimeError(f"Unexpected YOLO11n input shape: {input_shape}")
     if output_shape != (1, 84, 8400):
         raise RuntimeError(f"Unexpected YOLO11n output shape: {output_shape}")
