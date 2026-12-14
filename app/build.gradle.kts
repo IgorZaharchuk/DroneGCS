@@ -4,6 +4,9 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val qnnLibsDir = providers.gradleProperty("npu.libs").orNull?.takeIf { it.isNotBlank() }
+val qnnStage = layout.buildDirectory.dir("qnnJniLibs")
+
 android {
     namespace = "ru.dronegcs"
     compileSdk = 37
@@ -22,17 +25,33 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-
     buildFeatures {
         compose = true
     }
 
     packaging {
         jniLibs {
-            // Qualcomm HTP runtime libraries need real filesystem paths for DSP loading.
+            // HTP DSP loading needs real filesystem paths for runtime libraries.
             useLegacyPackaging = true
+            keepDebugSymbols += "**/*.so"
         }
     }
+
+    if (qnnLibsDir != null) {
+        sourceSets["main"].jniLibs.srcDir(qnnStage.get().asFile)
+    }
+}
+
+if (qnnLibsDir != null) {
+    val stageQnnLibs by tasks.registering(Sync::class) {
+        from(qnnLibsDir) {
+            include("**/libQnn*.so")
+            eachFile { relativePath = RelativePath(true, name) }
+        }
+        includeEmptyDirs = false
+        into(qnnStage.map { it.dir("arm64-v8a") })
+    }
+    tasks.named("preBuild") { dependsOn(stageQnnLibs) }
 }
 
 dependencies {
@@ -48,10 +67,7 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     debugImplementation("androidx.compose.ui:ui-tooling")
 
-    // Customized AUSBC source is prepared by scripts/prepare_uvc.sh in CI.
     implementation(project(":libausbc"))
-
-    // Modular AI engine foundation; capture remains in the existing UVC modules.
     implementation(project(":ai-core"))
     implementation(project(":ai-preprocess"))
     implementation(project(":ai-yolo"))
