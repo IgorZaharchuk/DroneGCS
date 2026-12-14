@@ -15,4 +15,6 @@ android {
 
 dependencies {
     implementation(project(":ai-core"))
+    implementation(project(":ai-preprocess"))
+    testImplementation("junit:junit:4.13.2")
 }
