@@ -20,13 +20,37 @@ class YuvLetterboxPreprocessorTest {
                 FramePlane(ByteBuffer.wrap(byteArrayOf(128.toByte(), 128.toByte())), 2, 1),
             ),
         )
+        assertMatchesReference(frame, tolerance = 0.0001f)
+    }
+
+    @Test
+    fun yuvSpaceInterpolationMatchesRgbReferenceForVaryingSamples() {
+        val frame = FakeFrame(
+            width = 4,
+            height = 4,
+            pixelFormat = PixelFormat.YUV_420_888,
+            planes = listOf(
+                FramePlane(ByteBuffer.wrap(byteArrayOf(
+                    110, 112, 114, 116,
+                    112, 114, 116, 118,
+                    116, 118, 120, 122,
+                    118, 120, 122, 124,
+                )), 4, 1),
+                FramePlane(ByteBuffer.wrap(byteArrayOf(124, 126, 128, 130)), 2, 1),
+                FramePlane(ByteBuffer.wrap(byteArrayOf(130, 128, 126, 124)), 2, 1),
+            ),
+        )
+        assertMatchesReference(frame, tolerance = 0.01f)
+    }
+
+    private fun assertMatchesReference(frame: VideoFrame, tolerance: Float) {
         val reader = Yuv420Reader()
         val expected = Letterbox().apply(reader.toRgbTensor(frame), 8, 8)
         val actual = YuvLetterboxPreprocessor(reader).process(frame, 8, 8)
 
         assertEquals(expected.transform, actual.transform)
         expected.tensor.data.indices.forEach { index ->
-            assertEquals(expected.tensor.data[index], actual.tensor.data[index], 0.0001f)
+            assertEquals(expected.tensor.data[index], actual.tensor.data[index], tolerance)
         }
     }
 
