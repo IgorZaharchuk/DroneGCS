@@ -93,12 +93,12 @@ Java_ru_dronegcs_ai_preprocess_NativeYuvPreprocessor_process(
     for (int dy = 0; dy < rh; ++dy) {
         const float sy = std::max(0.0f, std::min(static_cast<float>(orientedHeight - 1),
             (dy + 0.5f) * orientedHeight / rh - 0.5f));
-        const int y0 = static_cast<int>(sy), y1 = std::min(y0 + 1, height - 1);
+        const int y0 = static_cast<int>(sy), y1 = std::min(y0 + 1, orientedHeight - 1);
         const float fy = sy - y0;
         for (int dx = 0; dx < rw; ++dx) {
             const float sx = std::max(0.0f, std::min(static_cast<float>(orientedWidth - 1),
                 (dx + 0.5f) * orientedWidth / rw - 0.5f));
-            const int x0 = static_cast<int>(sx), x1 = std::min(x0 + 1, width - 1);
+            const int x0 = static_cast<int>(sx), x1 = std::min(x0 + 1, orientedWidth - 1);
             const float fx = sx - x0;
 
             int rx00, ry00, rx10, ry10, rx01, ry01, rx11, ry11;
