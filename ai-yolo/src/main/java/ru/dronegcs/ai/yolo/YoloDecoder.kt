@@ -3,6 +3,7 @@ package ru.dronegcs.ai.yolo
 import ru.dronegcs.ai.core.Detection
 import ru.dronegcs.ai.core.NormalizedBox
 import ru.dronegcs.ai.preprocess.LetterboxTransform
+import ru.dronegcs.ai.preprocess.NativeYoloScoreReducer
 import kotlin.math.exp
 
 /** How candidate rows are arranged in the model output tensor. */
@@ -117,35 +118,53 @@ class YoloDecoder(
         var acceptedCount = 0
 
         val scoreStartedNs = System.nanoTime()
-        for (candidateIndex in 0 until tensor.candidateCount) {
-            val objectness = if (config.scoreFormat == YoloScoreFormat.OBJECTNESS_AND_CLASS_SCORES) {
-                activate(tensor.value(candidateIndex, 4))
-            } else {
-                1f
-            }
-            if (!objectness.isFinite() || objectness <= 0f) continue
-
-            var bestClass = -1
-            var bestClassScore = Float.NEGATIVE_INFINITY
-            for (classIndex in 0 until config.classCount) {
-                val scoreIndex = if (config.scoreFormat == YoloScoreFormat.OBJECTNESS_AND_CLASS_SCORES) {
-                    5 + classIndex
+        val nativeEligible =
+            config.outputLayout == YoloOutputLayout.CHANNELS_FIRST &&
+            config.scoreFormat == YoloScoreFormat.CLASS_SCORES_ONLY &&
+            config.scoreActivation == YoloScoreActivation.NONE
+        if (nativeEligible) {
+            acceptedCount = NativeYoloScoreReducer.reduceChannelsFirst(
+                tensor.values,
+                tensor.candidateCount,
+                config.classCount,
+                config.confidenceThreshold,
+                candidateIndices,
+                bestClasses,
+                confidences,
+            )
+        }
+        if (!nativeEligible || acceptedCount < 0) {
+            acceptedCount = 0
+            for (candidateIndex in 0 until tensor.candidateCount) {
+                val objectness = if (config.scoreFormat == YoloScoreFormat.OBJECTNESS_AND_CLASS_SCORES) {
+                    activate(tensor.value(candidateIndex, 4))
                 } else {
-                    4 + classIndex
+                    1f
                 }
-                val score = activate(tensor.value(candidateIndex, scoreIndex))
-                if (score.isFinite() && score > bestClassScore) {
-                    bestClassScore = score
-                    bestClass = classIndex
-                }
-            }
+                if (!objectness.isFinite() || objectness <= 0f) continue
 
-            val confidence = objectness * bestClassScore
-            if (bestClass >= 0 && confidence.isFinite() && confidence >= config.confidenceThreshold) {
-                candidateIndices[acceptedCount] = candidateIndex
-                bestClasses[acceptedCount] = bestClass
-                confidences[acceptedCount] = confidence.coerceIn(0f, 1f)
-                acceptedCount++
+                var bestClass = -1
+                var bestClassScore = Float.NEGATIVE_INFINITY
+                for (classIndex in 0 until config.classCount) {
+                    val scoreIndex = if (config.scoreFormat == YoloScoreFormat.OBJECTNESS_AND_CLASS_SCORES) {
+                        5 + classIndex
+                    } else {
+                        4 + classIndex
+                    }
+                    val score = activate(tensor.value(candidateIndex, scoreIndex))
+                    if (score.isFinite() && score > bestClassScore) {
+                        bestClassScore = score
+                        bestClass = classIndex
+                    }
+                }
+
+                val confidence = objectness * bestClassScore
+                if (bestClass >= 0 && confidence.isFinite() && confidence >= config.confidenceThreshold) {
+                    candidateIndices[acceptedCount] = candidateIndex
+                    bestClasses[acceptedCount] = bestClass
+                    confidences[acceptedCount] = confidence.coerceIn(0f, 1f)
+                    acceptedCount++
+                }
             }
         }
         val scoreScanMs = (System.nanoTime() - scoreStartedNs) / 1_000_000.0
