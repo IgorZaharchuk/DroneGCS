@@ -1,0 +1,257 @@
+package ru.dronegcs.ai.yolo
+
+import ru.dronegcs.ai.core.Detection
+import ru.dronegcs.ai.core.NormalizedBox
+import ru.dronegcs.ai.preprocess.LetterboxTransform
+import kotlin.math.exp
+
+/** How candidate rows are arranged in the model output tensor. */
+enum class YoloOutputLayout {
+    /** [1, attributes, candidates] or [attributes, candidates], common in YOLOv8 exports. */
+    CHANNELS_FIRST,
+
+    /** [1, candidates, attributes] or [candidates, attributes], common in YOLOv5 exports. */
+    CANDIDATES_FIRST,
+}
+
+/** Coordinate encoding used by the first four values of each candidate. */
+enum class YoloBoxFormat {
+    CENTER_XY_WIDTH_HEIGHT,
+    LEFT_TOP_RIGHT_BOTTOM,
+}
+
+/** Whether candidate scores contain class scores only or objectness followed by class scores. */
+enum class YoloScoreFormat {
+    CLASS_SCORES_ONLY,
+    OBJECTNESS_AND_CLASS_SCORES,
+}
+
+/** Some exports expose probabilities, while others expose logits. */
+enum class YoloScoreActivation {
+    NONE,
+    SIGMOID,
+}
+
+/** Whether box coordinates are expressed in model-canvas pixels or in [0, 1]. */
+enum class YoloCoordinateUnits {
+    MODEL_PIXELS,
+    NORMALIZED,
+}
+
+/**
+ * A raw, row-major model output. Supports rank-2 tensors and rank-3 tensors
+ * with a single batch. Backend adapters should preserve the original values
+ * and shape and must not apply NMS before passing the output here.
+ */
+data class YoloOutputTensor(
+    val shape: IntArray,
+    val values: FloatArray,
+)
+
+/** Explicit model-export contract; no assumptions are made from model names. */
+data class YoloDecoderConfig(
+    val classCount: Int,
+    val classNames: List<String> = emptyList(),
+    val outputLayout: YoloOutputLayout = YoloOutputLayout.CANDIDATES_FIRST,
+    val boxFormat: YoloBoxFormat = YoloBoxFormat.CENTER_XY_WIDTH_HEIGHT,
+    val scoreFormat: YoloScoreFormat = YoloScoreFormat.CLASS_SCORES_ONLY,
+    val scoreActivation: YoloScoreActivation = YoloScoreActivation.NONE,
+    val coordinateUnits: YoloCoordinateUnits = YoloCoordinateUnits.MODEL_PIXELS,
+    val confidenceThreshold: Float = 0.25f,
+    val iouThreshold: Float = 0.45f,
+    val maxDetections: Int = 100,
+    val classAwareNms: Boolean = true,
+) {
+    init {
+        require(classCount > 0) { "classCount must be positive" }
+        require(classNames.isEmpty() || classNames.size == classCount) {
+            "classNames must be empty or contain exactly classCount entries"
+        }
+        require(confidenceThreshold in 0f..1f)
+        require(iouThreshold in 0f..1f)
+        require(maxDetections > 0)
+    }
+}
+
+/**
+ * Decodes common YOLO detection heads into the app-wide Detection contract.
+ *
+ * The decoder handles layout, optional objectness, score activation, box
+ * conversion, inverse letterbox mapping, clipping, and NMS. Model-specific
+ * output tensor creation remains the responsibility of each inference backend.
+ */
+class YoloDecoder(
+    private val config: YoloDecoderConfig,
+) {
+    fun decode(
+        output: YoloOutputTensor,
+        transform: LetterboxTransform,
+    ): List<Detection> {
+        require(transform.targetWidth > 0 && transform.targetHeight > 0)
+        val tensor = TensorView(output, config)
+        val candidates = ArrayList<Detection>(minOf(tensor.candidateCount, config.maxDetections * 4))
+
+        for (candidateIndex in 0 until tensor.candidateCount) {
+            val objectness = if (config.scoreFormat == YoloScoreFormat.OBJECTNESS_AND_CLASS_SCORES) {
+                activate(tensor.value(candidateIndex, 4))
+            } else {
+                1f
+            }
+            if (!objectness.isFinite() || objectness <= 0f) continue
+
+            var bestClass = -1
+            var bestClassScore = Float.NEGATIVE_INFINITY
+            for (classIndex in 0 until config.classCount) {
+                val scoreIndex = if (config.scoreFormat == YoloScoreFormat.OBJECTNESS_AND_CLASS_SCORES) {
+                    5 + classIndex
+                } else {
+                    4 + classIndex
+                }
+                val score = activate(tensor.value(candidateIndex, scoreIndex))
+                if (score.isFinite() && score > bestClassScore) {
+                    bestClassScore = score
+                    bestClass = classIndex
+                }
+            }
+
+            val confidence = objectness * bestClassScore
+            if (bestClass < 0 || !confidence.isFinite() || confidence < config.confidenceThreshold) {
+                continue
+            }
+
+            val raw0 = tensor.value(candidateIndex, 0)
+            val raw1 = tensor.value(candidateIndex, 1)
+            val raw2 = tensor.value(candidateIndex, 2)
+            val raw3 = tensor.value(candidateIndex, 3)
+            if (!raw0.isFinite() || !raw1.isFinite() || !raw2.isFinite() || !raw3.isFinite()) continue
+
+            val scaleX = if (config.coordinateUnits == YoloCoordinateUnits.NORMALIZED) {
+                transform.targetWidth.toFloat()
+            } else {
+                1f
+            }
+            val scaleY = if (config.coordinateUnits == YoloCoordinateUnits.NORMALIZED) {
+                transform.targetHeight.toFloat()
+            } else {
+                1f
+            }
+
+            val left: Float
+            val top: Float
+            val right: Float
+            val bottom: Float
+            when (config.boxFormat) {
+                YoloBoxFormat.CENTER_XY_WIDTH_HEIGHT -> {
+                    val centerX = raw0 * scaleX
+                    val centerY = raw1 * scaleY
+                    val width = raw2 * scaleX
+                    val height = raw3 * scaleY
+                    if (width <= 0f || height <= 0f) continue
+                    left = centerX - width / 2f
+                    top = centerY - height / 2f
+                    right = centerX + width / 2f
+                    bottom = centerY + height / 2f
+                }
+                YoloBoxFormat.LEFT_TOP_RIGHT_BOTTOM -> {
+                    left = raw0 * scaleX
+                    top = raw1 * scaleY
+                    right = raw2 * scaleX
+                    bottom = raw3 * scaleY
+                    if (right <= left || bottom <= top) continue
+                }
+            }
+
+            // Ignore detections fully inside letterbox padding and clip partial overlaps.
+            val contentLeft = transform.padLeft.toFloat()
+            val contentTop = transform.padTop.toFloat()
+            val contentRight = (transform.padLeft + transform.resizedWidth).toFloat()
+            val contentBottom = (transform.padTop + transform.resizedHeight).toFloat()
+            val clippedLeft = maxOf(left, contentLeft)
+            val clippedTop = maxOf(top, contentTop)
+            val clippedRight = minOf(right, contentRight)
+            val clippedBottom = minOf(bottom, contentBottom)
+            if (clippedRight <= clippedLeft || clippedBottom <= clippedTop) continue
+
+            val sourceTopLeft = transform.toSourceNormalized(clippedLeft, clippedTop)
+            val sourceBottomRight = transform.toSourceNormalized(clippedRight, clippedBottom)
+            val box = NormalizedBox(
+                left = sourceTopLeft.first,
+                top = sourceTopLeft.second,
+                right = sourceBottomRight.first,
+                bottom = sourceBottomRight.second,
+            )
+            if (box.right <= box.left || box.bottom <= box.top) continue
+
+            candidates += Detection(
+                classId = bestClass,
+                label = config.classNames.getOrNull(bestClass) ?: bestClass.toString(),
+                confidence = confidence.coerceIn(0f, 1f),
+                box = box,
+            )
+        }
+
+        return NonMaximumSuppression.apply(
+            detections = candidates,
+            iouThreshold = config.iouThreshold,
+            maxDetections = config.maxDetections,
+            classAware = config.classAwareNms,
+        )
+    }
+
+    private fun activate(value: Float): Float = when (config.scoreActivation) {
+        YoloScoreActivation.NONE -> value
+        YoloScoreActivation.SIGMOID -> if (value >= 0f) {
+            1f / (1f + exp(-value))
+        } else {
+            val expValue = exp(value)
+            expValue / (1f + expValue)
+        }
+    }
+
+    private class TensorView(
+        output: YoloOutputTensor,
+        config: YoloDecoderConfig,
+    ) {
+        private val data = output.values
+        val candidateCount: Int
+        private val attributeCount: Int
+        private val channelsFirst: Boolean
+
+        init {
+            val shape = output.shape
+            require(shape.size == 2 || shape.size == 3) {
+                "YOLO output must be rank 2 or rank 3 with batch size 1"
+            }
+            if (shape.size == 3) {
+                require(shape[0] == 1) { "Only batch size 1 is supported" }
+            }
+            val rows = shape[shape.size - 2]
+            val columns = shape[shape.size - 1]
+            require(rows > 0 && columns > 0)
+            val expectedAttributes = 4 + config.classCount +
+                if (config.scoreFormat == YoloScoreFormat.OBJECTNESS_AND_CLASS_SCORES) 1 else 0
+
+            channelsFirst = config.outputLayout == YoloOutputLayout.CHANNELS_FIRST
+            attributeCount = if (channelsFirst) rows else columns
+            candidateCount = if (channelsFirst) columns else rows
+            require(attributeCount == expectedAttributes) {
+                "Expected $expectedAttributes attributes, got $attributeCount; check classCount and output layout"
+            }
+            val expectedSize = shape.fold(1L) { total, dimension -> total * dimension }
+            require(expectedSize == data.size.toLong()) {
+                "Tensor shape contains $expectedSize values, but data contains ${data.size}"
+            }
+        }
+
+        fun value(candidate: Int, attribute: Int): Float {
+            require(candidate in 0 until candidateCount)
+            require(attribute in 0 until attributeCount)
+            val index = if (channelsFirst) {
+                attribute * candidateCount + candidate
+            } else {
+                candidate * attributeCount + attribute
+            }
+            return data[index]
+        }
+    }
+}
