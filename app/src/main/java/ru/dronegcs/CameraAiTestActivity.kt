@@ -278,11 +278,13 @@ private class DetectionOverlayView(context: android.content.Context) : View(cont
 
         detections.forEach { detection ->
             val box = detection.box
+            // Preprocessing now rotates the image into upright coordinates, so
+            // detections are already expressed in the same orientation as PreviewView.
             val corners = arrayOf(
-                rotate(box.left, box.top),
-                rotate(box.right, box.top),
-                rotate(box.right, box.bottom),
-                rotate(box.left, box.bottom),
+                box.left to box.top,
+                box.right to box.top,
+                box.right to box.bottom,
+                box.left to box.bottom,
             )
             val left = corners.minOf { offsetX + it.first * frameWidth * scale }
             val top = corners.minOf { offsetY + it.second * frameHeight * scale }
@@ -308,10 +310,4 @@ private class DetectionOverlayView(context: android.content.Context) : View(cont
         }
     }
 
-    private fun rotate(x: Float, y: Float): Pair<Float, Float> = when (rotationDegrees) {
-        90 -> (1f - y) to x
-        180 -> (1f - x) to (1f - y)
-        270 -> y to (1f - x)
-        else -> x to y
-    }
 }
