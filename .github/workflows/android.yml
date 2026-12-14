@@ -44,7 +44,7 @@ jobs:
         run: bash scripts/prepare_uvc.sh
 
       - name: Run AI core and preprocessing unit tests
-        run: gradle --no-daemon :ai-core:testDebugUnitTest :ai-preprocess:testDebugUnitTest
+        run: gradle --no-daemon :ai-core:testDebugUnitTest :ai-preprocess:testDebugUnitTest :ai-yolo:testDebugUnitTest
 
       - name: Build APK
         run: gradle --no-daemon assembleDebug
