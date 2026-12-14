@@ -43,6 +43,51 @@ class YuvLetterboxPreprocessorTest {
         assertMatchesReference(frame, tolerance = 0.01f)
     }
 
+
+    @Test
+    fun rotationIsAppliedBeforeLetterboxAndSwapsSourceDimensions() {
+        val frame = FakeFrame(
+            width = 4,
+            height = 2,
+            pixelFormat = PixelFormat.YUV_420_888,
+            planes = listOf(
+                FramePlane(ByteBuffer.wrap(byteArrayOf(
+                    90, 100, 110, 120, 130, 140, 150, 160
+                )), 4, 1),
+                FramePlane(ByteBuffer.wrap(byteArrayOf(128.toByte(), 128.toByte())), 2, 1),
+                FramePlane(ByteBuffer.wrap(byteArrayOf(128.toByte(), 128.toByte())), 2, 1),
+            ),
+            rotationDegrees = 90,
+        )
+        val actual = YuvLetterboxPreprocessor().process(frame, 8, 8)
+        assertEquals(2, actual.transform.sourceWidth)
+        assertEquals(4, actual.transform.sourceHeight)
+
+        val raw = Yuv420Reader().toRgbTensor(frame)
+        val rotatedData = FloatArray(raw.data.size)
+        val rawPixels = raw.width * raw.height
+        val outWidth = raw.height
+        val outHeight = raw.width
+        val outPixels = outWidth * outHeight
+        for (y in 0 until outHeight) {
+            for (x in 0 until outWidth) {
+                val sx = y
+                val sy = raw.height - 1 - x
+                val sourceIndex = sy * raw.width + sx
+                val targetIndex = y * outWidth + x
+                for (channel in 0..2) {
+                    rotatedData[channel * outPixels + targetIndex] =
+                        raw.data[channel * rawPixels + sourceIndex]
+                }
+            }
+        }
+        val expected = Letterbox().apply(RgbTensor(outWidth, outHeight, rotatedData), 8, 8)
+        assertEquals(expected.transform, actual.transform)
+        expected.tensor.data.indices.forEach { index ->
+            assertEquals(expected.tensor.data[index], actual.tensor.data[index], 0.01f)
+        }
+    }
+
     private fun assertMatchesReference(frame: VideoFrame, tolerance: Float) {
         val reader = Yuv420Reader()
         val expected = Letterbox().apply(reader.toRgbTensor(frame), 8, 8)
@@ -59,6 +104,7 @@ class YuvLetterboxPreprocessorTest {
         override val height: Int,
         override val pixelFormat: PixelFormat,
         override val planes: List<FramePlane>,
+        override val rotationDegrees: Int = 0,
     ) : VideoFrame {
         override val timestampNs: Long = 1L
         override fun close() = Unit
