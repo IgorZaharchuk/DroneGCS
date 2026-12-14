@@ -3,6 +3,7 @@ package ru.dronegcs.ai.backend.litert
 import android.content.Context
 import android.os.SystemClock
 import com.google.ai.edge.litert.Accelerator
+import com.google.ai.edge.litert.BuiltinNpuAcceleratorProvider
 import com.google.ai.edge.litert.CompiledModel
 import com.google.ai.edge.litert.Environment
 import com.google.ai.edge.litert.TensorBuffer
@@ -19,7 +20,7 @@ import ru.dronegcs.ai.yolo.YoloBoxFormat
 import ru.dronegcs.ai.yolo.YoloCoordinateUnits
 
 /**
- * YOLO11n COCO detector using LiteRT CompiledModel on CPU.
+ * YOLO11n COCO detector using LiteRT CompiledModel with Qualcomm NPU first and CPU fallback.
  *
  * The CI export check pins the model contract to float32 NCHW RGB input
  * [1,3,640,640] and raw YOLO output [1,84,8400]. The shared preprocessor
@@ -55,13 +56,17 @@ class Yolo11nLiteRtDetector(
     private var outputBuffers: List<TensorBuffer> = emptyList()
     private val chwInput = FloatArray(INPUT_ELEMENTS)
 
-    override val backendName: String = "LiteRT CPU / YOLO11n COCO"
+    override val backendName: String = "LiteRT NPU (Qualcomm HTP requested) -> CPU fallback / YOLO11n COCO"
 
     override fun initialize() {
         check(compiledModel == null) { "Detector is already initialized" }
 
-        val options = CompiledModel.Options(Accelerator.CPU).apply {
+        val options = CompiledModel.Options(Accelerator.NPU, Accelerator.CPU).apply {
             cpuOptions = CompiledModel.CpuOptions(numThreads = cpuThreads)
+            qualcommOptions = CompiledModel.QualcommOptions(
+                htpPerformanceMode = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST,
+                profiling = CompiledModel.QualcommOptions.Profiling.BASIC,
+            )
         }
         val model = CompiledModel.create(
             appContext.assets,
@@ -118,6 +123,7 @@ class Yolo11nLiteRtDetector(
         stageStartedNs = SystemClock.elapsedRealtimeNanos()
         compiledModel!!.run(inputBuffers, outputBuffers)
         val modelRunMs = elapsedMs(stageStartedNs)
+        val nativeExecutionMs = compiledModel!!.lastNativeInferenceDurationNanoseconds / 1_000_000.0
 
         stageStartedNs = SystemClock.elapsedRealtimeNanos()
         val rawOutput = outputBuffers[0].readFloat()
@@ -145,14 +151,14 @@ class Yolo11nLiteRtDetector(
         val decodeMs = elapsedMs(stageStartedNs)
 
         val completedNs = SystemClock.elapsedRealtimeNanos()
-        val timings = "Stages ms: prep=%.1f copy=%.1f write=%.1f run=%.1f read=%.1f stats=%.1f decode=%.1f".format(
-            preprocessMs, copyMs, inputWriteMs, modelRunMs, outputReadMs,
-            inputStatsMs + outputStatsMs, decodeMs,
+        val timings = "Stages ms: prep=%.1f write=%.1f run=%.1f native=%.1f read=%.1f decode=%.1f".format(
+            preprocessMs, inputWriteMs, modelRunMs, nativeExecutionMs, outputReadMs, decodeMs,
         )
+        val runtimeStatus = RuntimeEnvironment.status
         val diagnostics = if (ENABLE_TENSOR_DIAGNOSTICS) {
-            "$timings\n$inputStats\n$outputStats"
+            "$runtimeStatus\n$timings\n$inputStats\n$outputStats"
         } else {
-            timings
+            "$runtimeStatus\n$timings"
         }
         return InferenceResult(
             frameTimestampNs = frame.timestampNs,
@@ -272,11 +278,26 @@ class Yolo11nLiteRtDetector(
         @Volatile
         private var instance: Environment? = null
 
+        @Volatile
+        var status: String = "LiteRT runtime not initialized"
+            private set
+
         fun get(context: Context): Environment {
             instance?.let { return it }
             return synchronized(this) {
-                instance ?: Environment.create(context.applicationContext).also {
-                    instance = it
+                instance ?: run {
+                    val appContext = context.applicationContext
+                    val provider = BuiltinNpuAcceleratorProvider(appContext)
+                    val supported = provider.isDeviceSupported()
+                    val ready = provider.isLibraryReady()
+                    status = "NPU deviceSupported=$supported libraryReady=$ready; NPU requested, CPU fallback enabled"
+                    val environment = if (supported && ready) {
+                        Environment.create(appContext, provider)
+                    } else {
+                        Environment.create(appContext)
+                    }
+                    instance = environment
+                    environment
                 }
             }
         }
