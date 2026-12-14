@@ -14,7 +14,7 @@ android {
 }
 
 dependencies {
-    // LiteRT 2.4.1 Qualcomm plugin; matching QAIRT 2.51.1 native
+    // LiteRT 2.4.1 Qualcomm plugin; matching QAIRT 2.52.0 native
     // libraries are staged from the official SDK by scripts/prepare_qairt.py.
     implementation("com.google.ai.edge.litert:litert:2.4.1")
     implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.1")
