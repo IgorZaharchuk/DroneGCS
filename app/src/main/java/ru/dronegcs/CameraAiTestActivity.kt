@@ -74,7 +74,7 @@ class CameraAiTestActivity : ComponentActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP or Gravity.CENTER_HORIZONTAL,
             ).apply {
-                setMargins(8, 8, 8, 0)
+                setMargins(8, (64 * resources.displayMetrics.density).toInt(), 8, 0)
             }
         }
         val root = FrameLayout(this).apply {
