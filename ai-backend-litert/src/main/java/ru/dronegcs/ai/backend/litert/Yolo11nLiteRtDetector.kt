@@ -41,7 +41,8 @@ class Yolo11nLiteRtDetector(
             boxFormat = YoloBoxFormat.CENTER_XY_WIDTH_HEIGHT,
             scoreFormat = YoloScoreFormat.CLASS_SCORES_ONLY,
             scoreActivation = YoloScoreActivation.NONE,
-            coordinateUnits = YoloCoordinateUnits.MODEL_PIXELS,
+            // The exported LiteRT YOLO11n head reports xywh normalized to [0, 1].
+            coordinateUnits = YoloCoordinateUnits.NORMALIZED,
             confidenceThreshold = 0.25f,
             iouThreshold = 0.45f,
             maxDetections = 100,
