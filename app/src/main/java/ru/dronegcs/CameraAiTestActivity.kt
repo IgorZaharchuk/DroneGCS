@@ -67,7 +67,7 @@ class CameraAiTestActivity : ComponentActivity() {
             scaleType = PreviewView.ScaleType.FILL_CENTER
         }
         statusView = TextView(this).apply {
-            text = "Phone camera AI test\\nLoading YOLO11n COCO / LiteRT NPU / CPU fallback…"
+            text = "Phone camera AI test\\nLoading YOLO11n COCO / LiteRT NPU-only diagnostic…"
             setTextColor(Color.WHITE)
             textSize = 10f
             typeface = Typeface.MONOSPACE
@@ -157,7 +157,7 @@ class CameraAiTestActivity : ComponentActivity() {
                                     "Phone camera AI test\n" +
                                     "Frames: $receivedFrames  |  Inference: %.1f FPS\n".format(fps) +
                                     "Frame: ${result.sourceWidth}×${result.sourceHeight}\n" +
-                                    "YOLO11n / LiteRT NPU / CPU fallback: %.1f ms\n".format(inferenceMs) +
+                                    "YOLO11n / LiteRT NPU-only diagnostic: %.1f ms\n".format(inferenceMs) +
                                     "Objects: ${detections.size}\n$previewText\n" +
                                     (result.diagnostics ?: "No backend diagnostics")
                             }
@@ -184,7 +184,7 @@ class CameraAiTestActivity : ComponentActivity() {
                     analysis,
                 )
                 statusView.text =
-                    "Phone camera AI test\nLoading YOLO11n COCO / LiteRT NPU / CPU fallback…\n" +
+                    "Phone camera AI test\nLoading YOLO11n COCO / LiteRT NPU-only diagnostic…\n" +
                     "Requested: 1920×1080 (actual size will be reported below)."
             } catch (error: Exception) {
                 statusView.text = "Camera start failed: ${error.message}"
