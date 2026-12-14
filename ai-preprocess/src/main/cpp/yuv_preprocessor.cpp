@@ -20,9 +20,10 @@ inline bool planeFits(jint position, jint limit, jlong capacity,
                       jint width, jint height, jint rowStride, jint pixelStride) {
     if (position < 0 || limit < position || static_cast<jlong>(limit) > capacity ||
         width <= 0 || height <= 0 || rowStride <= 0 || pixelStride <= 0) return false;
+    const jlong rowExtent = static_cast<jlong>(width - 1) * pixelStride + 1;
+    if (rowExtent > rowStride) return false;
     const jlong last = static_cast<jlong>(position) +
-        static_cast<jlong>(height - 1) * rowStride +
-        static_cast<jlong>(width - 1) * pixelStride;
+        static_cast<jlong>(height - 1) * rowStride + rowExtent - 1;
     return last >= position && last < limit;
 }
 }
