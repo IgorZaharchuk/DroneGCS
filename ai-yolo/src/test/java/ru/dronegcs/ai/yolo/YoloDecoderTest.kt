@@ -90,7 +90,7 @@ class YoloDecoderTest {
             intArrayOf(1, 2, 6),
             floatArrayOf(
                 0.1f, 0.05f, 0.3f, 0.2f, 0.9f, 0.1f,
-                0.25f, 0.25f, 0.75f, 0.75f, 0.8f, 0.2f,
+                0.25f, 0.375f, 0.75f, 0.625f, 0.8f, 0.2f,
             ),
         )
         val config = YoloDecoderConfig(
@@ -103,8 +103,8 @@ class YoloDecoderTest {
         val detections = YoloDecoder(config).decode(output, letterbox)
 
         assertEquals(1, detections.size)
-        assertEquals(0.5f, detections.single().box.top, 0.001f)
-        assertEquals(0.5f, detections.single().box.bottom, 0.001f)
+        assertEquals(0.25f, detections.single().box.top, 0.001f)
+        assertEquals(0.75f, detections.single().box.bottom, 0.001f)
     }
 
     @Test
