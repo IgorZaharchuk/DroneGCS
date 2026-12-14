@@ -89,7 +89,7 @@ class YoloDecoder(
     ): List<Detection> {
         require(transform.targetWidth > 0 && transform.targetHeight > 0)
         val tensor = TensorView(output, config)
-        val candidates = ArrayList<Detection>(minOf(tensor.candidateCount, config.maxDetections * 4))
+        val candidates = ArrayList<Detection>(minOf(tensor.candidateCount, config.maxDetections))
 
         for (candidateIndex in 0 until tensor.candidateCount) {
             val objectness = if (config.scoreFormat == YoloScoreFormat.OBJECTNESS_AND_CLASS_SCORES) {
@@ -200,11 +200,14 @@ class YoloDecoder(
 
     private fun activate(value: Float): Float = when (config.scoreActivation) {
         YoloScoreActivation.NONE -> value
-        YoloScoreActivation.SIGMOID -> if (value >= 0f) {
-            1f / (1f + exp(-value))
-        } else {
-            val expValue = exp(value)
-            expValue / (1f + expValue)
+        YoloScoreActivation.SIGMOID -> {
+            val result = if (value >= 0f) {
+                1.0 / (1.0 + exp(-value.toDouble()))
+            } else {
+                val expValue = exp(value.toDouble())
+                expValue / (1.0 + expValue)
+            }
+            result.toFloat()
         }
     }
 
@@ -237,7 +240,9 @@ class YoloDecoder(
             require(attributeCount == expectedAttributes) {
                 "Expected $expectedAttributes attributes, got $attributeCount; check classCount and output layout"
             }
-            val expectedSize = shape.fold(1L) { total, dimension -> total * dimension }
+            val expectedSize = shape.fold(1L) { total, dimension ->
+                Math.multiplyExact(total, dimension.toLong())
+            }
             require(expectedSize == data.size.toLong()) {
                 "Tensor shape contains $expectedSize values, but data contains ${data.size}"
             }
