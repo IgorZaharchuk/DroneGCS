@@ -78,7 +78,7 @@ internal object TestCatalog {
                 TestOutcome(TestStatus.PASS, "7 candidates incl. scalar tail; indices=${expected.map { it.first }}; classes=${expected.map { it.second }}")
             }
         },
-        LabTest("yuv-neon", "YUV / NEON", "Compare scalar vs NEON on the same 1920x1440 YUV frame and benchmark 640x640 tensor") { context, shouldStop ->
+        LabTest("yuv-neon", "YUV / NEON", "YUV scalar/NEON parity + 640x640 benchmark") { context, shouldStop ->
             if (!NativeYuvPreprocessor.available || !NativeYoloScoreReducer.available) return@LabTest TestOutcome(TestStatus.SKIP, "Native preprocessing library unavailable")
             if (!NativeYuvPreprocessor.neonAvailable()) return@LabTest TestOutcome(TestStatus.SKIP, "NEON implementation is not compiled for this ABI")
             if (isThermalRestricted(context)) return@LabTest TestOutcome(TestStatus.SKIP, "Thermal status is SEVERE or higher; parity/benchmark not started")
@@ -134,7 +134,7 @@ internal object TestCatalog {
             val speedup = if (neonMs > 0.0) scalarMs / neonMs else 0.0
             TestOutcome(
                 TestStatus.PASS,
-                "neonCompiled=true; shape=1920x1440->640x640; rotations=0,90,180,270; strides=padded; chromaPixelStride=2; maxError=${"%.6f".format(maxError)}; meanError=${"%.8f".format(totalError / comparedValues)}; differing=$different/$comparedValues; scalarAvg=${"%.3f".format(scalarMs)}ms; neonAvg=${"%.3f".format(neonMs)}ms; speedup=${"%.2f".format(speedup)}x",
+                "neonCompiled=true; neonPath=executed; shape=1920x1440->640x640; rotations=0,90,180,270; strides=padded; chromaPixelStride=2; maxError=${"%.6f".format(maxError)}; meanError=${"%.8f".format(totalError / comparedValues)}; differing=$different/$comparedValues; scalarAvg=${"%.3f".format(scalarMs)}ms; neonAvg=${"%.3f".format(neonMs)}ms; speedup=${"%.2f".format(speedup)}x",
             )
         },
         LabTest("jni-repeat", "Stability", "Repeat JNI calls and validate invalid-threshold handling (100 iterations)") { context, shouldStop ->
