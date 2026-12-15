@@ -1,5 +1,7 @@
 package ru.dronegcs.ai.core
 
+import android.os.Process
+
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -36,6 +38,9 @@ class LatestFrameProcessor(
     init {
         // Initialization and inference share one worker and never run on UI/camera threads.
         executor.execute {
+            // Slightly favor real-time inference/preprocessing without elevating it
+            // to display priority or risking starvation of camera and UI threads.
+            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_MORE_FAVORABLE) }
             try {
                 detector.initialize()
                 drainFrames()
