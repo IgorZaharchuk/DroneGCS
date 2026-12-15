@@ -146,7 +146,9 @@ class CameraAiTestActivity : ComponentActivity() {
                 val analysisBuilder = ImageAnalysis.Builder()
                     .setResolutionSelector(fullHdSelector)
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                requestedFpsRange?.let(analysisBuilder::setTargetFrameRate)
+                // ImageAnalysis.Builder has no target-FPS API. The Preview use case
+                // requests the session frame rate; ImageAnalysis receives frames from
+                // that same camera session and keeps only the latest pending frame.
                 val analysis = analysisBuilder.build()
 
                 frameProcessor = LatestFrameProcessor(
