@@ -22,6 +22,8 @@ data class Detection(
 
 data class InferenceResult(
     val frameTimestampNs: Long,
+    /** elapsedRealtimeNanos at source/analyzer delivery; 0 when unavailable. */
+    val frameReceivedNs: Long = 0L,
     val inferenceStartedNs: Long,
     val inferenceCompletedNs: Long,
     val detections: List<Detection>,
