@@ -6,8 +6,8 @@ import kotlin.math.roundToInt
 
 /**
  * Fused YUV -> RGB -> resize/letterbox path.
- * Native acceleration is restricted to validated direct YUV_420_888 planes.
- * NV21 uses the stride- and limit-checked Kotlin implementation.
+ * Native acceleration supports direct YUV_420_888 planes and array-backed NV21.
+ * Both native paths retain the bounds-checked Kotlin implementation as fallback.
  */
 class YuvLetterboxPreprocessor(
     private val reader: Yuv420Reader = Yuv420Reader(),
@@ -32,23 +32,34 @@ class YuvLetterboxPreprocessor(
         val targetPixels = targetWidth * targetHeight
         val output = FloatArray(targetPixels * 3)
 
-        val nativeDone = if (
-            frame.pixelFormat == PixelFormat.YUV_420_888 &&
-            NativeYuvPreprocessor.available &&
-            reader.supportsNativeBt601 &&
-            frame.planes.all { it.buffer.isDirect }
-        ) {
-            val y = frame.planes[0]
-            val u = frame.planes[1]
-            val v = frame.planes[2]
-            NativeYuvPreprocessor.process(
-                y.buffer, y.buffer.position(), y.buffer.limit(), y.rowStride, y.pixelStride,
-                u.buffer, u.buffer.position(), u.buffer.limit(), u.rowStride, u.pixelStride,
-                v.buffer, v.buffer.position(), v.buffer.limit(), v.rowStride, v.pixelStride,
-                frame.width, frame.height, 1, rotation, output, targetWidth, targetHeight, padValue,
-                useNeon = NativeYuvPreprocessor.neonAvailable(),
-            )
-        } else false
+        val nativeDone = if (!NativeYuvPreprocessor.available || !reader.supportsNativeBt601) {
+            false
+        } else when (frame.pixelFormat) {
+            PixelFormat.YUV_420_888 -> if (frame.planes.all { it.buffer.isDirect }) {
+                val y = frame.planes[0]
+                val u = frame.planes[1]
+                val v = frame.planes[2]
+                NativeYuvPreprocessor.process(
+                    y.buffer, y.buffer.position(), y.buffer.limit(), y.rowStride, y.pixelStride,
+                    u.buffer, u.buffer.position(), u.buffer.limit(), u.rowStride, u.pixelStride,
+                    v.buffer, v.buffer.position(), v.buffer.limit(), v.rowStride, v.pixelStride,
+                    frame.width, frame.height, 1, rotation, output, targetWidth, targetHeight, padValue,
+                    useNeon = NativeYuvPreprocessor.neonAvailable(),
+                )
+            } else false
+            PixelFormat.NV21 -> {
+                val plane = frame.planes[0]
+                val buffer = plane.buffer
+                if (buffer.hasArray()) {
+                    NativeYuvPreprocessor.processNv21(
+                        buffer.array(), buffer.arrayOffset() + buffer.position(),
+                        buffer.arrayOffset() + buffer.limit(), plane.rowStride,
+                        frame.width, frame.height, rotation, output, targetWidth, targetHeight, padValue,
+                        useNeon = NativeYuvPreprocessor.neonAvailable(),
+                    )
+                } else false
+            }
+        }
 
         if (!nativeDone) {
             output.fill(padValue)
