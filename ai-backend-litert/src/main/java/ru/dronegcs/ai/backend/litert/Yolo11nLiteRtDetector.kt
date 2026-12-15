@@ -7,9 +7,13 @@ import com.google.ai.edge.litert.BuiltinNpuAcceleratorProvider
 import com.google.ai.edge.litert.CompiledModel
 import com.google.ai.edge.litert.Environment
 import com.google.ai.edge.litert.TensorBuffer
-import ru.dronegcs.ai.core.Detector
+import ru.dronegcs.ai.core.PipelinedDetector
+import ru.dronegcs.ai.core.PreparedAiFrame
+import ru.dronegcs.ai.core.VideoFrame
 import ru.dronegcs.ai.core.InferenceResult
 import ru.dronegcs.ai.preprocess.YuvLetterboxPreprocessor
+import ru.dronegcs.ai.preprocess.LetterboxTransform
+import java.util.concurrent.atomic.AtomicBoolean
 import ru.dronegcs.ai.yolo.YoloDecoder
 import ru.dronegcs.ai.yolo.YoloDecoderConfig
 import ru.dronegcs.ai.yolo.YoloOutputLayout
@@ -31,7 +35,7 @@ class Yolo11nLiteRtDetector(
     context: Context,
     private val modelAsset: String = MODEL_ASSET,
     private val cpuThreads: Int = 4,
-) : Detector {
+) : PipelinedDetector {
     private val appContext = context.applicationContext
     private val preprocessor = YuvLetterboxPreprocessor()
     private val decoder = YoloDecoder(
@@ -54,6 +58,12 @@ class Yolo11nLiteRtDetector(
     private var compiledModel: CompiledModel? = null
     private var inputBuffers: List<TensorBuffer> = emptyList()
     private var outputBuffers: List<TensorBuffer> = emptyList()
+
+    // Two reusable CHW staging tensors: preprocessing fills one while HTP
+    // consumes the other. The processor never schedules more than two live slots.
+    private val tensorSlots = Array(2) { FloatArray(INPUT_ELEMENTS) }
+    private val slotInUse = BooleanArray(tensorSlots.size)
+    private val slotLock = Any()
 
     override val backendName: String = "LiteRT Qualcomm HTP NPU-only / YOLO11n COCO"
 
@@ -99,20 +109,43 @@ class Yolo11nLiteRtDetector(
         }
     }
 
-    override fun detect(frame: ru.dronegcs.ai.core.VideoFrame): InferenceResult {
+    override fun preprocess(frame: VideoFrame): PreparedAiFrame? {
         checkNotNull(compiledModel) { "Detector is not initialized" }
+        val slotIndex = synchronized(slotLock) {
+            slotInUse.indices.firstOrNull { !slotInUse[it] }?.also { slotInUse[it] = true }
+        } ?: return null
+
+        val startedNs = SystemClock.elapsedRealtimeNanos()
+        try {
+            val letterboxed = preprocessor.process(
+                frame, INPUT_SIZE, INPUT_SIZE, outputBuffer = tensorSlots[slotIndex],
+            )
+            val preprocessMs = elapsedMs(startedNs)
+            return PreparedYoloFrame(
+                slotIndex = slotIndex,
+                tensor = tensorSlots[slotIndex],
+                transform = letterboxed.transform,
+                preprocessMs = preprocessMs,
+                frameTimestampNs = frame.timestampNs,
+                frameReceivedNs = frame.receivedAtNs,
+                sourceWidth = frame.width,
+                sourceHeight = frame.height,
+                sourceRotationDegrees = frame.rotationDegrees,
+            )
+        } catch (error: Throwable) {
+            releaseSlot(slotIndex)
+            throw error
+        }
+    }
+
+    override fun detectPrepared(frame: PreparedAiFrame): InferenceResult {
+        checkNotNull(compiledModel) { "Detector is not initialized" }
+        val prepared = frame as? PreparedYoloFrame
+            ?: throw IllegalArgumentException("Prepared frame belongs to a different detector")
         val startedNs = SystemClock.elapsedRealtimeNanos()
 
         var stageStartedNs = SystemClock.elapsedRealtimeNanos()
-        val letterboxed = preprocessor.process(frame, INPUT_SIZE, INPUT_SIZE)
-        val preprocessMs = elapsedMs(stageStartedNs)
-
-        // The preprocessor already returns the exact contiguous CHW tensor.
-        // Pass it directly to LiteRT instead of copying another 4.9 MB per frame.
-        val modelInput = letterboxed.tensor.data
-
-        stageStartedNs = SystemClock.elapsedRealtimeNanos()
-        inputBuffers[0].writeFloat(modelInput)
+        inputBuffers[0].writeFloat(prepared.tensor)
         val inputWriteMs = elapsedMs(stageStartedNs)
 
         stageStartedNs = SystemClock.elapsedRealtimeNanos()
@@ -132,15 +165,15 @@ class Yolo11nLiteRtDetector(
                 shape = intArrayOf(1, 84, 8400),
                 values = rawOutput,
             ),
-            letterboxed.transform,
+            prepared.transform,
         )
         val decodeMs = elapsedMs(stageStartedNs)
         val detections = decodeProfile.detections
 
         val completedNs = SystemClock.elapsedRealtimeNanos()
         val timings = (
-            "Stages ms: prep=%.1f write=%.1f run=%.1f read=%.1f decode=%.1f\n".format(
-                preprocessMs, inputWriteMs, modelRunMs, outputReadMs, decodeMs,
+            "Stages ms: prep=%.1f write=%.1f run=%.1f read=%.1f decode=%.1f\\n".format(
+                prepared.preprocessMs, inputWriteMs, modelRunMs, outputReadMs, decodeMs,
             ) +
             "Decode ms: scores=%.1f boxes=%.1f nms=%.1f candidates=%d/%d".format(
                 decodeProfile.scoreScanMs,
@@ -150,18 +183,39 @@ class Yolo11nLiteRtDetector(
                 decodeProfile.candidatesScanned,
             )
         )
-        val diagnostics = "${RuntimeEnvironment.status}\n$timings"
         return InferenceResult(
-            frameTimestampNs = frame.timestampNs,
+            frameTimestampNs = prepared.frameTimestampNs,
             inferenceStartedNs = startedNs,
-            frameReceivedNs = frame.receivedAtNs,
+            frameReceivedNs = prepared.frameReceivedNs,
             inferenceCompletedNs = completedNs,
             detections = detections,
-            sourceWidth = frame.width,
-            sourceHeight = frame.height,
-            sourceRotationDegrees = frame.rotationDegrees,
-            diagnostics = diagnostics,
+            sourceWidth = prepared.sourceWidth,
+            sourceHeight = prepared.sourceHeight,
+            sourceRotationDegrees = prepared.sourceRotationDegrees,
+            diagnostics = "${RuntimeEnvironment.status}\\n$timings",
         )
+    }
+
+    private fun releaseSlot(index: Int) {
+        synchronized(slotLock) { slotInUse[index] = false }
+    }
+
+    private inner class PreparedYoloFrame(
+        private val slotIndex: Int,
+        val tensor: FloatArray,
+        val transform: LetterboxTransform,
+        val preprocessMs: Double,
+        override val frameTimestampNs: Long,
+        override val frameReceivedNs: Long,
+        override val sourceWidth: Int,
+        override val sourceHeight: Int,
+        override val sourceRotationDegrees: Int,
+    ) : PreparedAiFrame {
+        private val released = AtomicBoolean(false)
+
+        override fun close() {
+            if (released.compareAndSet(false, true)) releaseSlot(slotIndex)
+        }
     }
 
     private fun elapsedMs(startedNs: Long): Double =
