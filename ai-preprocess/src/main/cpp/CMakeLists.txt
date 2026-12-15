@@ -27,7 +27,7 @@ add_custom_command(
 )
 add_custom_target(dronegcs_vulkan_shaders DEPENDS ${VULKAN_SMOKE_HEADER} ${VULKAN_YUV_HEADER})
 
-add_library(dronegcs_yuv_preprocess SHARED yuv_preprocessor.cpp nv21_preprocessor.cpp yolo_score_reducer.cpp gles_yuv_preprocessor.cpp vulkan_compute_backend.cpp vulkan_yuv_preprocessor.cpp)
+add_library(dronegcs_yuv_preprocess SHARED yuv_preprocessor.cpp nv21_preprocessor.cpp yolo_score_reducer.cpp vulkan_compute_backend.cpp vulkan_yuv_preprocessor.cpp)
 add_dependencies(dronegcs_yuv_preprocess dronegcs_vulkan_shaders)
 target_include_directories(dronegcs_yuv_preprocess PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 set_source_files_properties(yolo_score_reducer.cpp PROPERTIES COMPILE_OPTIONS "-fno-fast-math")
@@ -36,8 +36,6 @@ set_source_files_properties(yuv_preprocessor.cpp nv21_preprocessor.cpp PROPERTIE
 target_compile_features(dronegcs_yuv_preprocess PRIVATE cxx_std_17)
 target_compile_options(dronegcs_yuv_preprocess PRIVATE -O3 -ffast-math -fno-exceptions -fno-rtti)
 
-find_library(EGL_LIB EGL)
-find_library(GLES_LIB GLESv3)
 find_library(ANDROID_LIB android)
 find_library(VULKAN_LIB vulkan)
-target_link_libraries(dronegcs_yuv_preprocess PRIVATE ${EGL_LIB} ${GLES_LIB} ${ANDROID_LIB} ${VULKAN_LIB})
+target_link_libraries(dronegcs_yuv_preprocess PRIVATE ${ANDROID_LIB} ${VULKAN_LIB})
