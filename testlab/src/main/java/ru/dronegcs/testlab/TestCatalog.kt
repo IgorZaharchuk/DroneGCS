@@ -73,7 +73,7 @@ internal object TestCatalog {
                 TestOutcome(TestStatus.PASS, "7 candidates incl. scalar tail; indices=${expected.map { it.first }}; classes=${expected.map { it.second }}")
             }
         },
-        LabTest("jni-repeat", "Stability", "Repeat JNI calls and validate invalid-threshold handling (100 iterations)") { _, shouldStop ->
+        LabTest("jni-repeat", "Stability", "Repeat JNI calls and validate invalid-threshold handling (100 iterations)") { context, shouldStop ->
             if (!NativeYoloScoreReducer.available) return@LabTest TestOutcome(TestStatus.SKIP, "Native library unavailable")
             if (isThermalRestricted(context)) return@LabTest TestOutcome(TestStatus.SKIP, "Thermal status is SEVERE or higher; repeated test not started")
             val tensor = FloatArray(7 * 7)
@@ -92,7 +92,7 @@ internal object TestCatalog {
             if (invalid != -1) TestOutcome(TestStatus.FAIL, "NaN threshold returned $invalid, expected -1")
             else TestOutcome(TestStatus.PASS, "100 repeated JNI calls + NaN threshold guard passed")
         },
-        LabTest("large-shape", "Performance", "YOLO11n [1,84,8400] reducer smoke test; bounded to 5 runs") { _, shouldStop ->
+        LabTest("large-shape", "Performance", "YOLO11n [1,84,8400] reducer smoke test; bounded to 5 runs") { context, shouldStop ->
             if (!NativeYoloScoreReducer.available) return@LabTest TestOutcome(TestStatus.SKIP, "Native library unavailable")
             if (isThermalRestricted(context)) return@LabTest TestOutcome(TestStatus.SKIP, "Thermal status is SEVERE or higher; performance test not started")
             val candidates = 8400
