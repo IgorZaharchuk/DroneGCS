@@ -272,10 +272,11 @@ internal object TestCatalog {
             }
 
             val parityCases = listOf(640 to listOf(0, 90, 180, 270), 960 to listOf(0))
-            var maxError = 0f
-            var totalError = 0.0
-            var differing = 0
-            var compared = 0
+            var yuvMaxError = 0f
+            var yuvTotalError = 0.0
+            var yuvDiffering = 0
+            var yuvCompared = 0
+            var yuvFirstMismatch: String? = null
             for ((size, rotations) in parityCases) {
                 val neon = FloatArray(size * size * 3)
                 val gpu = FloatArray(size * size * 3)
@@ -286,11 +287,14 @@ internal object TestCatalog {
                     }
                     for (i in neon.indices) {
                         val error = kotlin.math.abs(neon[i] - gpu[i])
-                        if (error > maxError) maxError = error
-                        totalError += error
-                        if (error > 1.01f / 255f) differing++
+                        if (error > yuvMaxError) yuvMaxError = error
+                        yuvTotalError += error
+                        if (error > 1.01f / 255f) {
+                            yuvDiffering++
+                            if (yuvFirstMismatch == null) yuvFirstMismatch = "size=$size rotation=$rotation index=$i NEON=${neon[i]} GPU=${gpu[i]} error=$error"
+                        }
                     }
-                    compared += neon.size
+                    yuvCompared += neon.size
                 }
             }
             // Exercise the USB/UVC NV21 layout as well; compare against the
@@ -314,6 +318,11 @@ internal object TestCatalog {
                     nv21Plane.rowStride, width, height, rotation,
                     output, size, size, 114f / 255f,
                 )
+            var nv21MaxError = 0f
+            var nv21TotalError = 0.0
+            var nv21Differing = 0
+            var nv21Compared = 0
+            var nv21FirstMismatch: String? = null
             for ((size, rotations) in parityCases) {
                 val scalar = FloatArray(size * size * 3)
                 val gpu = FloatArray(size * size * 3)
@@ -324,17 +333,21 @@ internal object TestCatalog {
                     }
                     for (i in scalar.indices) {
                         val error = kotlin.math.abs(scalar[i] - gpu[i])
-                        if (error > maxError) maxError = error
-                        totalError += error
-                        if (error > 1.01f / 255f) differing++
+                        if (error > nv21MaxError) nv21MaxError = error
+                        nv21TotalError += error
+                        if (error > 1.01f / 255f) {
+                            nv21Differing++
+                            if (nv21FirstMismatch == null) nv21FirstMismatch = "size=$size rotation=$rotation index=$i scalar=${scalar[i]} GPU=${gpu[i]} error=$error"
+                        }
                     }
-                    compared += scalar.size
+                    nv21Compared += scalar.size
                 }
             }
-            if (differing != 0) {
+            if (yuvDiffering != 0 || nv21Differing != 0) {
                 return@LabTest TestOutcome(
                     TestStatus.FAIL,
-                    "GPU parity failed; maxError=${"%.6f".format(maxError)}; meanError=${"%.8f".format(totalError / compared)}; differing=$differing/$compared; tolerance=1.01/255",
+                    "GPU parity failed; YUV420 max=${"%.6f".format(yuvMaxError)} mean=${"%.8f".format(yuvTotalError / yuvCompared)} differing=$yuvDiffering/$yuvCompared first=$yuvFirstMismatch; " +
+                        "NV21 max=${"%.6f".format(nv21MaxError)} mean=${"%.8f".format(nv21TotalError / nv21Compared)} differing=$nv21Differing/$nv21Compared first=$nv21FirstMismatch; tolerance=1.01/255",
                 )
             }
 
@@ -391,7 +404,10 @@ internal object TestCatalog {
             }
             TestOutcome(
                 TestStatus.PASS,
-                "renderer=${GpuYuvPreprocessor.rendererInfo()}; source=1920x1080 YUV_420_888+NV21; parityMaxError=${"%.6f".format(maxError)}; parityMeanError=${"%.8f".format(totalError / compared)}; differing=$differing/$compared; " + timings.joinToString("; "),
+                "renderer=${GpuYuvPreprocessor.rendererInfo()}; source=1920x1080; " +
+                    "YUV420 max=${"%.6f".format(yuvMaxError)} mean=${"%.8f".format(yuvTotalError / yuvCompared)} differing=$yuvDiffering/$yuvCompared; " +
+                    "NV21 max=${"%.6f".format(nv21MaxError)} mean=${"%.8f".format(nv21TotalError / nv21Compared)} differing=$nv21Differing/$nv21Compared; " +
+                    timings.joinToString("; "),
             )
         },
         LabTest("jni-repeat", "Stability", "Repeat JNI calls and validate invalid-threshold handling (100 iterations)") { context, shouldStop ->

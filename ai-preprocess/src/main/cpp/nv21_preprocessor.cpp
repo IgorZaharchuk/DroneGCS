@@ -27,19 +27,19 @@ inline Axis axisMap(int index, int sourceSize, int outputSize) {
     return {first, std::min(first + 1, sourceSize - 1), p - first};
 }
 struct Yuv { float y; float u; float v; };
-inline Yuv readYuv(const uint8_t* data, int offset, int stride, int width, int x, int y) {
+inline Yuv readYuv(const uint8_t* data, int offset, int stride, int width, int height, int x, int y) {
     const int yIndex = offset + y * stride + x;
-    const int uvIndex = offset + width * stride + (y / 2) * stride + (x & ~1);
+    const int uvIndex = offset + height * stride + (y / 2) * stride + (x & ~1);
     return {static_cast<float>(at(data, yIndex)),
             static_cast<float>(at(data, uvIndex + 1)),
             static_cast<float>(at(data, uvIndex))};
 }
-inline Yuv bilinearYuv(const uint8_t* data, int offset, int stride, int width,
+inline Yuv bilinearYuv(const uint8_t* data, int offset, int stride, int width, int height,
                        Point p00, Point p10, Point p01, Point p11, float wx, float wy) {
-    const Yuv a = readYuv(data, offset, stride, width, p00.x, p00.y);
-    const Yuv b = readYuv(data, offset, stride, width, p10.x, p10.y);
-    const Yuv c = readYuv(data, offset, stride, width, p01.x, p01.y);
-    const Yuv d = readYuv(data, offset, stride, width, p11.x, p11.y);
+    const Yuv a = readYuv(data, offset, stride, width, height, p00.x, p00.y);
+    const Yuv b = readYuv(data, offset, stride, width, height, p10.x, p10.y);
+    const Yuv c = readYuv(data, offset, stride, width, height, p01.x, p01.y);
+    const Yuv d = readYuv(data, offset, stride, width, height, p11.x, p11.y);
     return {bilerp(a.y,b.y,c.y,d.y,wx,wy),
             bilerp(a.u,b.u,c.u,d.u,wx,wy),
             bilerp(a.v,b.v,c.v,d.v,wx,wy)};
@@ -136,7 +136,7 @@ Java_ru_dronegcs_ai_preprocess_NativeYuvPreprocessor_processNv21(
         const Point p10{xm.second.x + ym.first.x, xm.second.y + ym.first.y};
         const Point p01{xm.first.x + ym.second.x, xm.first.y + ym.second.y};
         const Point p11{xm.second.x + ym.second.x, xm.second.y + ym.second.y};
-        rgb(bilinearYuv(data, inputOffset, rowStride, width, p00, p10, p01, p11,
+        rgb(bilinearYuv(data, inputOffset, rowStride, width, height, p00, p10, p01, p11,
                         xm.weight, ym.weight), r, g, b);
     };
 
@@ -183,10 +183,10 @@ Java_ru_dronegcs_ai_preprocess_NativeYuvPreprocessor_processNv21(
                     const Point p10{ax.second.x + ay.first.x, ax.second.y + ay.first.y};
                     const Point p01{ax.first.x + ay.second.x, ax.first.y + ay.second.y};
                     const Point p11{ax.second.x + ay.second.x, ax.second.y + ay.second.y};
-                    const Yuv a = readYuv(data,inputOffset,rowStride,width,p00.x,p00.y);
-                    const Yuv b = readYuv(data,inputOffset,rowStride,width,p10.x,p10.y);
-                    const Yuv c = readYuv(data,inputOffset,rowStride,width,p01.x,p01.y);
-                    const Yuv d = readYuv(data,inputOffset,rowStride,width,p11.x,p11.y);
+                    const Yuv a = readYuv(data,inputOffset,rowStride,width,height,p00.x,p00.y);
+                    const Yuv b = readYuv(data,inputOffset,rowStride,width,height,p10.x,p10.y);
+                    const Yuv c = readYuv(data,inputOffset,rowStride,width,height,p01.x,p01.y);
+                    const Yuv d = readYuv(data,inputOffset,rowStride,width,height,p11.x,p11.y);
                     fxValues[lane]=ax.weight;
                     y00[lane]=a.y; y10[lane]=b.y; y01[lane]=c.y; y11[lane]=d.y;
                     u00[lane]=a.u; u10[lane]=b.u; u01[lane]=c.u; u11[lane]=d.u;
