@@ -172,7 +172,7 @@ class Yolo11nLiteRtDetector(
 
         val completedNs = SystemClock.elapsedRealtimeNanos()
         val timings = (
-            "Stages ms: prep=%.1f write=%.1f run=%.1f read=%.1f decode=%.1f\\n".format(
+            "Stages ms: prep=%.1f write=%.1f run=%.1f read=%.1f decode=%.1f\n".format(
                 prepared.preprocessMs, inputWriteMs, modelRunMs, outputReadMs, decodeMs,
             ) +
             "Decode ms: scores=%.1f boxes=%.1f nms=%.1f candidates=%d/%d".format(
@@ -192,7 +192,7 @@ class Yolo11nLiteRtDetector(
             sourceWidth = prepared.sourceWidth,
             sourceHeight = prepared.sourceHeight,
             sourceRotationDegrees = prepared.sourceRotationDegrees,
-            diagnostics = "${RuntimeEnvironment.status}\\n$timings",
+            diagnostics = "${RuntimeEnvironment.status}\n$timings",
         )
     }
 
