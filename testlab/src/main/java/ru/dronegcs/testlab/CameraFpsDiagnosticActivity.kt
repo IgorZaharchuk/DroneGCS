@@ -322,7 +322,7 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
             appendLine("Exposure time: " + formatStats(timing[3]))
             appendLine("Sensor frame duration: " + formatStats(timing[4]))
             appendLine("Rolling shutter skew: " + formatStats(timing[5]))
-            appendLine("Request pipeline depth: " + formatStats(timing[6]) + " | max=" + (pipelineMaxDepth?.toString() ?: "n/a"))
+            appendLine("Request pipeline depth (stages): " + formatCountStats(timing[6]) + " | max=" + (pipelineMaxDepth?.toString() ?: "n/a"))
         } else {
             appendLine("Callback latency split: n/a (sensor clock is not REALTIME)")
         }
@@ -339,6 +339,12 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
         if (values.isEmpty()) return "warming up"
         val sorted = values.sorted()
         return String.format(Locale.US, "n=%d mean=%.2fms p95=%.2fms", values.size, values.average(), sorted[((sorted.size - 1) * 0.95).toInt()])
+    }
+
+    private fun formatCountStats(values: List<Double>): String {
+        if (values.isEmpty()) return "warming up"
+        val sorted = values.sorted()
+        return String.format(Locale.US, "n=%d mean=%.2f p95=%.2f", values.size, values.average(), sorted[((sorted.size - 1) * 0.95).toInt()])
     }
 
     private fun resetMeasurements() {
