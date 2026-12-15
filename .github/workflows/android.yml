@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: android-ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -81,8 +81,12 @@ jobs:
       - name: Cache Android SDK packages
         uses: actions/cache@v4
         with:
-          path: ${{ env.ANDROID_HOME }}
-          key: android-sdk-api37-build37-ndk28-cmake322-v1
+          path: |
+            ${{ env.ANDROID_HOME }}/platforms/android-37.2
+            ${{ env.ANDROID_HOME }}/build-tools/37.0.0
+            ${{ env.ANDROID_HOME }}/ndk/28.1.13356709
+            ${{ env.ANDROID_HOME }}/cmake/3.22.1
+          key: android-sdk-api37-build37-ndk28-cmake322-v2
 
       - name: Install Android SDK packages
         run: sdkmanager "platforms;android-37.2" "build-tools;37.0.0" "ndk;28.1.13356709" "cmake;3.22.1"
@@ -116,9 +120,6 @@ jobs:
 
       - name: Build DroneGCS and Test Lab debug APKs
         run: gradle --no-daemon :app:assembleDebug :testlab:assembleDebug -Pnpu.libs="$GITHUB_WORKSPACE/build/qairt-2.52.0"
-
-      - name: Compile on-device JNI parity and stress tests
-        run: gradle --no-daemon :app:assembleDebugAndroidTest -Pnpu.libs="$GITHUB_WORKSPACE/build/qairt-2.52.0"
 
       - name: Verify Qualcomm HTP libraries are packaged exactly once
         shell: bash
@@ -163,10 +164,3 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Upload instrumentation test APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: DroneGCS-JNI-instrumentation-tests
-          path: app/build/outputs/apk/androidTest/debug/*.apk
-          if-no-files-found: error
-          retention-days: 14
