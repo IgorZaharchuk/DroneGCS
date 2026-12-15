@@ -3,7 +3,7 @@ package ru.dronegcs.ai.preprocess
 import java.nio.ByteBuffer
 
 /** Native fused three-plane YUV_420_888 -> RGB CHW + letterbox implementation. */
-internal object NativeYuvPreprocessor {
+object NativeYuvPreprocessor {
     val available: Boolean = try {
         System.loadLibrary("dronegcs_yuv_preprocess")
         true
@@ -19,5 +19,8 @@ internal object NativeYuvPreprocessor {
         vBuffer: ByteBuffer, vPosition: Int, vLimit: Int, vRowStride: Int, vPixelStride: Int,
         width: Int, height: Int, format: Int, rotationDegrees: Int,
         output: FloatArray, targetWidth: Int, targetHeight: Int, padValue: Float,
+        useNeon: Boolean,
     ): Boolean
+
+    external fun neonAvailable(): Boolean
 }
