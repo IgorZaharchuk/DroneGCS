@@ -41,6 +41,8 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
     private lateinit var infoView: TextView
     private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var provider: ProcessCameraProvider? = null
+    private var diagnosticGeneration = 0L
+    @Volatile private var analysisSize: Size? = null
     private var analysisEnabled = false
     private var requestedSize = Size(1920, 1080)
     private var frameCount = 0L
@@ -104,9 +106,11 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
 
     @OptIn(ExperimentalCamera2Interop::class)
     private fun bindCamera() {
+        val generation = ++diagnosticGeneration
         val future = ProcessCameraProvider.getInstance(this)
         future.addListener({
             try {
+                if (generation != diagnosticGeneration || isFinishing) return@addListener
                 val cameraProvider = future.get()
                 provider = cameraProvider
                 cameraProvider.unbindAll()
@@ -150,6 +154,9 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
                     }
                 )
                 val preview = previewBuilder.build().also { it.surfaceProvider = previewView.surfaceProvider }
+                val selectedCamera = CameraSelector.Builder().addCameraFilter { infos ->
+                    infos.filter { Camera2CameraInfo.from(it).cameraId == cameraId }
+                }.build()
                 val useCases = mutableListOf<UseCase>(preview)
                 if (analysisEnabled) {
                     val analysis = ImageAnalysis.Builder()
@@ -161,16 +168,17 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
                             if (analysisTimestamps.size == 120) analysisTimestamps.removeFirst()
                             analysisTimestamps.addLast(image.imageInfo.timestamp)
                             analysisCount++
+                            analysisSize = Size(image.width, image.height)
                         }
                         image.close()
                     }
                     useCases += analysis
                 }
-                cameraProvider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, *useCases.toTypedArray())
+                cameraProvider.bindToLifecycle(this, selectedCamera, *useCases.toTypedArray())
                 infoView.text = report("Starting", preview.resolutionInfo?.resolution?.toString() ?: "pending")
                 previewView.postDelayed(object : Runnable {
                     override fun run() {
-                        if (isFinishing || provider == null) return
+                        if (generation != diagnosticGeneration || isFinishing || provider == null) return
                         val now = android.os.SystemClock.elapsedRealtime()
                         val frames = synchronized(sensorTimestamps) { frameCount }
                         val analyses = synchronized(analysisTimestamps) { analysisCount }
@@ -196,6 +204,7 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
         appendLine("Camera ID=" + cameraId + " facing=BACK")
         appendLine("Requested=" + requestedSize + " Preview actual=" + actualSize)
         appendLine("Mode=" + if (analysisEnabled) "Preview + YUV Analysis" else "Preview only")
+        appendLine("Analysis actual=" + (analysisSize?.toString() ?: "not active"))
         appendLine("AE ranges=" + supportedRanges.joinToString())
         appendLine("Requested range=" + (selectedRange ?: "none reaching 60") + " result=" + actualRange)
         appendLine("Sensor timestamp intervals: " + formatStats(intervals(sensorTimestamps)))
@@ -218,12 +227,14 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
     private fun resetMeasurements() {
         synchronized(sensorTimestamps) { sensorTimestamps.clear(); frameCount = 0 }
         synchronized(analysisTimestamps) { analysisTimestamps.clear(); analysisCount = 0 }
+        analysisSize = null
         lastUiMs = android.os.SystemClock.elapsedRealtime()
         lastFrameCount = 0
         lastAnalysisCount = 0
     }
 
     private fun stopCamera() {
+        diagnosticGeneration++
         provider?.unbindAll()
         provider = null
         infoView.text = "Camera stopped"
