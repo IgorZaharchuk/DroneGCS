@@ -130,4 +130,59 @@ PY
 
 python3 scripts/patch_uvc_probe.py
 
+python3 - <<'PY'
+from pathlib import Path
+
+request = Path("uvc/libausbc/src/main/java/com/jiangdg/ausbc/camera/bean/CameraRequest.kt")
+s = request.read_text()
+needle = "    var previewHeight: Int = DEFAULT_HEIGHT\n"
+addition = """    var previewMinFps: Int = 1
+    var previewMaxFps: Int = 31
+"""
+if s.count(needle) != 1: raise SystemExit("CameraRequest FPS fields anchor not found")
+s = s.replace(needle, needle + addition)
+needle = """        fun setPreviewHeight(height: Int): Builder {
+            mRequest.previewHeight = height
+            return this
+        }
+"""
+addition = """
+        /** Request an exact UVC frame-rate interval when supported by the device. */
+        fun setPreviewFpsRange(minFps: Int, maxFps: Int): Builder {
+            require(minFps > 0 && maxFps >= minFps) { "Invalid preview FPS range: $minFps-$maxFps" }
+            mRequest.previewMinFps = minFps
+            mRequest.previewMaxFps = maxFps
+            return this
+        }
+"""
+if s.count(needle) != 1: raise SystemExit("CameraRequest FPS builder anchor not found")
+request.write_text(s.replace(needle, needle + addition))
+
+camera = Path("uvc/libausbc/src/main/java/com/jiangdg/ausbc/camera/CameraUVC.kt")
+s = camera.read_text()
+old = """        var previewSize = getSuitableSize(request.previewWidth, request.previewHeight).apply {
+            mCameraRequest!!.previewWidth = width
+            mCameraRequest!!.previewHeight = height
+        }"""
+new = """        val requestedWidth = request.previewWidth
+        val requestedHeight = request.previewHeight
+        var previewSize = getSuitableSize(requestedWidth, requestedHeight)
+        if (previewSize.width != requestedWidth || previewSize.height != requestedHeight) {
+            val supported = mUvcCamera?.supportedSizeList?.joinToString { "${it.width}x${it.height}" } ?: "unavailable"
+            closeCamera()
+            postStateEvent(
+                ICameraStateCallBack.State.ERROR,
+                "Exact UVC resolution unavailable: requested=${requestedWidth}x${requestedHeight}, selected=${previewSize.width}x${previewSize.height}, advertised=$supported"
+            )
+            return
+        }"""
+if s.count(old) != 1: raise SystemExit("CameraUVC exact-resolution anchor not found")
+s = s.replace(old, new)
+s = s.replace("                MIN_FS,\n                MAX_FPS,\n                previewFormat,", "                request.previewMinFps,\n                request.previewMaxFps,\n                previewFormat,")
+s = s.replace("                    previewSize.width, previewSize.height, MIN_FS, MAX_FPS,\n                    fallbackFormat,", "                    previewSize.width, previewSize.height, request.previewMinFps, request.previewMaxFps,\n                    fallbackFormat,")
+if "MIN_FS,\n                MAX_FPS,\n                previewFormat," in s or "MIN_FS, MAX_FPS" in s:
+    raise SystemExit("CameraUVC still contains hard-coded FPS request")
+camera.write_text(s)
+PY
+
 echo "Prepared AndroidUSBCamera ${VERSION} with UVC PROBE/COMMIT diagnostics."

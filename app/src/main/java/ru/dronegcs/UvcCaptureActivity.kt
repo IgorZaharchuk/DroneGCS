@@ -685,6 +685,7 @@ class UvcCaptureFragment : CameraFragment() {
         return CameraRequest.Builder()
             .setPreviewWidth(1920)
             .setPreviewHeight(1080)
+            .setPreviewFpsRange(60, 60)
             .setRenderMode(CameraRequest.RenderMode.NORMAL)
             // Disable AUSBC's aspect-ratio measurement: keep TextureView full-screen.
             .setAspectRatioShow(false)
