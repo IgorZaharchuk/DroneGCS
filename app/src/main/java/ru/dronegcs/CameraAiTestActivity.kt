@@ -211,6 +211,9 @@ class CameraAiTestActivity : ComponentActivity() {
                 }
 
                 provider.unbindAll()
+                lastUpdateMs = SystemClock.elapsedRealtime()
+                lastCount = receivedFrames
+                lastCaptureCount = captureFrameCount.get()
                 provider.bindToLifecycle(
                     this,
                     CameraSelector.DEFAULT_BACK_CAMERA,
