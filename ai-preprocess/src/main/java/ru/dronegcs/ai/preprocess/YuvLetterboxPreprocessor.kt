@@ -15,7 +15,12 @@ class YuvLetterboxPreprocessor(
 ) {
     init { require(padValue in 0f..1f) }
 
-    fun process(frame: VideoFrame, targetWidth: Int, targetHeight: Int): LetterboxedTensor {
+    fun process(
+        frame: VideoFrame,
+        targetWidth: Int,
+        targetHeight: Int,
+        outputBuffer: FloatArray? = null,
+    ): LetterboxedTensor {
         reader.validateFrame(frame)
         require(targetWidth > 0 && targetHeight > 0)
         require(targetWidth <= Int.MAX_VALUE / targetHeight / 3) { "Target tensor is too large" }
@@ -30,7 +35,10 @@ class YuvLetterboxPreprocessor(
         val padLeft = (targetWidth - resizedWidth) / 2
         val padTop = (targetHeight - resizedHeight) / 2
         val targetPixels = targetWidth * targetHeight
-        val output = FloatArray(targetPixels * 3)
+        val output = outputBuffer ?: FloatArray(targetPixels * 3)
+        require(output.size == targetPixels * 3) {
+            "Output tensor buffer has ${output.size} elements; expected ${targetPixels * 3}"
+        }
 
         val nativeDone = if (!NativeYuvPreprocessor.available || !reader.supportsNativeBt601) {
             false
