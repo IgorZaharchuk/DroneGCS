@@ -27,7 +27,7 @@ import ru.dronegcs.ai.yolo.YoloCoordinateUnits
  * YOLO11n COCO detector using LiteRT CompiledModel with strict Qualcomm HTP.
  *
  * The CI export check pins the model contract to float32 NCHW RGB input
- * [1,3,640,640] and raw YOLO output [1,84,8400]. The shared preprocessor
+ * The input profile is selected at construction (960 or 1280 square). The shared preprocessor
  * already produces contiguous CHW planes, so no layout conversion is needed.
  * All lifecycle and inference calls run on LatestFrameProcessor's worker.
  */
@@ -287,7 +287,7 @@ class Yolo11nLiteRtDetector(
     private companion object {
         const val DEFAULT_INPUT_SIZE = 960
         const val CLASS_COUNT = 80
-        val SUPPORTED_INPUT_SIZES = setOf(640, 960)
+        val SUPPORTED_INPUT_SIZES = setOf(960, 1280)
 
         private fun candidatesFor(size: Int): Int {
             require(size > 0 && size % 32 == 0) { "YOLO input size must be a positive multiple of 32" }
