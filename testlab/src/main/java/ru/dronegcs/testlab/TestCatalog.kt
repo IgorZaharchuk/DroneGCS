@@ -58,9 +58,18 @@ internal object TestCatalog {
             if (diagnostic.startsWith("READY | ")) TestOutcome(TestStatus.PASS, diagnostic)
             else TestOutcome(TestStatus.SKIP, diagnostic)
         },
-        LabTest("fastrpc-vulkan", "GPU / HTP", "Import a LiteRT-compatible FastRPC allocation into Vulkan and verify GPU writes") { _, _ ->
+        LabTest("fastrpc-litert", "GPU / HTP", "Run YOLO11n HTP inference using the same FastRPC allocation written by Vulkan") { context, _ ->
             if (!NativeYuvPreprocessor.available) return@LabTest TestOutcome(TestStatus.SKIP, "Native preprocessing library unavailable")
-            val diagnostic = VulkanYuvPreprocessor.fastRpcVulkanImportInfo()
+            val modelFile = File(context.cacheDir, "yolo11n-960.tflite")
+            if (!modelFile.isFile || modelFile.length() == 0L) {
+                context.assets.open("yolo11n-960.tflite").use { input ->
+                    modelFile.outputStream().use { output -> input.copyTo(output) }
+                }
+            }
+            val diagnostic = VulkanYuvPreprocessor.fastRpcLiteRtInferenceInfo(
+                modelFile.absolutePath,
+                context.applicationInfo.nativeLibraryDir,
+            )
             when {
                 diagnostic.startsWith("READY | ") -> TestOutcome(TestStatus.PASS, diagnostic)
                 diagnostic.startsWith("UNSUPPORTED | ") -> TestOutcome(TestStatus.SKIP, diagnostic)

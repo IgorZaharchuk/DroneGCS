@@ -56,6 +56,12 @@ jobs:
             ls -lh app/src/main/assets/yolo11n-{960,1280}.tflite
           fi
 
+      - name: Stage YOLO11n 960 model for Test Lab
+        run: |
+          set -euo pipefail
+          mkdir -p testlab/src/main/assets
+          cp app/src/main/assets/yolo11n-960.tflite testlab/src/main/assets/yolo11n-960.tflite
+
       - name: Cache Qualcomm QAIRT 2.52.0 libraries
         uses: actions/cache@v4
         with:
@@ -78,6 +84,25 @@ jobs:
             python -m pip install remotezip==0.12.3
             python scripts/prepare_qairt.py --output "$GITHUB_WORKSPACE/build/qairt-2.52.0"
           fi
+
+      - name: Download LiteRT 2.4.1 C++ SDK and matching Android runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$GITHUB_WORKSPACE/build/litert-2.4.1"
+          mkdir -p "$ROOT"
+          curl -fL --retry 3 "https://github.com/google-ai-edge/LiteRT/releases/download/v2.4.1/litert_cc_sdk.zip" -o "$ROOT/litert_cc_sdk.zip"
+          unzip -q "$ROOT/litert_cc_sdk.zip" -d "$ROOT"
+          SDK_DIR="$(find "$ROOT" -type f -path '*/litert_cc_sdk/CMakeLists.txt' -printf '%h\n' | head -n 1)"
+          if [[ -z "$SDK_DIR" ]]; then
+            echo "ERROR: litert_cc_sdk/CMakeLists.txt not found in SDK archive"
+            exit 1
+          fi
+          curl -fL --retry 3 "https://dl.google.com/dl/android/maven2/com/google/ai/edge/litert/litert/2.4.1/litert-2.4.1.aar" -o "$ROOT/litert-2.4.1.aar"
+          unzip -p "$ROOT/litert-2.4.1.aar" jni/arm64-v8a/libLiteRt.so > "$SDK_DIR/libLiteRt.so"
+          test -s "$SDK_DIR/libLiteRt.so"
+          echo "LITERT_CC_SDK_DIR=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "Staged LiteRT C++ SDK at $SDK_DIR"
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
@@ -125,7 +150,7 @@ jobs:
         run: gradle --no-daemon :ai-core:testDebugUnitTest :ai-preprocess:testDebugUnitTest :ai-yolo:testDebugUnitTest
 
       - name: Build DroneGCS and Test Lab debug APKs
-        run: gradle --no-daemon :app:assembleDebug :testlab:assembleDebug -Pnpu.libs="$GITHUB_WORKSPACE/build/qairt-2.52.0"
+        run: gradle --no-daemon :app:assembleDebug :testlab:assembleDebug -Pnpu.libs="$GITHUB_WORKSPACE/build/qairt-2.52.0" -Plitert.cc.sdk="$LITERT_CC_SDK_DIR"
 
       - name: Verify Qualcomm HTP libraries are packaged exactly once
         shell: bash

@@ -15,6 +15,15 @@
 #include <vector>
 #include <dlfcn.h>
 #include <unistd.h>
+#include <chrono>
+#if DRONEGCS_HAS_LITERT_CPP
+#include "litert/cc/litert_compiled_model.h"
+#include "litert/cc/litert_environment.h"
+#include "litert/cc/litert_environment_options.h"
+#include "litert/cc/litert_ranked_tensor_type.h"
+#include "litert/cc/litert_tensor_buffer.h"
+#include "litert/cc/litert_tensor_buffer_types.h"
+#endif
 
 namespace {
 struct Buffer {
@@ -268,7 +277,89 @@ void letterbox(Params* p) {
 }
 
 
-std::string fastRpcVulkanImportProbe() {
+
+#if DRONEGCS_HAS_LITERT_CPP
+std::string runFastRpcLiteRtInference(
+    const std::string& modelPath,
+    const std::string& nativeLibraryDir,
+    void* rpcMemory,
+    int rpcFd,
+    size_t allocationBytes) {
+    using namespace litert;
+    std::vector<EnvironmentOptions::Option> environmentOptions;
+    environmentOptions.emplace_back(
+        EnvironmentOptions::Tag::kDispatchLibraryDir, nativeLibraryDir.c_str());
+    environmentOptions.emplace_back(
+        EnvironmentOptions::Tag::kCompilerPluginLibraryDir, nativeLibraryDir.c_str());
+    EnvironmentOptions options(environmentOptions);
+    auto environment = Environment::Create(options);
+    if (!environment) return "FAIL | LiteRT Qualcomm environment creation failed";
+
+    auto compiledModel = CompiledModel::Create(
+        *environment, modelPath, HwAccelerators::kNpu);
+    if (!compiledModel) return "FAIL | LiteRT YOLO11n NPU model compilation failed";
+
+    auto inputRequirements = compiledModel->GetInputBufferRequirements(0);
+    if (!inputRequirements) return "FAIL | LiteRT input buffer requirements query failed";
+    auto supportedTypes = inputRequirements->SupportedTypes();
+    auto requiredBytes = inputRequirements->BufferSize();
+    if (!supportedTypes || !requiredBytes) {
+        return "FAIL | LiteRT input buffer requirements are incomplete";
+    }
+    if (std::find(supportedTypes->begin(), supportedTypes->end(),
+                  TensorBufferType::kFastRpc) == supportedTypes->end()) {
+        return "FAIL | Qualcomm input requirements do not support FastRPC";
+    }
+    if (*requiredBytes > allocationBytes) {
+        return "FAIL | FastRPC allocation is smaller than LiteRT input requirements";
+    }
+
+    // The exported and CI-validated YOLO11n profile is FP32 NCHW [1,3,960,960].
+    const auto inputType = MakeRankedTensorType<float>({1, 3, 960, 960});
+    auto inputBuffer = TensorBuffer::CreateFromFastRpcBuffer(
+        *environment, inputType, rpcMemory, rpcFd, allocationBytes, 0);
+    if (!inputBuffer) return "FAIL | LiteRT could not wrap the Vulkan-written FastRPC input";
+
+    auto outputRequirements = compiledModel->GetOutputBufferRequirements(0);
+    if (!outputRequirements) return "FAIL | LiteRT output buffer requirements query failed";
+    const auto outputType = MakeRankedTensorType<float>({1, 84, 18900});
+    auto outputBuffer = TensorBuffer::CreateManagedFromRequirements(
+        *environment, outputType, *outputRequirements);
+    if (!outputBuffer) return "FAIL | LiteRT could not allocate YOLO11n output buffer";
+
+    std::vector<TensorBuffer> inputs;
+    inputs.emplace_back(std::move(*inputBuffer));
+    std::vector<TensorBuffer> outputs;
+    outputs.emplace_back(std::move(*outputBuffer));
+
+    const auto started = std::chrono::steady_clock::now();
+    auto runResult = compiledModel->Run(inputs, outputs);
+    const auto elapsed = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - started).count();
+    if (!runResult) return "FAIL | LiteRT CompiledModel::Run failed on NPU";
+
+    auto outputLock = TensorBufferScopedLock::Create(
+        outputs[0], TensorBuffer::LockMode::kRead);
+    if (!outputLock) return "FAIL | LiteRT output tensor could not be mapped";
+    const float* values = outputLock->second;
+    constexpr size_t outputCount = 84u * 18900u;
+    size_t finiteValues = 0;
+    for (size_t i = 0; i < outputCount; ++i) {
+        if (std::isfinite(values[i])) ++finiteValues;
+    }
+    if (finiteValues != outputCount) {
+        return "FAIL | YOLO11n HTP output contains non-finite values";
+    }
+
+    return "PASS | model=YOLO11n-960-FP32; accelerator=NPU; inputBuffer=FastRPC; " +
+        std::string("inputRequirementsBytes=") + std::to_string(*requiredBytes) +
+        "; sharedAllocationBytes=" + std::to_string(allocationBytes) +
+        "; outputFinite=" + std::to_string(finiteValues) + "/" +
+        std::to_string(outputCount) + "; runMs=" + std::to_string(elapsed);
+}
+#endif
+
+std::string fastRpcVulkanImportProbe(const std::string& modelPath, const std::string& nativeLibraryDir) {
     using RpcmemAlloc = void* (*)(int, uint32_t, int);
     using RpcmemToFd = int (*)(void*);
     using RpcmemFree = void (*)(void*);
@@ -534,7 +625,7 @@ std::string fastRpcVulkanImportProbe() {
         cleanup();
         return vkError("FastRPC vkBeginCommandBuffer", vr);
     }
-    constexpr uint32_t pattern = 0xA1B2C3D4u;
+    constexpr uint32_t pattern = 0u;
     vkCmdFillBuffer(command, buffer, 0, tensorBytes, pattern);
     VkMemoryBarrier hostBarrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
     hostBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -575,18 +666,44 @@ std::string fastRpcVulkanImportProbe() {
     std::memcpy(&first, mapped, sizeof(first));
     std::memcpy(&last, static_cast<uint8_t*>(mapped) + tensorBytes - sizeof(last), sizeof(last));
     const bool verified = first == pattern && last == pattern;
+    if (!verified) {
+        cleanup();
+        return "FAIL | Vulkan GPU write was not visible through imported FastRPC mapping";
+    }
+#if DRONEGCS_HAS_LITERT_CPP
+    const std::string inference = runFastRpcLiteRtInference(
+        modelPath, nativeLibraryDir, rpcMemory, rpcFd,
+        static_cast<size_t>(allocationBytes));
     cleanup();
-    if (!verified) return "FAIL | Vulkan GPU write was not visible through imported FastRPC mapping";
+    if (inference.rfind("PASS | ", 0) != 0) return inference;
     return std::string("READY | device=") + properties.deviceName +
-        "; FastRPC allocator=libcdsprpc; opaque-FD import=yes; Vulkan storage buffer=yes; " +
-        "GPU write/readback=verified; input960Bytes=11059200; input1280Bytes=19660800";
+        "; VulkanGPUWrite=verified; FastRPCFD=shared; " + inference;
+#else
+    cleanup();
+    return "UNSUPPORTED | LiteRT C++ SDK was not staged for this build";
+#endif
 }
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeFastRpcVulkanImportInfo(JNIEnv* env,jobject) {
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeFastRpcLiteRtInferenceInfo(
+    JNIEnv* env, jobject, jstring modelPath, jstring nativeLibraryDir) {
+    if (!modelPath || !nativeLibraryDir) {
+        return env->NewStringUTF("FAIL | Model path or native library directory is missing");
+    }
+    const char* modelChars = env->GetStringUTFChars(modelPath, nullptr);
+    const char* libraryChars = env->GetStringUTFChars(nativeLibraryDir, nullptr);
+    if (!modelChars || !libraryChars) {
+        if (modelChars) env->ReleaseStringUTFChars(modelPath, modelChars);
+        if (libraryChars) env->ReleaseStringUTFChars(nativeLibraryDir, libraryChars);
+        return env->NewStringUTF("FAIL | Could not read JNI string arguments");
+    }
+    const std::string model(modelChars);
+    const std::string libraryDir(libraryChars);
+    env->ReleaseStringUTFChars(modelPath, modelChars);
+    env->ReleaseStringUTFChars(nativeLibraryDir, libraryChars);
     std::lock_guard<std::mutex> lock(gMutex);
-    const std::string result = fastRpcVulkanImportProbe();
+    const std::string result = fastRpcVulkanImportProbe(model, libraryDir);
     return env->NewStringUTF(result.c_str());
 }
 

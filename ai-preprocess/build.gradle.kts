@@ -1,3 +1,5 @@
+val litertCcSdkDir = providers.gradleProperty("litert.cc.sdk").orNull
+
 plugins {
     id("com.android.library")
     id("org.jetbrains.kotlin.android")
@@ -9,7 +11,12 @@ android {
     defaultConfig {
         minSdk = 29
         externalNativeBuild {
-            cmake { cppFlags += listOf("-std=c++17") }
+            cmake {
+                cppFlags += listOf("-std=c++17")
+                if (!litertCcSdkDir.isNullOrBlank()) {
+                    arguments += listOf("-DLITERT_CC_SDK_DIR=$litertCcSdkDir")
+                }
+            }
         }
     }
     externalNativeBuild {
