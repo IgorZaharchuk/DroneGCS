@@ -177,8 +177,9 @@ class CameraAiTestActivity : ComponentActivity() {
                             lastUpdateMs = now
                             val inferenceMs =
                                 (result.inferenceCompletedNs - result.inferenceStartedNs) / 1_000_000.0
-                            val frameAgeMs = (result.inferenceCompletedNs - result.frameTimestampNs)
-                                .coerceAtLeast(0L) / 1_000_000.0
+                            val frameAgeMs = if (cameraTimestampSource == "REALTIME")
+                                (result.inferenceCompletedNs - result.frameTimestampNs).coerceAtLeast(0L) / 1_000_000.0
+                            else Double.NaN
                             val analyzerToAiStartMs = if (result.frameReceivedNs > 0L)
                                 (result.inferenceStartedNs - result.frameReceivedNs).coerceAtLeast(0L) / 1_000_000.0
                             else Double.NaN
