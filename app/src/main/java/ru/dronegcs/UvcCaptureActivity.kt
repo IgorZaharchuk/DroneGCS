@@ -680,8 +680,8 @@ class UvcCaptureFragment : CameraFragment() {
             CameraRequest.PreviewFormat.FORMAT_MJPEG
         }
 
-        // AUSBC chooses the closest supported mode not exceeding this target.
-        // 1080p is a useful ceiling for the Walksnail HDMI capture path.
+        // Request strict Full HD at 60 FPS for the primary video path.
+        // CameraUVC rejects a different negotiated resolution instead of silently downscaling.
         return CameraRequest.Builder()
             .setPreviewWidth(1920)
             .setPreviewHeight(1080)
@@ -708,7 +708,7 @@ class UvcCaptureFragment : CameraFragment() {
                 val vendor = usbDevice?.vendorId?.toString(16)?.padStart(4, '0')
                 val product = usbDevice?.productId?.toString(16)?.padStart(4, '0')
                 deviceInfoText.text = "Device: $deviceName  |  VID:PID ${vendor ?: "????"}:${product ?: "????"}"
-                updateStatus("Camera opened; negotiating ${requestedFormat.removePrefix("FORMAT_")} stream…")
+                updateStatus("Requesting 1920×1080 @ 60 FPS (${requestedFormat.removePrefix("FORMAT_")}); verifying UVC PROBE/COMMIT…")
                 refreshSupportedModes()
 
                 mainHandler.postDelayed({
