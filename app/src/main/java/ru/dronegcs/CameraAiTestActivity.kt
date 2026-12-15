@@ -55,6 +55,7 @@ class CameraAiTestActivity : ComponentActivity() {
     private var lastCount = 0L
     private var lastCaptureCount = 0L
     private val captureFrameCount = java.util.concurrent.atomic.AtomicLong(0L)
+    @Volatile private var cameraTimestampSource = "UNKNOWN"
     private val deviceDiagnostics by lazy { DeviceDiagnostics(this) }
 
     private val permissionRequest =
@@ -119,7 +120,16 @@ class CameraAiTestActivity : ComponentActivity() {
                 val backCameraInfo = provider.availableCameraInfos.firstOrNull {
                     it.lensFacing == CameraSelector.LENS_FACING_BACK
                 } ?: error("Back camera is unavailable")
-                val supportedFpsRanges = Camera2CameraInfo.from(backCameraInfo)
+                val camera2Info = Camera2CameraInfo.from(backCameraInfo)
+                val timestampSource = camera2Info.getCameraCharacteristic(
+                    CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE
+                )
+                cameraTimestampSource = when (timestampSource) {
+                    CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME -> "REALTIME"
+                    CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_UNKNOWN -> "UNKNOWN"
+                    else -> "UNAVAILABLE"
+                }
+                val supportedFpsRanges = camera2Info
                     .getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
                     .orEmpty()
                 val requestedFpsRange = supportedFpsRanges
@@ -169,6 +179,16 @@ class CameraAiTestActivity : ComponentActivity() {
                                 (result.inferenceCompletedNs - result.inferenceStartedNs) / 1_000_000.0
                             val frameAgeMs = (result.inferenceCompletedNs - result.frameTimestampNs)
                                 .coerceAtLeast(0L) / 1_000_000.0
+                            val analyzerToAiStartMs = if (result.frameReceivedNs > 0L)
+                                (result.inferenceStartedNs - result.frameReceivedNs).coerceAtLeast(0L) / 1_000_000.0
+                            else Double.NaN
+                            val analyzerToAiDoneMs = if (result.frameReceivedNs > 0L)
+                                (result.inferenceCompletedNs - result.frameReceivedNs).coerceAtLeast(0L) / 1_000_000.0
+                            else Double.NaN
+                            val cameraToAnalyzerMs = if (
+                                cameraTimestampSource == "REALTIME" && result.frameReceivedNs > 0L
+                            ) (result.frameReceivedNs - result.frameTimestampNs).coerceAtLeast(0L) / 1_000_000.0
+                            else Double.NaN
                             val processorStats = frameProcessor
                             val dropped = processorStats?.replacedFrames ?: 0L
                             val submitted = processorStats?.submittedFrames ?: 0L
@@ -247,6 +267,7 @@ class CameraAiTestActivity : ComponentActivity() {
         override val height: Int = crop.height()
         override val pixelFormat: PixelFormat = PixelFormat.YUV_420_888
         override val timestampNs: Long get() = image.imageInfo.timestamp
+        override val receivedAtNs: Long = SystemClock.elapsedRealtimeNanos()
         override val rotationDegrees: Int get() = image.imageInfo.rotationDegrees
         override val planes: List<FramePlane> = image.planes.mapIndexed { index, plane ->
             // ImageProxy planes describe the full buffer. Shift each plane view
@@ -350,3 +371,5 @@ private class DetectionOverlayView(context: android.content.Context) : View(cont
     }
 
 }
+
+private fun Double.formatOrNA(): String = if (isNaN()) "n/a" else "%.1f".format(this)
