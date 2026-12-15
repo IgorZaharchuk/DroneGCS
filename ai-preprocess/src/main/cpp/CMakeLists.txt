@@ -69,10 +69,6 @@ if(DEFINED LITERT_CC_SDK_DIR AND EXISTS "${LITERT_CC_SDK_DIR}/CMakeLists.txt")
         GIT_SHALLOW TRUE
     )
     FetchContent_MakeAvailable(flatbuffers)
-    if(TARGET flatbuffers AND NOT TARGET flatbuffers::flatbuffers)
-        add_library(flatbuffers::flatbuffers ALIAS flatbuffers)
-    endif()
-
     # The LiteRT SDK expects package-config files. The dependency targets above
     # are already built for this NDK toolchain, so expose those targets through
     # minimal config packages rather than discovering host system libraries.
