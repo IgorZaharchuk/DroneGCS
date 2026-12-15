@@ -44,6 +44,32 @@ target_link_libraries(dronegcs_yuv_preprocess PRIVATE ${ANDROID_LIB} ${VULKAN_LI
 # qualification. Production Kotlin LiteRT remains unchanged until this path is
 # verified on-device.
 if(DEFINED LITERT_CC_SDK_DIR AND EXISTS "${LITERT_CC_SDK_DIR}/CMakeLists.txt")
+    # LiteRT's C++ SDK consumes Abseil and FlatBuffers CMake packages. Build
+    # both for the active Android NDK toolchain, never link host-architecture
+    # system packages into the arm64-v8a native library.
+    include(FetchContent)
+    set(ABSL_PROPAGATE_CXX_STD ON CACHE BOOL "" FORCE)
+    FetchContent_Declare(
+        abseil
+        GIT_REPOSITORY https://github.com/abseil/abseil-cpp.git
+        GIT_TAG 20250127.0
+        GIT_SHALLOW TRUE
+    )
+    FetchContent_MakeAvailable(abseil)
+    set(absl_DIR "${abseil_BINARY_DIR}" CACHE PATH "" FORCE)
+
+    set(FLATBUFFERS_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(FLATBUFFERS_BUILD_FLATC OFF CACHE BOOL "" FORCE)
+    set(FLATBUFFERS_BUILD_GRPCTEST OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(
+        flatbuffers
+        GIT_REPOSITORY https://github.com/google/flatbuffers.git
+        GIT_TAG v25.2.10
+        GIT_SHALLOW TRUE
+    )
+    FetchContent_MakeAvailable(flatbuffers)
+    set(FlatBuffers_DIR "${flatbuffers_BINARY_DIR}" CACHE PATH "" FORCE)
+
     add_subdirectory("${LITERT_CC_SDK_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/litert_cc_sdk" EXCLUDE_FROM_ALL)
     target_compile_definitions(dronegcs_yuv_preprocess PRIVATE
         DRONEGCS_HAS_LITERT_CPP=1
