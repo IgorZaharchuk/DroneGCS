@@ -154,6 +154,89 @@ internal object TestCatalog {
                 "neonCompiled=true; neonPath=executed; source=1920x1080; rotations=0,90,180,270; strides=padded; chromaPixelStride=2; parityMaxError=${"%.6f".format(maxError)}; parityMeanError=${"%.8f".format(totalError / comparedValues)}; differing=$different/$comparedValues; " + timings.joinToString("; "),
             )
         },
+        LabTest("nv21-neon", "USB / NV21", "USB NV21 scalar/NEON parity + 1080p preprocessing benchmark") { context, shouldStop ->
+            if (!NativeYuvPreprocessor.available) return@LabTest TestOutcome(TestStatus.SKIP, "Native preprocessing library unavailable")
+            if (!NativeYuvPreprocessor.neonAvailable()) return@LabTest TestOutcome(TestStatus.SKIP, "NEON implementation is not compiled for this ABI")
+            if (isThermalRestricted(context)) return@LabTest TestOutcome(TestStatus.SKIP, "Thermal status is SEVERE or higher; parity/benchmark not started")
+
+            val width = 1920
+            val height = 1080
+            val frame = makeNv21BenchmarkFrame(width, height)
+            val input = frame.planes[0]
+            fun run(output: FloatArray, targetSize: Int, useNeon: Boolean, rotation: Int = 0): Boolean =
+                NativeYuvPreprocessor.processNv21(
+                    input.buffer.array(),
+                    input.buffer.arrayOffset() + input.buffer.position(),
+                    input.buffer.arrayOffset() + input.buffer.limit(),
+                    input.rowStride,
+                    width,
+                    height,
+                    rotation,
+                    output,
+                    targetSize,
+                    targetSize,
+                    114f / 255f,
+                    useNeon,
+                )
+
+            val paritySize = 640
+            val scalar = FloatArray(paritySize * paritySize * 3)
+            val neon = FloatArray(paritySize * paritySize * 3)
+            var maxError = 0f
+            var totalError = 0.0
+            var different = 0
+            val rotations = listOf(0, 90, 180, 270)
+            for (rotation in rotations) {
+                if (shouldStop()) return@LabTest TestOutcome(TestStatus.SKIP, "Stopped during NV21 parity")
+                if (!run(scalar, paritySize, false, rotation) ||
+                    !run(neon, paritySize, true, rotation)
+                ) {
+                    return@LabTest TestOutcome(TestStatus.FAIL, "NV21 scalar/NEON call failed at rotation=$rotation")
+                }
+                for (i in scalar.indices) {
+                    val error = kotlin.math.abs(scalar[i] - neon[i])
+                    if (error > maxError) maxError = error
+                    totalError += error
+                    if (error > 0.5f / 255f) different++
+                }
+            }
+            val comparedValues = scalar.size * rotations.size
+            if (different != 0) {
+                return@LabTest TestOutcome(
+                    TestStatus.FAIL,
+                    "NV21 NEON parity failed; maxError=${"%.6f".format(maxError)}; meanError=${"%.8f".format(totalError / comparedValues)}; differing=$different/$comparedValues",
+                )
+            }
+
+            val timings = mutableListOf<String>()
+            for (targetSize in listOf(640, 960, 1280)) {
+                if (shouldStop()) return@LabTest TestOutcome(TestStatus.SKIP, "Stopped during NV21 benchmark")
+                val scalarOutput = FloatArray(targetSize * targetSize * 3)
+                val neonOutput = FloatArray(targetSize * targetSize * 3)
+                if (!run(scalarOutput, targetSize, false) || !run(neonOutput, targetSize, true)) {
+                    return@LabTest TestOutcome(TestStatus.FAIL, "NV21 warm-up failed at ${targetSize}x$targetSize")
+                }
+                var scalarNs = 0L
+                var neonNs = 0L
+                repeat(3) {
+                    if (shouldStop()) return@LabTest TestOutcome(TestStatus.SKIP, "Stopped during NV21 benchmark")
+                    scalarNs += measureNanoTime {
+                        if (!run(scalarOutput, targetSize, false)) throw IllegalStateException("NV21 scalar preprocessing failed")
+                    }
+                    neonNs += measureNanoTime {
+                        if (!run(neonOutput, targetSize, true)) throw IllegalStateException("NV21 NEON preprocessing failed")
+                    }
+                }
+                val scalarMs = scalarNs / 3.0 / 1_000_000.0
+                val neonMs = neonNs / 3.0 / 1_000_000.0
+                val speedup = if (neonMs > 0.0) scalarMs / neonMs else 0.0
+                timings += "${targetSize}x$targetSize scalar=${"%.3f".format(scalarMs)}ms NEON=${"%.3f".format(neonMs)}ms speedup=${"%.2f".format(speedup)}x"
+            }
+            TestOutcome(
+                TestStatus.PASS,
+                "format=NV21; source=1920x1080; rotations=0,90,180,270; rowStride=$width; parityMaxError=${"%.6f".format(maxError)}; parityMeanError=${"%.8f".format(totalError / comparedValues)}; differing=$different/$comparedValues; " + timings.joinToString("; "),
+            )
+        },
         LabTest("jni-repeat", "Stability", "Repeat JNI calls and validate invalid-threshold handling (100 iterations)") { context, shouldStop ->
             if (!NativeYoloScoreReducer.available) return@LabTest TestOutcome(TestStatus.SKIP, "Native library unavailable")
             if (isThermalRestricted(context)) return@LabTest TestOutcome(TestStatus.SKIP, "Thermal status is SEVERE or higher; repeated test not started")
@@ -199,6 +282,35 @@ internal object TestCatalog {
             TestOutcome(TestStatus.PASS, "shape=[1,84,8400]; runs=5; avg=${"%.3f".format(elapsed / 5.0 / 1_000_000.0)} ms; accepted=$lastCount")
         },
     )
+
+    private fun makeNv21BenchmarkFrame(frameWidth: Int, frameHeight: Int): VideoFrame {
+        require(frameWidth > 0 && frameHeight > 0 && frameWidth % 2 == 0 && frameHeight % 2 == 0)
+        val data = ByteArray(frameWidth * frameHeight * 3 / 2)
+        for (row in 0 until frameHeight) {
+            val rowOffset = row * frameWidth
+            for (column in 0 until frameWidth) {
+                data[rowOffset + column] = (16 + (column * 13 + row * 7) % 220).toByte()
+            }
+        }
+        val chromaOffset = frameWidth * frameHeight
+        for (row in 0 until frameHeight / 2) {
+            val rowOffset = chromaOffset + row * frameWidth
+            for (column in 0 until frameWidth step 2) {
+                data[rowOffset + column] = (32 + (column * 17 + row * 3) % 192).toByte() // V
+                data[rowOffset + column + 1] = (32 + (column * 5 + row * 11) % 192).toByte() // U
+            }
+        }
+        val buffer = ByteBuffer.wrap(data)
+        return object : VideoFrame {
+            override val width: Int = frameWidth
+            override val height: Int = frameHeight
+            override val rotationDegrees = 0
+            override val pixelFormat = PixelFormat.NV21
+            override val timestampNs = 1L
+            override val planes = listOf(FramePlane(buffer, frameWidth, 1))
+            override fun close() = Unit
+        }
+    }
 
     private fun makeBenchmarkFrame(frameWidth: Int, frameHeight: Int): VideoFrame {
         val prefix = 5
