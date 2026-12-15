@@ -80,7 +80,7 @@ class CameraAiTestActivity : ComponentActivity() {
             textSize = 10f
             typeface = Typeface.MONOSPACE
             includeFontPadding = false
-            maxLines = 14
+            maxLines = 18
             setPadding(12, 9, 12, 9)
             setBackgroundColor(0xB3000000.toInt())
             layoutParams = FrameLayout.LayoutParams(
@@ -182,9 +182,8 @@ class CameraAiTestActivity : ComponentActivity() {
                             val analyzerToAiStartMs = if (result.frameReceivedNs > 0L)
                                 (result.inferenceStartedNs - result.frameReceivedNs).coerceAtLeast(0L) / 1_000_000.0
                             else Double.NaN
-                            val analyzerToAiDoneMs = if (result.frameReceivedNs > 0L)
-                                (result.inferenceCompletedNs - result.frameReceivedNs).coerceAtLeast(0L) / 1_000_000.0
-                            else Double.NaN
+                            val aiWorkMs = (result.inferenceCompletedNs - result.inferenceStartedNs)
+                                .coerceAtLeast(0L) / 1_000_000.0
                             val cameraToAnalyzerMs = if (
                                 cameraTimestampSource == "REALTIME" && result.frameReceivedNs > 0L
                             ) (result.frameReceivedNs - result.frameTimestampNs).coerceAtLeast(0L) / 1_000_000.0
