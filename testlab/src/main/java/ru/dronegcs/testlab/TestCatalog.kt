@@ -58,9 +58,9 @@ internal object TestCatalog {
             if (diagnostic.startsWith("READY | ")) TestOutcome(TestStatus.PASS, diagnostic)
             else TestOutcome(TestStatus.SKIP, diagnostic)
         },
-        LabTest("vulkan-dmabuf", "GPU / HTP", "Probe Vulkan storage-buffer DMA-BUF export for LiteRT HTP shared-memory input") { _, _ ->
+        LabTest("vulkan-ahb", "GPU / HTP", "Probe Vulkan storage-buffer AHardwareBuffer export for LiteRT HTP shared-memory input") { _, _ ->
             if (!NativeYuvPreprocessor.available) return@LabTest TestOutcome(TestStatus.SKIP, "Native preprocessing library unavailable")
-            val diagnostic = VulkanYuvPreprocessor.dmaBufExportInfo()
+            val diagnostic = VulkanYuvPreprocessor.ahbExportInfo()
             when {
                 diagnostic.startsWith("READY | ") -> TestOutcome(TestStatus.PASS, diagnostic)
                 diagnostic.startsWith("UNSUPPORTED | ") -> TestOutcome(TestStatus.SKIP, diagnostic)

@@ -10,7 +10,8 @@
 #include <mutex>
 #include <string>
 #include <vector>
-#include <unistd.h>
+#include <android/hardware_buffer.h>
+#include <cstdio>
 
 namespace {
 struct Buffer {
@@ -264,20 +265,18 @@ void letterbox(Params* p) {
 }
 
 
-std::string dmaBufExportProbe() {
+std::string ahardwareBufferExportProbe() {
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
-    app.pApplicationName = "DroneGCS DMA-BUF probe";
+    app.pApplicationName = "DroneGCS AHardwareBuffer probe";
     app.apiVersion = VK_API_VERSION_1_1;
     VkInstance instance = VK_NULL_HANDLE;
     VkDevice device = VK_NULL_HANDLE;
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
-    void* mapped = nullptr;
-    int exportedFd = -1;
+    AHardwareBuffer* exportedBuffer = nullptr;
     auto cleanup = [&]() {
-        if (exportedFd >= 0) close(exportedFd);
+        if (exportedBuffer) AHardwareBuffer_release(exportedBuffer);
         if (device) {
-            if (mapped && memory) vkUnmapMemory(device, memory);
             if (buffer) vkDestroyBuffer(device, buffer, nullptr);
             if (memory) vkFreeMemory(device, memory, nullptr);
             vkDestroyDevice(device, nullptr);
@@ -287,7 +286,7 @@ std::string dmaBufExportProbe() {
     VkInstanceCreateInfo instanceInfo{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     instanceInfo.pApplicationInfo = &app;
     VkResult vr = vkCreateInstance(&instanceInfo, nullptr, &instance);
-    if (vr != VK_SUCCESS) return vkError("DMA-BUF vkCreateInstance", vr);
+    if (vr != VK_SUCCESS) return vkError("AHB vkCreateInstance", vr);
 
     uint32_t physicalCount = 0;
     vr = vkEnumeratePhysicalDevices(instance, &physicalCount, nullptr);
@@ -299,15 +298,15 @@ std::string dmaBufExportProbe() {
     vr = vkEnumeratePhysicalDevices(instance, &physicalCount, physicals.data());
     if (vr != VK_SUCCESS) {
         cleanup();
-        return vkError("DMA-BUF vkEnumeratePhysicalDevices", vr);
+        return vkError("AHB vkEnumeratePhysicalDevices", vr);
     }
 
     VkPhysicalDevice physical = VK_NULL_HANDLE;
-    VkPhysicalDeviceProperties physicalProperties{};
+    VkPhysicalDeviceProperties properties{};
     uint32_t computeFamily = UINT32_MAX;
     for (VkPhysicalDevice candidate : physicals) {
-        VkPhysicalDeviceProperties properties{};
-        vkGetPhysicalDeviceProperties(candidate, &properties);
+        VkPhysicalDeviceProperties candidateProperties{};
+        vkGetPhysicalDeviceProperties(candidate, &candidateProperties);
         uint32_t queueCount = 0;
         vkGetPhysicalDeviceQueueFamilyProperties(candidate, &queueCount, nullptr);
         std::vector<VkQueueFamilyProperties> queues(queueCount);
@@ -315,7 +314,7 @@ std::string dmaBufExportProbe() {
         for (uint32_t i = 0; i < queueCount; ++i) {
             if (queues[i].queueCount && (queues[i].queueFlags & VK_QUEUE_COMPUTE_BIT)) {
                 physical = candidate;
-                physicalProperties = properties;
+                properties = candidateProperties;
                 computeFamily = i;
                 break;
             }
@@ -326,56 +325,46 @@ std::string dmaBufExportProbe() {
         cleanup();
         return "UNSUPPORTED | No Vulkan compute device";
     }
-    if (VK_VERSION_MAJOR(physicalProperties.apiVersion) < 1 ||
-        (VK_VERSION_MAJOR(physicalProperties.apiVersion) == 1 &&
-         VK_VERSION_MINOR(physicalProperties.apiVersion) < 1)) {
-        cleanup();
-        return std::string("UNSUPPORTED | Vulkan 1.1 required; device=") + physicalProperties.deviceName;
-    }
 
     uint32_t extensionCount = 0;
     vr = vkEnumerateDeviceExtensionProperties(physical, nullptr, &extensionCount, nullptr);
     if (vr != VK_SUCCESS) {
         cleanup();
-        return vkError("DMA-BUF enumerate extensions", vr);
+        return vkError("AHB enumerate extensions", vr);
     }
     std::vector<VkExtensionProperties> extensions(extensionCount);
     vr = vkEnumerateDeviceExtensionProperties(physical, nullptr, &extensionCount, extensions.data());
     if (vr != VK_SUCCESS) {
         cleanup();
-        return vkError("DMA-BUF enumerate extension names", vr);
+        return vkError("AHB enumerate extension names", vr);
     }
-    bool hasDmaBuf = false;
-    bool hasExternalFd = false;
+    bool hasAhb = false;
     for (const auto& extension : extensions) {
-        hasDmaBuf |= std::strcmp(extension.extensionName, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME) == 0;
-        hasExternalFd |= std::strcmp(extension.extensionName, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) == 0;
+        hasAhb |= std::strcmp(extension.extensionName,
+            VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME) == 0;
     }
-    if (!hasDmaBuf || !hasExternalFd) {
+    if (!hasAhb) {
         cleanup();
-        return std::string("UNSUPPORTED | device=") + physicalProperties.deviceName +
-            "; VK_EXT_external_memory_dma_buf=" + (hasDmaBuf ? "yes" : "no") +
-            "; VK_KHR_external_memory_fd=" + (hasExternalFd ? "yes" : "no");
+        return std::string("UNSUPPORTED | device=") + properties.deviceName +
+            "; VK_ANDROID_external_memory_android_hardware_buffer=no";
     }
 
     VkPhysicalDeviceExternalBufferInfo externalInfo{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO};
-    externalInfo.flags = 0;
     externalInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-    externalInfo.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+    externalInfo.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
     VkExternalBufferProperties externalProperties{VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES};
     vkGetPhysicalDeviceExternalBufferProperties(physical, &externalInfo, &externalProperties);
     const auto features = externalProperties.externalMemoryProperties.externalMemoryFeatures;
     if ((features & VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT) == 0 ||
         (externalProperties.externalMemoryProperties.compatibleHandleTypes &
-         VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT) == 0) {
+         VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID) == 0) {
         cleanup();
-        return std::string("UNSUPPORTED | DMA-BUF storage-buffer export not supported; device=") +
-            physicalProperties.deviceName + "; features=" + std::to_string(features);
+        return std::string("UNSUPPORTED | device=") + properties.deviceName +
+            "; AHardwareBuffer storage-buffer export unsupported; features=" + std::to_string(features);
     }
 
     const char* enabledExtensions[] = {
-        VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME,
-        VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
+        VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME
     };
     const float priority = 1.0f;
     VkDeviceQueueCreateInfo queueInfo{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
@@ -385,16 +374,16 @@ std::string dmaBufExportProbe() {
     VkDeviceCreateInfo deviceInfo{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     deviceInfo.queueCreateInfoCount = 1;
     deviceInfo.pQueueCreateInfos = &queueInfo;
-    deviceInfo.enabledExtensionCount = 2;
+    deviceInfo.enabledExtensionCount = 1;
     deviceInfo.ppEnabledExtensionNames = enabledExtensions;
     vr = vkCreateDevice(physical, &deviceInfo, nullptr, &device);
     if (vr != VK_SUCCESS) {
         cleanup();
-        return vkError("DMA-BUF vkCreateDevice", vr);
+        return vkError("AHB vkCreateDevice", vr);
     }
 
     VkExternalMemoryBufferCreateInfo externalCreate{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
-    externalCreate.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+    externalCreate.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
     VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bufferInfo.pNext = &externalCreate;
     bufferInfo.size = 4096;
@@ -403,7 +392,7 @@ std::string dmaBufExportProbe() {
     vr = vkCreateBuffer(device, &bufferInfo, nullptr, &buffer);
     if (vr != VK_SUCCESS) {
         cleanup();
-        return vkError("DMA-BUF vkCreateBuffer", vr);
+        return vkError("AHB vkCreateBuffer", vr);
     }
 
     VkMemoryRequirements requirements{};
@@ -412,22 +401,21 @@ std::string dmaBufExportProbe() {
     vkGetPhysicalDeviceMemoryProperties(physical, &memoryProperties);
     uint32_t memoryType = UINT32_MAX;
     for (uint32_t i = 0; i < memoryProperties.memoryTypeCount; ++i) {
-        if ((requirements.memoryTypeBits & (1u << i)) == 0) continue;
-        const auto flags = memoryProperties.memoryTypes[i].propertyFlags;
-        if ((flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) &&
-            (memoryType == UINT32_MAX ||
-             (flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT))) {
+        if (requirements.memoryTypeBits & (1u << i)) {
             memoryType = i;
-            if (flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) break;
+            break;
         }
     }
     if (memoryType == UINT32_MAX) {
         cleanup();
-        return "UNSUPPORTED | Exportable DMA-BUF memory is not host-visible; LiteRT wrapper requires mapped address";
+        return "UNSUPPORTED | No compatible Vulkan memory type for AHardwareBuffer export";
     }
 
+    VkMemoryDedicatedAllocateInfo dedicatedInfo{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
+    dedicatedInfo.buffer = buffer;
     VkExportMemoryAllocateInfo exportInfo{VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO};
-    exportInfo.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+    exportInfo.pNext = &dedicatedInfo;
+    exportInfo.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
     VkMemoryAllocateInfo allocationInfo{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     allocationInfo.pNext = &exportInfo;
     allocationInfo.allocationSize = requirements.size;
@@ -435,48 +423,41 @@ std::string dmaBufExportProbe() {
     vr = vkAllocateMemory(device, &allocationInfo, nullptr, &memory);
     if (vr != VK_SUCCESS) {
         cleanup();
-        return vkError("DMA-BUF vkAllocateMemory", vr);
+        return vkError("AHB vkAllocateMemory", vr);
     }
     vr = vkBindBufferMemory(device, buffer, memory, 0);
     if (vr != VK_SUCCESS) {
         cleanup();
-        return vkError("DMA-BUF vkBindBufferMemory", vr);
-    }
-    vr = vkMapMemory(device, memory, 0, VK_WHOLE_SIZE, 0, &mapped);
-    if (vr != VK_SUCCESS || !mapped) {
-        cleanup();
-        return vr == VK_SUCCESS ? "FAIL | DMA-BUF mapped pointer is null" : vkError("DMA-BUF vkMapMemory", vr);
+        return vkError("AHB vkBindBufferMemory", vr);
     }
 
-    auto getMemoryFd = reinterpret_cast<PFN_vkGetMemoryFdKHR>(
-        vkGetDeviceProcAddr(device, "vkGetMemoryFdKHR"));
-    if (!getMemoryFd) {
+    auto getHardwareBuffer = reinterpret_cast<PFN_vkGetMemoryAndroidHardwareBufferANDROID>(
+        vkGetDeviceProcAddr(device, "vkGetMemoryAndroidHardwareBufferANDROID"));
+    if (!getHardwareBuffer) {
         cleanup();
-        return "FAIL | vkGetMemoryFdKHR entry point unavailable";
+        return "FAIL | vkGetMemoryAndroidHardwareBufferANDROID entry point unavailable";
     }
-    VkMemoryGetFdInfoKHR fdInfo{VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR};
-    fdInfo.memory = memory;
-    fdInfo.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
-    vr = getMemoryFd(device, &fdInfo, &exportedFd);
-    if (vr != VK_SUCCESS || exportedFd < 0) {
+    VkMemoryGetAndroidHardwareBufferInfoANDROID getInfo{
+        VK_STRUCTURE_TYPE_MEMORY_GET_ANDROID_HARDWARE_BUFFER_INFO_ANDROID};
+    getInfo.memory = memory;
+    vr = getHardwareBuffer(device, &getInfo, &exportedBuffer);
+    if (vr != VK_SUCCESS || !exportedBuffer) {
         cleanup();
-        return vr == VK_SUCCESS ? "FAIL | DMA-BUF export returned invalid fd" : vkError("DMA-BUF vkGetMemoryFdKHR", vr);
+        return vr == VK_SUCCESS ? "FAIL | Vulkan returned null AHardwareBuffer" :
+            vkError("vkGetMemoryAndroidHardwareBufferANDROID", vr);
     }
 
-    const std::string result = std::string("READY | device=") + physicalProperties.deviceName +
-        "; storageBufferExport=yes; mapped=yes; fdExport=yes; allocationBytes=" +
-        std::to_string(requirements.size) + "; memoryType=" + std::to_string(memoryType);
+    AHardwareBuffer_Desc desc{};
+    AHardwareBuffer_describe(exportedBuffer, &desc);
+    const std::string result = std::string("READY | device=") + properties.deviceName +
+        "; storageBufferExport=yes; AHardwareBuffer=yes; width=" + std::to_string(desc.width) +
+        "; height=" + std::to_string(desc.height) + "; layers=" + std::to_string(desc.layers) +
+        "; format=" + std::to_string(desc.format) + "; stride=" + std::to_string(desc.stride) +
+        "; usage=0x" + [&]() { char value[32]; std::snprintf(value, sizeof(value), "%llx",
+            static_cast<unsigned long long>(desc.usage)); return std::string(value); }();
     cleanup();
     return result;
 }
-
-}
-
-extern "C" JNIEXPORT jstring JNICALL
-Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeDmaBufExportInfo(JNIEnv* env,jobject) {
-    std::lock_guard<std::mutex> lock(gMutex);
-    const std::string result = dmaBufExportProbe();
-    return env->NewStringUTF(result.c_str());
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
