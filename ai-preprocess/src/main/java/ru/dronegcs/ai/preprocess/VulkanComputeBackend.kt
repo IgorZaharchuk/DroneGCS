@@ -1,21 +1,41 @@
 package ru.dronegcs.ai.preprocess
 
 /**
- * Vulkan capability discovery for the native compute backend.
+ * Vulkan runtime bootstrap for the native compute backend.
  *
- * This probe only verifies that Android exposes a physical Vulkan device
- * with a compute queue. It does not claim that a preprocessing shader has
- * been dispatched; the production Vulkan path remains opt-in until its
- * compute implementation passes parity and full-cost Lab benchmarks.
+ * Initialization creates a VkInstance/VkDevice, selects a compute queue and
+ * prepares a three-slot command-buffer/fence ring. No preprocessing shader is
+ * dispatched yet; production selection stays disabled until shader parity,
+ * transfer cost and sustained full-pipeline benchmarks pass on target devices.
  */
 object VulkanComputeBackend {
-    val available: Boolean
-        get() = NativeYuvPreprocessor.available && nativeSupportsCompute()
+    @Volatile
+    private var cachedDiagnostic: String? = null
 
-    fun deviceInfo(): String =
-        if (NativeYuvPreprocessor.available) nativeDeviceInfo()
-        else "Native preprocessing library unavailable"
+    @Synchronized
+    fun initialize(): String {
+        if (!NativeYuvPreprocessor.available) {
+            return "Native preprocessing library unavailable"
+        }
+        cachedDiagnostic?.let { return it }
+        return nativeInitialize().also { cachedDiagnostic = it }
+    }
+
+    val available: Boolean
+        get() = initialize().startsWith("READY | ")
+
+    fun deviceInfo(): String = initialize()
+
+    @Synchronized
+    fun shutdown() {
+        if (cachedDiagnostic?.startsWith("READY | ") == true) {
+            nativeShutdown()
+        }
+        cachedDiagnostic = null
+    }
 
     external fun nativeSupportsCompute(): Boolean
+    external fun nativeInitialize(): String
     external fun nativeDeviceInfo(): String
+    external fun nativeShutdown()
 }
