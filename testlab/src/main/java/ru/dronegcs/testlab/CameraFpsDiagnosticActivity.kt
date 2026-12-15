@@ -10,6 +10,7 @@ import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Range
 import android.util.Size
 import android.view.ViewGroup
@@ -31,11 +32,12 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import java.util.ArrayDeque
+import java.util.LinkedHashMap
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
-/** Measures camera sensor cadence separately from AI inference. */
+/** Measures sensor cadence and separates Camera2 callback delivery from ImageAnalysis delivery. */
 class CameraFpsDiagnosticActivity : ComponentActivity() {
     private lateinit var previewView: PreviewView
     private lateinit var infoView: TextView
@@ -51,13 +53,20 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
     private var lastFrameCount = 0L
     private var lastAnalysisCount = 0L
     private var cameraId = "?"
+    private var timestampSource = "UNKNOWN"
     private var supportedRanges: List<Range<Int>> = emptyList()
     private var selectedRange: Range<Int>? = null
-    private var actualRange: Range<Int>? = null
+    @Volatile private var actualRange: Range<Int>? = null
     private var yuvSizes: List<Size> = emptyList()
     private var previewSizes: List<Size> = emptyList()
     private val sensorTimestamps = ArrayDeque<Long>(120)
     private val analysisTimestamps = ArrayDeque<Long>(120)
+    private val timingLock = Any()
+    private val captureCallbackTimes = LinkedHashMap<Long, Long>()
+    private val analyzerCallbackTimes = LinkedHashMap<Long, Long>()
+    private val sensorToCaptureCallbackMs = ArrayDeque<Double>(120)
+    private val captureCallbackToAnalyzerMs = ArrayDeque<Double>(120)
+    private val sensorToAnalyzerMs = ArrayDeque<Double>(120)
 
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) bindCamera() else infoView.text = "Camera permission denied"
@@ -120,6 +129,11 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
                 } ?: error("Back camera unavailable")
                 val camera2Info = Camera2CameraInfo.from(cameraInfo)
                 cameraId = camera2Info.cameraId
+                timestampSource = when (camera2Info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE)) {
+                    CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME -> "REALTIME"
+                    CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_UNKNOWN -> "UNKNOWN"
+                    else -> "UNAVAILABLE"
+                }
                 supportedRanges = camera2Info.getCameraCharacteristic(
                     CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES
                 )?.toList().orEmpty()
@@ -142,11 +156,19 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
                             request: CaptureRequest,
                             result: TotalCaptureResult
                         ) {
+                            val callbackNs = SystemClock.elapsedRealtimeNanos()
                             result.get(CaptureResult.SENSOR_TIMESTAMP)?.let { timestamp ->
                                 synchronized(sensorTimestamps) {
                                     if (sensorTimestamps.size == 120) sensorTimestamps.removeFirst()
                                     sensorTimestamps.addLast(timestamp)
                                     frameCount++
+                                }
+                                if (timestampSource == "REALTIME") {
+                                    synchronized(timingLock) {
+                                        captureCallbackTimes[timestamp] = callbackNs
+                                        matchTimestampsLocked(timestamp)
+                                        trimPendingLocked()
+                                    }
                                 }
                             }
                             actualRange = result.get(CaptureResult.CONTROL_AE_TARGET_FPS_RANGE)
@@ -164,11 +186,20 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                         .build()
                     analysis.setAnalyzer(cameraExecutor) { image ->
+                        val callbackNs = SystemClock.elapsedRealtimeNanos()
+                        val timestamp = image.imageInfo.timestamp
                         synchronized(analysisTimestamps) {
                             if (analysisTimestamps.size == 120) analysisTimestamps.removeFirst()
-                            analysisTimestamps.addLast(image.imageInfo.timestamp)
+                            analysisTimestamps.addLast(timestamp)
                             analysisCount++
                             analysisSize = Size(image.width, image.height)
+                        }
+                        if (timestampSource == "REALTIME") {
+                            synchronized(timingLock) {
+                                analyzerCallbackTimes[timestamp] = callbackNs
+                                matchTimestampsLocked(timestamp)
+                                trimPendingLocked()
+                            }
                         }
                         image.close()
                     }
@@ -179,7 +210,7 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
                 previewView.postDelayed(object : Runnable {
                     override fun run() {
                         if (generation != diagnosticGeneration || isFinishing || provider == null) return
-                        val now = android.os.SystemClock.elapsedRealtime()
+                        val now = SystemClock.elapsedRealtime()
                         val frames = synchronized(sensorTimestamps) { frameCount }
                         val analyses = synchronized(analysisTimestamps) { analysisCount }
                         val elapsed = (now - lastUiMs).coerceAtLeast(1)
@@ -199,16 +230,48 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
         }, ContextCompat.getMainExecutor(this))
     }
 
+    private fun matchTimestampsLocked(timestamp: Long) {
+        val captureNs = captureCallbackTimes.remove(timestamp) ?: return
+        val analyzerNs = analyzerCallbackTimes.remove(timestamp) ?: return
+        val sensorNs = timestamp
+        addSample(sensorToCaptureCallbackMs, (captureNs - sensorNs) / 1_000_000.0)
+        addSample(captureCallbackToAnalyzerMs, (analyzerNs - captureNs) / 1_000_000.0)
+        addSample(sensorToAnalyzerMs, (analyzerNs - sensorNs) / 1_000_000.0)
+    }
+
+    private fun trimPendingLocked() {
+        while (captureCallbackTimes.size > 240) captureCallbackTimes.remove(captureCallbackTimes.keys.first())
+        while (analyzerCallbackTimes.size > 240) analyzerCallbackTimes.remove(analyzerCallbackTimes.keys.first())
+    }
+
+    private fun addSample(queue: ArrayDeque<Double>, value: Double) {
+        if (!value.isFinite() || value < 0.0) return
+        if (queue.size == 120) queue.removeFirst()
+        queue.addLast(value)
+    }
+
     private fun report(status: String, actualSize: String): String = buildString {
         appendLine("Camera FPS Diagnostic — " + status)
         appendLine("Camera ID=" + cameraId + " facing=BACK")
         appendLine("Requested=" + requestedSize + " Preview actual=" + actualSize)
         appendLine("Mode=" + if (analysisEnabled) "Preview + YUV Analysis" else "Preview only")
         appendLine("Analysis actual=" + (analysisSize?.toString() ?: "not active"))
+        appendLine("Timestamp source=" + timestampSource)
         appendLine("AE ranges=" + supportedRanges.joinToString())
         appendLine("Requested range=" + (selectedRange ?: "none reaching 60") + " result=" + actualRange)
         appendLine("Sensor timestamp intervals: " + formatStats(intervals(sensorTimestamps)))
         appendLine("Analysis timestamp intervals: " + formatStats(intervals(analysisTimestamps)))
+        val timing = synchronized(timingLock) {
+            Triple(sensorToCaptureCallbackMs.toList(), captureCallbackToAnalyzerMs.toList(), sensorToAnalyzerMs.toList())
+        }
+        appendLine("Matched frames: " + timing.third.size)
+        if (timestampSource == "REALTIME") {
+            appendLine("Sensor→Camera2 callback: " + formatStats(timing.first))
+            appendLine("Camera2 callback→Analyzer: " + if (analysisEnabled) formatStats(timing.second) else "n/a (Preview only)")
+            appendLine("Sensor→Analyzer total: " + if (analysisEnabled) formatStats(timing.third) else "n/a (Preview only)")
+        } else {
+            appendLine("Callback latency split: n/a (sensor clock is not REALTIME)")
+        }
         appendLine("YUV sizes >=720p=" + yuvSizes.filter { it.width >= 1280 }.sortedByDescending { it.width * it.height }.take(12).joinToString())
         appendLine("Preview sizes >=720p=" + previewSizes.filter { it.width >= 1280 }.sortedByDescending { it.width * it.height }.take(12).joinToString())
         append("Run each mode for 15 seconds; stop before switching.")
@@ -227,8 +290,15 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
     private fun resetMeasurements() {
         synchronized(sensorTimestamps) { sensorTimestamps.clear(); frameCount = 0 }
         synchronized(analysisTimestamps) { analysisTimestamps.clear(); analysisCount = 0 }
+        synchronized(timingLock) {
+            captureCallbackTimes.clear()
+            analyzerCallbackTimes.clear()
+            sensorToCaptureCallbackMs.clear()
+            captureCallbackToAnalyzerMs.clear()
+            sensorToAnalyzerMs.clear()
+        }
         analysisSize = null
-        lastUiMs = android.os.SystemClock.elapsedRealtime()
+        lastUiMs = SystemClock.elapsedRealtime()
         lastFrameCount = 0
         lastAnalysisCount = 0
     }
