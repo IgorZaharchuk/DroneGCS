@@ -79,7 +79,7 @@ internal object TestCatalog {
             }
         },
         LabTest("yuv-neon", "YUV / NEON", "Compare scalar vs NEON on the same 1920x1440 YUV frame and benchmark 640x640 tensor") { context, shouldStop ->
-            if (!NativeYoloScoreReducer.available) return@LabTest TestOutcome(TestStatus.SKIP, "Native preprocessing library unavailable")
+            if (!NativeYuvPreprocessor.available || !NativeYoloScoreReducer.available) return@LabTest TestOutcome(TestStatus.SKIP, "Native preprocessing library unavailable")
             if (!NativeYuvPreprocessor.neonAvailable()) return@LabTest TestOutcome(TestStatus.SKIP, "NEON implementation is not compiled for this ABI")
             if (isThermalRestricted(context)) return@LabTest TestOutcome(TestStatus.SKIP, "Thermal status is SEVERE or higher; parity/benchmark not started")
 
@@ -179,13 +179,13 @@ internal object TestCatalog {
         },
     )
 
-    private fun makeBenchmarkFrame(width: Int, height: Int): VideoFrame {
-        val y = ByteBuffer.allocateDirect(width * height)
-        val chromaWidth = width / 2
-        val chromaHeight = height / 2
+    private fun makeBenchmarkFrame(frameWidth: Int, frameHeight: Int): VideoFrame {
+        val y = ByteBuffer.allocateDirect(frameWidth * frameHeight)
+        val chromaWidth = frameWidth / 2
+        val chromaHeight = frameHeight / 2
         val u = ByteBuffer.allocateDirect(chromaWidth * chromaHeight)
         val v = ByteBuffer.allocateDirect(chromaWidth * chromaHeight)
-        for (row in 0 until height) for (column in 0 until width) {
+        for (row in 0 until frameHeight) for (column in 0 until frameWidth) {
             y.put(((16 + (column * 13 + row * 7) % 220) and 0xFF).toByte())
         }
         for (row in 0 until chromaHeight) for (column in 0 until chromaWidth) {
@@ -194,13 +194,13 @@ internal object TestCatalog {
         }
         y.flip(); u.flip(); v.flip()
         return object : VideoFrame {
-            override val width = width
-            override val height = height
+            override val width: Int = frameWidth
+            override val height: Int = frameHeight
             override val rotationDegrees = 0
             override val pixelFormat = PixelFormat.YUV_420_888
             override val timestampNs = 1L
             override val planes = listOf(
-                FramePlane(y, width, 1),
+                FramePlane(y, frameWidth, 1),
                 FramePlane(u, chromaWidth, 1),
                 FramePlane(v, chromaWidth, 1),
             )
