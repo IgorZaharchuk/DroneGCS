@@ -92,7 +92,7 @@ class LatestFrameProcessor(
             try {
                 executor.execute { drainFrames() }
             } catch (error: java.util.concurrent.RejectedExecutionException) {
-                onErrorSafely(error)
+                rejectClassicSchedule(error)
             }
         }
         if (schedulePreprocess) schedulePreprocessDrain()
@@ -110,6 +110,49 @@ class LatestFrameProcessor(
         try {
             preprocessExecutor.execute { drainPreprocessFrames() }
         } catch (error: java.util.concurrent.RejectedExecutionException) {
+            rejectPreprocessSchedule(error)
+        }
+    }
+
+    private fun rejectClassicSchedule(error: java.util.concurrent.RejectedExecutionException) {
+        val abandoned = synchronized(lock) {
+            workerScheduled = false
+            pendingFrame.also { pendingFrame = null }
+        }
+        closeFrameSafely(abandoned)
+        onErrorSafely(error)
+    }
+
+    private fun rejectPreprocessSchedule(error: java.util.concurrent.RejectedExecutionException) {
+        val abandoned = synchronized(lock) {
+            preprocessScheduled = false
+            pendingFrame.also { pendingFrame = null }
+        }
+        closeFrameSafely(abandoned)
+        onErrorSafely(error)
+    }
+
+    private fun rejectInferenceSchedule(error: java.util.concurrent.RejectedExecutionException) {
+        val abandoned = synchronized(lock) {
+            inferenceScheduled = false
+            pendingPrepared.also { pendingPrepared = null }
+        }
+        closePreparedSafely(abandoned)
+        onErrorSafely(error)
+    }
+
+    private fun closeFrameSafely(frame: VideoFrame?) {
+        try {
+            frame?.close()
+        } catch (error: Throwable) {
+            onErrorSafely(error)
+        }
+    }
+
+    private fun closePreparedSafely(frame: PreparedAiFrame?) {
+        try {
+            frame?.close()
+        } catch (error: Throwable) {
             onErrorSafely(error)
         }
     }
@@ -192,8 +235,7 @@ class LatestFrameProcessor(
                     try {
                         executor.execute { drainPreparedFrames() }
                     } catch (error: java.util.concurrent.RejectedExecutionException) {
-                        prepared.close()
-                        onErrorSafely(error)
+                        rejectInferenceSchedule(error)
                     }
                 }
             }
