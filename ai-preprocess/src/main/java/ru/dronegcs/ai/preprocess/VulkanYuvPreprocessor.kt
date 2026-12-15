@@ -10,6 +10,8 @@ import java.nio.ByteBuffer
 object VulkanYuvPreprocessor {
     fun deviceInfo(): String = if (NativeYuvPreprocessor.available) nativeInfo() else "Native preprocessing library unavailable"
 
+    fun dmaBufExportInfo(): String = if (NativeYuvPreprocessor.available) nativeDmaBufExportInfo() else "Native preprocessing library unavailable"
+
     val available: Boolean
         get() = deviceInfo().startsWith("READY | ")
 
@@ -39,6 +41,7 @@ object VulkanYuvPreprocessor {
     fun shutdown() = nativeShutdown()
 
     private external fun nativeInfo(): String
+    private external fun nativeDmaBufExportInfo(): String
     private external fun nativeProcessYuv420(
         yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
         uBuffer: ByteBuffer, uPosition: Int, uLimit: Int, uRowStride: Int, uPixelStride: Int,

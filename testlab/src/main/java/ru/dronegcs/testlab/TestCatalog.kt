@@ -58,6 +58,15 @@ internal object TestCatalog {
             if (diagnostic.startsWith("READY | ")) TestOutcome(TestStatus.PASS, diagnostic)
             else TestOutcome(TestStatus.SKIP, diagnostic)
         },
+        LabTest("vulkan-dmabuf", "GPU / HTP", "Probe Vulkan storage-buffer DMA-BUF export for LiteRT HTP shared-memory input") { _, _ ->
+            if (!NativeYuvPreprocessor.available) return@LabTest TestOutcome(TestStatus.SKIP, "Native preprocessing library unavailable")
+            val diagnostic = VulkanYuvPreprocessor.dmaBufExportInfo()
+            when {
+                diagnostic.startsWith("READY | ") -> TestOutcome(TestStatus.PASS, diagnostic)
+                diagnostic.startsWith("UNSUPPORTED | ") -> TestOutcome(TestStatus.SKIP, diagnostic)
+                else -> TestOutcome(TestStatus.FAIL, diagnostic)
+            }
+        },
         LabTest("jni-parity", "JNI / NEON", "Compare native reducer with Kotlin reference, including NaN/Inf and ties") { _, _ ->
             if (!NativeYoloScoreReducer.available) return@LabTest TestOutcome(TestStatus.SKIP, "Native library unavailable")
             val candidates = 7
