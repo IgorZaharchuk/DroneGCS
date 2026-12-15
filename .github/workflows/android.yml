@@ -31,20 +31,58 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: .github/workflows/android.yml
+
+      - name: Cache verified YOLO11n LiteRT model
+        uses: actions/cache@v4
+        with:
+          path: app/src/main/assets/yolo11n.tflite
+          key: yolo11n-litert-fp32-640-v1-${{ hashFiles('scripts/prepare_yolo11n.py', '.github/workflows/android.yml') }}
 
       - name: Export and verify YOLO11n COCO LiteRT model
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install "ultralytics[export-litert]==8.4.83" remotezip==0.12.3
-          python scripts/prepare_yolo11n.py
+          if [[ ! -s app/src/main/assets/yolo11n.tflite ]]; then
+            python -m pip install --upgrade pip
+            python -m pip install "ultralytics[export-litert]==8.4.83" remotezip==0.12.3
+            python scripts/prepare_yolo11n.py
+          else
+            echo "Using cached YOLO11n LiteRT model ($(du -h app/src/main/assets/yolo11n.tflite | cut -f1))"
+          fi
+
+      - name: Cache Qualcomm QAIRT 2.52.0 libraries
+        uses: actions/cache@v4
+        with:
+          path: build/qairt-2.52.0/arm64-v8a
+          key: qairt-2.52.0.261104-arm64-v1-${{ hashFiles('scripts/prepare_qairt.py') }}
 
       - name: Download and stage Qualcomm QAIRT 2.52.0 libraries
-        run: python scripts/prepare_qairt.py --output "$GITHUB_WORKSPACE/build/qairt-2.52.0"
+        shell: bash
+        run: |
+          set -euo pipefail
+          QAIRT_DIR="build/qairt-2.52.0/arm64-v8a"
+          REQUIRED=(libQnnSystem.so libQnnHtp.so libQnnHtpPrepare.so libQnnHtpV79Stub.so libQnnHtpV79Skel.so)
+          CACHE_VALID=true
+          for library in "${REQUIRED[@]}"; do
+            if [[ ! -s "$QAIRT_DIR/$library" ]]; then CACHE_VALID=false; break; fi
+          done
+          if [[ "$CACHE_VALID" == true ]]; then
+            echo "Using cached Qualcomm QAIRT libraries"
+          else
+            python -m pip install remotezip==0.12.3
+            python scripts/prepare_qairt.py --output "$GITHUB_WORKSPACE/build/qairt-2.52.0"
+          fi
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
           packages: "platform-tools"
+
+      - name: Cache Android SDK packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.ANDROID_HOME }}
+          key: android-sdk-api37-build37-ndk28-cmake322-v1
 
       - name: Install Android SDK packages
         run: sdkmanager "platforms;android-37.2" "build-tools;37.0.0" "ndk;28.1.13356709" "cmake;3.22.1"
@@ -54,8 +92,24 @@ jobs:
         with:
           gradle-version: "9.6.0"
 
+      - name: Cache prepared customized AUSBC modules
+        uses: actions/cache@v4
+        with:
+          path:
+            uvc/libausbc
+            uvc/libuvc
+            uvc/libnative
+          key: ausbc-3.6.0-09df386a-v1-${{ hashFiles('scripts/prepare_uvc.sh', 'scripts/patch_uvc_probe.py') }}
+
       - name: Prepare customized AUSBC modules
-        run: bash scripts/prepare_uvc.sh
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -s uvc/libausbc/build.gradle && -s uvc/libuvc/build.gradle && -d uvc/libnative ]]; then
+            echo "Using cached prepared AUSBC modules"
+          else
+            bash scripts/prepare_uvc.sh
+          fi
 
       - name: Run AI core, preprocessing and YOLO unit tests
         run: gradle --no-daemon :ai-core:testDebugUnitTest :ai-preprocess:testDebugUnitTest :ai-yolo:testDebugUnitTest
