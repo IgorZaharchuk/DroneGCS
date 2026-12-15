@@ -33,6 +33,12 @@ import com.jiangdg.ausbc.widget.AspectRatioTextureView
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.ArrayDeque
+import ru.dronegcs.ai.backend.litert.Yolo11nLiteRtDetector
+import ru.dronegcs.ai.core.FramePlane
+import ru.dronegcs.ai.core.LatestFrameProcessor
+import ru.dronegcs.ai.core.PixelFormat
+import ru.dronegcs.ai.core.VideoFrame
+import java.nio.ByteBuffer
 
 private const val USB_VIDEO_CLASS = 0x0E
 private const val USB_VIDEO_STREAMING_SUBCLASS = 0x02
@@ -436,6 +442,11 @@ class UvcCaptureFragment : CameraFragment() {
     private lateinit var frameStatsText: TextView
     private lateinit var deviceInfoText: TextView
     private lateinit var modesText: TextView
+    private lateinit var aiStatsText: TextView
+    @Volatile private var aiFrameProcessor: LatestFrameProcessor? = null
+    private val aiResultCount = AtomicLong(0)
+    @Volatile private var aiLastResultAtMs = 0L
+    @Volatile private var aiLastResultCount = 0L
     private lateinit var previewView: AspectRatioTextureView
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -484,6 +495,12 @@ class UvcCaptureFragment : CameraFragment() {
             }
             lastFrameSize = data.size
             lastFrameFormat = format.name
+
+            // AUSBC gives each callback a fresh packed NV21 ByteArray. The AI
+            // consumer takes ownership; no Bitmap or extra frame copy is created.
+            if (format == IPreviewDataCallBack.DataFormat.NV21) {
+                aiFrameProcessor?.submit(UvcNv21VideoFrame(data, width, height))
+            }
 
             val frameNowNanos = SystemClock.elapsedRealtimeNanos()
             synchronized(frameTimingLock) {
@@ -600,6 +617,12 @@ class UvcCaptureFragment : CameraFragment() {
             textSize = 10f
             text = "Negotiated UVC modes: reading…"
         }
+        aiStatsText = TextView(context).apply {
+            setTextColor(Color.WHITE)
+            textSize = 10f
+            text = "USB AI: waiting for frames…"
+            setPadding(0, dp(3), 0, 0)
+        }
 
         val diagnosticsPanel = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -609,6 +632,7 @@ class UvcCaptureFragment : CameraFragment() {
             addView(deviceInfoText)
             addView(frameStatsText)
             addView(modesText)
+            addView(aiStatsText)
         }
         val panelParams = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -702,6 +726,7 @@ class UvcCaptureFragment : CameraFragment() {
     ) {
         when (code) {
             ICameraStateCallBack.State.OPENED -> {
+                startUsbAiProcessor()
                 addPreviewDataCallBack(previewCallback)
                 val usbDevice = getCurrentCamera()?.device ?: getDefaultCamera()
                 val deviceName = usbDevice?.productName ?: usbDevice?.deviceName ?: "UVC capture device"
@@ -722,6 +747,7 @@ class UvcCaptureFragment : CameraFragment() {
             }
             ICameraStateCallBack.State.CLOSED -> {
                 removePreviewDataCallBack(previewCallback)
+                stopUsbAiProcessor()
                 updateStatus("UVC camera closed")
             }
             ICameraStateCallBack.State.ERROR -> {
@@ -737,7 +763,59 @@ class UvcCaptureFragment : CameraFragment() {
 
     override fun clear() {
         removePreviewDataCallBack(previewCallback)
+        stopUsbAiProcessor()
         super.clear()
+    }
+
+    private fun startUsbAiProcessor() {
+        stopUsbAiProcessor()
+        aiResultCount.set(0)
+        aiLastResultAtMs = SystemClock.elapsedRealtime()
+        aiLastResultCount = 0
+        aiStatsText.text = "USB AI: initializing Qualcomm HTP…"
+        aiFrameProcessor = LatestFrameProcessor(
+            detector = Yolo11nLiteRtDetector(requireContext()),
+            onResult = { result ->
+                val count = aiResultCount.incrementAndGet()
+                val now = SystemClock.elapsedRealtime()
+                val elapsed = (now - aiLastResultAtMs).coerceAtLeast(1L)
+                val fps = if (elapsed >= 500L) {
+                    val value = (count - aiLastResultCount) * 1000.0 / elapsed
+                    aiLastResultCount = count
+                    aiLastResultAtMs = now
+                    value
+                } else null
+                val detections = result.detections.take(5).joinToString(", ") {
+                    "${it.label} ${(it.confidence * 100).toInt()}%"
+                }.ifEmpty { "none" }
+                val ageMs = (result.inferenceCompletedNs - result.frameTimestampNs)
+                    .coerceAtLeast(0L) / 1_000_000.0
+                val text = buildString {
+                    append("USB AI: ")
+                    append(if (fps == null) "warming up" else "%.1f FPS".format(fps))
+                    append(" | frame age %.1f ms".format(ageMs))
+                    append("\\nObjects: ${result.detections.size} | $detections")
+                    append("\\n")
+                    append(result.diagnostics ?: "No backend diagnostics")
+                }
+                mainHandler.post {
+                    if (isAdded && ::aiStatsText.isInitialized) aiStatsText.text = text
+                }
+            },
+            onError = { error ->
+                mainHandler.post {
+                    if (isAdded && ::aiStatsText.isInitialized) {
+                        aiStatsText.text = "USB AI error: ${error.message}"
+                    }
+                }
+            },
+        )
+    }
+
+    private fun stopUsbAiProcessor() {
+        val processor = aiFrameProcessor
+        aiFrameProcessor = null
+        processor?.close()
     }
 
     private fun refreshSupportedModes() {
@@ -769,4 +847,28 @@ class UvcCaptureFragment : CameraFragment() {
         private const val PREFERENCES_NAME = "uvc_camera_settings"
         private const val KEY_LAST_GOOD_FORMAT = "last_good_format"
     }
+}
+
+
+/** AUSBC supplies a fresh, tightly packed NV21 frame for each callback. */
+private class UvcNv21VideoFrame(
+    private val data: ByteArray,
+    override val width: Int,
+    override val height: Int,
+) : VideoFrame {
+    override val pixelFormat: PixelFormat = PixelFormat.NV21
+    override val timestampNs: Long = SystemClock.elapsedRealtimeNanos()
+    override val receivedAtNs: Long = timestampNs
+    override val planes: List<FramePlane> = listOf(
+        FramePlane(ByteBuffer.wrap(data), rowStride = width, pixelStride = 1)
+    )
+
+    init {
+        require(width > 0 && height > 0 && width % 2 == 0 && height % 2 == 0)
+        require(data.size == width * height * 3 / 2) {
+            "Invalid packed NV21 frame: ${data.size} bytes for ${width}x${height}"
+        }
+    }
+
+    override fun close() = Unit
 }
