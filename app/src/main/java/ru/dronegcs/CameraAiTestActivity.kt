@@ -124,7 +124,7 @@ class CameraAiTestActivity : ComponentActivity() {
                     .orEmpty()
                 val requestedFpsRange = supportedFpsRanges
                     .filter { it.upper >= 60 && it.lower <= 60 }
-                    .maxWithOrNull(compareBy<Range<Int>> { if (it.lower == 60) 1 else 0 }.thenBy { it.lower })
+                    .minWithOrNull(compareBy<Range<Int>> { it.upper }.thenByDescending { it.lower })
 
                 // Request Full HD for both use cases. CameraX may negotiate a lower
                 // size when the camera cannot provide this combination concurrently.
