@@ -217,7 +217,7 @@ Java_ru_dronegcs_ai_preprocess_NativeYuvPreprocessor_processNv21(
     {
         for (int dy = 0; dy < resizedHeight; ++dy) {
             for (int dx = 0; dx < resizedWidth; ++dx) {
-                float r,g,b; pixel(dx,dy,r,g,b);
+                float r,g,b; pixel(xMaps[dx],yMaps[dy],r,g,b);
                 const int index=(top+dy)*targetWidth+left+dx;
                 output[index]=r; output[pixels+index]=g; output[2*pixels+index]=b;
             }
