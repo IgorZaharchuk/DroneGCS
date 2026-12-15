@@ -3,6 +3,9 @@ package ru.dronegcs
 import android.Manifest
 import android.hardware.camera2.CameraCharacteristics
 import android.util.Range
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.SystemClock
@@ -15,8 +18,11 @@ import android.graphics.Typeface
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.camera2.interop.Camera2CameraInfo
@@ -46,7 +52,10 @@ import java.util.concurrent.Executors
 class CameraAiTestActivity : ComponentActivity() {
     private lateinit var previewView: PreviewView
     private lateinit var statusView: TextView
+    private lateinit var diagnosticsPanel: LinearLayout
+    private lateinit var collapseButton: Button
     private lateinit var detectionOverlay: DetectionOverlayView
+    private var diagnosticsCollapsed = false
     private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var frameProcessor: LatestFrameProcessor? = null
     private var cameraProvider: ProcessCameraProvider? = null
@@ -80,9 +89,43 @@ class CameraAiTestActivity : ComponentActivity() {
             textSize = 10f
             typeface = Typeface.MONOSPACE
             includeFontPadding = false
-            maxLines = 18
-            setPadding(12, 9, 12, 9)
+            maxLines = 24
+            setPadding(12, 8, 12, 9)
+        }
+        collapseButton = Button(this).apply {
+            text = "Свернуть"
+            textSize = 10f
+            minHeight = (34 * resources.displayMetrics.density).toInt()
+            setPadding(8, 0, 8, 0)
+            setOnClickListener { setDiagnosticsCollapsed(!diagnosticsCollapsed) }
+        }
+        val copyButton = Button(this).apply {
+            text = "Копировать"
+            textSize = 10f
+            minHeight = (34 * resources.displayMetrics.density).toInt()
+            setPadding(8, 0, 8, 0)
+            setOnClickListener { copyDiagnostics() }
+        }
+        val panelHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(6, 2, 6, 2)
+            setBackgroundColor(0xE6000000.toInt())
+            addView(TextView(this@CameraAiTestActivity).apply {
+                text = "AI DIAGNOSTICS"
+                setTextColor(Color.WHITE)
+                textSize = 10f
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(6, 0, 6, 0)
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(copyButton)
+            addView(collapseButton)
+        }
+        diagnosticsPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             setBackgroundColor(0xB3000000.toInt())
+            addView(panelHeader)
+            addView(statusView)
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -95,7 +138,7 @@ class CameraAiTestActivity : ComponentActivity() {
         val root = FrameLayout(this).apply {
             addView(previewView)
             addView(detectionOverlay)
-            addView(statusView)
+            addView(diagnosticsPanel)
         }
         setContentView(root)
 
@@ -106,6 +149,20 @@ class CameraAiTestActivity : ComponentActivity() {
         } else {
             permissionRequest.launch(Manifest.permission.CAMERA)
         }
+    }
+
+    private fun setDiagnosticsCollapsed(collapsed: Boolean) {
+        diagnosticsCollapsed = collapsed
+        statusView.visibility = if (collapsed) View.GONE else View.VISIBLE
+        collapseButton.text = if (collapsed) "Развернуть" else "Свернуть"
+    }
+
+    private fun copyDiagnostics() {
+        val text = statusView.text?.toString().orEmpty()
+        if (text.isBlank()) return
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("DroneGCS camera diagnostics", text))
+        Toast.makeText(this, "Диагностика скопирована", Toast.LENGTH_SHORT).show()
     }
 
     @OptIn(ExperimentalCamera2Interop::class)
