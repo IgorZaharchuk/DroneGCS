@@ -40,13 +40,12 @@ find_library(ANDROID_LIB android)
 find_library(VULKAN_LIB vulkan)
 target_link_libraries(dronegcs_yuv_preprocess PRIVATE ${ANDROID_LIB} ${VULKAN_LIB})
 
-# Optional LiteRT C++ SDK: Test Lab's integrated Vulkan -> FastRPC -> HTP
-# qualification. Production Kotlin LiteRT remains unchanged until this path is
-# verified on-device.
-if(DEFINED LITERT_CC_SDK_DIR AND EXISTS "${LITERT_CC_SDK_DIR}/CMakeLists.txt")
-    # LiteRT's C++ SDK consumes Abseil and FlatBuffers CMake packages. Build
-    # both for the active Android NDK toolchain, never link host-architecture
-    # system packages into the arm64-v8a native library.
+# LiteRT's prebuilt Android runtime in this qualification setup is arm64-v8a.
+# Keep the existing native preprocessing library available for other ABIs,
+# but compile/link the LiteRT C++ integration only for the target Fold 7 ABI.
+if(ANDROID_ABI STREQUAL "arm64-v8a" AND
+   DEFINED LITERT_CC_SDK_DIR AND
+   EXISTS "${LITERT_CC_SDK_DIR}/CMakeLists.txt")
     include(FetchContent)
     set(ABSL_PROPAGATE_CXX_STD ON CACHE BOOL "" FORCE)
     FetchContent_Declare(
@@ -69,6 +68,7 @@ if(DEFINED LITERT_CC_SDK_DIR AND EXISTS "${LITERT_CC_SDK_DIR}/CMakeLists.txt")
         GIT_SHALLOW TRUE
     )
     FetchContent_MakeAvailable(flatbuffers)
+
     # The LiteRT SDK expects package-config files. The dependency targets above
     # are already built for this NDK toolchain, so expose those targets through
     # minimal config packages rather than discovering host system libraries.
@@ -85,7 +85,6 @@ if(DEFINED LITERT_CC_SDK_DIR AND EXISTS "${LITERT_CC_SDK_DIR}/CMakeLists.txt")
     add_subdirectory("${LITERT_CC_SDK_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/litert_cc_sdk" EXCLUDE_FROM_ALL)
     target_compile_definitions(dronegcs_yuv_preprocess PRIVATE
         DRONEGCS_HAS_LITERT_CPP=1
-        LITERT_HAS_FASTRPC_SUPPORT=1
     )
     target_link_libraries(dronegcs_yuv_preprocess PRIVATE litert_cc_api)
 else()
