@@ -1,0 +1,34 @@
+package ru.dronegcs.ai.core
+
+/**
+ * A frame after source pixels have been converted into backend-ready input.
+ * The prepared object owns any reusable staging storage until close().
+ */
+interface PreparedAiFrame : AutoCloseable {
+    val frameTimestampNs: Long
+    val frameReceivedNs: Long
+    val sourceWidth: Int
+    val sourceHeight: Int
+    val sourceRotationDegrees: Int
+}
+
+/**
+ * Optional two-stage detector contract. Preprocessing may run concurrently
+ * with the previous frame's serialized accelerator inference.
+ */
+interface PipelinedDetector : Detector {
+    /** Returns null when no staging slot is free; the source frame is still caller-owned. */
+    fun preprocess(frame: VideoFrame): PreparedAiFrame?
+
+    fun detectPrepared(frame: PreparedAiFrame): InferenceResult
+
+    override fun detect(frame: VideoFrame): InferenceResult {
+        val prepared = preprocess(frame)
+            ?: throw IllegalStateException("No prepared-frame buffer is available")
+        return try {
+            detectPrepared(prepared)
+        } finally {
+            prepared.close()
+        }
+    }
+}
