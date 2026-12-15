@@ -13,8 +13,8 @@
 #include <mutex>
 #include <string>
 #include <vector>
-#include <android/hardware_buffer.h>
-#include <cstdio>
+#include <dlfcn.h>
+#include <unistd.h>
 
 namespace {
 struct Buffer {
@@ -268,28 +268,64 @@ void letterbox(Params* p) {
 }
 
 
-std::string ahardwareBufferExportProbe() {
-    VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
-    app.pApplicationName = "DroneGCS AHardwareBuffer probe";
-    app.apiVersion = VK_API_VERSION_1_1;
+std::string fastRpcVulkanImportProbe() {
+    using RpcmemAlloc = void* (*)(int, uint32_t, int);
+    using RpcmemToFd = int (*)(void*);
+    using RpcmemFree = void (*)(void*);
+    void* rpcHandle = dlopen("libcdsprpc.so", RTLD_NOW | RTLD_LOCAL);
+    if (!rpcHandle) return "UNSUPPORTED | libcdsprpc.so unavailable";
+    auto rpcAlloc = reinterpret_cast<RpcmemAlloc>(dlsym(rpcHandle, "rpcmem_alloc"));
+    auto rpcToFd = reinterpret_cast<RpcmemToFd>(dlsym(rpcHandle, "rpcmem_to_fd"));
+    auto rpcFree = reinterpret_cast<RpcmemFree>(dlsym(rpcHandle, "rpcmem_free"));
+    if (!rpcAlloc || !rpcToFd || !rpcFree) {
+        dlclose(rpcHandle);
+        return "UNSUPPORTED | FastRPC allocator symbols unavailable";
+    }
+
+    constexpr VkDeviceSize tensorBytes = VkDeviceSize(1280) * 1280 * 3 * sizeof(float);
+    constexpr VkDeviceSize allocationBytes = tensorBytes + 65536;
+    void* rpcMemory = rpcAlloc(25, 1, static_cast<int>(allocationBytes));
+    if (!rpcMemory) {
+        dlclose(rpcHandle);
+        return "UNSUPPORTED | rpcmem_alloc failed";
+    }
+    const int rpcFd = rpcToFd(rpcMemory);
+    if (rpcFd < 0) {
+        rpcFree(rpcMemory);
+        dlclose(rpcHandle);
+        return "FAIL | rpcmem_to_fd returned an invalid FD";
+    }
+
     VkInstance instance = VK_NULL_HANDLE;
     VkDevice device = VK_NULL_HANDLE;
     VkBuffer buffer = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
-    AHardwareBuffer* exportedBuffer = nullptr;
+    VkCommandPool commandPool = VK_NULL_HANDLE;
+    void* mapped = nullptr;
+    int importedFd = -1;
     auto cleanup = [&]() {
-        if (exportedBuffer) AHardwareBuffer_release(exportedBuffer);
+        if (mapped && device && memory) vkUnmapMemory(device, memory);
         if (device) {
+            if (commandPool) vkDestroyCommandPool(device, commandPool, nullptr);
             if (buffer) vkDestroyBuffer(device, buffer, nullptr);
             if (memory) vkFreeMemory(device, memory, nullptr);
             vkDestroyDevice(device, nullptr);
         }
+        if (importedFd >= 0) close(importedFd);
         if (instance) vkDestroyInstance(instance, nullptr);
+        rpcFree(rpcMemory);
+        dlclose(rpcHandle);
     };
+    VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    app.pApplicationName = "DroneGCS FastRPC Vulkan import";
+    app.apiVersion = VK_API_VERSION_1_1;
     VkInstanceCreateInfo instanceInfo{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     instanceInfo.pApplicationInfo = &app;
     VkResult vr = vkCreateInstance(&instanceInfo, nullptr, &instance);
-    if (vr != VK_SUCCESS) return vkError("AHB vkCreateInstance", vr);
+    if (vr != VK_SUCCESS) {
+        cleanup();
+        return vkError("FastRPC vkCreateInstance", vr);
+    }
 
     uint32_t physicalCount = 0;
     vr = vkEnumeratePhysicalDevices(instance, &physicalCount, nullptr);
@@ -301,7 +337,7 @@ std::string ahardwareBufferExportProbe() {
     vr = vkEnumeratePhysicalDevices(instance, &physicalCount, physicals.data());
     if (vr != VK_SUCCESS) {
         cleanup();
-        return vkError("AHB vkEnumeratePhysicalDevices", vr);
+        return vkError("FastRPC enumerate physical devices", vr);
     }
 
     VkPhysicalDevice physical = VK_NULL_HANDLE;
@@ -333,42 +369,39 @@ std::string ahardwareBufferExportProbe() {
     vr = vkEnumerateDeviceExtensionProperties(physical, nullptr, &extensionCount, nullptr);
     if (vr != VK_SUCCESS) {
         cleanup();
-        return vkError("AHB enumerate extensions", vr);
+        return vkError("FastRPC enumerate extensions", vr);
     }
     std::vector<VkExtensionProperties> extensions(extensionCount);
     vr = vkEnumerateDeviceExtensionProperties(physical, nullptr, &extensionCount, extensions.data());
     if (vr != VK_SUCCESS) {
         cleanup();
-        return vkError("AHB enumerate extension names", vr);
+        return vkError("FastRPC enumerate extension names", vr);
     }
-    bool hasAhb = false;
+    bool hasExternalFd = false;
     for (const auto& extension : extensions) {
-        hasAhb |= std::strcmp(extension.extensionName,
-            VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME) == 0;
+        hasExternalFd |= std::strcmp(extension.extensionName,
+            VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) == 0;
     }
-    if (!hasAhb) {
+    if (!hasExternalFd) {
         cleanup();
         return std::string("UNSUPPORTED | device=") + properties.deviceName +
-            "; VK_ANDROID_external_memory_android_hardware_buffer=no";
+            "; VK_KHR_external_memory_fd=no";
     }
 
-    VkPhysicalDeviceExternalBufferInfo externalInfo{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO};
-    externalInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-    externalInfo.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
+    VkPhysicalDeviceExternalBufferInfo externalInfo{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO};
+    externalInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    externalInfo.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
     VkExternalBufferProperties externalProperties{VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES};
     vkGetPhysicalDeviceExternalBufferProperties(physical, &externalInfo, &externalProperties);
-    const auto features = externalProperties.externalMemoryProperties.externalMemoryFeatures;
-    if ((features & VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT) == 0 ||
-        (externalProperties.externalMemoryProperties.compatibleHandleTypes &
-         VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID) == 0) {
+    const auto externalFeatures = externalProperties.externalMemoryProperties.externalMemoryFeatures;
+    if ((externalFeatures & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) == 0) {
         cleanup();
         return std::string("UNSUPPORTED | device=") + properties.deviceName +
-            "; AHardwareBuffer storage-buffer export unsupported; features=" + std::to_string(features);
+            "; FastRPC opaque-FD import unsupported; features=" + std::to_string(externalFeatures);
     }
 
-    const char* enabledExtensions[] = {
-        VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME
-    };
+    const char* enabledExtensions[] = {VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME};
     const float priority = 1.0f;
     VkDeviceQueueCreateInfo queueInfo{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
     queueInfo.queueFamilyIndex = computeFamily;
@@ -382,91 +415,174 @@ std::string ahardwareBufferExportProbe() {
     vr = vkCreateDevice(physical, &deviceInfo, nullptr, &device);
     if (vr != VK_SUCCESS) {
         cleanup();
-        return vkError("AHB vkCreateDevice", vr);
+        return vkError("FastRPC vkCreateDevice", vr);
     }
 
-    VkExternalMemoryBufferCreateInfo externalCreate{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
-    externalCreate.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
+    VkExternalMemoryBufferCreateInfo externalCreate{
+        VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
+    externalCreate.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
     VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bufferInfo.pNext = &externalCreate;
-    bufferInfo.size = 4096;
-    bufferInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    bufferInfo.size = tensorBytes;
+    bufferInfo.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     bufferInfo.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     vr = vkCreateBuffer(device, &bufferInfo, nullptr, &buffer);
     if (vr != VK_SUCCESS) {
         cleanup();
-        return vkError("AHB vkCreateBuffer", vr);
+        return vkError("FastRPC vkCreateBuffer", vr);
     }
 
     VkMemoryRequirements requirements{};
     vkGetBufferMemoryRequirements(device, buffer, &requirements);
+    if (requirements.size > allocationBytes) {
+        cleanup();
+        return "UNSUPPORTED | FastRPC allocation is smaller than Vulkan memory requirements";
+    }
+    auto getFdProperties = reinterpret_cast<PFN_vkGetMemoryFdPropertiesKHR>(
+        vkGetDeviceProcAddr(device, "vkGetMemoryFdPropertiesKHR"));
+    if (!getFdProperties) {
+        cleanup();
+        return "UNSUPPORTED | vkGetMemoryFdPropertiesKHR unavailable";
+    }
+    VkMemoryGetFdPropertiesInfoKHR fdInfo{
+        VK_STRUCTURE_TYPE_MEMORY_GET_FD_PROPERTIES_INFO_KHR};
+    fdInfo.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+    fdInfo.fd = rpcFd;
+    VkMemoryFdPropertiesKHR fdProperties{VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR};
+    vr = getFdProperties(device, &fdInfo, &fdProperties);
+    if (vr != VK_SUCCESS) {
+        cleanup();
+        return std::string("UNSUPPORTED | FastRPC FD rejected by Vulkan: ") +
+            vkError("vkGetMemoryFdPropertiesKHR", vr);
+    }
+
+    const uint32_t compatibleBits = requirements.memoryTypeBits & fdProperties.memoryTypeBits;
+    uint32_t memoryType = UINT32_MAX;
+    bool coherent = false;
     VkPhysicalDeviceMemoryProperties memoryProperties{};
     vkGetPhysicalDeviceMemoryProperties(physical, &memoryProperties);
-    uint32_t memoryType = UINT32_MAX;
     for (uint32_t i = 0; i < memoryProperties.memoryTypeCount; ++i) {
-        if (requirements.memoryTypeBits & (1u << i)) {
+        if (!(compatibleBits & (1u << i))) continue;
+        const auto flags = memoryProperties.memoryTypes[i].propertyFlags;
+        if (!(flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) continue;
+        if (memoryType == UINT32_MAX ||
+            ((flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) && !coherent)) {
             memoryType = i;
-            break;
+            coherent = (flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
         }
     }
     if (memoryType == UINT32_MAX) {
         cleanup();
-        return "UNSUPPORTED | No compatible Vulkan memory type for AHardwareBuffer export";
+        return "UNSUPPORTED | Imported FastRPC memory has no host-visible Vulkan memory type";
     }
 
-    VkMemoryDedicatedAllocateInfo dedicatedInfo{VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO};
-    dedicatedInfo.buffer = buffer;
-    VkExportMemoryAllocateInfo exportInfo{VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO};
-    exportInfo.pNext = &dedicatedInfo;
-    exportInfo.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID;
+    importedFd = dup(rpcFd);
+    if (importedFd < 0) {
+        cleanup();
+        return "FAIL | dup(FastRPC FD) failed";
+    }
+    VkImportMemoryFdInfoKHR importInfo{VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR};
+    importInfo.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+    importInfo.fd = importedFd;
     VkMemoryAllocateInfo allocationInfo{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    allocationInfo.pNext = &exportInfo;
+    allocationInfo.pNext = &importInfo;
     allocationInfo.allocationSize = requirements.size;
     allocationInfo.memoryTypeIndex = memoryType;
     vr = vkAllocateMemory(device, &allocationInfo, nullptr, &memory);
     if (vr != VK_SUCCESS) {
         cleanup();
-        return vkError("AHB vkAllocateMemory", vr);
+        return std::string("UNSUPPORTED | Vulkan could not import FastRPC FD: ") +
+            vkError("vkAllocateMemory(import)", vr);
     }
+    importedFd = -1; // Vulkan owns the duplicated FD after successful import.
     vr = vkBindBufferMemory(device, buffer, memory, 0);
     if (vr != VK_SUCCESS) {
         cleanup();
-        return vkError("AHB vkBindBufferMemory", vr);
+        return vkError("FastRPC vkBindBufferMemory", vr);
+    }
+    vr = vkMapMemory(device, memory, 0, VK_WHOLE_SIZE, 0, &mapped);
+    if (vr != VK_SUCCESS) {
+        cleanup();
+        return vkError("FastRPC vkMapMemory", vr);
     }
 
-    auto getHardwareBuffer = reinterpret_cast<PFN_vkGetMemoryAndroidHardwareBufferANDROID>(
-        vkGetDeviceProcAddr(device, "vkGetMemoryAndroidHardwareBufferANDROID"));
-    if (!getHardwareBuffer) {
+    VkCommandPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+    poolInfo.queueFamilyIndex = computeFamily;
+    vr = vkCreateCommandPool(device, &poolInfo, nullptr, &commandPool);
+    if (vr != VK_SUCCESS) {
         cleanup();
-        return "FAIL | vkGetMemoryAndroidHardwareBufferANDROID entry point unavailable";
+        return vkError("FastRPC vkCreateCommandPool", vr);
     }
-    VkMemoryGetAndroidHardwareBufferInfoANDROID getInfo{
-        VK_STRUCTURE_TYPE_MEMORY_GET_ANDROID_HARDWARE_BUFFER_INFO_ANDROID};
-    getInfo.memory = memory;
-    vr = getHardwareBuffer(device, &getInfo, &exportedBuffer);
-    if (vr != VK_SUCCESS || !exportedBuffer) {
+    VkCommandBuffer command = VK_NULL_HANDLE;
+    VkCommandBufferAllocateInfo commandInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    commandInfo.commandPool = commandPool;
+    commandInfo.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    commandInfo.commandBufferCount = 1;
+    vr = vkAllocateCommandBuffers(device, &commandInfo, &command);
+    if (vr != VK_SUCCESS) {
         cleanup();
-        return vr == VK_SUCCESS ? "FAIL | Vulkan returned null AHardwareBuffer" :
-            vkError("vkGetMemoryAndroidHardwareBufferANDROID", vr);
+        return vkError("FastRPC vkAllocateCommandBuffers", vr);
     }
-
-    AHardwareBuffer_Desc desc{};
-    AHardwareBuffer_describe(exportedBuffer, &desc);
-    const std::string result = std::string("READY | device=") + properties.deviceName +
-        "; storageBufferExport=yes; AHardwareBuffer=yes; width=" + std::to_string(desc.width) +
-        "; height=" + std::to_string(desc.height) + "; layers=" + std::to_string(desc.layers) +
-        "; format=" + std::to_string(desc.format) + "; stride=" + std::to_string(desc.stride) +
-        "; usage=0x" + [&]() { char value[32]; std::snprintf(value, sizeof(value), "%llx",
-            static_cast<unsigned long long>(desc.usage)); return std::string(value); }();
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vr = vkBeginCommandBuffer(command, &begin);
+    if (vr != VK_SUCCESS) {
+        cleanup();
+        return vkError("FastRPC vkBeginCommandBuffer", vr);
+    }
+    constexpr uint32_t pattern = 0xA1B2C3D4u;
+    vkCmdFillBuffer(command, buffer, 0, tensorBytes, pattern);
+    VkMemoryBarrier hostBarrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    hostBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    hostBarrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+        0, 1, &hostBarrier, 0, nullptr, 0, nullptr);
+    vr = vkEndCommandBuffer(command);
+    if (vr != VK_SUCCESS) {
+        cleanup();
+        return vkError("FastRPC vkEndCommandBuffer", vr);
+    }
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    submit.commandBufferCount = 1;
+    submit.pCommandBuffers = &command;
+    vr = vkQueueSubmit([&]() { VkQueue q = VK_NULL_HANDLE; vkGetDeviceQueue(device, computeFamily, 0, &q); return q; }(),
+        1, &submit, VK_NULL_HANDLE);
+    if (vr == VK_SUCCESS) {
+        VkQueue queue = VK_NULL_HANDLE;
+        vkGetDeviceQueue(device, computeFamily, 0, &queue);
+        vr = vkQueueWaitIdle(queue);
+    }
+    if (vr != VK_SUCCESS) {
+        cleanup();
+        return vkError("FastRPC Vulkan submit/wait", vr);
+    }
+    if (!coherent) {
+        VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
+        range.memory = memory;
+        range.offset = 0;
+        range.size = VK_WHOLE_SIZE;
+        vr = vkInvalidateMappedMemoryRanges(device, 1, &range);
+        if (vr != VK_SUCCESS) {
+            cleanup();
+            return vkError("FastRPC vkInvalidateMappedMemoryRanges", vr);
+        }
+    }
+    uint32_t first = 0, last = 0;
+    std::memcpy(&first, mapped, sizeof(first));
+    std::memcpy(&last, static_cast<uint8_t*>(mapped) + tensorBytes - sizeof(last), sizeof(last));
+    const bool verified = first == pattern && last == pattern;
     cleanup();
-    return result;
+    if (!verified) return "FAIL | Vulkan GPU write was not visible through imported FastRPC mapping";
+    return std::string("READY | device=") + properties.deviceName +
+        "; FastRPC allocator=libcdsprpc; opaque-FD import=yes; Vulkan storage buffer=yes; " +
+        "GPU write/readback=verified; input960Bytes=11059200; input1280Bytes=19660800";
 }
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAhbExportInfo(JNIEnv* env,jobject) {
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeFastRpcVulkanImportInfo(JNIEnv* env,jobject) {
     std::lock_guard<std::mutex> lock(gMutex);
-    const std::string result = ahardwareBufferExportProbe();
+    const std::string result = fastRpcVulkanImportProbe();
     return env->NewStringUTF(result.c_str());
 }
 

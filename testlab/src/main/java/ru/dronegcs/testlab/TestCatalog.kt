@@ -58,9 +58,9 @@ internal object TestCatalog {
             if (diagnostic.startsWith("READY | ")) TestOutcome(TestStatus.PASS, diagnostic)
             else TestOutcome(TestStatus.SKIP, diagnostic)
         },
-        LabTest("vulkan-ahb", "GPU / HTP", "Probe Vulkan storage-buffer AHardwareBuffer export for LiteRT HTP shared-memory input") { _, _ ->
+        LabTest("fastrpc-vulkan", "GPU / HTP", "Import a LiteRT-compatible FastRPC allocation into Vulkan and verify GPU writes") { _, _ ->
             if (!NativeYuvPreprocessor.available) return@LabTest TestOutcome(TestStatus.SKIP, "Native preprocessing library unavailable")
-            val diagnostic = VulkanYuvPreprocessor.ahbExportInfo()
+            val diagnostic = VulkanYuvPreprocessor.fastRpcVulkanImportInfo()
             when {
                 diagnostic.startsWith("READY | ") -> TestOutcome(TestStatus.PASS, diagnostic)
                 diagnostic.startsWith("UNSUPPORTED | ") -> TestOutcome(TestStatus.SKIP, diagnostic)
