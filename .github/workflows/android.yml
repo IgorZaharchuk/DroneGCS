@@ -63,6 +63,9 @@ jobs:
       - name: Build debug APK with Qualcomm QAIRT runtime
         run: gradle --no-daemon assembleDebug -Pnpu.libs="$GITHUB_WORKSPACE/build/qairt-2.52.0"
 
+      - name: Compile on-device JNI parity and stress tests
+        run: gradle --no-daemon assembleDebugAndroidTest -Pnpu.libs="$GITHUB_WORKSPACE/build/qairt-2.52.0"
+
       - name: Verify Qualcomm HTP libraries are packaged exactly once
         shell: bash
         run: |
@@ -93,5 +96,13 @@ jobs:
         with:
           name: DroneGCS-LiteRT-QNN-debug
           path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload instrumentation test APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: DroneGCS-JNI-instrumentation-tests
+          path: app/build/outputs/apk/androidTest/debug/*.apk
           if-no-files-found: error
           retention-days: 14
