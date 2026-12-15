@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <vector>
 #if defined(__aarch64__) && defined(__ARM_NEON)
 #include <arm_neon.h>
 #endif
@@ -18,14 +19,7 @@ inline int clampRound(float value) {
 }
 struct Point { int x; int y; };
 struct Axis { int first; int second; float weight; };
-inline Point sourcePoint(int x, int y, int width, int height, int rotation) {
-    switch (rotation) {
-        case 90: return {y, height - 1 - x};
-        case 180: return {width - 1 - x, height - 1 - y};
-        case 270: return {width - 1 - y, x};
-        default: return {x, y};
-    }
-}
+struct AxisMap { Point first; Point second; float weight; };
 inline Axis axisMap(int index, int sourceSize, int outputSize) {
     const float p = std::max(0.0f, std::min(static_cast<float>(sourceSize - 1),
         (index + 0.5f) * sourceSize / outputSize - 0.5f));
@@ -104,15 +98,48 @@ Java_ru_dronegcs_ai_preprocess_NativeYuvPreprocessor_processNv21(
     std::fill(output, output + pixels * 3, pad);
     const auto* data = reinterpret_cast<const uint8_t*>(bytes);
 
-    auto pixel = [&](int dx, int dy, float& r, float& g, float& b) {
-        const Axis ax = axisMap(dx, orientedWidth, resizedWidth);
-        const Axis ay = axisMap(dy, orientedHeight, resizedHeight);
-        const Point p00 = sourcePoint(ax.first, ay.first, width, height, rotation);
-        const Point p10 = sourcePoint(ax.second, ay.first, width, height, rotation);
-        const Point p01 = sourcePoint(ax.first, ay.second, width, height, rotation);
-        const Point p11 = sourcePoint(ax.second, ay.second, width, height, rotation);
+    // Precompute source coordinates and interpolation weights once. The previous
+    // implementation repeated divisions and rotation mapping for every output pixel,
+    // including each NEON lane. This is especially costly for the USB NV21 path.
+    auto makePoint = [&](int coordinate, bool horizontalAxis) -> Point {
+        switch (rotation) {
+            case 90:
+                return horizontalAxis ? Point{0, height - 1 - coordinate}
+                                      : Point{coordinate, 0};
+            case 180:
+                return horizontalAxis ? Point{width - 1 - coordinate, 0}
+                                      : Point{0, height - 1 - coordinate};
+            case 270:
+                return horizontalAxis ? Point{0, coordinate}
+                                      : Point{width - 1 - coordinate, 0};
+            default:
+                return horizontalAxis ? Point{coordinate, 0}
+                                      : Point{0, coordinate};
+        }
+    };
+    auto buildAxisMaps = [&](int outputSize, int sourceSize, bool horizontalAxis) {
+        std::vector<AxisMap> maps;
+        maps.reserve(outputSize);
+        for (int i = 0; i < outputSize; ++i) {
+            const Axis axis = axisMap(i, sourceSize, outputSize);
+            maps.push_back({
+                makePoint(axis.first, horizontalAxis),
+                makePoint(axis.second, horizontalAxis),
+                axis.weight,
+            });
+        }
+        return maps;
+    };
+    const auto xMaps = buildAxisMaps(resizedWidth, orientedWidth, true);
+    const auto yMaps = buildAxisMaps(resizedHeight, orientedHeight, false);
+
+    auto pixel = [&](const AxisMap& xm, const AxisMap& ym, float& r, float& g, float& b) {
+        const Point p00{xm.first.x + ym.first.x, xm.first.y + ym.first.y};
+        const Point p10{xm.second.x + ym.first.x, xm.second.y + ym.first.y};
+        const Point p01{xm.first.x + ym.second.x, xm.first.y + ym.second.y};
+        const Point p11{xm.second.x + ym.second.x, xm.second.y + ym.second.y};
         rgb(bilinearYuv(data, inputOffset, rowStride, width, p00, p10, p01, p11,
-                        ax.weight, ay.weight), r, g, b);
+                        xm.weight, ym.weight), r, g, b);
     };
 
 #if defined(__aarch64__) && defined(__ARM_NEON)
@@ -151,13 +178,13 @@ Java_ru_dronegcs_ai_preprocess_NativeYuvPreprocessor_processNv21(
                 float fxValues[4], y00[4], y10[4], y01[4], y11[4];
                 float u00[4], u10[4], u01[4], u11[4];
                 float v00[4], v10[4], v01[4], v11[4];
-                const Axis ay = axisMap(dy, orientedHeight, resizedHeight);
+                const AxisMap& ay = yMaps[dy];
                 for (int lane = 0; lane < 4; ++lane) {
-                    const Axis ax = axisMap(dx + lane, orientedWidth, resizedWidth);
-                    const Point p00 = sourcePoint(ax.first, ay.first, width, height, rotation);
-                    const Point p10 = sourcePoint(ax.second, ay.first, width, height, rotation);
-                    const Point p01 = sourcePoint(ax.first, ay.second, width, height, rotation);
-                    const Point p11 = sourcePoint(ax.second, ay.second, width, height, rotation);
+                    const AxisMap& ax = xMaps[dx + lane];
+                    const Point p00{ax.first.x + ay.first.x, ax.first.y + ay.first.y};
+                    const Point p10{ax.second.x + ay.first.x, ax.second.y + ay.first.y};
+                    const Point p01{ax.first.x + ay.second.x, ax.first.y + ay.second.y};
+                    const Point p11{ax.second.x + ay.second.x, ax.second.y + ay.second.y};
                     const Yuv a = readYuv(data,inputOffset,rowStride,width,p00.x,p00.y);
                     const Yuv b = readYuv(data,inputOffset,rowStride,width,p10.x,p10.y);
                     const Yuv c = readYuv(data,inputOffset,rowStride,width,p01.x,p01.y);
@@ -180,7 +207,7 @@ Java_ru_dronegcs_ai_preprocess_NativeYuvPreprocessor_processNv21(
                 vst1q_f32(output + 2*pixels + index, b);
             }
             for (; dx < resizedWidth; ++dx) {
-                float r,g,b; pixel(dx,dy,r,g,b);
+                float r,g,b; pixel(xMaps[dx],yMaps[dy],r,g,b);
                 const int index=(top+dy)*targetWidth+left+dx;
                 output[index]=r; output[pixels+index]=g; output[2*pixels+index]=b;
             }
