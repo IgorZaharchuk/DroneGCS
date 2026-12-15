@@ -1,13 +1,13 @@
 package ru.dronegcs.ai.preprocess
 
-import android.test.InstrumentationTestCase
+import junit.framework.TestCase
 import java.util.Random
 
 /**
  * Runs on the Android device so the real ARM64 JNI/NEON implementation is exercised.
  * The Kotlin reducer below is deliberately simple and acts as the correctness oracle.
  */
-class NativeYoloScoreReducerInstrumentedTest : InstrumentationTestCase() {
+class NativeYoloScoreReducerInstrumentedTest : TestCase() {
 
     fun testProductionYolo11ShapeMatchesKotlinReferenceRepeatedly() {
         assertTrue("Native preprocessing library was not loaded", NativeYoloScoreReducer.available)
