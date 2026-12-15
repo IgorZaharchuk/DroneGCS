@@ -12,6 +12,8 @@ interface VideoFrame : AutoCloseable {
     val pixelFormat: PixelFormat
     /** Monotonic capture timestamp in nanoseconds. */
     val timestampNs: Long
+    /** elapsedRealtimeNanos when the source delivered this frame to its analyzer; 0 when unavailable. */
+    val receivedAtNs: Long get() = 0L
     /** Clockwise rotation needed to display the source frame upright. */
     val rotationDegrees: Int get() = 0
     val planes: List<FramePlane>
