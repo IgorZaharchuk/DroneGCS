@@ -154,6 +154,7 @@ class Yolo11nLiteRtDetector(
         return InferenceResult(
             frameTimestampNs = frame.timestampNs,
             inferenceStartedNs = startedNs,
+            frameReceivedNs = frame.receivedAtNs,
             inferenceCompletedNs = completedNs,
             detections = detections,
             sourceWidth = frame.width,
