@@ -53,6 +53,9 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
     private var requestedSize = Size(1920, 1080)
     private var frameCount = 0L
     private var analysisCount = 0L
+    @Volatile private var captureCallbackCount = 0L
+    @Volatile private var analyzerCallbackCount = 0L
+    private var matchedTimestampCount = 0L
     private var lastUiMs = 0L
     private var lastFrameCount = 0L
     private var lastAnalysisCount = 0L
@@ -174,6 +177,7 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
                             request: CaptureRequest,
                             result: TotalCaptureResult
                         ) {
+                            captureCallbackCount++
                             val callbackNs = SystemClock.elapsedRealtimeNanos()
                             result.get(CaptureResult.SENSOR_TIMESTAMP)?.let { timestamp ->
                                 synchronized(sensorTimestamps) {
@@ -183,6 +187,8 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
                                 }
                                 if (timestampSource == "REALTIME") {
                                     synchronized(timingLock) {
+                                        // Measure capture-result dispatch independently of ImageAnalysis.
+                                        addSample(sensorToCaptureCallbackMs, (callbackNs - timestamp) / 1_000_000.0)
                                         captureCallbackTimes[timestamp] = callbackNs
                                         matchTimestampsLocked(timestamp)
                                         trimPendingLocked()
@@ -204,6 +210,7 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
                         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                         .build()
                     analysis.setAnalyzer(cameraExecutor) { image ->
+                        analyzerCallbackCount++
                         val callbackNs = SystemClock.elapsedRealtimeNanos()
                         val timestamp = image.imageInfo.timestamp
                         synchronized(analysisTimestamps) {
@@ -253,8 +260,7 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
         val analyzerNs = analyzerCallbackTimes[timestamp] ?: return
         captureCallbackTimes.remove(timestamp)
         analyzerCallbackTimes.remove(timestamp)
-        val sensorNs = timestamp
-        addSample(sensorToCaptureCallbackMs, (captureNs - sensorNs) / 1_000_000.0)
+        matchedTimestampCount++
         // Signed delta: a negative value means ImageAnalysis delivered the frame
         // before CameraX dispatched the corresponding Camera2 capture callback.
         addSample(captureCallbackToAnalyzerMs, (analyzerNs - captureNs) / 1_000_000.0)
@@ -286,7 +292,9 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
         val timing = synchronized(timingLock) {
             Triple(sensorToCaptureCallbackMs.toList(), captureCallbackToAnalyzerMs.toList(), sensorToAnalyzerMs.toList())
         }
-        appendLine("Matched frames: " + timing.third.size)
+        appendLine("Camera2 capture callbacks: " + captureCallbackCount)
+        appendLine("ImageAnalysis callbacks: " + analyzerCallbackCount)
+        appendLine("Matched timestamp pairs: " + matchedTimestampCount)
         if (timestampSource == "REALTIME") {
             appendLine("Sensor→Camera2 callback: " + formatStats(timing.first))
             appendLine("Analyzer vs Camera2 callback (signed): " + if (analysisEnabled) formatStats(timing.second) else "n/a (Preview only)")
@@ -318,6 +326,7 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
             sensorToCaptureCallbackMs.clear()
             captureCallbackToAnalyzerMs.clear()
             sensorToAnalyzerMs.clear()
+            matchedTimestampCount = 0
         }
         analysisSize = null
         lastUiMs = SystemClock.elapsedRealtime()
