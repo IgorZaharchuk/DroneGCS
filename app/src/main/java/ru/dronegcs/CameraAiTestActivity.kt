@@ -20,6 +20,7 @@ import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -106,6 +107,7 @@ class CameraAiTestActivity : ComponentActivity() {
         }
     }
 
+    @OptIn(ExperimentalCamera2Interop::class)
     private fun startCamera() {
         val providerFuture = ProcessCameraProvider.getInstance(this)
         providerFuture.addListener({
@@ -139,8 +141,8 @@ class CameraAiTestActivity : ComponentActivity() {
                     .setResolutionSelector(fullHdSelector)
                 requestedFpsRange?.let(previewBuilder::setTargetFrameRate)
                 val preview = previewBuilder.build().also {
-                        it.surfaceProvider = previewView.surfaceProvider
-                    }
+                    it.surfaceProvider = previewView.surfaceProvider
+                }
                 val analysisBuilder = ImageAnalysis.Builder()
                     .setResolutionSelector(fullHdSelector)
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
