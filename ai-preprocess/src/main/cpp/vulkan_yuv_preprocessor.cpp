@@ -338,7 +338,7 @@ std::string runFastRpcLiteRtInference(
         std::chrono::steady_clock::now() - started).count();
     if (!runResult) return "FAIL | LiteRT CompiledModel::Run failed on NPU";
 
-    auto outputLock = TensorBufferScopedLock::Create(
+    auto outputLock = TensorBufferScopedLock::Create<float>(
         outputs[0], TensorBuffer::LockMode::kRead);
     if (!outputLock) return "FAIL | LiteRT output tensor could not be mapped";
     const float* values = outputLock->second;
