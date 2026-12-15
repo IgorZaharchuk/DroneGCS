@@ -101,7 +101,6 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
         }
         val sizes = LinearLayout(this).apply {
             addView(button("1920×1080") { requestedSize = Size(1920, 1080); bindCamera() }, weight())
-            addView(button("1920×1440") { requestedSize = Size(1920, 1440); bindCamera() }, weight())
             addView(button("Stop") { stopCamera() }, weight())
         }
         val copyControls = LinearLayout(this).apply {
