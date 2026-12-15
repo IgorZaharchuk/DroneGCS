@@ -2,6 +2,10 @@ package ru.dronegcs
 
 import android.Manifest
 import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
 import android.util.Range
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -26,6 +30,7 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -44,6 +49,7 @@ import ru.dronegcs.ai.core.PixelFormat
 import ru.dronegcs.ai.core.VideoFrame
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.Locale
 
 /**
  * Temporary phone-camera input for validating real YOLO inference independently
@@ -66,6 +72,7 @@ class CameraAiTestActivity : ComponentActivity() {
     private var lastCaptureCount = 0L
     private val captureFrameCount = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var cameraTimestampSource = "UNKNOWN"
+    @Volatile private var camera2SensorDiagnostics = "Camera2 sensor: waiting for capture results"
     private val deviceDiagnostics by lazy { DeviceDiagnostics(this) }
 
     private val permissionRequest =
@@ -224,6 +231,30 @@ class CameraAiTestActivity : ComponentActivity() {
 
                 val previewBuilder = Preview.Builder()
                     .setResolutionSelector(fullHdSelector)
+                Camera2Interop.Extender(previewBuilder).setSessionCaptureCallback(
+                    object : CameraCaptureSession.CaptureCallback() {
+                        override fun onCaptureCompleted(
+                            session: CameraCaptureSession,
+                            request: CaptureRequest,
+                            result: TotalCaptureResult,
+                        ) {
+                            val exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME)
+                            val frameDurationNs = result.get(CaptureResult.SENSOR_FRAME_DURATION)
+                            val rollingShutterSkewNs = result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW)
+                            val pipelineDepth = result.get(CaptureResult.REQUEST_PIPELINE_DEPTH)
+                            camera2SensorDiagnostics = buildString {
+                                append("Camera2 sensor: exposure=")
+                                append(exposureNs.toMillisOrNA())
+                                append(" | frameDuration=")
+                                append(frameDurationNs.toMillisOrNA())
+                                append(" | rollingShutterSkew=")
+                                append(rollingShutterSkewNs.toMillisOrNA())
+                                append(" | pipelineDepth=")
+                                append(pipelineDepth?.toString() ?: "n/a")
+                            }
+                        }
+                    }
+                )
                 requestedFpsRange?.let(previewBuilder::setTargetFrameRate)
                 val preview = previewBuilder.build().also {
                     it.surfaceProvider = previewView.surfaceProvider
@@ -294,7 +325,8 @@ class CameraAiTestActivity : ComponentActivity() {
                                     "Frame: ${result.sourceWidth}×${result.sourceHeight}\n" +
                                     "YOLO11n / LiteRT NPU-only diagnostic: %.1f ms\n".format(inferenceMs) +
                                     "Objects: ${detections.size}\n$previewText\n" +
-                                    (result.diagnostics ?: "No backend diagnostics") + "\n\n" +
+                                    (result.diagnostics ?: "No backend diagnostics") + "\n" +
+                                    camera2SensorDiagnostics + "\n\n" +
                                     deviceDiagnostics.snapshot()
                             }
                         }
@@ -460,4 +492,8 @@ private class DetectionOverlayView(context: android.content.Context) : View(cont
 
 }
 
-private fun Double.formatOrNA(): String = if (isNaN()) "n/a" else "%.1f".format(this)
+private fun Long?.toMillisOrNA(): String =
+    this?.let { "%.3f ms".format(Locale.US, it / 1_000_000.0) } ?: "n/a"
+
+private fun Double.formatOrNA(): String =
+    if (isNaN()) "n/a" else "%.1f".format(Locale.US, this)
