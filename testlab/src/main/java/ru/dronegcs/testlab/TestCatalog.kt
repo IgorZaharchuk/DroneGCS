@@ -110,10 +110,10 @@ internal object TestCatalog {
                 }
             }
             val comparedValues = scalar.size * rotations.size
-            if (maxError > 1.01f / 255f || different > comparedValues / 1000) {
+            if (different != 0) {
                 return@LabTest TestOutcome(
                     TestStatus.FAIL,
-                    "NEON parity failed; maxError=${"%.6f".format(maxError)}; meanError=${"%.8f".format(totalError / scalar.size)}; differing=$different/$comparedValues",
+                    "NEON parity failed; maxError=${"%.6f".format(maxError)}; meanError=${"%.8f".format(totalError / comparedValues)}; differing=$different/$comparedValues",
                 )
             }
 
