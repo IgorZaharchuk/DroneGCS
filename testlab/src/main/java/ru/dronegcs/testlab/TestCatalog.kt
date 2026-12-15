@@ -6,7 +6,7 @@ import android.os.PowerManager
 import ru.dronegcs.ai.preprocess.GpuYuvPreprocessor
 import ru.dronegcs.ai.preprocess.NativeYoloScoreReducer
 import ru.dronegcs.ai.preprocess.NativeYuvPreprocessor
-import ru.dronegcs.ai.preprocess.VulkanComputeBackend
+import ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor
 import ru.dronegcs.ai.core.FramePlane
 import ru.dronegcs.ai.core.PixelFormat
 import ru.dronegcs.ai.core.VideoFrame
@@ -50,16 +50,13 @@ internal object TestCatalog {
                 TestOutcome(TestStatus.FAIL, "Native preprocessing library failed to load")
             }
         },
-        LabTest("vulkan-runtime", "GPU / Vulkan", "Create persistent Vulkan runtime and verify SPIR-V compute dispatch/readback") { _, _ ->
+        LabTest("vulkan-runtime", "GPU / Vulkan", "Initialize persistent Vulkan YUV compute pipeline") { _, _ ->
             if (!NativeYuvPreprocessor.available) {
                 return@LabTest TestOutcome(TestStatus.SKIP, "Native preprocessing library unavailable")
             }
-            val diagnostic = VulkanComputeBackend.initialize()
-            if (diagnostic.startsWith("READY | ")) {
-                TestOutcome(TestStatus.PASS, diagnostic)
-            } else {
-                TestOutcome(TestStatus.SKIP, diagnostic)
-            }
+            val diagnostic = VulkanYuvPreprocessor.deviceInfo()
+            if (diagnostic.startsWith("READY | ")) TestOutcome(TestStatus.PASS, diagnostic)
+            else TestOutcome(TestStatus.SKIP, diagnostic)
         },
         LabTest("jni-parity", "JNI / NEON", "Compare native reducer with Kotlin reference, including NaN/Inf and ties") { _, _ ->
             if (!NativeYoloScoreReducer.available) return@LabTest TestOutcome(TestStatus.SKIP, "Native library unavailable")
@@ -426,6 +423,118 @@ internal object TestCatalog {
                     "NV21 max=${"%.6f".format(nv21MaxError)} mean=${"%.8f".format(nv21TotalError / nv21Compared)} differing=$nv21Differing/$nv21Compared; " +
                     timings.joinToString("; "),
             )
+        },
+        LabTest("vulkan-yuv", "GPU / Vulkan", "Vulkan YUV420 + NV21 preprocessing parity and full-cost A/B") { context, shouldStop ->
+            if (!NativeYuvPreprocessor.available || !NativeYuvPreprocessor.neonAvailable()) {
+                return@LabTest TestOutcome(TestStatus.SKIP, "NEON reference unavailable")
+            }
+            if (isThermalRestricted(context)) {
+                return@LabTest TestOutcome(TestStatus.SKIP, "Thermal status is SEVERE or higher; Vulkan test not started")
+            }
+            val info = VulkanYuvPreprocessor.deviceInfo()
+            if (!info.startsWith("READY | ")) return@LabTest TestOutcome(TestStatus.SKIP, info)
+
+            val width = 1920
+            val height = 1080
+            val frame = makeBenchmarkFrame(width, height)
+            val nv21Frame = makeNv21BenchmarkFrame(width, height)
+            val nv21Plane = nv21Frame.planes[0]
+            val pad = 114f / 255f
+
+            fun yuvNeon(out: FloatArray, size: Int, rotation: Int): Boolean {
+                val y=frame.planes[0]; val u=frame.planes[1]; val v=frame.planes[2]
+                return NativeYuvPreprocessor.process(
+                    y.buffer,y.buffer.position(),y.buffer.limit(),y.rowStride,y.pixelStride,
+                    u.buffer,u.buffer.position(),u.buffer.limit(),u.rowStride,u.pixelStride,
+                    v.buffer,v.buffer.position(),v.buffer.limit(),v.rowStride,v.pixelStride,
+                    width,height,1,rotation,out,size,size,pad,true)
+            }
+            fun yuvVk(out: FloatArray, size: Int, rotation: Int): Boolean {
+                val y=frame.planes[0]; val u=frame.planes[1]; val v=frame.planes[2]
+                return VulkanYuvPreprocessor.processYuv420(
+                    y.buffer,y.buffer.position(),y.buffer.limit(),y.rowStride,y.pixelStride,
+                    u.buffer,u.buffer.position(),u.buffer.limit(),u.rowStride,u.pixelStride,
+                    v.buffer,v.buffer.position(),v.buffer.limit(),v.rowStride,v.pixelStride,
+                    width,height,rotation,out,size,size,pad)
+            }
+            fun nv21Neon(out: FloatArray, size: Int, rotation: Int): Boolean =
+                NativeYuvPreprocessor.processNv21(
+                    nv21Plane.buffer.array(),nv21Plane.buffer.arrayOffset()+nv21Plane.buffer.position(),
+                    nv21Plane.buffer.arrayOffset()+nv21Plane.buffer.limit(),nv21Plane.rowStride,
+                    width,height,rotation,out,size,size,pad,true)
+            fun nv21Vk(out: FloatArray, size: Int, rotation: Int): Boolean =
+                VulkanYuvPreprocessor.processNv21(
+                    nv21Plane.buffer.array(),nv21Plane.buffer.arrayOffset()+nv21Plane.buffer.position(),
+                    nv21Plane.buffer.arrayOffset()+nv21Plane.buffer.limit(),nv21Plane.rowStride,
+                    width,height,rotation,out,size,size,pad)
+
+            var maxError=0f
+            var totalError=0.0
+            var differing=0
+            var compared=0
+            var firstMismatch:String?=null
+            val parityCases=listOf(640 to listOf(0,90,180,270),960 to listOf(0))
+            for ((size,rotations) in parityCases) {
+                val ref=FloatArray(size*size*3); val gpu=FloatArray(size*size*3)
+                for(rotation in rotations) {
+                    if(shouldStop()) return@LabTest TestOutcome(TestStatus.SKIP,"Stopped during Vulkan parity")
+                    if(!yuvNeon(ref,size,rotation)||!yuvVk(gpu,size,rotation))
+                        return@LabTest TestOutcome(TestStatus.FAIL,"Vulkan YUV420 call failed size=$size rotation=$rotation")
+                    for(i in ref.indices) {
+                        val e=kotlin.math.abs(ref[i]-gpu[i]); if(e>maxError)maxError=e
+                        totalError+=e; compared++
+                        if(e>1.01f/255f){differing++;if(firstMismatch==null)firstMismatch="YUV420 size=$size rotation=$rotation index=$i ref=${ref[i]} vk=${gpu[i]} err=$e"}
+                    }
+                }
+            }
+            var nvMax=0f; var nvTotal=0.0; var nvDiff=0; var nvCompared=0
+            var nvFirst:String?=null
+            for((size,rotations) in parityCases) {
+                val ref=FloatArray(size*size*3); val gpu=FloatArray(size*size*3)
+                for(rotation in rotations) {
+                    if(shouldStop()) return@LabTest TestOutcome(TestStatus.SKIP,"Stopped during NV21 Vulkan parity")
+                    if(!nv21Neon(ref,size,rotation)||!nv21Vk(gpu,size,rotation))
+                        return@LabTest TestOutcome(TestStatus.FAIL,"Vulkan NV21 call failed size=$size rotation=$rotation")
+                    for(i in ref.indices) {
+                        val e=kotlin.math.abs(ref[i]-gpu[i]);if(e>nvMax)nvMax=e
+                        nvTotal+=e;nvCompared++
+                        if(e>1.01f/255f){nvDiff++;if(nvFirst==null)nvFirst="size=$size rotation=$rotation index=$i ref=${ref[i]} vk=${gpu[i]} err=$e"}
+                    }
+                }
+            }
+            if(differing>0||nvDiff>0) return@LabTest TestOutcome(
+                TestStatus.FAIL,
+                "Vulkan parity failed; YUV420 max=${"%.6f".format(maxError)} mean=${"%.8f".format(totalError/compared)} differing=$differing/$compared first=$firstMismatch; NV21 max=${"%.6f".format(nvMax)} mean=${"%.8f".format(nvTotal/nvCompared)} differing=$nvDiff/$nvCompared first=$nvFirst; tolerance=1.01/255")
+
+            val timings=mutableListOf<String>()
+            for(size in listOf(640,960)) {
+                if(shouldStop()) return@LabTest TestOutcome(TestStatus.SKIP,"Stopped during Vulkan timing")
+                val ref=FloatArray(size*size*3);val gpu=FloatArray(size*size*3)
+                if(!yuvNeon(ref,size,0)||!yuvVk(gpu,size,0)||!nv21Neon(ref,size,0)||!nv21Vk(gpu,size,0))
+                    return@LabTest TestOutcome(TestStatus.FAIL,"Vulkan benchmark warm-up failed at $size")
+                var nNs=0L;var vNs=0L;var nCpu=0L;var vCpu=0L
+                repeat(5) {
+                    if(shouldStop()) return@LabTest TestOutcome(TestStatus.SKIP,"Stopped during Vulkan benchmark")
+                    var cpu=android.os.Debug.threadCpuTimeNanos()
+                    nNs+=measureNanoTime { if(!yuvNeon(ref,size,0)) error("YUV NEON failed") }
+                    nCpu+=android.os.Debug.threadCpuTimeNanos()-cpu
+                    cpu=android.os.Debug.threadCpuTimeNanos()
+                    vNs+=measureNanoTime { if(!yuvVk(gpu,size,0)) error("YUV Vulkan failed") }
+                    vCpu+=android.os.Debug.threadCpuTimeNanos()-cpu
+                }
+                timings += "YUV420 ${size} NEON=${"%.3f".format(nNs/5.0/1e6)}ms CPU=${"%.3f".format(nCpu/5.0/1e6)}ms Vulkan(full upload+dispatch+readback)=${"%.3f".format(vNs/5.0/1e6)}ms CPU=${"%.3f".format(vCpu/5.0/1e6)}ms"
+                nNs=0;vNs=0;nCpu=0;vCpu=0
+                repeat(5) {
+                    var cpu=android.os.Debug.threadCpuTimeNanos()
+                    nNs+=measureNanoTime { if(!nv21Neon(ref,size,0)) error("NV21 NEON failed") }
+                    nCpu+=android.os.Debug.threadCpuTimeNanos()-cpu
+                    cpu=android.os.Debug.threadCpuTimeNanos()
+                    vNs+=measureNanoTime { if(!nv21Vk(gpu,size,0)) error("NV21 Vulkan failed") }
+                    vCpu+=android.os.Debug.threadCpuTimeNanos()-cpu
+                }
+                timings += "NV21 ${size} NEON=${"%.3f".format(nNs/5.0/1e6)}ms CPU=${"%.3f".format(nCpu/5.0/1e6)}ms Vulkan(full upload+dispatch+readback)=${"%.3f".format(vNs/5.0/1e6)}ms CPU=${"%.3f".format(vCpu/5.0/1e6)}ms"
+            }
+            TestOutcome(TestStatus.PASS,"$info; source=1920x1080; parityTolerance=1.01/255; YUV420 max=${"%.6f".format(maxError)} mean=${"%.8f".format(totalError/compared)} differing=$differing/$compared; NV21 max=${"%.6f".format(nvMax)} mean=${"%.8f".format(nvTotal/nvCompared)} differing=$nvDiff/$nvCompared; "+timings.joinToString("; "))
         },
         LabTest("jni-repeat", "Stability", "Repeat JNI calls and validate invalid-threshold handling (100 iterations)") { context, shouldStop ->
             if (!NativeYoloScoreReducer.available) return@LabTest TestOutcome(TestStatus.SKIP, "Native library unavailable")

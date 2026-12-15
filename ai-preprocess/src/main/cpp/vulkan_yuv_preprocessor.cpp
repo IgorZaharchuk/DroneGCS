@@ -1,0 +1,328 @@
+#include <jni.h>
+#include <vulkan/vulkan.h>
+#include "vulkan_yuv_spv.h"
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstring>
+#include <cmath>
+#include <limits>
+#include <mutex>
+#include <string>
+#include <vector>
+
+namespace {
+struct Buffer {
+    VkBuffer handle = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    VkDeviceSize allocation = 0;
+    VkDeviceSize size = 0;
+    void* mapped = nullptr;
+    bool coherent = false;
+};
+struct Params {
+    int32_t width,height,yStride,yPixel,uStride,uPixel,vStride,vPixel;
+    int32_t yOffset,uOffset,vOffset,targetWidth,targetHeight;
+    int32_t resizedWidth,resizedHeight,left,top,rotation,nv21;
+    int32_t nv21Stride,nv21Offset;
+    float pad;
+};
+static_assert(sizeof(Params)==88, "Vulkan push constant layout mismatch");
+
+struct Runtime {
+    VkInstance instance=VK_NULL_HANDLE;
+    VkPhysicalDevice physical=VK_NULL_HANDLE;
+    VkPhysicalDeviceMemoryProperties memory{};
+    VkDevice device=VK_NULL_HANDLE;
+    VkQueue queue=VK_NULL_HANDLE;
+    uint32_t queueFamily=0;
+    VkCommandPool commandPool=VK_NULL_HANDLE;
+    VkCommandBuffer command=VK_NULL_HANDLE;
+    VkFence fence=VK_NULL_HANDLE;
+    VkShaderModule shader=VK_NULL_HANDLE;
+    VkDescriptorSetLayout descriptorLayout=VK_NULL_HANDLE;
+    VkPipelineLayout pipelineLayout=VK_NULL_HANDLE;
+    VkPipeline pipeline=VK_NULL_HANDLE;
+    VkDescriptorPool descriptorPool=VK_NULL_HANDLE;
+    VkDescriptorSet descriptorSet=VK_NULL_HANDLE;
+    Buffer input,output;
+    std::string error;
+    ~Runtime() {
+        if(device) {
+            vkDeviceWaitIdle(device);
+            if(pipeline) vkDestroyPipeline(device,pipeline,nullptr);
+            if(pipelineLayout) vkDestroyPipelineLayout(device,pipelineLayout,nullptr);
+            if(descriptorPool) vkDestroyDescriptorPool(device,descriptorPool,nullptr);
+            if(descriptorLayout) vkDestroyDescriptorSetLayout(device,descriptorLayout,nullptr);
+            if(shader) vkDestroyShaderModule(device,shader,nullptr);
+            auto release=[&](Buffer& b) {
+                if(b.mapped && b.memory) vkUnmapMemory(device,b.memory);
+                if(b.handle) vkDestroyBuffer(device,b.handle,nullptr);
+                if(b.memory) vkFreeMemory(device,b.memory,nullptr);
+            };
+            release(input); release(output);
+            if(fence) vkDestroyFence(device,fence,nullptr);
+            if(commandPool) vkDestroyCommandPool(device,commandPool,nullptr);
+            vkDestroyDevice(device,nullptr);
+        }
+        if(instance) vkDestroyInstance(instance,nullptr);
+    }
+};
+std::mutex gMutex;
+Runtime* gRuntime=nullptr;
+std::string vkError(const char* op,VkResult r) {
+    return std::string(op)+" VkResult="+std::to_string(static_cast<int>(r));
+}
+bool createBuffer(Runtime* r,Buffer* b,VkDeviceSize size) {
+    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bi.size=size; bi.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT; bi.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
+    VkResult vr=vkCreateBuffer(r->device,&bi,nullptr,&b->handle);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateBuffer",vr);return false;}
+    VkMemoryRequirements req{}; vkGetBufferMemoryRequirements(r->device,b->handle,&req);
+    uint32_t selected=UINT32_MAX; int best=-1;
+    for(uint32_t i=0;i<r->memory.memoryTypeCount;i++){
+        if(!(req.memoryTypeBits&(1u<<i))) continue;
+        auto f=r->memory.memoryTypes[i].propertyFlags;
+        if(!(f&VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) continue;
+        int score=(f&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT?100:0)+(f&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT?10:0);
+        if(score>best){best=score;selected=i;}
+    }
+    if(selected==UINT32_MAX){r->error="No host-visible Vulkan memory type";return false;}
+    VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    ai.allocationSize=req.size; ai.memoryTypeIndex=selected;
+    vr=vkAllocateMemory(r->device,&ai,nullptr,&b->memory);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkAllocateMemory",vr);return false;}
+    b->allocation=req.size; b->size=size;
+    auto flags=r->memory.memoryTypes[selected].propertyFlags;
+    b->coherent=(flags&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)!=0;
+    vr=vkBindBufferMemory(r->device,b->handle,b->memory,0);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkBindBufferMemory",vr);return false;}
+    vr=vkMapMemory(r->device,b->memory,0,VK_WHOLE_SIZE,0,&b->mapped);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkMapMemory",vr);return false;}
+    return true;
+}
+bool ensureBuffer(Runtime* r,Buffer* b,VkDeviceSize needed) {
+    if(b->handle && b->size>=needed) return true;
+    if(b->mapped && b->memory) vkUnmapMemory(r->device,b->memory);
+    if(b->handle) vkDestroyBuffer(r->device,b->handle,nullptr);
+    if(b->memory) vkFreeMemory(r->device,b->memory,nullptr);
+    *b=Buffer{};
+    VkDeviceSize capacity=(std::max<VkDeviceSize>(65536,needed)+3u)&~VkDeviceSize(3u);
+    return createBuffer(r,b,capacity);
+}
+void updateDescriptors(Runtime* r) {
+    VkDescriptorBufferInfo infos[2]={{r->input.handle,0,r->input.size},{r->output.handle,0,r->output.size}};
+    VkWriteDescriptorSet writes[2]{};
+    for(uint32_t i=0;i<2;i++){
+        writes[i].sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        writes[i].dstSet=r->descriptorSet; writes[i].dstBinding=i;
+        writes[i].descriptorCount=1; writes[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        writes[i].pBufferInfo=&infos[i];
+    }
+    vkUpdateDescriptorSets(r->device,2,writes,0,nullptr);
+}
+bool init(Runtime* r) {
+    VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    app.pApplicationName="DroneGCS Vulkan YUV"; app.apiVersion=VK_API_VERSION_1_0;
+    VkInstanceCreateInfo ii{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO}; ii.pApplicationInfo=&app;
+    VkResult vr=vkCreateInstance(&ii,nullptr,&r->instance);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateInstance",vr);return false;}
+    uint32_t count=0; vr=vkEnumeratePhysicalDevices(r->instance,&count,nullptr);
+    if(vr!=VK_SUCCESS||!count){r->error="No Vulkan physical device";return false;}
+    std::vector<VkPhysicalDevice> devices(count); vkEnumeratePhysicalDevices(r->instance,&count,devices.data());
+    for(auto d:devices){
+        uint32_t qc=0; vkGetPhysicalDeviceQueueFamilyProperties(d,&qc,nullptr);
+        std::vector<VkQueueFamilyProperties> q(qc); vkGetPhysicalDeviceQueueFamilyProperties(d,&qc,q.data());
+        for(uint32_t i=0;i<qc;i++) if(q[i].queueCount && (q[i].queueFlags&VK_QUEUE_COMPUTE_BIT)){
+            r->physical=d; r->queueFamily=i; break;
+        }
+        if(r->physical) break;
+    }
+    if(!r->physical){r->error="No Vulkan compute queue";return false;}
+    vkGetPhysicalDeviceMemoryProperties(r->physical,&r->memory);
+    float priority=1.0f;
+    VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+    qi.queueFamilyIndex=r->queueFamily; qi.queueCount=1; qi.pQueuePriorities=&priority;
+    VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+    di.queueCreateInfoCount=1; di.pQueueCreateInfos=&qi;
+    vr=vkCreateDevice(r->physical,&di,nullptr,&r->device);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDevice",vr);return false;}
+    vkGetDeviceQueue(r->device,r->queueFamily,0,&r->queue);
+    VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+    pi.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT; pi.queueFamilyIndex=r->queueFamily;
+    vr=vkCreateCommandPool(r->device,&pi,nullptr,&r->commandPool);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateCommandPool",vr);return false;}
+    VkCommandBufferAllocateInfo cai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    cai.commandPool=r->commandPool; cai.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY; cai.commandBufferCount=1;
+    vr=vkAllocateCommandBuffers(r->device,&cai,&r->command);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkAllocateCommandBuffers",vr);return false;}
+    VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO}; fi.flags=VK_FENCE_CREATE_SIGNALED_BIT;
+    vr=vkCreateFence(r->device,&fi,nullptr,&r->fence);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateFence",vr);return false;}
+    VkShaderModuleCreateInfo si{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    si.codeSize=sizeof(dronegcs::vulkan::kVulkanYuvShaderSpirv); si.pCode=dronegcs::vulkan::kVulkanYuvShaderSpirv;
+    vr=vkCreateShaderModule(r->device,&si,nullptr,&r->shader);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateShaderModule",vr);return false;}
+    VkDescriptorSetLayoutBinding bindings[2]{};
+    for(uint32_t i=0;i<2;i++){bindings[i].binding=i;bindings[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;bindings[i].descriptorCount=1;bindings[i].stageFlags=VK_SHADER_STAGE_COMPUTE_BIT;}
+    VkDescriptorSetLayoutCreateInfo dli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    dli.bindingCount=2; dli.pBindings=bindings;
+    vr=vkCreateDescriptorSetLayout(r->device,&dli,nullptr,&r->descriptorLayout);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDescriptorSetLayout",vr);return false;}
+    VkPushConstantRange range{}; range.stageFlags=VK_SHADER_STAGE_COMPUTE_BIT; range.offset=0; range.size=sizeof(Params);
+    VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pli.setLayoutCount=1; pli.pSetLayouts=&r->descriptorLayout; pli.pushConstantRangeCount=1; pli.pPushConstantRanges=&range;
+    vr=vkCreatePipelineLayout(r->device,&pli,nullptr,&r->pipelineLayout);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkCreatePipelineLayout",vr);return false;}
+    VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+    stage.stage=VK_SHADER_STAGE_COMPUTE_BIT; stage.module=r->shader; stage.pName="main";
+    VkComputePipelineCreateInfo cpi{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    cpi.stage=stage; cpi.layout=r->pipelineLayout;
+    vr=vkCreateComputePipelines(r->device,VK_NULL_HANDLE,1,&cpi,nullptr,&r->pipeline);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateComputePipelines",vr);return false;}
+    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,2};
+    VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    dpi.maxSets=1; dpi.poolSizeCount=1; dpi.pPoolSizes=&ps;
+    vr=vkCreateDescriptorPool(r->device,&dpi,nullptr,&r->descriptorPool);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDescriptorPool",vr);return false;}
+    VkDescriptorSetAllocateInfo dsi{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    dsi.descriptorPool=r->descriptorPool; dsi.descriptorSetCount=1; dsi.pSetLayouts=&r->descriptorLayout;
+    vr=vkAllocateDescriptorSets(r->device,&dsi,&r->descriptorSet);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkAllocateDescriptorSets",vr);return false;}
+    return true;
+}
+Runtime* runtime() {
+    if(gRuntime) return gRuntime;
+    Runtime* r=new Runtime();
+    if(!init(r)){delete r;return nullptr;}
+    gRuntime=r; return r;
+}
+bool flush(Runtime* r,Buffer& b) {
+    if(b.coherent)return true;
+    VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE}; range.memory=b.memory; range.offset=0; range.size=VK_WHOLE_SIZE;
+    VkResult vr=vkFlushMappedMemoryRanges(r->device,1,&range);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkFlushMappedMemoryRanges",vr);return false;} return true;
+}
+bool invalidate(Runtime* r,Buffer& b) {
+    if(b.coherent)return true;
+    VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE}; range.memory=b.memory; range.offset=0; range.size=VK_WHOLE_SIZE;
+    VkResult vr=vkInvalidateMappedMemoryRanges(r->device,1,&range);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkInvalidateMappedMemoryRanges",vr);return false;} return true;
+}
+bool dispatch(Runtime* r,const Params& p,uint32_t inputBytes,jfloatArray outputArray,JNIEnv* env) {
+    const uint64_t pixels=uint64_t(p.targetWidth)*p.targetHeight;
+    const uint64_t outputBytes=pixels*3*sizeof(float);
+    if(inputBytes==0) { r->error="Empty Vulkan input"; return false; }
+    if(outputBytes>std::numeric_limits<uint32_t>::max() || inputBytes>std::numeric_limits<uint32_t>::max()) {r->error="Vulkan buffer size overflow";return false;}
+    if(!ensureBuffer(r,&r->input,inputBytes)||!ensureBuffer(r,&r->output,outputBytes)) return false;
+    updateDescriptors(r);
+    if(!flush(r,r->input)) return false;
+    VkResult vr=vkWaitForFences(r->device,1,&r->fence,VK_TRUE,UINT64_MAX);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkWaitForFences",vr);return false;}
+    vr=vkResetFences(r->device,1,&r->fence);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkResetFences",vr);return false;}
+    vr=vkResetCommandBuffer(r->command,0);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkResetCommandBuffer",vr);return false;}
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}; begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vr=vkBeginCommandBuffer(r->command,&begin);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkBeginCommandBuffer",vr);return false;}
+    VkBufferMemoryBarrier inputBarrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+    inputBarrier.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT;
+    inputBarrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
+    inputBarrier.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+    inputBarrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+    inputBarrier.buffer=r->input.handle; inputBarrier.offset=0; inputBarrier.size=inputBytes;
+    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&inputBarrier,0,nullptr);
+    vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->pipeline);
+    vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->pipelineLayout,0,1,&r->descriptorSet,0,nullptr);
+    vkCmdPushConstants(r->command,r->pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(Params),&p);
+    vkCmdDispatch(r->command,(p.targetWidth+15)/16,(p.targetHeight+15)/16,1);
+    VkBufferMemoryBarrier barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+    barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT; barrier.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+    barrier.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+    barrier.buffer=r->output.handle; barrier.offset=0; barrier.size=outputBytes;
+    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,1,&barrier,0,nullptr);
+    vr=vkEndCommandBuffer(r->command);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkEndCommandBuffer",vr);return false;}
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO}; submit.commandBufferCount=1; submit.pCommandBuffers=&r->command;
+    vr=vkQueueSubmit(r->queue,1,&submit,r->fence);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkQueueSubmit",vr);return false;}
+    vr=vkWaitForFences(r->device,1,&r->fence,VK_TRUE,UINT64_MAX);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkWaitForFences(compute)",vr);return false;}
+    if(!invalidate(r,r->output))return false;
+    env->SetFloatArrayRegion(outputArray,0,static_cast<jsize>(pixels*3),static_cast<const jfloat*>(r->output.mapped));
+    return !env->ExceptionCheck();
+}
+void letterbox(Params* p) {
+    int ow=(p->rotation==90||p->rotation==270)?p->height:p->width;
+    int oh=(p->rotation==90||p->rotation==270)?p->width:p->height;
+    float scale=std::min(float(p->targetWidth)/ow,float(p->targetHeight)/oh);
+    p->resizedWidth=std::max(1,std::min(p->targetWidth,int(std::floor(ow*scale+0.5f))));
+    p->resizedHeight=std::max(1,std::min(p->targetHeight,int(std::floor(oh*scale+0.5f))));
+    p->left=(p->targetWidth-p->resizedWidth)/2; p->top=(p->targetHeight-p->resizedHeight)/2;
+}
+
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeProcessYuv420(
+JNIEnv* env,jobject,jobject yb,jint yp,jint yl,jint yrs,jint yps,
+jobject ub,jint up,jint ul,jint urs,jint ups,jobject vb,jint vp,jint vl,jint vrs,jint vps,
+jint w,jint h,jint rotation,jfloatArray output,jint tw,jint th,jfloat pad) {
+    if(!yb||!ub||!vb||!output||w<=0||h<=0||tw<=0||th<=0||(rotation!=0&&rotation!=90&&rotation!=180&&rotation!=270)||!std::isfinite(pad)||pad<0||pad>1)return JNI_FALSE;
+    if(env->GetArrayLength(output)!=int64_t(tw)*th*3)return JNI_FALSE;
+    auto* y=static_cast<uint8_t*>(env->GetDirectBufferAddress(yb));
+    auto* u=static_cast<uint8_t*>(env->GetDirectBufferAddress(ub));
+    auto* v=static_cast<uint8_t*>(env->GetDirectBufferAddress(vb));
+    jlong yc=env->GetDirectBufferCapacity(yb),uc=env->GetDirectBufferCapacity(ub),vc=env->GetDirectBufferCapacity(vb);
+    auto fits=[](jint pos,jint lim,jlong cap,jint width,jint height,jint rs,jint ps){
+        if(pos<0||lim<pos||lim>cap||width<=0||height<=0||rs<=0||ps<=0)return false;
+        jlong extent=jlong(width-1)*ps+1;
+        return extent<=rs && jlong(pos)+jlong(height-1)*rs+extent<=lim;
+    };
+    int cw=(w+1)/2,ch=(h+1)/2;
+    if(!y||!u||!v||!fits(yp,yl,yc,w,h,yrs,yps)||!fits(up,ul,uc,cw,ch,urs,ups)||!fits(vp,vl,vc,cw,ch,vrs,vps))return JNI_FALSE;
+    uint64_t total=uint64_t(yl-yp)+uint64_t(ul-up)+uint64_t(vl-vp);
+    if(total>UINT32_MAX)return JNI_FALSE;
+    std::lock_guard<std::mutex> lock(gMutex); Runtime* r=runtime(); if(!r)return JNI_FALSE;
+    Params p{}; p.width=w;p.height=h;p.yStride=yrs;p.yPixel=yps;p.uStride=urs;p.uPixel=ups;p.vStride=vrs;p.vPixel=vps;
+    p.yOffset=0;p.uOffset=yl-yp;p.vOffset=p.uOffset+(ul-up);p.targetWidth=tw;p.targetHeight=th;p.rotation=rotation;p.pad=pad;
+    letterbox(&p);
+    if(!ensureBuffer(r,&r->input,total))return JNI_FALSE;
+    uint8_t* dst=static_cast<uint8_t*>(r->input.mapped);
+    std::memcpy(dst,y+yp,yl-yp);std::memcpy(dst+p.uOffset,u+up,ul-up);std::memcpy(dst+p.vOffset,v+vp,vl-vp);
+    if(!dispatch(r,p,uint32_t(total),output,env))return JNI_FALSE;
+    return JNI_TRUE;
+}
+extern "C" JNIEXPORT jboolean JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeProcessNv21(
+JNIEnv* env,jobject,jbyteArray input,jint offset,jint limit,jint stride,jint w,jint h,jint rotation,
+jfloatArray output,jint tw,jint th,jfloat pad) {
+    if(!input||!output||w<=0||h<=0||(w&1)||(h&1)||stride<w||tw<=0||th<=0||
+       (rotation!=0&&rotation!=90&&rotation!=180&&rotation!=270)||!std::isfinite(pad)||pad<0||pad>1)return JNI_FALSE;
+    jlong required=jlong(offset)+jlong(h)*stride+jlong(h/2-1)*stride+w;
+    jlong cap=env->GetArrayLength(input);
+    if(offset<0||limit<offset||limit>cap||required>limit||env->GetArrayLength(output)!=int64_t(tw)*th*3)return JNI_FALSE;
+    uint32_t bytes=limit-offset;
+    std::lock_guard<std::mutex> lock(gMutex);Runtime* r=runtime();if(!r)return JNI_FALSE;
+    Params p{};p.width=w;p.height=h;p.yStride=stride;p.yPixel=1;p.targetWidth=tw;p.targetHeight=th;
+    p.rotation=rotation;p.nv21=1;p.nv21Stride=stride;p.nv21Offset=0;p.pad=pad;letterbox(&p);
+    if(!ensureBuffer(r,&r->input,bytes))return JNI_FALSE;
+    env->GetByteArrayRegion(input,offset,bytes,reinterpret_cast<jbyte*>(r->input.mapped));
+    if(env->ExceptionCheck())return JNI_FALSE;
+    if(!dispatch(r,p,bytes,output,env))return JNI_FALSE;
+    return JNI_TRUE;
+}
+extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInfo(JNIEnv* env,jobject) {
+    std::lock_guard<std::mutex> lock(gMutex);Runtime* r=runtime();
+    std::string s;
+    if(!r)s="Vulkan YUV unavailable";
+    else {VkPhysicalDeviceProperties p{};vkGetPhysicalDeviceProperties(r->physical,&p);
+        s=std::string("READY | ")+p.deviceName+" | Vulkan YUV compute | persistent mapped buffers | CHW FP32 readback";}
+    return env->NewStringUTF(s.c_str());
+}
+extern "C" JNIEXPORT void JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeShutdown(JNIEnv*,jobject) {
+    std::lock_guard<std::mutex> lock(gMutex);delete gRuntime;gRuntime=nullptr;
+}
