@@ -11,6 +11,38 @@ remain the only UVC capture implementation. AI modules must not depend on them.
 - `:ai-backend-litert`: LiteRT CompiledModel backend; YOLO11n requests Qualcomm NPU/HTP with automatic CPU fallback disabled. Initialization fails rather than silently switching to CPU; actual HTP partition execution still requires on-device Logcat verification.
 - `:ai-backend-ncnn`: ncnn Vulkan/CPU execution foundation; inference is not yet connected.
 
+## Heterogeneous compute and source strategy
+
+Camera2 and USB/UVC are equal first-class video sources behind the same
+source-independent `VideoFrame` contract. Camera2 on the Galaxy Z Fold 7
+is the primary live test source while the VRX is unavailable; the UVC adapter,
+NV21 intake, lifecycle and preprocessing path continue to be developed in
+parallel. A Camera2-only optimization is not considered proof of equivalent
+UVC performance.
+
+The compute engine is heterogeneous rather than GPU-only or NEON-only:
+
+- ARM NEON is a production backend for operations where its measured latency
+  and CPU cost are better than the alternatives; scalar code remains the
+  correctness reference and portable fallback.
+- GPU/Vulkan is a candidate backend for YUV conversion, resize/letterbox and
+  other parallel image transforms. It must be compared end-to-end, including
+  upload, synchronization and readback/copy costs.
+- Qualcomm HTP/NPU is the primary neural-network inference accelerator.
+- CPU handles orchestration, source ownership, scheduling and work that is
+  cheaper or more appropriate on general-purpose cores.
+
+Backend selection is per operation and based on measured latency, image
+parity, CPU/GPU/NPU load, thermal behavior and power. GPU work is confined to
+the AI branch initially; it must not replace or delay the existing preview
+surface path. If NEON wins for a stage, keep using NEON. If GPU wins, use it
+without forcing unrelated stages onto the GPU.
+
+Both source adapters target 1920x1080 at 60 FPS when the hardware and complete
+capture chain support that mode. The target is strict for qualification:
+report the actual negotiated mode and do not silently substitute a lower
+resolution or frame rate.
+
 ## Models and export
 
 The CI workflow exports the pinned Ultralytics YOLO11n COCO checkpoint to a
@@ -87,12 +119,25 @@ pixels, 80 class scores, and no additional objectness channel.
 
 ## Implementation order
 
-1. Keep the frame ownership/lifecycle contract stable and cover races with tests.
-2. Validate real YOLO11n CPU inference and detections using the phone camera.
-3. Add a timestamp-correct bounding-box overlay, then connect UVC frames without modifying capture, decode, or preview behavior.
-4. Verify Qualcomm QNN/HTP partitioning on Galaxy Z Fold 7 from runtime logs (`DispatchDelegate` versus CPU/XNNPACK), then benchmark actual NPU latency and CPU fallback partitions.
-5. Implement ncnn Vulkan/CPU using the same detector contract.
-6. Benchmark detection quality, confidence, frame age, inference FPS, power and thermal behavior on Galaxy Z Fold 7. Select AI input dimensions and inference-rate defaults from those measurements.
+1. Keep the frame ownership/lifecycle contract stable and cover scheduling,
+   rejection and close races with tests.
+2. Use Camera2 on Galaxy Z Fold 7 as the primary live test source. Verify the
+   actual 1920x1080@60 capture/analysis profile and measure the complete
+   preprocessing-to-inference path.
+3. Add a GPU/Vulkan preprocessing candidate to the shared engine and compare
+   it with scalar and ARM NEON on the same Camera2 frames. Keep the fastest
+   quality-equivalent path for each stage; do not assume GPU wins.
+4. Develop and validate the USB/UVC adapter and NV21 preprocessing in parallel.
+   Run the same backend comparisons and ownership tests on UVC frames without
+   changing the preview/capture path.
+5. Make detection presentation timestamp-aware so results are associated with
+   the source frame that produced them.
+6. Verify Qualcomm QNN/HTP partitioning on Galaxy Z Fold 7 from runtime logs
+   (`DispatchDelegate` versus CPU/XNNPACK), then benchmark actual NPU
+   latency and any fallback partitions.
+7. Benchmark detection quality, confidence, frame age, inference FPS, power and
+   thermal behavior. Select AI input dimensions (including 640, 960 and 1280)
+   and inference-rate defaults from those measurements.
 
 ## Native YOLO score reduction
 
