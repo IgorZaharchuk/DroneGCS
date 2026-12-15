@@ -25,12 +25,12 @@ data class InferenceResult(
     val inferenceStartedNs: Long,
     val inferenceCompletedNs: Long,
     val detections: List<Detection>,
-    /** elapsedRealtimeNanos at source/analyzer delivery; 0 when unavailable. */
-    val frameReceivedNs: Long = 0L,
     val sourceWidth: Int = 0,
     val sourceHeight: Int = 0,
     /** Optional backend-specific diagnostics for development/test screens. */
     val diagnostics: String? = null,
     /** Clockwise rotation from source-buffer coordinates to upright preview coordinates. */
     val sourceRotationDegrees: Int = 0,
+    /** elapsedRealtimeNanos at source/analyzer delivery; 0 when unavailable. */
+    val frameReceivedNs: Long = 0L,
 )
