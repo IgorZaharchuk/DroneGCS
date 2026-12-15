@@ -1,6 +1,8 @@
 package ru.dronegcs
 
 import android.Manifest
+import android.hardware.camera2.CameraCharacteristics
+import android.util.Range
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.SystemClock
@@ -17,6 +19,7 @@ import android.widget.FrameLayout
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -49,6 +52,8 @@ class CameraAiTestActivity : ComponentActivity() {
     private var receivedFrames = 0L
     private var lastUpdateMs = 0L
     private var lastCount = 0L
+    private var lastCaptureCount = 0L
+    private val captureFrameCount = java.util.concurrent.atomic.AtomicLong(0L)
     private val deviceDiagnostics by lazy { DeviceDiagnostics(this) }
 
     private val permissionRequest =
@@ -108,6 +113,17 @@ class CameraAiTestActivity : ComponentActivity() {
                 val provider = providerFuture.get()
                 cameraProvider = provider
 
+                // Select a real Camera2-supported 60 FPS range; never invent one.
+                val backCameraInfo = provider.availableCameraInfos.firstOrNull {
+                    it.lensFacing == CameraSelector.LENS_FACING_BACK
+                } ?: error("Back camera is unavailable")
+                val supportedFpsRanges = Camera2CameraInfo.from(backCameraInfo)
+                    .getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
+                    .orEmpty()
+                val requestedFpsRange = supportedFpsRanges
+                    .filter { it.upper >= 60 && it.lower <= 60 }
+                    .maxWithOrNull(compareBy<Range<Int>> { if (it.lower == 60) 1 else 0 }.thenBy { it.lower })
+
                 // Request Full HD for both use cases. CameraX may negotiate a lower
                 // size when the camera cannot provide this combination concurrently.
                 val fullHdSelector = ResolutionSelector.Builder()
@@ -119,15 +135,17 @@ class CameraAiTestActivity : ComponentActivity() {
                     )
                     .build()
 
-                val preview = Preview.Builder()
+                val previewBuilder = Preview.Builder()
                     .setResolutionSelector(fullHdSelector)
-                    .build().also {
+                requestedFpsRange?.let(previewBuilder::setTargetFrameRate)
+                val preview = previewBuilder.build().also {
                         it.surfaceProvider = previewView.surfaceProvider
                     }
-                val analysis = ImageAnalysis.Builder()
+                val analysisBuilder = ImageAnalysis.Builder()
                     .setResolutionSelector(fullHdSelector)
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                    .build()
+                requestedFpsRange?.let(analysisBuilder::setTargetFrameRate)
+                val analysis = analysisBuilder.build()
 
                 frameProcessor = LatestFrameProcessor(
                     detector = Yolo11nLiteRtDetector(this),
@@ -138,9 +156,18 @@ class CameraAiTestActivity : ComponentActivity() {
                             val fps = (receivedFrames - lastCount) * 1000.0 /
                                 (now - lastUpdateMs).coerceAtLeast(1)
                             lastCount = receivedFrames
+                            val captureCount = captureFrameCount.get()
+                            val captureFps = (captureCount - lastCaptureCount) * 1000.0 /
+                                (now - lastUpdateMs).coerceAtLeast(1)
+                            lastCaptureCount = captureCount
                             lastUpdateMs = now
                             val inferenceMs =
                                 (result.inferenceCompletedNs - result.inferenceStartedNs) / 1_000_000.0
+                            val frameAgeMs = (result.inferenceCompletedNs - result.frameTimestampNs)
+                                .coerceAtLeast(0L) / 1_000_000.0
+                            val processorStats = frameProcessor
+                            val dropped = processorStats?.replacedFrames ?: 0L
+                            val submitted = processorStats?.submittedFrames ?: 0L
                             val detections = result.detections
                             runOnUiThread {
                                 detectionOverlay.setDetections(
@@ -156,7 +183,9 @@ class CameraAiTestActivity : ComponentActivity() {
                             runOnUiThread {
                                 statusView.text =
                                     "Phone camera AI test\n" +
-                                    "Frames: $receivedFrames  |  Inference: %.1f FPS\n".format(fps) +
+                                    "Capture: %.1f FPS | AI: %.1f FPS\n".format(captureFps, fps) +
+                                    "AI submitted: $submitted | replaced: $dropped\n" +
+                                    "Frame age: %.1f ms\n".format(frameAgeMs) +
                                     "Frame: ${result.sourceWidth}×${result.sourceHeight}\n" +
                                     "YOLO11n / LiteRT NPU-only diagnostic: %.1f ms\n".format(inferenceMs) +
                                     "Objects: ${detections.size}\n$previewText\n" +
@@ -173,6 +202,7 @@ class CameraAiTestActivity : ComponentActivity() {
                 )
 
                 analysis.setAnalyzer(cameraExecutor) { image ->
+                    captureFrameCount.incrementAndGet()
                     val processor = frameProcessor
                     if (processor == null) image.close()
                     else processor.submit(CameraXVideoFrame(image))
@@ -187,7 +217,7 @@ class CameraAiTestActivity : ComponentActivity() {
                 )
                 statusView.text =
                     "Phone camera AI test\nLoading YOLO11n COCO / LiteRT NPU-only diagnostic…\n" +
-                    "Requested: 1920×1080 (actual size will be reported below)."
+                    "Requested: 1920×1080; FPS range: \${requestedFpsRange ?: "camera default (60 unavailable)"}."
             } catch (error: Exception) {
                 statusView.text = "Camera start failed: ${error.message}"
             }
