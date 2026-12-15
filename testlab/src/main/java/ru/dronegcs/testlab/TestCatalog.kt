@@ -84,22 +84,28 @@ internal object TestCatalog {
             if (isThermalRestricted(context)) return@LabTest TestOutcome(TestStatus.SKIP, "Thermal status is SEVERE or higher; parity/benchmark not started")
 
             val width = 1920
-            val height = 1440
+            val height = 1080
             val frame = makeBenchmarkFrame(width, height)
-            val scalar = FloatArray(640 * 640 * 3)
-            val neon = FloatArray(640 * 640 * 3)
-            fun run(output: FloatArray, useNeon: Boolean, rotation: Int = 0): Boolean = NativeYuvPreprocessor.process(
-                frame.planes[0].buffer, frame.planes[0].buffer.position(), frame.planes[0].buffer.limit(), frame.planes[0].rowStride, frame.planes[0].pixelStride,
-                frame.planes[1].buffer, frame.planes[1].buffer.position(), frame.planes[1].buffer.limit(), frame.planes[1].rowStride, frame.planes[1].pixelStride,
-                frame.planes[2].buffer, frame.planes[2].buffer.position(), frame.planes[2].buffer.limit(), frame.planes[2].rowStride, frame.planes[2].pixelStride,
-                width, height, 1, rotation, output, 640, 640, 114f / 255f, useNeon,
-            )
+            fun run(output: FloatArray, targetSize: Int, useNeon: Boolean, rotation: Int = 0): Boolean =
+                NativeYuvPreprocessor.process(
+                    frame.planes[0].buffer, frame.planes[0].buffer.position(), frame.planes[0].buffer.limit(), frame.planes[0].rowStride, frame.planes[0].pixelStride,
+                    frame.planes[1].buffer, frame.planes[1].buffer.position(), frame.planes[1].buffer.limit(), frame.planes[1].rowStride, frame.planes[1].pixelStride,
+                    frame.planes[2].buffer, frame.planes[2].buffer.position(), frame.planes[2].buffer.limit(), frame.planes[2].rowStride, frame.planes[2].pixelStride,
+                    width, height, 1, rotation, output, targetSize, targetSize, 114f / 255f, useNeon,
+                )
+
+            // Verify numerical parity at the production source size for all rotations.
+            val paritySize = 640
+            val scalar = FloatArray(paritySize * paritySize * 3)
+            val neon = FloatArray(paritySize * paritySize * 3)
             var maxError = 0f
             var totalError = 0.0
             var different = 0
             val rotations = listOf(0, 90, 180, 270)
             for (rotation in rotations) {
-                if (!run(scalar, false, rotation) || !run(neon, true, rotation)) {
+                if (!run(scalar, paritySize, false, rotation) ||
+                    !run(neon, paritySize, true, rotation)
+                ) {
                     return@LabTest TestOutcome(TestStatus.FAIL, "Native scalar/NEON preprocessing call failed at rotation=$rotation")
                 }
                 for (i in scalar.indices) {
@@ -118,23 +124,34 @@ internal object TestCatalog {
             }
 
             if (shouldStop()) return@LabTest TestOutcome(TestStatus.SKIP, "Stopped after parity")
-            // Warm both paths before measuring; identical frame, output size and invocation count.
-            repeat(1) {
-                if (!run(scalar, false) || !run(neon, true)) return@LabTest TestOutcome(TestStatus.FAIL, "Warm-up native call failed")
-            }
-            var scalarNs = 0L
-            var neonNs = 0L
-            repeat(3) {
+            // Benchmark the actual 1080p source against several AI tensor sizes.
+            val timings = mutableListOf<String>()
+            for (targetSize in listOf(640, 960, 1280)) {
                 if (shouldStop()) return@LabTest TestOutcome(TestStatus.SKIP, "Stopped during benchmark")
-                scalarNs += measureNanoTime { if (!run(scalar, false)) throw IllegalStateException("Scalar preprocessing failed") }
-                neonNs += measureNanoTime { if (!run(neon, true)) throw IllegalStateException("NEON preprocessing failed") }
+                val scalarOutput = FloatArray(targetSize * targetSize * 3)
+                val neonOutput = FloatArray(targetSize * targetSize * 3)
+                if (!run(scalarOutput, targetSize, false) || !run(neonOutput, targetSize, true)) {
+                    return@LabTest TestOutcome(TestStatus.FAIL, "Warm-up native call failed at ${targetSize}x$targetSize")
+                }
+                var scalarNs = 0L
+                var neonNs = 0L
+                repeat(3) {
+                    if (shouldStop()) return@LabTest TestOutcome(TestStatus.SKIP, "Stopped during benchmark")
+                    scalarNs += measureNanoTime {
+                        if (!run(scalarOutput, targetSize, false)) throw IllegalStateException("Scalar preprocessing failed")
+                    }
+                    neonNs += measureNanoTime {
+                        if (!run(neonOutput, targetSize, true)) throw IllegalStateException("NEON preprocessing failed")
+                    }
+                }
+                val scalarMs = scalarNs / 3.0 / 1_000_000.0
+                val neonMs = neonNs / 3.0 / 1_000_000.0
+                val speedup = if (neonMs > 0.0) scalarMs / neonMs else 0.0
+                timings += "${targetSize}x$targetSize scalar=${"%.3f".format(scalarMs)}ms NEON=${"%.3f".format(neonMs)}ms speedup=${"%.2f".format(speedup)}x"
             }
-            val scalarMs = scalarNs / 3.0 / 1_000_000.0
-            val neonMs = neonNs / 3.0 / 1_000_000.0
-            val speedup = if (neonMs > 0.0) scalarMs / neonMs else 0.0
             TestOutcome(
                 TestStatus.PASS,
-                "neonCompiled=true; neonPath=executed; shape=1920x1440->640x640; rotations=0,90,180,270; strides=padded; chromaPixelStride=2; maxError=${"%.6f".format(maxError)}; meanError=${"%.8f".format(totalError / comparedValues)}; differing=$different/$comparedValues; scalarAvg=${"%.3f".format(scalarMs)}ms; neonAvg=${"%.3f".format(neonMs)}ms; speedup=${"%.2f".format(speedup)}x",
+                "neonCompiled=true; neonPath=executed; source=1920x1080; rotations=0,90,180,270; strides=padded; chromaPixelStride=2; parityMaxError=${"%.6f".format(maxError)}; parityMeanError=${"%.8f".format(totalError / comparedValues)}; differing=$different/$comparedValues; " + timings.joinToString("; "),
             )
         },
         LabTest("jni-repeat", "Stability", "Repeat JNI calls and validate invalid-threshold handling (100 iterations)") { context, shouldStop ->
