@@ -15,9 +15,8 @@ class NativeYoloScoreReducerInstrumentedTest : TestCase() {
         val candidateCount = 8400
         val classCount = 80
         val random = Random(0x594F4C4FL)
-        val tensor = FloatArray((classCount + 4) * candidateCount) {
-            random.nextFloat()
-        }
+        // Start from zero so only explicitly configured candidates can pass the threshold.
+        val tensor = FloatArray((classCount + 4) * candidateCount)
 
         // Make four deterministic edge cases in the real [1, 84, 8400] layout.
         for (classIndex in 0 until classCount) {
@@ -47,7 +46,7 @@ class NativeYoloScoreReducerInstrumentedTest : TestCase() {
         assertEquals(0.75f, edgeExpected.confidences[1], 0f)
 
         repeat(40) { iteration ->
-            // Mutate only non-edge candidates, keeping the seed and test repeatable.
+            // Seeded mutations stay outside the four edge candidates.
             val candidate = 100 + iteration * 197
             tensor[4 * candidateCount + candidate] = if (iteration % 2 == 0) 0.25f else 0.9f
             assertMatchesReference(tensor, candidateCount, classCount, 0.25f)
@@ -61,13 +60,6 @@ class NativeYoloScoreReducerInstrumentedTest : TestCase() {
         val classCount = 3
         val tensor = FloatArray((classCount + 4) * candidateCount)
 
-        // Candidate 0: no score reaches threshold.
-        // Candidate 1: exact threshold.
-        // Candidate 2: all scores non-finite.
-        // Candidate 3: tie, first class wins.
-        // Candidate 4: score is clamped to 1.
-        // Candidate 5: negative values.
-        // Candidate 6: ordinary score.
         tensor[4 * candidateCount + 0] = 0.1f
         tensor[5 * candidateCount + 0] = 0.2f
         tensor[6 * candidateCount + 0] = 0.0f
