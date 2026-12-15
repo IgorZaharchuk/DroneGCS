@@ -66,6 +66,7 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
     @Volatile private var actualRange: Range<Int>? = null
     private var yuvSizes: List<Size> = emptyList()
     private var previewSizes: List<Size> = emptyList()
+    private var pipelineMaxDepth: Int? = null
     private val sensorTimestamps = ArrayDeque<Long>(120)
     private val analysisTimestamps = ArrayDeque<Long>(120)
     private val timingLock = Any()
@@ -74,6 +75,10 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
     private val sensorToCaptureCallbackMs = ArrayDeque<Double>(120)
     private val captureCallbackToAnalyzerMs = ArrayDeque<Double>(120)
     private val sensorToAnalyzerMs = ArrayDeque<Double>(120)
+    private val exposureTimeMs = ArrayDeque<Double>(120)
+    private val frameDurationMs = ArrayDeque<Double>(120)
+    private val rollingShutterSkewMs = ArrayDeque<Double>(120)
+    private val pipelineDepthSamples = ArrayDeque<Double>(120)
 
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) bindCamera() else infoView.text = "Camera permission denied"
@@ -164,6 +169,7 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
                 val streamMap = camera2Info.getCameraCharacteristic(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
                 yuvSizes = streamMap?.getOutputSizes(android.graphics.ImageFormat.YUV_420_888)?.toList().orEmpty()
                 previewSizes = streamMap?.getOutputSizes(SurfaceTexture::class.java)?.toList().orEmpty()
+                pipelineMaxDepth = camera2Info.getCameraCharacteristic(CameraCharacteristics.REQUEST_PIPELINE_MAX_DEPTH)?.toInt()
 
                 val selector = ResolutionSelector.Builder().setResolutionStrategy(
                     ResolutionStrategy(requestedSize, ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)
@@ -194,6 +200,12 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
                                         trimPendingLocked()
                                     }
                                 }
+                            }
+                            synchronized(timingLock) {
+                                result.get(CaptureResult.SENSOR_EXPOSURE_TIME)?.let { addSample(exposureTimeMs, it / 1_000_000.0) }
+                                result.get(CaptureResult.SENSOR_FRAME_DURATION)?.let { addSample(frameDurationMs, it / 1_000_000.0) }
+                                result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW)?.let { addSample(rollingShutterSkewMs, it / 1_000_000.0) }
+                                result.get(CaptureResult.REQUEST_PIPELINE_DEPTH)?.let { addSample(pipelineDepthSamples, it.toDouble()) }
                             }
                             actualRange = result.get(CaptureResult.CONTROL_AE_TARGET_FPS_RANGE)
                         }
@@ -290,15 +302,27 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
         appendLine("Sensor timestamp intervals: " + formatStats(intervals(sensorTimestamps)))
         appendLine("Analysis timestamp intervals: " + formatStats(intervals(analysisTimestamps)))
         val timing = synchronized(timingLock) {
-            Triple(sensorToCaptureCallbackMs.toList(), captureCallbackToAnalyzerMs.toList(), sensorToAnalyzerMs.toList())
+            listOf(
+                sensorToCaptureCallbackMs.toList(),
+                captureCallbackToAnalyzerMs.toList(),
+                sensorToAnalyzerMs.toList(),
+                exposureTimeMs.toList(),
+                frameDurationMs.toList(),
+                rollingShutterSkewMs.toList(),
+                pipelineDepthSamples.toList(),
+            )
         }
         appendLine("Camera2 capture callbacks: " + captureCallbackCount)
         appendLine("ImageAnalysis callbacks: " + analyzerCallbackCount)
         appendLine("Matched timestamp pairs: " + matchedTimestampCount)
         if (timestampSource == "REALTIME") {
-            appendLine("Sensor→Camera2 callback: " + formatStats(timing.first))
-            appendLine("Analyzer vs Camera2 callback (signed): " + if (analysisEnabled) formatStats(timing.second) else "n/a (Preview only)")
-            appendLine("Sensor→Analyzer total: " + if (analysisEnabled) formatStats(timing.third) else "n/a (Preview only)")
+            appendLine("Sensor→Camera2 callback: " + formatStats(timing[0]))
+            appendLine("Analyzer vs Camera2 callback (signed): " + if (analysisEnabled) formatStats(timing[1]) else "n/a (Preview only)")
+            appendLine("Sensor→Analyzer total: " + if (analysisEnabled) formatStats(timing[2]) else "n/a (Preview only)")
+            appendLine("Exposure time: " + formatStats(timing[3]))
+            appendLine("Sensor frame duration: " + formatStats(timing[4]))
+            appendLine("Rolling shutter skew: " + formatStats(timing[5]))
+            appendLine("Request pipeline depth: " + formatStats(timing[6]) + " | max=" + (pipelineMaxDepth?.toString() ?: "n/a"))
         } else {
             appendLine("Callback latency split: n/a (sensor clock is not REALTIME)")
         }
@@ -328,6 +352,10 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
             sensorToCaptureCallbackMs.clear()
             captureCallbackToAnalyzerMs.clear()
             sensorToAnalyzerMs.clear()
+            exposureTimeMs.clear()
+            frameDurationMs.clear()
+            rollingShutterSkewMs.clear()
+            pipelineDepthSamples.clear()
             matchedTimestampCount = 0
         }
         analysisSize = null
