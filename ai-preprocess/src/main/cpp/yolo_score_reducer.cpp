@@ -32,14 +32,14 @@ Java_ru_dronegcs_ai_preprocess_NativeYoloScoreReducer_nativeReduce(
     auto* outClasses = static_cast<jint*>(env->GetIntArrayElements(classesArray, nullptr));
     if (!outClasses) {
         env->ReleaseIntArrayElements(indicesArray, outIndices, 0);
-        env->ReleasePrimitiveArrayCritical(tensorArray, data, JNI_ABORT);
+        env->ReleaseFloatArrayElements(tensorArray, data, JNI_ABORT);
         return -1;
     }
     auto* outConfidences = static_cast<jfloat*>(env->GetFloatArrayElements(confidencesArray, nullptr));
     if (!outConfidences) {
         env->ReleaseIntArrayElements(classesArray, outClasses, 0);
-        env->ReleasePrimitiveArrayCritical(indicesArray, outIndices, 0);
-        env->ReleasePrimitiveArrayCritical(tensorArray, data, JNI_ABORT);
+        env->ReleaseIntArrayElements(indicesArray, outIndices, 0);
+        env->ReleaseFloatArrayElements(tensorArray, data, JNI_ABORT);
         return -1;
     }
 
@@ -88,8 +88,8 @@ Java_ru_dronegcs_ai_preprocess_NativeYoloScoreReducer_nativeReduce(
     }
 
     env->ReleaseFloatArrayElements(confidencesArray, outConfidences, 0);
-    env->ReleasePrimitiveArrayCritical(classesArray, outClasses, 0);
-    env->ReleasePrimitiveArrayCritical(indicesArray, outIndices, 0);
-    env->ReleasePrimitiveArrayCritical(tensorArray, data, JNI_ABORT);
+    env->ReleaseIntArrayElements(classesArray, outClasses, 0);
+    env->ReleaseIntArrayElements(indicesArray, outIndices, 0);
+    env->ReleaseFloatArrayElements(tensorArray, data, JNI_ABORT);
     return accepted;
 }
