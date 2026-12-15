@@ -46,6 +46,7 @@ class YuvLetterboxPreprocessor(
                 u.buffer, u.buffer.position(), u.buffer.limit(), u.rowStride, u.pixelStride,
                 v.buffer, v.buffer.position(), v.buffer.limit(), v.rowStride, v.pixelStride,
                 frame.width, frame.height, 1, rotation, output, targetWidth, targetHeight, padValue,
+                useNeon = false,
             )
         } else false
 
