@@ -1,9 +1,9 @@
-val litertCcSdkDir = providers.gradleProperty("litert.cc.sdk").orNull
-
 plugins {
     id("com.android.library")
     id("org.jetbrains.kotlin.android")
 }
+
+val litertCcSdkDir = providers.gradleProperty("litert.cc.sdk").orNull
 
 android {
     namespace = "ru.dronegcs.ai.preprocess"
@@ -12,7 +12,7 @@ android {
         minSdk = 29
         externalNativeBuild {
             cmake {
-                cppFlags += listOf("-std=c++17")
+                cppFlags += listOf("-std=c++20")
                 if (!litertCcSdkDir.isNullOrBlank()) {
                     arguments += listOf("-DLITERT_CC_SDK_DIR=$litertCcSdkDir")
                 }
@@ -22,7 +22,7 @@ android {
     externalNativeBuild {
         cmake {
             path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
+            version = "4.0.1"
         }
     }
     compileOptions {

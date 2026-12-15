@@ -116,11 +116,11 @@ jobs:
             ${{ env.ANDROID_HOME }}/platforms/android-37.2
             ${{ env.ANDROID_HOME }}/build-tools/37.0.0
             ${{ env.ANDROID_HOME }}/ndk/28.1.13356709
-            ${{ env.ANDROID_HOME }}/cmake/3.22.1
-          key: android-sdk-api37-build37-ndk28-cmake322-v2
+            ${{ env.ANDROID_HOME }}/cmake/4.0.1
+          key: android-sdk-api37-build37-ndk28-cmake401-v1
 
       - name: Install Android SDK packages
-        run: sdkmanager "platforms;android-37.2" "build-tools;37.0.0" "ndk;28.1.13356709" "cmake;3.22.1"
+        run: sdkmanager "platforms;android-37.2" "build-tools;37.0.0" "ndk;28.1.13356709" "cmake;4.0.1"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
