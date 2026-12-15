@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <limits>
+#include <vector>
 
 namespace {
 inline uint8_t sample(const uint8_t* p, int row, int pixel, int x, int y) {
@@ -90,22 +91,55 @@ Java_ru_dronegcs_ai_preprocess_NativeYuvPreprocessor_process(
     const int left = (targetWidth - rw) / 2;
     const int top = (targetHeight - rh) / 2;
 
-    for (int dy = 0; dy < rh; ++dy) {
-        const float sy = std::max(0.0f, std::min(static_cast<float>(orientedHeight - 1),
-            (dy + 0.5f) * orientedHeight / rh - 0.5f));
-        const int y0 = static_cast<int>(sy), y1 = std::min(y0 + 1, orientedHeight - 1);
-        const float fy = sy - y0;
-        for (int dx = 0; dx < rw; ++dx) {
-            const float sx = std::max(0.0f, std::min(static_cast<float>(orientedWidth - 1),
-                (dx + 0.5f) * orientedWidth / rw - 0.5f));
-            const int x0 = static_cast<int>(sx), x1 = std::min(x0 + 1, orientedWidth - 1);
-            const float fx = sx - x0;
+    struct AxisPoint { int sx; int sy; };
+    struct AxisMap { AxisPoint first; AxisPoint second; float weight; };
+    auto makePoint = [&](int coordinate, bool horizontalAxis) -> AxisPoint {
+        switch (rotation) {
+            case 90:
+                return horizontalAxis ? AxisPoint{0, height - 1 - coordinate}
+                                      : AxisPoint{coordinate, 0};
+            case 180:
+                return horizontalAxis ? AxisPoint{width - 1 - coordinate, 0}
+                                      : AxisPoint{0, height - 1 - coordinate};
+            case 270:
+                return horizontalAxis ? AxisPoint{0, coordinate}
+                                      : AxisPoint{width - 1 - coordinate, 0};
+            default:
+                return horizontalAxis ? AxisPoint{coordinate, 0}
+                                      : AxisPoint{0, coordinate};
+        }
+    };
+    auto buildAxisMap = [&](int outputSize, int sourceSize, bool horizontalAxis) {
+        std::vector<AxisMap> maps;
+        maps.reserve(outputSize);
+        for (int i = 0; i < outputSize; ++i) {
+            const float source = std::max(0.0f, std::min(static_cast<float>(sourceSize - 1),
+                (i + 0.5f) * sourceSize / outputSize - 0.5f));
+            const int first = static_cast<int>(source);
+            const int second = std::min(first + 1, sourceSize - 1);
+            maps.push_back({makePoint(first, horizontalAxis), makePoint(second, horizontalAxis), source - first});
+        }
+        return maps;
+    };
+    // Coordinate transforms and resize weights are invariant across rows/columns.
+    // Precompute them once instead of repeating four rotation maps and divisions per pixel.
+    const auto xMaps = buildAxisMap(rw, orientedWidth, true);
+    const auto yMaps = buildAxisMap(rh, orientedHeight, false);
 
-            int rx00, ry00, rx10, ry10, rx01, ry01, rx11, ry11;
-            mapToSource(x0,y0,width,height,rotation,rx00,ry00);
-            mapToSource(x1,y0,width,height,rotation,rx10,ry10);
-            mapToSource(x0,y1,width,height,rotation,rx01,ry01);
-            mapToSource(x1,y1,width,height,rotation,rx11,ry11);
+    for (int dy = 0; dy < rh; ++dy) {
+        const AxisMap& ym = yMaps[dy];
+        const float fy = ym.weight;
+        for (int dx = 0; dx < rw; ++dx) {
+            const AxisMap& xm = xMaps[dx];
+            const float fx = xm.weight;
+            const int rx00 = xm.first.sx + ym.first.sx;
+            const int ry00 = xm.first.sy + ym.first.sy;
+            const int rx10 = xm.second.sx + ym.first.sx;
+            const int ry10 = xm.second.sy + ym.first.sy;
+            const int rx01 = xm.first.sx + ym.second.sx;
+            const int ry01 = xm.first.sy + ym.second.sy;
+            const int rx11 = xm.second.sx + ym.second.sx;
+            const int ry11 = xm.second.sy + ym.second.sy;
             const float yy = bilerp(sample(yp,yRow,yPixel,rx00,ry00), sample(yp,yRow,yPixel,rx10,ry10),
                                     sample(yp,yRow,yPixel,rx01,ry01), sample(yp,yRow,yPixel,rx11,ry11), fx, fy);
             const int cx0=rx00/2, cx1=rx10/2, cy0=ry00/2, cy1=ry10/2;
