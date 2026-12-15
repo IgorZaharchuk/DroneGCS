@@ -160,7 +160,7 @@ bool init(Runtime* r) {
     vr=vkCreateFence(r->device,&fi,nullptr,&r->fence);
     if(vr!=VK_SUCCESS){r->error=vkError("vkCreateFence",vr);return false;}
     VkShaderModuleCreateInfo si{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    si.codeSize=sizeof(dronegcs::vulkan::kVulkanYuvShaderSpirv); si.pCode=dronegcs::vulkan::kVulkanYuvShaderSpirv;
+    si.codeSize=sizeof(dronegcs::vulkan::VulkanYuvShaderSpirv); si.pCode=dronegcs::vulkan::VulkanYuvShaderSpirv;
     vr=vkCreateShaderModule(r->device,&si,nullptr,&r->shader);
     if(vr!=VK_SUCCESS){r->error=vkError("vkCreateShaderModule",vr);return false;}
     VkDescriptorSetLayoutBinding bindings[2]{};
