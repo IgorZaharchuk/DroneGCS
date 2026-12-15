@@ -5,6 +5,9 @@
 #include <cstddef>
 #include <limits>
 #include <vector>
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 namespace {
 inline uint8_t sample(const uint8_t* p, int row, int pixel, int x, int y) {
@@ -126,37 +129,112 @@ Java_ru_dronegcs_ai_preprocess_NativeYuvPreprocessor_process(
     const auto xMaps = buildAxisMap(rw, orientedWidth, true);
     const auto yMaps = buildAxisMap(rh, orientedHeight, false);
 
+    auto processScalarPixel = [&](int dy, int dx) {
+        const AxisMap& ym = yMaps[dy];
+        const AxisMap& xm = xMaps[dx];
+        const float fx = xm.weight;
+        const float fy = ym.weight;
+        const int rx00 = xm.first.sx + ym.first.sx;
+        const int ry00 = xm.first.sy + ym.first.sy;
+        const int rx10 = xm.second.sx + ym.first.sx;
+        const int ry10 = xm.second.sy + ym.first.sy;
+        const int rx01 = xm.first.sx + ym.second.sx;
+        const int ry01 = xm.first.sy + ym.second.sy;
+        const int rx11 = xm.second.sx + ym.second.sx;
+        const int ry11 = xm.second.sy + ym.second.sy;
+        const float yy = bilerp(sample(yp,yRow,yPixel,rx00,ry00), sample(yp,yRow,yPixel,rx10,ry10),
+                                sample(yp,yRow,yPixel,rx01,ry01), sample(yp,yRow,yPixel,rx11,ry11), fx, fy);
+        const int cx0=rx00/2, cx1=rx10/2, cy0=ry00/2, cy1=ry10/2;
+        const int cx2=rx01/2, cx3=rx11/2, cy2=ry01/2, cy3=ry11/2;
+        const float uu = bilerp(sample(up,uRow,uPixel,cx0,cy0),sample(up,uRow,uPixel,cx1,cy1),
+                                sample(up,uRow,uPixel,cx2,cy2),sample(up,uRow,uPixel,cx3,cy3),fx,fy);
+        const float vv = bilerp(sample(vp,vRow,vPixel,cx0,cy0),sample(vp,vRow,vPixel,cx1,cy1),
+                                sample(vp,vRow,vPixel,cx2,cy2),sample(vp,vRow,vPixel,cx3,cy3),fx,fy);
+        const float c = std::max(0.0f, yy - 16.0f), d = uu - 128.0f, e = vv - 128.0f;
+        const float r = clamp8((298.0f*c + 409.0f*e) / 256.0f) / 255.0f;
+        const float g = clamp8((298.0f*c - 100.0f*d - 208.0f*e) / 256.0f) / 255.0f;
+        const float b = clamp8((298.0f*c + 516.0f*d) / 256.0f) / 255.0f;
+        const int index = (top + dy) * targetWidth + left + dx;
+        out[index] = r;
+        out[pixels + index] = g;
+        out[2*pixels + index] = b;
+    };
+
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    // Four output pixels per SIMD batch. Strided YUV reads are gathered safely
+    // using the precomputed maps; interpolation and BT.601 conversion are NEON.
+    // Keep the scalar tail so odd resize widths use exactly the same code path.
+    auto lerp4 = [](float32x4_t a, float32x4_t b, float32x4_t t) {
+        return vaddq_f32(a, vmulq_f32(vsubq_f32(b, a), t));
+    };
+    auto bilerp4 = [&](float32x4_t a, float32x4_t b, float32x4_t c, float32x4_t d,
+                       float32x4_t x, float32x4_t y) {
+        return lerp4(lerp4(a, b, x), lerp4(c, d, x), y);
+    };
+    auto normalizedClamp4 = [](float32x4_t value) {
+        const float32x4_t rounded = vrndmq_f32(vaddq_f32(value, vdupq_n_f32(0.5f)));
+        int32x4_t integer = vcvtq_s32_f32(rounded);
+        integer = vmaxq_s32(integer, vdupq_n_s32(0));
+        integer = vminq_s32(integer, vdupq_n_s32(255));
+        return vdivq_f32(vcvtq_f32_s32(integer), vdupq_n_f32(255.0f));
+    };
+
     for (int dy = 0; dy < rh; ++dy) {
         const AxisMap& ym = yMaps[dy];
-        const float fy = ym.weight;
-        for (int dx = 0; dx < rw; ++dx) {
-            const AxisMap& xm = xMaps[dx];
-            const float fx = xm.weight;
-            const int rx00 = xm.first.sx + ym.first.sx;
-            const int ry00 = xm.first.sy + ym.first.sy;
-            const int rx10 = xm.second.sx + ym.first.sx;
-            const int ry10 = xm.second.sy + ym.first.sy;
-            const int rx01 = xm.first.sx + ym.second.sx;
-            const int ry01 = xm.first.sy + ym.second.sy;
-            const int rx11 = xm.second.sx + ym.second.sx;
-            const int ry11 = xm.second.sy + ym.second.sy;
-            const float yy = bilerp(sample(yp,yRow,yPixel,rx00,ry00), sample(yp,yRow,yPixel,rx10,ry10),
-                                    sample(yp,yRow,yPixel,rx01,ry01), sample(yp,yRow,yPixel,rx11,ry11), fx, fy);
-            const int cx0=rx00/2, cx1=rx10/2, cy0=ry00/2, cy1=ry10/2;
-            const int cx2=rx01/2, cx3=rx11/2, cy2=ry01/2, cy3=ry11/2;
-            const float uu = bilerp(sample(up,uRow,uPixel,cx0,cy0),sample(up,uRow,uPixel,cx1,cy1),
-                                    sample(up,uRow,uPixel,cx2,cy2),sample(up,uRow,uPixel,cx3,cy3),fx,fy);
-            const float vv = bilerp(sample(vp,vRow,vPixel,cx0,cy0),sample(vp,vRow,vPixel,cx1,cy1),
-                                    sample(vp,vRow,vPixel,cx2,cy2),sample(vp,vRow,vPixel,cx3,cy3),fx,fy);
+        const float32x4_t fy = vdupq_n_f32(ym.weight);
+        int dx = 0;
+        for (; dx + 4 <= rw; dx += 4) {
+            float fxValues[4];
+            float y00[4], y10[4], y01[4], y11[4];
+            float u00[4], u10[4], u01[4], u11[4];
+            float v00[4], v10[4], v01[4], v11[4];
+            for (int lane = 0; lane < 4; ++lane) {
+                const AxisMap& xm = xMaps[dx + lane];
+                fxValues[lane] = xm.weight;
+                const int rx00 = xm.first.sx + ym.first.sx;
+                const int ry00 = xm.first.sy + ym.first.sy;
+                const int rx10 = xm.second.sx + ym.first.sx;
+                const int ry10 = xm.second.sy + ym.first.sy;
+                const int rx01 = xm.first.sx + ym.second.sx;
+                const int ry01 = xm.first.sy + ym.second.sy;
+                const int rx11 = xm.second.sx + ym.second.sx;
+                const int ry11 = xm.second.sy + ym.second.sy;
+                y00[lane] = sample(yp,yRow,yPixel,rx00,ry00);
+                y10[lane] = sample(yp,yRow,yPixel,rx10,ry10);
+                y01[lane] = sample(yp,yRow,yPixel,rx01,ry01);
+                y11[lane] = sample(yp,yRow,yPixel,rx11,ry11);
+                u00[lane] = sample(up,uRow,uPixel,rx00/2,ry00/2);
+                u10[lane] = sample(up,uRow,uPixel,rx10/2,ry10/2);
+                u01[lane] = sample(up,uRow,uPixel,rx01/2,ry01/2);
+                u11[lane] = sample(up,uRow,uPixel,rx11/2,ry11/2);
+                v00[lane] = sample(vp,vRow,vPixel,rx00/2,ry00/2);
+                v10[lane] = sample(vp,vRow,vPixel,rx10/2,ry10/2);
+                v01[lane] = sample(vp,vRow,vPixel,rx01/2,ry01/2);
+                v11[lane] = sample(vp,vRow,vPixel,rx11/2,ry11/2);
+            }
+            const float32x4_t fx = vld1q_f32(fxValues);
+            const float32x4_t yy = bilerp4(vld1q_f32(y00),vld1q_f32(y10),vld1q_f32(y01),vld1q_f32(y11),fx,fy);
+            const float32x4_t uu = bilerp4(vld1q_f32(u00),vld1q_f32(u10),vld1q_f32(u01),vld1q_f32(u11),fx,fy);
+            const float32x4_t vv = bilerp4(vld1q_f32(v00),vld1q_f32(v10),vld1q_f32(v01),vld1q_f32(v11),fx,fy);
 
-            const float c = std::max(0.0f, yy - 16.0f), d = uu - 128.0f, e = vv - 128.0f;
-            const float r = clamp8((298.0f*c + 409.0f*e) / 256.0f) / 255.0f;
-            const float g = clamp8((298.0f*c - 100.0f*d - 208.0f*e) / 256.0f) / 255.0f;
-            const float b = clamp8((298.0f*c + 516.0f*d) / 256.0f) / 255.0f;
+            const float32x4_t c = vmaxq_f32(vdupq_n_f32(0.0f), vsubq_f32(yy, vdupq_n_f32(16.0f)));
+            const float32x4_t d = vsubq_f32(uu, vdupq_n_f32(128.0f));
+            const float32x4_t e = vsubq_f32(vv, vdupq_n_f32(128.0f));
+            const float32x4_t rValue = vmulq_n_f32(vaddq_f32(vmulq_n_f32(c,298.0f),vmulq_n_f32(e,409.0f)),1.0f/256.0f);
+            const float32x4_t gValue = vmulq_n_f32(vsubq_f32(vsubq_f32(vmulq_n_f32(c,298.0f),vmulq_n_f32(d,100.0f)),vmulq_n_f32(e,208.0f)),1.0f/256.0f);
+            const float32x4_t bValue = vmulq_n_f32(vaddq_f32(vmulq_n_f32(c,298.0f),vmulq_n_f32(d,516.0f)),1.0f/256.0f);
             const int index = (top + dy) * targetWidth + left + dx;
-            out[index] = r; out[pixels + index] = g; out[2*pixels + index] = b;
+            vst1q_f32(out + index, normalizedClamp4(rValue));
+            vst1q_f32(out + pixels + index, normalizedClamp4(gValue));
+            vst1q_f32(out + 2*pixels + index, normalizedClamp4(bValue));
         }
+        for (; dx < rw; ++dx) processScalarPixel(dy, dx);
     }
+#else
+    for (int dy = 0; dy < rh; ++dy) {
+        for (int dx = 0; dx < rw; ++dx) processScalarPixel(dy, dx);
+    }
+#endif
     env->ReleaseFloatArrayElements(outputArray, out, 0);
     return JNI_TRUE;
 }
