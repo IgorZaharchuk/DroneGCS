@@ -54,6 +54,7 @@ class CameraAiTestActivity : ComponentActivity() {
     private lateinit var statusView: TextView
     private lateinit var diagnosticsPanel: LinearLayout
     private lateinit var collapseButton: Button
+    private lateinit var expandDiagnosticsButton: Button
     private lateinit var detectionOverlay: DetectionOverlayView
     private var diagnosticsCollapsed = false
     private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
@@ -135,10 +136,26 @@ class CameraAiTestActivity : ComponentActivity() {
             }
         }
         detectionOverlay = DetectionOverlayView(this)
+        expandDiagnosticsButton = Button(this).apply {
+            text = "DIAG"
+            textSize = 10f
+            minWidth = (52 * resources.displayMetrics.density).toInt()
+            minHeight = (40 * resources.displayMetrics.density).toInt()
+            setPadding(8, 0, 8, 0)
+            visibility = View.GONE
+            setOnClickListener { setDiagnosticsCollapsed(false) }
+        }
         val root = FrameLayout(this).apply {
             addView(previewView)
             addView(detectionOverlay)
             addView(diagnosticsPanel)
+            addView(expandDiagnosticsButton, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END,
+            ).apply {
+                setMargins(0, (64 * resources.displayMetrics.density).toInt(), 8, 0)
+            })
         }
         setContentView(root)
 
@@ -153,8 +170,11 @@ class CameraAiTestActivity : ComponentActivity() {
 
     private fun setDiagnosticsCollapsed(collapsed: Boolean) {
         diagnosticsCollapsed = collapsed
-        statusView.visibility = if (collapsed) View.GONE else View.VISIBLE
-        collapseButton.text = if (collapsed) "Развернуть" else "Свернуть"
+        // Hide the complete panel, including its black background and header.
+        // Keep only a small floating reopen control over the video.
+        diagnosticsPanel.visibility = if (collapsed) View.GONE else View.VISIBLE
+        expandDiagnosticsButton.visibility = if (collapsed) View.VISIBLE else View.GONE
+        collapseButton.text = "Свернуть"
     }
 
     private fun copyDiagnostics() {
