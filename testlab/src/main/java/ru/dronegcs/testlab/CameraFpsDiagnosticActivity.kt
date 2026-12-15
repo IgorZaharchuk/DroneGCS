@@ -70,8 +70,11 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
     private val sensorTimestamps = ArrayDeque<Long>(120)
     private val analysisTimestamps = ArrayDeque<Long>(120)
     private val timingLock = Any()
+    private val captureStartedTimes = LinkedHashMap<Long, Long>()
     private val captureCallbackTimes = LinkedHashMap<Long, Long>()
     private val analyzerCallbackTimes = LinkedHashMap<Long, Long>()
+    private val sensorToCaptureStartedMs = ArrayDeque<Double>(120)
+    private val captureStartedToCompletedMs = ArrayDeque<Double>(120)
     private val sensorToCaptureCallbackMs = ArrayDeque<Double>(120)
     private val captureCallbackToAnalyzerMs = ArrayDeque<Double>(120)
     private val sensorToAnalyzerMs = ArrayDeque<Double>(120)
@@ -176,6 +179,22 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
                 selectedRange?.let(previewBuilder::setTargetFrameRate)
                 Camera2Interop.Extender(previewBuilder).setSessionCaptureCallback(
                     object : CameraCaptureSession.CaptureCallback() {
+                        override fun onCaptureStarted(
+                            session: CameraCaptureSession,
+                            request: CaptureRequest,
+                            timestamp: Long,
+                            frameNumber: Long,
+                        ) {
+                            val callbackNs = SystemClock.elapsedRealtimeNanos()
+                            if (timestampSource == "REALTIME") {
+                                synchronized(timingLock) {
+                                    addSample(sensorToCaptureStartedMs, (callbackNs - timestamp) / 1_000_000.0)
+                                    captureStartedTimes[timestamp] = callbackNs
+                                    trimPendingLocked()
+                                }
+                            }
+                        }
+
                         override fun onCaptureCompleted(
                             session: CameraCaptureSession,
                             request: CaptureRequest,
@@ -194,6 +213,9 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
                                         // Measure capture-result dispatch independently of ImageAnalysis.
                                         addSample(sensorToCaptureCallbackMs, (callbackNs - timestamp) / 1_000_000.0)
                                         captureCallbackTimes[timestamp] = callbackNs
+                                        captureStartedTimes.remove(timestamp)?.let { startedNs ->
+                                            addSample(captureStartedToCompletedMs, (callbackNs - startedNs) / 1_000_000.0)
+                                        }
                                         matchTimestampsLocked(timestamp)
                                         trimPendingLocked()
                                     }
@@ -288,6 +310,7 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
     }
 
     private fun trimPendingLocked() {
+        while (captureStartedTimes.size > 240) captureStartedTimes.remove(captureStartedTimes.keys.first())
         while (captureCallbackTimes.size > 240) captureCallbackTimes.remove(captureCallbackTimes.keys.first())
         while (analyzerCallbackTimes.size > 240) analyzerCallbackTimes.remove(analyzerCallbackTimes.keys.first())
     }
@@ -311,6 +334,8 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
         appendLine("Analysis timestamp intervals: " + formatStats(intervals(analysisTimestamps)))
         val timing = synchronized(timingLock) {
             listOf(
+                sensorToCaptureStartedMs.toList(),
+                captureStartedToCompletedMs.toList(),
                 sensorToCaptureCallbackMs.toList(),
                 captureCallbackToAnalyzerMs.toList(),
                 sensorToAnalyzerMs.toList(),
@@ -324,13 +349,15 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
         appendLine("ImageAnalysis callbacks: " + analyzerCallbackCount)
         appendLine("Matched timestamp pairs: " + matchedTimestampCount)
         if (timestampSource == "REALTIME") {
-            appendLine("Sensor→Camera2 callback: " + formatStats(timing[0]))
-            appendLine("Analyzer vs Camera2 callback (signed): " + if (analysisEnabled) formatStats(timing[1]) else "n/a (Preview only)")
-            appendLine("Sensor→Analyzer total: " + if (analysisEnabled) formatStats(timing[2]) else "n/a (Preview only)")
-            appendLine("Exposure time: " + formatStats(timing[3]))
-            appendLine("Sensor frame duration: " + formatStats(timing[4]))
-            appendLine("Rolling shutter skew: " + formatStats(timing[5]))
-            appendLine("Request pipeline depth (stages): " + formatCountStats(timing[6]) + " | max=" + (pipelineMaxDepth?.toString() ?: "n/a"))
+            appendLine("Sensor→onCaptureStarted callback: " + formatStats(timing[0]))
+            appendLine("CaptureStarted→onCaptureCompleted: " + formatStats(timing[1]))
+            appendLine("Sensor→onCaptureCompleted callback: " + formatStats(timing[2]))
+            appendLine("Analyzer vs Camera2 completed callback (signed): " + if (analysisEnabled) formatStats(timing[3]) else "n/a (Preview only)")
+            appendLine("Sensor→Analyzer total: " + if (analysisEnabled) formatStats(timing[4]) else "n/a (Preview only)")
+            appendLine("Exposure time: " + formatStats(timing[5]))
+            appendLine("Sensor frame duration: " + formatStats(timing[6]))
+            appendLine("Rolling shutter skew: " + formatStats(timing[7]))
+            appendLine("Request pipeline depth (stages): " + formatCountStats(timing[8]) + " | max=" + (pipelineMaxDepth?.toString() ?: "n/a"))
         } else {
             appendLine("Callback latency split: n/a (sensor clock is not REALTIME)")
         }
@@ -361,8 +388,11 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
         synchronized(sensorTimestamps) { sensorTimestamps.clear(); frameCount = 0 }
         synchronized(analysisTimestamps) { analysisTimestamps.clear(); analysisCount = 0 }
         synchronized(timingLock) {
+            captureStartedTimes.clear()
             captureCallbackTimes.clear()
             analyzerCallbackTimes.clear()
+            sensorToCaptureStartedMs.clear()
+            captureStartedToCompletedMs.clear()
             sensorToCaptureCallbackMs.clear()
             captureCallbackToAnalyzerMs.clear()
             sensorToAnalyzerMs.clear()
