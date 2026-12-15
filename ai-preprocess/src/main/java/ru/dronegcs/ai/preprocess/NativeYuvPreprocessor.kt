@@ -22,5 +22,12 @@ object NativeYuvPreprocessor {
         useNeon: Boolean,
     ): Boolean
 
+    external fun processNv21(
+        input: ByteArray, inputOffset: Int, inputLimit: Int, rowStride: Int,
+        width: Int, height: Int, rotationDegrees: Int,
+        output: FloatArray, targetWidth: Int, targetHeight: Int, padValue: Float,
+        useNeon: Boolean,
+    ): Boolean
+
     external fun neonAvailable(): Boolean
 }
