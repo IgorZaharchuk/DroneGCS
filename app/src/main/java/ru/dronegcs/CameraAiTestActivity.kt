@@ -217,7 +217,7 @@ class CameraAiTestActivity : ComponentActivity() {
                 )
                 statusView.text =
                     "Phone camera AI test\nLoading YOLO11n COCO / LiteRT NPU-only diagnostic…\n" +
-                    "Requested: 1920×1080; FPS range: \${requestedFpsRange ?: "camera default (60 unavailable)"}."
+                    "Requested: 1920×1080; FPS range: ${requestedFpsRange ?: "camera default (60 unavailable)"}."
             } catch (error: Exception) {
                 statusView.text = "Camera start failed: ${error.message}"
             }
