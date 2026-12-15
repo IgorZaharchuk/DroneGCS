@@ -8,7 +8,7 @@ remain the only UVC capture implementation. AI modules must not depend on them.
 - `:ai-core`: source-independent frame, detector, and detection contracts.
 - `:ai-preprocess`: stride-aware NV21/YUV_420_888 reading, configurable BT.601/BT.709 limited-range conversion, CHW RGB tensors, and bilinear letterbox resize with inverse coordinate mapping.
 - `:ai-yolo`: explicit YOLO output tensor contracts, YOLOv5-style objectness and YOLOv8-style class-score decoding, coordinate mapping, and class-aware or class-agnostic NMS.
-- `:ai-backend-litert`: LiteRT CompiledModel backend; YOLO11n requests Qualcomm NPU/HTP first and allows CPU fallback. Runtime readiness is reported separately; actual HTP partition execution still requires on-device Logcat verification.
+- `:ai-backend-litert`: LiteRT CompiledModel backend; YOLO11n requests Qualcomm NPU/HTP with automatic CPU fallback disabled. Initialization fails rather than silently switching to CPU; actual HTP partition execution still requires on-device Logcat verification.
 - `:ai-backend-ncnn`: ncnn Vulkan/CPU execution foundation; inference is not yet connected.
 
 ## Models and export
@@ -80,8 +80,8 @@ pixels, 80 class scores, and no additional objectness channel.
 - `:ai-core`: source-independent frame/result contracts and the bounded latest-frame processor are implemented.
 - `:ai-preprocess`: stride-aware YUV readers, color conversion, letterbox transforms and tests are implemented.
 - `:ai-yolo`: backend-independent decoding and NMS are implemented and covered by unit tests.
-- `:ai-backend-litert`: YOLO11n COCO inference uses LiteRT CompiledModel with Qualcomm NPU/HTP requested first and CPU fallback. The generated model's input/output contract is checked during CI export. `native` timing reports LiteRT's native graph execution interval; it does not by itself prove HTP delegation.
-- The CameraX test activity now sends phone-camera frames through real YOLO11n inference and reports inference FPS, latency, and detections. Bounding-box overlay and camera/preview coordinate alignment remain a follow-up.
+- `:ai-backend-litert`: YOLO11n COCO inference uses LiteRT CompiledModel with Qualcomm NPU/HTP requested and automatic CPU fallback disabled. The generated model's input/output contract is checked during CI export. `native` timing reports LiteRT's native graph execution interval; it does not by itself prove HTP delegation.
+- The CameraX test activity requests the best advertised back-camera frame-rate range reaching 60 FPS for both Preview and ImageAnalysis. It reports measured analysis/capture FPS, completed AI FPS, replaced AI frames, frame age, inference latency, and detections. This request is not a guarantee of 60 FPS; actual rates must be verified on device. Bounding-box overlay is asynchronous, so timestamp-matched presentation remains a follow-up.
 - `:ai-backend-ncnn` remains a module foundation; real inference is not yet implemented.
 - Existing UVC capture and preview remain separate and unchanged.
 
