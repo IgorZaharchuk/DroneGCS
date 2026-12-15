@@ -50,14 +50,15 @@ internal object TestCatalog {
                 TestOutcome(TestStatus.FAIL, "Native preprocessing library failed to load")
             }
         },
-        LabTest("vulkan-capability", "GPU / Vulkan", "Discover a Vulkan physical device and compute queue; capability probe only") { _, _ ->
+        LabTest("vulkan-runtime", "GPU / Vulkan", "Create a persistent Vulkan device, compute queue and three-slot command/fence ring") { _, _ ->
             if (!NativeYuvPreprocessor.available) {
                 return@LabTest TestOutcome(TestStatus.SKIP, "Native preprocessing library unavailable")
             }
-            if (VulkanComputeBackend.available) {
-                TestOutcome(TestStatus.PASS, VulkanComputeBackend.deviceInfo())
+            val diagnostic = VulkanComputeBackend.initialize()
+            if (diagnostic.startsWith("READY | ")) {
+                TestOutcome(TestStatus.PASS, diagnostic)
             } else {
-                TestOutcome(TestStatus.SKIP, VulkanComputeBackend.deviceInfo())
+                TestOutcome(TestStatus.SKIP, diagnostic)
             }
         },
         LabTest("jni-parity", "JNI / NEON", "Compare native reducer with Kotlin reference, including NaN/Inf and ties") { _, _ ->

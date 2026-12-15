@@ -1,9 +1,11 @@
 #include <jni.h>
 #include <vulkan/vulkan.h>
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <new>
 #include <mutex>
 #include <sstream>
 #include <string>
