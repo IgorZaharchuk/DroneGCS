@@ -794,8 +794,8 @@ class UvcCaptureFragment : CameraFragment() {
                     append("USB AI: ")
                     append(if (fps == null) "warming up" else "%.1f FPS".format(fps))
                     append(" | frame age %.1f ms".format(ageMs))
-                    append("\\nObjects: ${result.detections.size} | $detections")
-                    append("\\n")
+                    append("\nObjects: ${result.detections.size} | $detections")
+                    append("\n")
                     append(result.diagnostics ?: "No backend diagnostics")
                 }
                 mainHandler.post {
