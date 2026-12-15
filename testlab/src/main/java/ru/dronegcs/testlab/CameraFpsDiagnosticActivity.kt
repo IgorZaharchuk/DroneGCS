@@ -264,7 +264,7 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
         // Signed delta: a negative value means ImageAnalysis delivered the frame
         // before CameraX dispatched the corresponding Camera2 capture callback.
         addSample(captureCallbackToAnalyzerMs, (analyzerNs - captureNs) / 1_000_000.0)
-        addSample(sensorToAnalyzerMs, (analyzerNs - sensorNs) / 1_000_000.0)
+        addSample(sensorToAnalyzerMs, (analyzerNs - timestamp) / 1_000_000.0)
     }
 
     private fun trimPendingLocked() {
