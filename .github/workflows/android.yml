@@ -166,7 +166,8 @@ jobs:
               libQnnHtp.so \
               libQnnHtpPrepare.so \
               libQnnHtpV79Stub.so \
-              libQnnHtpV79Skel.so \
+              libQnnHtpV79Skel.so \\
+              libLiteRt.so \\
               libLiteRtDispatch_Qualcomm.so \
               libLiteRtCompilerPlugin_Qualcomm.so; do
               count="$(awk -F/ -v lib="$library" '$1 == "lib" && $2 == "arm64-v8a" && $3 == lib { count++ } END { print count + 0 }' "$APK_LIBS")"
