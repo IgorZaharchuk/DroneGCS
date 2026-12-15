@@ -48,7 +48,7 @@ Java_ru_dronegcs_ai_preprocess_NativeYuvPreprocessor_process(
     jobject uBuffer, jint uPosition, jint uLimit, jint uRow, jint uPixel,
     jobject vBuffer, jint vPosition, jint vLimit, jint vRow, jint vPixel,
     jint width, jint height, jint format, jint rotation,
-    jfloatArray outputArray, jint targetWidth, jint targetHeight, jfloat pad) {
+    jfloatArray outputArray, jint targetWidth, jint targetHeight, jfloat pad, jboolean useNeon) {
 
     // Native acceleration is deliberately limited to three-plane YUV_420_888.
     // NV21 remains on the bounds-checked Kotlin path until its producer layout
@@ -161,6 +161,7 @@ Java_ru_dronegcs_ai_preprocess_NativeYuvPreprocessor_process(
     };
 
 #if defined(__aarch64__) && defined(__ARM_NEON)
+    if (useNeon == JNI_TRUE) {
     // Four output pixels per SIMD batch. Strided YUV reads are gathered safely
     // using the precomputed maps; interpolation and BT.601 conversion are NEON.
     // Keep the scalar tail so odd resize widths use exactly the same code path.
@@ -230,11 +231,27 @@ Java_ru_dronegcs_ai_preprocess_NativeYuvPreprocessor_process(
         }
         for (; dx < rw; ++dx) processScalarPixel(dy, dx);
     }
+    } else {
+        for (int dy = 0; dy < rh; ++dy) {
+            for (int dx = 0; dx < rw; ++dx) processScalarPixel(dy, dx);
+        }
+    }
 #else
+    (void)useNeon;
     for (int dy = 0; dy < rh; ++dy) {
         for (int dx = 0; dx < rw; ++dx) processScalarPixel(dy, dx);
     }
 #endif
     env->ReleaseFloatArrayElements(outputArray, out, 0);
     return JNI_TRUE;
+}
+
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_ru_dronegcs_ai_preprocess_NativeYuvPreprocessor_neonAvailable(JNIEnv*, jobject) {
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    return JNI_TRUE;
+#else
+    return JNI_FALSE;
+#endif
 }
