@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export and verify the pinned YOLO11n COCO LiteRT model used by the Android app."""
+"""Export and verify the supported YOLO11n COCO LiteRT input profiles."""
 
 from pathlib import Path
 import shutil
@@ -9,14 +9,18 @@ from ultralytics import YOLO
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSET_DIR = ROOT / "app" / "src" / "main" / "assets"
-MODEL_NAME = "yolo11n.tflite"
+INPUT_SIZES = (640, 960)
 
 
-def main() -> None:
-    print("Exporting pretrained YOLO11n COCO model to LiteRT (FP32, 640x640)...")
-    exported = YOLO("yolo11n.pt").export(
+def candidate_count(size: int) -> int:
+    return sum((size // stride) ** 2 for stride in (8, 16, 32))
+
+
+def export_and_verify(model: YOLO, size: int) -> None:
+    print(f"Exporting pretrained YOLO11n COCO model to LiteRT (FP32, {size}x{size})...")
+    exported = model.export(
         format="litert",
-        imgsz=640,
+        imgsz=size,
         batch=1,
         nms=False,
         device="cpu",
@@ -25,8 +29,6 @@ def main() -> None:
     if not exported_path.is_file():
         raise FileNotFoundError(f"Ultralytics did not produce a model file: {exported_path}")
 
-    # Ultralytics LiteRT export preserves the PyTorch BCHW/NCHW input layout.
-    # Verify the exact tensor contract expected by Yolo11nLiteRtDetector.
     interpreter = Interpreter(model_path=str(exported_path))
     interpreter.allocate_tensors()
     inputs = interpreter.get_input_details()
@@ -38,22 +40,30 @@ def main() -> None:
 
     input_shape = tuple(int(value) for value in inputs[0]["shape"])
     output_shape = tuple(int(value) for value in outputs[0]["shape"])
-    if input_shape != (1, 3, 640, 640):
-        raise RuntimeError(f"Unexpected YOLO11n input shape: {input_shape}")
-    if output_shape != (1, 84, 8400):
-        raise RuntimeError(f"Unexpected YOLO11n output shape: {output_shape}")
+    expected_input = (1, 3, size, size)
+    expected_output = (1, 84, candidate_count(size))
+    if input_shape != expected_input:
+        raise RuntimeError(f"Unexpected YOLO11n input shape for {size}: {input_shape}")
+    if output_shape != expected_output:
+        raise RuntimeError(f"Unexpected YOLO11n output shape for {size}: {output_shape}")
     if str(inputs[0]["dtype"]) != "<class 'numpy.float32'>":
         raise RuntimeError(f"YOLO11n input must be float32, got {inputs[0]['dtype']}")
     if str(outputs[0]["dtype"]) != "<class 'numpy.float32'>":
         raise RuntimeError(f"YOLO11n output must be float32, got {outputs[0]['dtype']}")
 
-    ASSET_DIR.mkdir(parents=True, exist_ok=True)
-    destination = ASSET_DIR / MODEL_NAME
+    destination = ASSET_DIR / f"yolo11n-{size}.tflite"
     shutil.copy2(exported_path, destination)
     print(
         f"Verified YOLO11n LiteRT model: {input_shape} -> {output_shape}; "
         f"{destination.stat().st_size:,} bytes copied to {destination}"
     )
+
+
+def main() -> None:
+    ASSET_DIR.mkdir(parents=True, exist_ok=True)
+    model = YOLO("yolo11n.pt")
+    for size in INPUT_SIZES:
+        export_and_verify(model, size)
 
 
 if __name__ == "__main__":

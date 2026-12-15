@@ -33,11 +33,16 @@ import ru.dronegcs.ai.yolo.YoloCoordinateUnits
  */
 class Yolo11nLiteRtDetector(
     context: Context,
-    private val modelAsset: String = MODEL_ASSET,
+    private val inputSize: Int = DEFAULT_INPUT_SIZE,
+    private val modelAsset: String? = null,
     private val cpuThreads: Int = 4,
+    private val useGpuPreprocessing: Boolean = false,
 ) : PipelinedDetector {
     private val appContext = context.applicationContext
-    private val preprocessor = YuvLetterboxPreprocessor()
+    private val preprocessor = YuvLetterboxPreprocessor(preferGpu = useGpuPreprocessing)
+    private val candidateCount = candidatesFor(inputSize)
+    private val inputElements = inputSize * inputSize * 3
+    private val outputElements = (CLASS_COUNT + 4) * candidateCount
     private val decoder = YoloDecoder(
         YoloDecoderConfig(
             classCount = CLASS_COUNT,
@@ -61,11 +66,11 @@ class Yolo11nLiteRtDetector(
 
     // Two reusable CHW staging tensors: preprocessing fills one while HTP
     // consumes the other. The processor never schedules more than two live slots.
-    private val tensorSlots = Array(2) { FloatArray(INPUT_ELEMENTS) }
+    private val tensorSlots = Array(2) { FloatArray(inputElements) }
     private val slotInUse = BooleanArray(tensorSlots.size)
     private val slotLock = Any()
 
-    override val backendName: String = "LiteRT Qualcomm HTP NPU-only / YOLO11n COCO"
+    override val backendName: String = "LiteRT Qualcomm HTP NPU-only / YOLO11n COCO ${inputSize}x${inputSize}"
 
     override fun initialize() {
         check(compiledModel == null) { "Detector is already initialized" }
@@ -81,9 +86,13 @@ class Yolo11nLiteRtDetector(
                 profiling = CompiledModel.QualcommOptions.Profiling.BASIC,
             )
         }
+        require(inputSize in SUPPORTED_INPUT_SIZES) {
+            "Unsupported YOLO11n input size: $inputSize; supported=$SUPPORTED_INPUT_SIZES"
+        }
+        val selectedModelAsset = modelAsset ?: "yolo11n-${inputSize}.tflite"
         val model = CompiledModel.create(
             appContext.assets,
-            modelAsset,
+            selectedModelAsset,
             options,
             RuntimeEnvironment.get(appContext),
         )
@@ -96,12 +105,12 @@ class Yolo11nLiteRtDetector(
             check(outputBuffers.size == 1) { "YOLO11n expects one output tensor" }
 
             // Warm up the runtime away from the camera callback and UI thread.
-            val warmupInput = FloatArray(INPUT_ELEMENTS)
+            val warmupInput = FloatArray(inputElements)
             inputBuffers[0].writeFloat(warmupInput)
             model.run(inputBuffers, outputBuffers)
             val warmupOutput = outputBuffers[0].readFloat()
-            check(warmupOutput.size == OUTPUT_ELEMENTS) {
-                "Unexpected YOLO11n output size: " + warmupOutput.size + "; expected " + OUTPUT_ELEMENTS
+            check(warmupOutput.size == outputElements) {
+                "Unexpected YOLO11n ${inputSize} output size: " + warmupOutput.size + "; expected " + outputElements
             }
         } catch (error: Throwable) {
             close()
@@ -118,7 +127,7 @@ class Yolo11nLiteRtDetector(
         val startedNs = SystemClock.elapsedRealtimeNanos()
         try {
             val letterboxed = preprocessor.process(
-                frame, INPUT_SIZE, INPUT_SIZE, outputBuffer = tensorSlots[slotIndex],
+                frame, inputSize, inputSize, outputBuffer = tensorSlots[slotIndex],
             )
             val preprocessMs = elapsedMs(startedNs)
             return PreparedYoloFrame(
@@ -154,15 +163,15 @@ class Yolo11nLiteRtDetector(
 
         stageStartedNs = SystemClock.elapsedRealtimeNanos()
         val rawOutput = outputBuffers[0].readFloat()
-        check(rawOutput.size == OUTPUT_ELEMENTS) {
-            "Unexpected YOLO11n output size: " + rawOutput.size + "; expected " + OUTPUT_ELEMENTS
+        check(rawOutput.size == outputElements) {
+            "Unexpected YOLO11n output size: " + rawOutput.size + "; expected " + outputElements
         }
         val outputReadMs = elapsedMs(stageStartedNs)
 
         stageStartedNs = SystemClock.elapsedRealtimeNanos()
         val decodeProfile = decoder.decodeProfiled(
             YoloOutputTensor(
-                shape = intArrayOf(1, 84, 8400),
+                shape = intArrayOf(1, CLASS_COUNT + 4, candidateCount),
                 values = rawOutput,
             ),
             prepared.transform,
@@ -172,6 +181,9 @@ class Yolo11nLiteRtDetector(
 
         val completedNs = SystemClock.elapsedRealtimeNanos()
         val timings = (
+            "AI tensor: input=%dx%d output=[1,%d,%d]\n".format(
+                inputSize, inputSize, CLASS_COUNT + 4, candidateCount,
+            ) +
             "Stages ms: prep=%.1f write=%.1f run=%.1f read=%.1f decode=%.1f\n".format(
                 prepared.preprocessMs, inputWriteMs, modelRunMs, outputReadMs, decodeMs,
             ) +
@@ -273,10 +285,16 @@ class Yolo11nLiteRtDetector(
     }
 
     private companion object {
-        const val MODEL_ASSET = "yolo11n.tflite"
-        const val INPUT_SIZE = 640
+        const val DEFAULT_INPUT_SIZE = 960
         const val CLASS_COUNT = 80
-        const val INPUT_ELEMENTS = INPUT_SIZE * INPUT_SIZE * 3
-        const val OUTPUT_ELEMENTS = 84 * 8400
+        val SUPPORTED_INPUT_SIZES = setOf(640, 960)
+
+        private fun candidatesFor(size: Int): Int {
+            require(size > 0 && size % 32 == 0) { "YOLO input size must be a positive multiple of 32" }
+            val stride8 = size / 8
+            val stride16 = size / 16
+            val stride32 = size / 32
+            return stride8 * stride8 + stride16 * stride16 + stride32 * stride32
+        }
     }
 }

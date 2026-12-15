@@ -37,17 +37,20 @@ jobs:
       - name: Cache verified YOLO11n LiteRT model
         uses: actions/cache@v4
         with:
-          path: app/src/main/assets/yolo11n.tflite
-          key: yolo11n-litert-fp32-640-v1-${{ hashFiles('scripts/prepare_yolo11n.py', '.github/workflows/android.yml') }}
+          path: |
+            app/src/main/assets/yolo11n-640.tflite
+            app/src/main/assets/yolo11n-960.tflite
+          key: yolo11n-litert-fp32-640-960-v2-${{ hashFiles('scripts/prepare_yolo11n.py', '.github/workflows/android.yml') }}
 
       - name: Export and verify YOLO11n COCO LiteRT model
         run: |
-          if [[ ! -s app/src/main/assets/yolo11n.tflite ]]; then
+          if [[ ! -s app/src/main/assets/yolo11n-640.tflite || ! -s app/src/main/assets/yolo11n-960.tflite ]]; then
             python -m pip install --upgrade pip
             python -m pip install "ultralytics[export-litert]==8.4.83" remotezip==0.12.3
             python scripts/prepare_yolo11n.py
           else
-            echo "Using cached YOLO11n LiteRT model ($(du -h app/src/main/assets/yolo11n.tflite | cut -f1))"
+            echo "Using cached YOLO11n profiles:"
+            ls -lh app/src/main/assets/yolo11n-{640,960}.tflite
           fi
 
       - name: Cache Qualcomm QAIRT 2.52.0 libraries

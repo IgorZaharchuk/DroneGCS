@@ -3,6 +3,7 @@ package ru.dronegcs.testlab
 import android.content.Context
 import android.os.Build
 import android.os.PowerManager
+import ru.dronegcs.ai.preprocess.GpuYuvPreprocessor
 import ru.dronegcs.ai.preprocess.NativeYoloScoreReducer
 import ru.dronegcs.ai.preprocess.NativeYuvPreprocessor
 import ru.dronegcs.ai.core.FramePlane
@@ -235,6 +236,162 @@ internal object TestCatalog {
             TestOutcome(
                 TestStatus.PASS,
                 "format=NV21; source=1920x1080; rotations=0,90,180,270; rowStride=$width; parityMaxError=${"%.6f".format(maxError)}; parityMeanError=${"%.8f".format(totalError / comparedValues)}; differing=$different/$comparedValues; " + timings.joinToString("; "),
+            )
+        },
+        LabTest("gpu-preprocess", "GPU / GLES", "GLES 3.1 YUV preprocessing parity and full-cost A/B at 640 and 960") { context, shouldStop ->
+            if (!NativeYuvPreprocessor.available || !NativeYuvPreprocessor.neonAvailable()) {
+                return@LabTest TestOutcome(TestStatus.SKIP, "Native NEON reference is unavailable")
+            }
+            if (isThermalRestricted(context)) {
+                return@LabTest TestOutcome(TestStatus.SKIP, "Thermal status is SEVERE or higher; GPU test not started")
+            }
+            if (!GpuYuvPreprocessor.available) {
+                return@LabTest TestOutcome(TestStatus.SKIP, GpuYuvPreprocessor.rendererInfo())
+            }
+
+            val width = 1920
+            val height = 1080
+            val frame = makeBenchmarkFrame(width, height)
+            fun runNeon(output: FloatArray, size: Int, rotation: Int = 0): Boolean {
+                val y = frame.planes[0]; val u = frame.planes[1]; val v = frame.planes[2]
+                return NativeYuvPreprocessor.process(
+                    y.buffer, y.buffer.position(), y.buffer.limit(), y.rowStride, y.pixelStride,
+                    u.buffer, u.buffer.position(), u.buffer.limit(), u.rowStride, u.pixelStride,
+                    v.buffer, v.buffer.position(), v.buffer.limit(), v.rowStride, v.pixelStride,
+                    width, height, 1, rotation, output, size, size, 114f / 255f, true,
+                )
+            }
+            fun runGpu(output: FloatArray, size: Int, rotation: Int = 0): Boolean {
+                val y = frame.planes[0]; val u = frame.planes[1]; val v = frame.planes[2]
+                return GpuYuvPreprocessor.processYuv420(
+                    y.buffer, y.buffer.position(), y.buffer.limit(), y.rowStride, y.pixelStride,
+                    u.buffer, u.buffer.position(), u.buffer.limit(), u.rowStride, u.pixelStride,
+                    v.buffer, v.buffer.position(), v.buffer.limit(), v.rowStride, v.pixelStride,
+                    width, height, rotation, output, size, size, 114f / 255f,
+                )
+            }
+
+            val parityCases = listOf(640 to listOf(0, 90, 180, 270), 960 to listOf(0))
+            var maxError = 0f
+            var totalError = 0.0
+            var differing = 0
+            var compared = 0
+            for ((size, rotations) in parityCases) {
+                val neon = FloatArray(size * size * 3)
+                val gpu = FloatArray(size * size * 3)
+                for (rotation in rotations) {
+                    if (shouldStop()) return@LabTest TestOutcome(TestStatus.SKIP, "Stopped during GPU parity")
+                    if (!runNeon(neon, size, rotation) || !runGpu(gpu, size, rotation)) {
+                        return@LabTest TestOutcome(TestStatus.FAIL, "GPU/NEON preprocessing call failed at size=$size rotation=$rotation")
+                    }
+                    for (i in neon.indices) {
+                        val error = kotlin.math.abs(neon[i] - gpu[i])
+                        if (error > maxError) maxError = error
+                        totalError += error
+                        if (error > 1.01f / 255f) differing++
+                    }
+                    compared += neon.size
+                }
+            }
+            // Exercise the USB/UVC NV21 layout as well; compare against the
+            // scalar native reference because the separate NV21 NEON parity
+            // qualification is still tracked by nv21-neon.
+            val nv21Frame = makeNv21BenchmarkFrame(width, height)
+            val nv21Plane = nv21Frame.planes[0]
+            fun runNv21Scalar(output: FloatArray, size: Int, rotation: Int = 0): Boolean =
+                NativeYuvPreprocessor.processNv21(
+                    nv21Plane.buffer.array(),
+                    nv21Plane.buffer.arrayOffset() + nv21Plane.buffer.position(),
+                    nv21Plane.buffer.arrayOffset() + nv21Plane.buffer.limit(),
+                    nv21Plane.rowStride, width, height, rotation,
+                    output, size, size, 114f / 255f, false,
+                )
+            fun runNv21Gpu(output: FloatArray, size: Int, rotation: Int = 0): Boolean =
+                GpuYuvPreprocessor.processNv21(
+                    nv21Plane.buffer.array(),
+                    nv21Plane.buffer.arrayOffset() + nv21Plane.buffer.position(),
+                    nv21Plane.buffer.arrayOffset() + nv21Plane.buffer.limit(),
+                    nv21Plane.rowStride, width, height, rotation,
+                    output, size, size, 114f / 255f,
+                )
+            for ((size, rotations) in parityCases) {
+                val scalar = FloatArray(size * size * 3)
+                val gpu = FloatArray(size * size * 3)
+                for (rotation in rotations) {
+                    if (shouldStop()) return@LabTest TestOutcome(TestStatus.SKIP, "Stopped during NV21 GPU parity")
+                    if (!runNv21Scalar(scalar, size, rotation) || !runNv21Gpu(gpu, size, rotation)) {
+                        return@LabTest TestOutcome(TestStatus.FAIL, "NV21 GPU/scalar call failed at size=$size rotation=$rotation")
+                    }
+                    for (i in scalar.indices) {
+                        val error = kotlin.math.abs(scalar[i] - gpu[i])
+                        if (error > maxError) maxError = error
+                        totalError += error
+                        if (error > 1.01f / 255f) differing++
+                    }
+                    compared += scalar.size
+                }
+            }
+            if (differing != 0) {
+                return@LabTest TestOutcome(
+                    TestStatus.FAIL,
+                    "GPU parity failed; maxError=${"%.6f".format(maxError)}; meanError=${"%.8f".format(totalError / compared)}; differing=$differing/$compared; tolerance=1.01/255",
+                )
+            }
+
+            val timings = mutableListOf<String>()
+            for (size in listOf(640, 960)) {
+                if (shouldStop()) return@LabTest TestOutcome(TestStatus.SKIP, "Stopped during GPU benchmark")
+                val neon = FloatArray(size * size * 3)
+                val gpu = FloatArray(size * size * 3)
+                if (!runNeon(neon, size) || !runGpu(gpu, size)) {
+                    return@LabTest TestOutcome(TestStatus.FAIL, "GPU benchmark warm-up failed at ${size}x$size")
+                }
+                var neonNs = 0L
+                var gpuNs = 0L
+                var neonCpuMs = 0L
+                var gpuCpuMs = 0L
+                repeat(3) {
+                    if (shouldStop()) return@LabTest TestOutcome(TestStatus.SKIP, "Stopped during GPU benchmark")
+                    val gpuCpuBefore = android.os.Process.getElapsedCpuTime()
+                    gpuNs += measureNanoTime {
+                        if (!runGpu(gpu, size)) throw IllegalStateException("GLES compute failed")
+                    }
+                    gpuCpuMs += android.os.Process.getElapsedCpuTime() - gpuCpuBefore
+                    val neonCpuBefore = android.os.Process.getElapsedCpuTime()
+                    neonNs += measureNanoTime {
+                        if (!runNeon(neon, size)) throw IllegalStateException("NEON preprocessing failed")
+                    }
+                    neonCpuMs += android.os.Process.getElapsedCpuTime() - neonCpuBefore
+                }
+                val neonMs = neonNs / 3.0 / 1_000_000.0
+                val gpuMs = gpuNs / 3.0 / 1_000_000.0
+                timings += "${size}x$size NEON=${"%.3f".format(neonMs)}ms CPU=${"%.2f".format(neonCpuMs / 3.0)}ms GPU(full upload+compute+readback)=${"%.3f".format(gpuMs)}ms CPU=${"%.2f".format(gpuCpuMs / 3.0)}ms speedup=${"%.2f".format(if (gpuMs > 0.0) neonMs / gpuMs else 0.0)}x"
+            }
+            for (size in listOf(640, 960)) {
+                if (shouldStop()) return@LabTest TestOutcome(TestStatus.SKIP, "Stopped during NV21 GPU benchmark")
+                val scalar = FloatArray(size * size * 3)
+                val gpu = FloatArray(size * size * 3)
+                if (!runNv21Scalar(scalar, size) || !runNv21Gpu(gpu, size)) {
+                    return@LabTest TestOutcome(TestStatus.FAIL, "NV21 GPU benchmark warm-up failed at ${size}x$size")
+                }
+                var scalarNs = 0L
+                var gpuNs = 0L
+                repeat(3) {
+                    if (shouldStop()) return@LabTest TestOutcome(TestStatus.SKIP, "Stopped during NV21 GPU benchmark")
+                    gpuNs += measureNanoTime {
+                        if (!runNv21Gpu(gpu, size)) throw IllegalStateException("NV21 GLES compute failed")
+                    }
+                    scalarNs += measureNanoTime {
+                        if (!runNv21Scalar(scalar, size)) throw IllegalStateException("NV21 scalar preprocessing failed")
+                    }
+                }
+                val scalarMs = scalarNs / 3.0 / 1_000_000.0
+                val gpuMs = gpuNs / 3.0 / 1_000_000.0
+                timings += "NV21 ${size}x$size scalar=${"%.3f".format(scalarMs)}ms GPU(full upload+compute+readback)=${"%.3f".format(gpuMs)}ms speedup=${"%.2f".format(if (gpuMs > 0.0) scalarMs / gpuMs else 0.0)}x"
+            }
+            TestOutcome(
+                TestStatus.PASS,
+                "renderer=${GpuYuvPreprocessor.rendererInfo()}; source=1920x1080 YUV_420_888+NV21; parityMaxError=${"%.6f".format(maxError)}; parityMeanError=${"%.8f".format(totalError / compared)}; differing=$differing/$compared; " + timings.joinToString("; "),
             )
         },
         LabTest("jni-repeat", "Stability", "Repeat JNI calls and validate invalid-threshold handling (100 iterations)") { context, shouldStop ->
