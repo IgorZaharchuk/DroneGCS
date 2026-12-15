@@ -4,6 +4,11 @@ import android.content.Context
 import android.os.Build
 import android.os.PowerManager
 import ru.dronegcs.ai.preprocess.NativeYoloScoreReducer
+import ru.dronegcs.ai.preprocess.NativeYuvPreprocessor
+import ru.dronegcs.ai.core.FramePlane
+import ru.dronegcs.ai.core.PixelFormat
+import ru.dronegcs.ai.core.VideoFrame
+import java.nio.ByteBuffer
 import java.io.File
 import java.security.MessageDigest
 import kotlin.system.measureNanoTime
@@ -73,6 +78,61 @@ internal object TestCatalog {
                 TestOutcome(TestStatus.PASS, "7 candidates incl. scalar tail; indices=${expected.map { it.first }}; classes=${expected.map { it.second }}")
             }
         },
+        LabTest("yuv-neon", "YUV / NEON", "Compare scalar vs NEON on the same 1920x1440 YUV frame and benchmark 640x640 tensor") { context, shouldStop ->
+            if (!NativeYoloScoreReducer.available) return@LabTest TestOutcome(TestStatus.SKIP, "Native preprocessing library unavailable")
+            if (!NativeYuvPreprocessor.neonAvailable()) return@LabTest TestOutcome(TestStatus.SKIP, "NEON implementation is not compiled for this ABI")
+            if (isThermalRestricted(context)) return@LabTest TestOutcome(TestStatus.SKIP, "Thermal status is SEVERE or higher; parity/benchmark not started")
+
+            val width = 1920
+            val height = 1440
+            val frame = makeBenchmarkFrame(width, height)
+            val scalar = FloatArray(640 * 640 * 3)
+            val neon = FloatArray(640 * 640 * 3)
+            fun run(output: FloatArray, useNeon: Boolean): Boolean = NativeYuvPreprocessor.process(
+                frame.planes[0].buffer, 0, frame.planes[0].buffer.limit(), frame.planes[0].rowStride, frame.planes[0].pixelStride,
+                frame.planes[1].buffer, 0, frame.planes[1].buffer.limit(), frame.planes[1].rowStride, frame.planes[1].pixelStride,
+                frame.planes[2].buffer, 0, frame.planes[2].buffer.limit(), frame.planes[2].rowStride, frame.planes[2].pixelStride,
+                width, height, 1, 0, output, 640, 640, 114f / 255f, useNeon,
+            )
+            if (!run(scalar, false) || !run(neon, true)) {
+                return@LabTest TestOutcome(TestStatus.FAIL, "Native scalar/NEON preprocessing call failed")
+            }
+            var maxError = 0f
+            var totalError = 0.0
+            var different = 0
+            for (i in scalar.indices) {
+                val error = kotlin.math.abs(scalar[i] - neon[i])
+                if (error > maxError) maxError = error
+                totalError += error
+                if (error > 0.5f / 255f) different++
+            }
+            if (maxError > 1.01f / 255f || different > scalar.size / 1000) {
+                return@LabTest TestOutcome(
+                    TestStatus.FAIL,
+                    "NEON parity failed; maxError=${"%.6f".format(maxError)}; meanError=${"%.8f".format(totalError / scalar.size)}; differing=$different/${scalar.size}",
+                )
+            }
+
+            if (shouldStop()) return@LabTest TestOutcome(TestStatus.SKIP, "Stopped after parity")
+            // Warm both paths before measuring; identical frame, output size and invocation count.
+            repeat(1) {
+                if (!run(scalar, false) || !run(neon, true)) return@LabTest TestOutcome(TestStatus.FAIL, "Warm-up native call failed")
+            }
+            var scalarNs = 0L
+            var neonNs = 0L
+            repeat(3) {
+                if (shouldStop()) return@LabTest TestOutcome(TestStatus.SKIP, "Stopped during benchmark")
+                scalarNs += measureNanoTime { if (!run(scalar, false)) throw IllegalStateException("Scalar preprocessing failed") }
+                neonNs += measureNanoTime { if (!run(neon, true)) throw IllegalStateException("NEON preprocessing failed") }
+            }
+            val scalarMs = scalarNs / 3.0 / 1_000_000.0
+            val neonMs = neonNs / 3.0 / 1_000_000.0
+            val speedup = if (neonMs > 0.0) scalarMs / neonMs else 0.0
+            TestOutcome(
+                TestStatus.PASS,
+                "neonCompiled=true; shape=1920x1440->640x640; maxError=${"%.6f".format(maxError)}; meanError=${"%.8f".format(totalError / scalar.size)}; differing=$different/${scalar.size}; scalarAvg=${"%.3f".format(scalarMs)}ms; neonAvg=${"%.3f".format(neonMs)}ms; speedup=${"%.2f".format(speedup)}x",
+            )
+        },
         LabTest("jni-repeat", "Stability", "Repeat JNI calls and validate invalid-threshold handling (100 iterations)") { context, shouldStop ->
             if (!NativeYoloScoreReducer.available) return@LabTest TestOutcome(TestStatus.SKIP, "Native library unavailable")
             if (isThermalRestricted(context)) return@LabTest TestOutcome(TestStatus.SKIP, "Thermal status is SEVERE or higher; repeated test not started")
@@ -118,6 +178,35 @@ internal object TestCatalog {
             TestOutcome(TestStatus.PASS, "shape=[1,84,8400]; runs=5; avg=${"%.3f".format(elapsed / 5.0 / 1_000_000.0)} ms; accepted=$lastCount")
         },
     )
+
+    private fun makeBenchmarkFrame(width: Int, height: Int): VideoFrame {
+        val y = ByteBuffer.allocateDirect(width * height)
+        val chromaWidth = width / 2
+        val chromaHeight = height / 2
+        val u = ByteBuffer.allocateDirect(chromaWidth * chromaHeight)
+        val v = ByteBuffer.allocateDirect(chromaWidth * chromaHeight)
+        for (row in 0 until height) for (column in 0 until width) {
+            y.put(((16 + (column * 13 + row * 7) % 220) and 0xFF).toByte())
+        }
+        for (row in 0 until chromaHeight) for (column in 0 until chromaWidth) {
+            u.put((32 + (column * 5 + row * 11) % 192).toByte())
+            v.put((32 + (column * 17 + row * 3) % 192).toByte())
+        }
+        y.flip(); u.flip(); v.flip()
+        return object : VideoFrame {
+            override val width = width
+            override val height = height
+            override val rotationDegrees = 0
+            override val pixelFormat = PixelFormat.YUV_420_888
+            override val timestampNs = 1L
+            override val planes = listOf(
+                FramePlane(y, width, 1),
+                FramePlane(u, chromaWidth, 1),
+                FramePlane(v, chromaWidth, 1),
+            )
+            override fun close() = Unit
+        }
+    }
 
     private fun isThermalRestricted(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
