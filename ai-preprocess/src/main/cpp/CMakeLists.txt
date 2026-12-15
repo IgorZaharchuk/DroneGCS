@@ -61,6 +61,7 @@ if(DEFINED LITERT_CC_SDK_DIR AND EXISTS "${LITERT_CC_SDK_DIR}/CMakeLists.txt")
     set(FLATBUFFERS_BUILD_TESTS OFF CACHE BOOL "" FORCE)
     set(FLATBUFFERS_BUILD_FLATC OFF CACHE BOOL "" FORCE)
     set(FLATBUFFERS_BUILD_GRPCTEST OFF CACHE BOOL "" FORCE)
+    set(FLATBUFFERS_BUILD_FLATLIB ON CACHE BOOL "" FORCE)
     FetchContent_Declare(
         flatbuffers
         GIT_REPOSITORY https://github.com/google/flatbuffers.git
@@ -68,7 +69,6 @@ if(DEFINED LITERT_CC_SDK_DIR AND EXISTS "${LITERT_CC_SDK_DIR}/CMakeLists.txt")
         GIT_SHALLOW TRUE
     )
     FetchContent_MakeAvailable(flatbuffers)
-    set(FLATBUFFERS_BUILD_FLATLIB ON CACHE BOOL "" FORCE)
     if(TARGET flatbuffers AND NOT TARGET flatbuffers::flatbuffers)
         add_library(flatbuffers::flatbuffers ALIAS flatbuffers)
     endif()
@@ -76,15 +76,15 @@ if(DEFINED LITERT_CC_SDK_DIR AND EXISTS "${LITERT_CC_SDK_DIR}/CMakeLists.txt")
     # The LiteRT SDK expects package-config files. The dependency targets above
     # are already built for this NDK toolchain, so expose those targets through
     # minimal config packages rather than discovering host system libraries.
-    set(LITERT_DEPENDENCY_CONFIG_DIR "\${CMAKE_CURRENT_BINARY_DIR}/litert_dependency_configs")
-    file(MAKE_DIRECTORY "\${LITERT_DEPENDENCY_CONFIG_DIR}/absl")
-    file(MAKE_DIRECTORY "\${LITERT_DEPENDENCY_CONFIG_DIR}/FlatBuffers")
-    file(WRITE "\${LITERT_DEPENDENCY_CONFIG_DIR}/absl/abslConfig.cmake"
+    set(LITERT_DEPENDENCY_CONFIG_DIR "${CMAKE_CURRENT_BINARY_DIR}/litert_dependency_configs")
+    file(MAKE_DIRECTORY "${LITERT_DEPENDENCY_CONFIG_DIR}/absl")
+    file(MAKE_DIRECTORY "${LITERT_DEPENDENCY_CONFIG_DIR}/FlatBuffers")
+    file(WRITE "${LITERT_DEPENDENCY_CONFIG_DIR}/absl/abslConfig.cmake"
         "set(absl_FOUND TRUE)\n")
-    file(WRITE "\${LITERT_DEPENDENCY_CONFIG_DIR}/FlatBuffers/FlatBuffersConfig.cmake"
+    file(WRITE "${LITERT_DEPENDENCY_CONFIG_DIR}/FlatBuffers/FlatBuffersConfig.cmake"
         "set(FlatBuffers_FOUND TRUE)\n")
-    set(absl_DIR "\${LITERT_DEPENDENCY_CONFIG_DIR}/absl" CACHE PATH "" FORCE)
-    set(FlatBuffers_DIR "\${LITERT_DEPENDENCY_CONFIG_DIR}/FlatBuffers" CACHE PATH "" FORCE)
+    set(absl_DIR "${LITERT_DEPENDENCY_CONFIG_DIR}/absl" CACHE PATH "" FORCE)
+    set(FlatBuffers_DIR "${LITERT_DEPENDENCY_CONFIG_DIR}/FlatBuffers" CACHE PATH "" FORCE)
 
     add_subdirectory("${LITERT_CC_SDK_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/litert_cc_sdk" EXCLUDE_FROM_ALL)
     target_compile_definitions(dronegcs_yuv_preprocess PRIVATE
