@@ -36,10 +36,10 @@ class Yolo11nLiteRtDetector(
     private val inputSize: Int = DEFAULT_INPUT_SIZE,
     private val modelAsset: String? = null,
     private val cpuThreads: Int = 4,
-    private val useGpuPreprocessing: Boolean = false,
+    private val useVulkanPreprocessing: Boolean = true,
 ) : PipelinedDetector {
     private val appContext = context.applicationContext
-    private val preprocessor = YuvLetterboxPreprocessor(preferGpu = useGpuPreprocessing)
+    private val preprocessor = YuvLetterboxPreprocessor(preferVulkan = useVulkanPreprocessing)
     private val candidateCount = candidatesFor(inputSize)
     private val inputElements = inputSize * inputSize * 3
     private val outputElements = (CLASS_COUNT + 4) * candidateCount
@@ -184,6 +184,7 @@ class Yolo11nLiteRtDetector(
             "AI tensor: input=%dx%d output=[1,%d,%d]\n".format(
                 inputSize, inputSize, CLASS_COUNT + 4, candidateCount,
             ) +
+            "Preprocess backend: %s\n".format(preprocessor.lastBackend) +
             "Stages ms: prep=%.1f write=%.1f run=%.1f read=%.1f decode=%.1f\n".format(
                 prepared.preprocessMs, inputWriteMs, modelRunMs, outputReadMs, decodeMs,
             ) +

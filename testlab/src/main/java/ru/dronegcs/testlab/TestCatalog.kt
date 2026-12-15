@@ -7,6 +7,7 @@ import ru.dronegcs.ai.preprocess.GpuYuvPreprocessor
 import ru.dronegcs.ai.preprocess.NativeYoloScoreReducer
 import ru.dronegcs.ai.preprocess.NativeYuvPreprocessor
 import ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor
+import ru.dronegcs.ai.preprocess.YuvLetterboxPreprocessor
 import ru.dronegcs.ai.core.FramePlane
 import ru.dronegcs.ai.core.PixelFormat
 import ru.dronegcs.ai.core.VideoFrame
@@ -440,6 +441,7 @@ internal object TestCatalog {
             val nv21Frame = makeNv21BenchmarkFrame(width, height)
             val nv21Plane = nv21Frame.planes[0]
             val pad = 114f / 255f
+            val productionPreprocessor = YuvLetterboxPreprocessor(preferVulkan = true)
 
             fun yuvNeon(out: FloatArray, size: Int, rotation: Int): Boolean {
                 val y=frame.planes[0]; val u=frame.planes[1]; val v=frame.planes[2]
@@ -505,6 +507,31 @@ internal object TestCatalog {
             if(differing>0||nvDiff>0) return@LabTest TestOutcome(
                 TestStatus.FAIL,
                 "Vulkan parity failed; YUV420 max=${"%.6f".format(maxError)} mean=${"%.8f".format(totalError/compared)} differing=$differing/$compared first=$firstMismatch; NV21 max=${"%.6f".format(nvMax)} mean=${"%.8f".format(nvTotal/nvCompared)} differing=$nvDiff/$nvCompared first=$nvFirst; tolerance=1.01/255")
+
+            // Exercise the same YuvLetterboxPreprocessor route used by the HTP detector.
+            // A successful parity result is not enough: assert that Vulkan was selected,
+            // rather than silently accepting the NEON fallback.
+            for (size in listOf(960, 1280)) {
+                if (shouldStop()) return@LabTest TestOutcome(TestStatus.SKIP, "Stopped during production-route check")
+                val reference = FloatArray(size * size * 3)
+                if (!yuvNeon(reference, size, 0)) return@LabTest TestOutcome(TestStatus.FAIL, "Production YUV reference failed at $size")
+                val productionYuv = productionPreprocessor.process(frame, size, size).tensor.data
+                if (productionPreprocessor.lastBackend != "Vulkan") {
+                    return@LabTest TestOutcome(TestStatus.FAIL, "Production YUV route selected ${productionPreprocessor.lastBackend}, expected Vulkan")
+                }
+                var routeMaxError = 0f
+                for (i in reference.indices) routeMaxError = maxOf(routeMaxError, kotlin.math.abs(reference[i] - productionYuv[i]))
+                if (routeMaxError > 1.01f / 255f) return@LabTest TestOutcome(TestStatus.FAIL, "Production YUV Vulkan parity failed at $size; maxError=$routeMaxError")
+
+                if (!nv21Neon(reference, size, 0)) return@LabTest TestOutcome(TestStatus.FAIL, "Production NV21 reference failed at $size")
+                val productionNv21 = productionPreprocessor.process(nv21Frame, size, size).tensor.data
+                if (productionPreprocessor.lastBackend != "Vulkan") {
+                    return@LabTest TestOutcome(TestStatus.FAIL, "Production NV21 route selected ${productionPreprocessor.lastBackend}, expected Vulkan")
+                }
+                routeMaxError = 0f
+                for (i in reference.indices) routeMaxError = maxOf(routeMaxError, kotlin.math.abs(reference[i] - productionNv21[i]))
+                if (routeMaxError > 1.01f / 255f) return@LabTest TestOutcome(TestStatus.FAIL, "Production NV21 Vulkan parity failed at $size; maxError=$routeMaxError")
+            }
 
             val timings=mutableListOf<String>()
             for(size in listOf(960,1280)) {

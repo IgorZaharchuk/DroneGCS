@@ -12,8 +12,12 @@ import kotlin.math.roundToInt
 class YuvLetterboxPreprocessor(
     private val reader: Yuv420Reader = Yuv420Reader(),
     private val padValue: Float = 114f / 255f,
-    private val preferGpu: Boolean = false,
+    private val preferVulkan: Boolean = false,
 ) {
+    @Volatile
+    var lastBackend: String = "Not run"
+        private set
+
     init { require(padValue in 0f..1f) }
 
     fun process(
@@ -41,11 +45,13 @@ class YuvLetterboxPreprocessor(
             "Output tensor buffer has ${output.size} elements; expected ${targetPixels * 3}"
         }
 
-        val gpuDone = if (preferGpu && GpuYuvPreprocessor.available && reader.supportsNativeBt601) {
+        // Vulkan is the production GPU backend. It is attempted before NEON;
+        // failures fall through to the native CPU path without blocking preview.
+        val vulkanDone = if (preferVulkan && VulkanYuvPreprocessor.available && reader.supportsNativeBt601) {
             when (frame.pixelFormat) {
                 PixelFormat.YUV_420_888 -> if (frame.planes.all { it.buffer.isDirect }) {
                     val y = frame.planes[0]; val u = frame.planes[1]; val v = frame.planes[2]
-                    GpuYuvPreprocessor.processYuv420(
+                    VulkanYuvPreprocessor.processYuv420(
                         y.buffer, y.buffer.position(), y.buffer.limit(), y.rowStride, y.pixelStride,
                         u.buffer, u.buffer.position(), u.buffer.limit(), u.rowStride, u.pixelStride,
                         v.buffer, v.buffer.position(), v.buffer.limit(), v.rowStride, v.pixelStride,
@@ -54,7 +60,7 @@ class YuvLetterboxPreprocessor(
                 } else false
                 PixelFormat.NV21 -> {
                     val plane = frame.planes[0]; val buffer = plane.buffer
-                    if (buffer.hasArray()) GpuYuvPreprocessor.processNv21(
+                    if (buffer.hasArray()) VulkanYuvPreprocessor.processNv21(
                         buffer.array(), buffer.arrayOffset() + buffer.position(),
                         buffer.arrayOffset() + buffer.limit(), plane.rowStride,
                         frame.width, frame.height, rotation, output, targetWidth, targetHeight, padValue,
@@ -63,7 +69,7 @@ class YuvLetterboxPreprocessor(
             }
         } else false
 
-        val nativeDone = gpuDone || if (!NativeYuvPreprocessor.available || !reader.supportsNativeBt601) {
+        val nativeDone = vulkanDone || if (!NativeYuvPreprocessor.available || !reader.supportsNativeBt601) {
             false
         } else when (frame.pixelFormat) {
             PixelFormat.YUV_420_888 -> if (frame.planes.all { it.buffer.isDirect }) {
@@ -90,6 +96,12 @@ class YuvLetterboxPreprocessor(
                     )
                 } else false
             }
+        }
+
+        lastBackend = when {
+            vulkanDone -> "Vulkan"
+            nativeDone -> "NEON"
+            else -> "Kotlin"
         }
 
         if (!nativeDone) {
