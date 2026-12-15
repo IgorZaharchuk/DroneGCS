@@ -75,7 +75,7 @@ internal object TestCatalog {
         },
         LabTest("jni-repeat", "Stability", "Repeat JNI calls and validate invalid-threshold handling (100 iterations)") { _, shouldStop ->
             if (!NativeYoloScoreReducer.available) return@LabTest TestOutcome(TestStatus.SKIP, "Native library unavailable")
-            if (isThermalRestricted()) return@LabTest TestOutcome(TestStatus.SKIP, "Thermal status is SEVERE or higher; repeated test not started")
+            if (isThermalRestricted(context)) return@LabTest TestOutcome(TestStatus.SKIP, "Thermal status is SEVERE or higher; repeated test not started")
             val tensor = FloatArray(7 * 7)
             for (i in 0 until 3) for (j in 0 until 7) tensor[(4 + i) * 7 + j] = ((i + j) % 10) / 10f
             val indices = IntArray(7)
@@ -94,7 +94,7 @@ internal object TestCatalog {
         },
         LabTest("large-shape", "Performance", "YOLO11n [1,84,8400] reducer smoke test; bounded to 5 runs") { _, shouldStop ->
             if (!NativeYoloScoreReducer.available) return@LabTest TestOutcome(TestStatus.SKIP, "Native library unavailable")
-            if (isThermalRestricted()) return@LabTest TestOutcome(TestStatus.SKIP, "Thermal status is SEVERE or higher; performance test not started")
+            if (isThermalRestricted(context)) return@LabTest TestOutcome(TestStatus.SKIP, "Thermal status is SEVERE or higher; performance test not started")
             val candidates = 8400
             val classes = 80
             val tensor = FloatArray((classes + 4) * candidates)
@@ -119,9 +119,10 @@ internal object TestCatalog {
         },
     )
 
-    private fun isThermalRestricted(): Boolean {
-        // Current thermal status is checked by the activity before execution as well.
-        return false
+    private fun isThermalRestricted(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+        val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+        return power.currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE
     }
 
     private fun reference(
