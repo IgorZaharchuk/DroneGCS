@@ -41,9 +41,10 @@ class NativeYoloScoreReducerInstrumentedTest : InstrumentationTestCase() {
         tensor[15 * candidateCount + 3] = 0.75f // tie: lower class index wins
 
         val edgeExpected = reference(tensor, candidateCount, classCount, 0.25f)
-        assertTrue(edgeExpected.indices.isEmpty() || edgeExpected.indices[0] == 1)
-        assertEquals(10, edgeExpected.classes[0])
-        assertEquals(14, edgeExpected.classes[1])
+        assertEquals(listOf(1, 3), edgeExpected.indices.toList())
+        assertEquals(listOf(6, 10), edgeExpected.classes.toList())
+        assertEquals(0.25f, edgeExpected.confidences[0], 0f)
+        assertEquals(0.75f, edgeExpected.confidences[1], 0f)
 
         repeat(40) { iteration ->
             // Mutate only non-edge candidates, keeping the seed and test repeatable.
