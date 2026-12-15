@@ -3,10 +3,10 @@ package ru.dronegcs.ai.preprocess
 /**
  * Vulkan runtime bootstrap for the native compute backend.
  *
- * Initialization creates a VkInstance/VkDevice, selects a compute queue and
- * prepares a three-slot command-buffer/fence ring. No preprocessing shader is
- * dispatched yet; production selection stays disabled until shader parity,
- * transfer cost and sustained full-pipeline benchmarks pass on target devices.
+ * Initialization creates a VkInstance/VkDevice, selects a compute queue,
+ * prepares a three-slot command-buffer/fence ring and executes a small SPIR-V
+ * dispatch/readback smoke test. This validates compute execution and mapped
+ * storage-buffer visibility, not YUV preprocessing or production readiness.
  */
 object VulkanComputeBackend {
     @Volatile
