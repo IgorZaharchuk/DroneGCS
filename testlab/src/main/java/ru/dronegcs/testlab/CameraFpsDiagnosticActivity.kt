@@ -231,10 +231,14 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
     }
 
     private fun matchTimestampsLocked(timestamp: Long) {
-        val captureNs = captureCallbackTimes.remove(timestamp) ?: return
-        val analyzerNs = analyzerCallbackTimes.remove(timestamp) ?: return
+        val captureNs = captureCallbackTimes[timestamp] ?: return
+        val analyzerNs = analyzerCallbackTimes[timestamp] ?: return
+        captureCallbackTimes.remove(timestamp)
+        analyzerCallbackTimes.remove(timestamp)
         val sensorNs = timestamp
         addSample(sensorToCaptureCallbackMs, (captureNs - sensorNs) / 1_000_000.0)
+        // Signed delta: a negative value means ImageAnalysis delivered the frame
+        // before CameraX dispatched the corresponding Camera2 capture callback.
         addSample(captureCallbackToAnalyzerMs, (analyzerNs - captureNs) / 1_000_000.0)
         addSample(sensorToAnalyzerMs, (analyzerNs - sensorNs) / 1_000_000.0)
     }
@@ -245,7 +249,7 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
     }
 
     private fun addSample(queue: ArrayDeque<Double>, value: Double) {
-        if (!value.isFinite() || value < 0.0) return
+        if (!value.isFinite()) return
         if (queue.size == 120) queue.removeFirst()
         queue.addLast(value)
     }
@@ -267,7 +271,7 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
         appendLine("Matched frames: " + timing.third.size)
         if (timestampSource == "REALTIME") {
             appendLine("Sensor→Camera2 callback: " + formatStats(timing.first))
-            appendLine("Camera2 callback→Analyzer: " + if (analysisEnabled) formatStats(timing.second) else "n/a (Preview only)")
+            appendLine("Analyzer vs Camera2 callback (signed): " + if (analysisEnabled) formatStats(timing.second) else "n/a (Preview only)")
             appendLine("Sensor→Analyzer total: " + if (analysisEnabled) formatStats(timing.third) else "n/a (Preview only)")
         } else {
             appendLine("Callback latency split: n/a (sensor clock is not REALTIME)")
