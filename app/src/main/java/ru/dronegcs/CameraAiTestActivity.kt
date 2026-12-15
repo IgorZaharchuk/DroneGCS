@@ -209,6 +209,12 @@ class CameraAiTestActivity : ComponentActivity() {
                                     "Capture: %.1f FPS | AI: %.1f FPS\n".format(captureFps, fps) +
                                     "AI submitted: $submitted | replaced: $dropped\n" +
                                     "Frame age: %.1f ms\n".format(frameAgeMs) +
+                                    "Age split ms: cam→analyzer=%s | queue=%s | AI=%s\n".format(
+                                        cameraToAnalyzerMs.formatOrNA(),
+                                        analyzerToAiStartMs.formatOrNA(),
+                                        aiWorkMs.formatOrNA(),
+                                    ) +
+                                    "Camera timestamp source: $cameraTimestampSource\n" +
                                     "Frame: ${result.sourceWidth}×${result.sourceHeight}\n" +
                                     "YOLO11n / LiteRT NPU-only diagnostic: %.1f ms\n".format(inferenceMs) +
                                     "Objects: ${detections.size}\n$previewText\n" +
