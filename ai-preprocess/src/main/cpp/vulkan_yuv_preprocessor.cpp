@@ -460,6 +460,13 @@ std::string ahardwareBufferExportProbe() {
 }
 }
 
+extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAhbExportInfo(JNIEnv* env,jobject) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    const std::string result = ahardwareBufferExportProbe();
+    return env->NewStringUTF(result.c_str());
+}
+
 extern "C" JNIEXPORT jboolean JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeProcessYuv420(
 JNIEnv* env,jobject,jobject yb,jint yp,jint yl,jint yrs,jint yps,
