@@ -19,19 +19,35 @@ class NativeYoloScoreReducerInstrumentedTest : InstrumentationTestCase() {
             random.nextFloat()
         }
 
-        // Exercise boundary and exceptional values in different SIMD lanes.
-        tensor[4 * candidateCount + 0] = Float.NaN
-        tensor[5 * candidateCount + 0] = Float.POSITIVE_INFINITY
-        tensor[6 * candidateCount + 1] = 0.25f
-        tensor[7 * candidateCount + 1] = 0.25f
-        tensor[8 * candidateCount + 2] = Float.NEGATIVE_INFINITY
-        tensor[9 * candidateCount + 2] = Float.NaN
-        tensor[10 * candidateCount + 3] = 0.75f
-        tensor[11 * candidateCount + 3] = 0.75f // tie: lower class index must win
+        // Make four deterministic edge cases in the real [1, 84, 8400] layout.
+        for (classIndex in 0 until classCount) {
+            val plane = (4 + classIndex) * candidateCount
+            tensor[plane] = 0.1f
+            tensor[plane + 1] = 0f
+            tensor[plane + 2] = when (classIndex % 3) {
+                0 -> Float.NaN
+                1 -> Float.POSITIVE_INFINITY
+                else -> Float.NEGATIVE_INFINITY
+            }
+            tensor[plane + 3] = 0f
+        }
+        tensor[4 * candidateCount] = Float.NaN
+        tensor[5 * candidateCount] = Float.POSITIVE_INFINITY
+        tensor[10 * candidateCount + 1] = 0.25f
+        tensor[11 * candidateCount + 1] = 0.25f // threshold boundary and tie
+        tensor[12 * candidateCount + 2] = Float.NEGATIVE_INFINITY
+        tensor[13 * candidateCount + 2] = Float.NaN
+        tensor[14 * candidateCount + 3] = 0.75f
+        tensor[15 * candidateCount + 3] = 0.75f // tie: lower class index wins
+
+        val edgeExpected = reference(tensor, candidateCount, classCount, 0.25f)
+        assertTrue(edgeExpected.indices.isEmpty() || edgeExpected.indices[0] == 1)
+        assertEquals(10, edgeExpected.classes[0])
+        assertEquals(14, edgeExpected.classes[1])
 
         repeat(40) { iteration ->
-            // Change a few scores on each pass while retaining a deterministic seed.
-            val candidate = (iteration * 197) % candidateCount
+            // Mutate only non-edge candidates, keeping the seed and test repeatable.
+            val candidate = 100 + iteration * 197
             tensor[4 * candidateCount + candidate] = if (iteration % 2 == 0) 0.25f else 0.9f
             assertMatchesReference(tensor, candidateCount, classCount, 0.25f)
         }
@@ -78,6 +94,10 @@ class NativeYoloScoreReducerInstrumentedTest : InstrumentationTestCase() {
         tensor[4 * candidateCount + 6] = 0.1f
         tensor[5 * candidateCount + 6] = 0.7f
         tensor[6 * candidateCount + 6] = 0.2f
+
+        val expected = reference(tensor, candidateCount, classCount, 0.25f)
+        assertEquals(listOf(1, 3, 4, 6), expected.indices.toList())
+        assertEquals(listOf(0, 0, 0, 1), expected.classes.toList())
 
         repeat(500) {
             assertMatchesReference(tensor, candidateCount, classCount, 0.25f)
