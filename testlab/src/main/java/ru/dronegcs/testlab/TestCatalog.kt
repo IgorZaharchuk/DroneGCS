@@ -88,28 +88,32 @@ internal object TestCatalog {
             val frame = makeBenchmarkFrame(width, height)
             val scalar = FloatArray(640 * 640 * 3)
             val neon = FloatArray(640 * 640 * 3)
-            fun run(output: FloatArray, useNeon: Boolean): Boolean = NativeYuvPreprocessor.process(
-                frame.planes[0].buffer, 0, frame.planes[0].buffer.limit(), frame.planes[0].rowStride, frame.planes[0].pixelStride,
-                frame.planes[1].buffer, 0, frame.planes[1].buffer.limit(), frame.planes[1].rowStride, frame.planes[1].pixelStride,
-                frame.planes[2].buffer, 0, frame.planes[2].buffer.limit(), frame.planes[2].rowStride, frame.planes[2].pixelStride,
-                width, height, 1, 0, output, 640, 640, 114f / 255f, useNeon,
+            fun run(output: FloatArray, useNeon: Boolean, rotation: Int = 0): Boolean = NativeYuvPreprocessor.process(
+                frame.planes[0].buffer, frame.planes[0].buffer.position(), frame.planes[0].buffer.limit(), frame.planes[0].rowStride, frame.planes[0].pixelStride,
+                frame.planes[1].buffer, frame.planes[1].buffer.position(), frame.planes[1].buffer.limit(), frame.planes[1].rowStride, frame.planes[1].pixelStride,
+                frame.planes[2].buffer, frame.planes[2].buffer.position(), frame.planes[2].buffer.limit(), frame.planes[2].rowStride, frame.planes[2].pixelStride,
+                width, height, 1, rotation, output, 640, 640, 114f / 255f, useNeon,
             )
-            if (!run(scalar, false) || !run(neon, true)) {
-                return@LabTest TestOutcome(TestStatus.FAIL, "Native scalar/NEON preprocessing call failed")
-            }
             var maxError = 0f
             var totalError = 0.0
             var different = 0
-            for (i in scalar.indices) {
-                val error = kotlin.math.abs(scalar[i] - neon[i])
-                if (error > maxError) maxError = error
-                totalError += error
-                if (error > 0.5f / 255f) different++
+            val rotations = listOf(0, 90, 180, 270)
+            for (rotation in rotations) {
+                if (!run(scalar, false, rotation) || !run(neon, true, rotation)) {
+                    return@LabTest TestOutcome(TestStatus.FAIL, "Native scalar/NEON preprocessing call failed at rotation=$rotation")
+                }
+                for (i in scalar.indices) {
+                    val error = kotlin.math.abs(scalar[i] - neon[i])
+                    if (error > maxError) maxError = error
+                    totalError += error
+                    if (error > 0.5f / 255f) different++
+                }
             }
-            if (maxError > 1.01f / 255f || different > scalar.size / 1000) {
+            val comparedValues = scalar.size * rotations.size
+            if (maxError > 1.01f / 255f || different > comparedValues / 1000) {
                 return@LabTest TestOutcome(
                     TestStatus.FAIL,
-                    "NEON parity failed; maxError=${"%.6f".format(maxError)}; meanError=${"%.8f".format(totalError / scalar.size)}; differing=$different/${scalar.size}",
+                    "NEON parity failed; maxError=${"%.6f".format(maxError)}; meanError=${"%.8f".format(totalError / scalar.size)}; differing=$different/$comparedValues",
                 )
             }
 
@@ -130,7 +134,7 @@ internal object TestCatalog {
             val speedup = if (neonMs > 0.0) scalarMs / neonMs else 0.0
             TestOutcome(
                 TestStatus.PASS,
-                "neonCompiled=true; shape=1920x1440->640x640; maxError=${"%.6f".format(maxError)}; meanError=${"%.8f".format(totalError / scalar.size)}; differing=$different/${scalar.size}; scalarAvg=${"%.3f".format(scalarMs)}ms; neonAvg=${"%.3f".format(neonMs)}ms; speedup=${"%.2f".format(speedup)}x",
+                "neonCompiled=true; shape=1920x1440->640x640; rotations=0,90,180,270; strides=padded; chromaPixelStride=2; maxError=${"%.6f".format(maxError)}; meanError=${"%.8f".format(totalError / comparedValues)}; differing=$different/$comparedValues; scalarAvg=${"%.3f".format(scalarMs)}ms; neonAvg=${"%.3f".format(neonMs)}ms; speedup=${"%.2f".format(speedup)}x",
             )
         },
         LabTest("jni-repeat", "Stability", "Repeat JNI calls and validate invalid-threshold handling (100 iterations)") { context, shouldStop ->
@@ -180,19 +184,26 @@ internal object TestCatalog {
     )
 
     private fun makeBenchmarkFrame(frameWidth: Int, frameHeight: Int): VideoFrame {
-        val y = ByteBuffer.allocateDirect(frameWidth * frameHeight)
+        val prefix = 5
+        val yRowStride = frameWidth + 32
         val chromaWidth = frameWidth / 2
         val chromaHeight = frameHeight / 2
-        val u = ByteBuffer.allocateDirect(chromaWidth * chromaHeight)
-        val v = ByteBuffer.allocateDirect(chromaWidth * chromaHeight)
+        val chromaRowStride = chromaWidth * 2 + 16
+        val y = ByteBuffer.allocateDirect(prefix + yRowStride * frameHeight + 8)
+        val u = ByteBuffer.allocateDirect(prefix + chromaRowStride * chromaHeight + 8)
+        val v = ByteBuffer.allocateDirect(prefix + chromaRowStride * chromaHeight + 8)
         for (row in 0 until frameHeight) for (column in 0 until frameWidth) {
-            y.put(((16 + (column * 13 + row * 7) % 220) and 0xFF).toByte())
+            y.put(prefix + row * yRowStride + column, (16 + (column * 13 + row * 7) % 220).toByte())
         }
         for (row in 0 until chromaHeight) for (column in 0 until chromaWidth) {
-            u.put((32 + (column * 5 + row * 11) % 192).toByte())
-            v.put((32 + (column * 17 + row * 3) % 192).toByte())
+            val index = prefix + row * chromaRowStride + column * 2
+            u.put(index, (32 + (column * 5 + row * 11) % 192).toByte())
+            v.put(index, (32 + (column * 17 + row * 3) % 192).toByte())
         }
-        y.flip(); u.flip(); v.flip()
+        listOf(y, u, v).forEach { buffer ->
+            buffer.position(prefix)
+            buffer.limit(buffer.capacity() - 8)
+        }
         return object : VideoFrame {
             override val width: Int = frameWidth
             override val height: Int = frameHeight
@@ -200,9 +211,9 @@ internal object TestCatalog {
             override val pixelFormat = PixelFormat.YUV_420_888
             override val timestampNs = 1L
             override val planes = listOf(
-                FramePlane(y, frameWidth, 1),
-                FramePlane(u, chromaWidth, 1),
-                FramePlane(v, chromaWidth, 1),
+                FramePlane(y, yRowStride, 1),
+                FramePlane(u, chromaRowStride, 2),
+                FramePlane(v, chromaRowStride, 2),
             )
             override fun close() = Unit
         }
