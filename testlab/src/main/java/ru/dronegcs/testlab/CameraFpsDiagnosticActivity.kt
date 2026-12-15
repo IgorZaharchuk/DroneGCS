@@ -1,6 +1,9 @@
 package ru.dronegcs.testlab
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.SurfaceTexture
@@ -17,6 +20,7 @@ import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.camera2.interop.Camera2CameraInfo
@@ -92,10 +96,16 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
             addView(button("1920×1440") { requestedSize = Size(1920, 1440); bindCamera() }, weight())
             addView(button("Stop") { stopCamera() }, weight())
         }
+        val copyControls = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.END
+            addView(button("Копировать панель") { copyDiagnostics() })
+        }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(controls)
             addView(sizes)
+            addView(copyControls)
             addView(previewView, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             addView(infoView)
         }
@@ -112,6 +122,14 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
     }
 
     private fun weight() = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+
+    private fun copyDiagnostics() {
+        val text = infoView.text?.toString().orEmpty()
+        if (text.isBlank()) return
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("Camera FPS diagnostics", text))
+        Toast.makeText(this, "Диагностика скопирована", Toast.LENGTH_SHORT).show()
+    }
 
     @OptIn(ExperimentalCamera2Interop::class)
     private fun bindCamera() {
