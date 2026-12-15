@@ -87,20 +87,6 @@ Java_ru_dronegcs_ai_preprocess_NativeYuvPreprocessor_processNv21(
     const int top = (targetHeight - resizedHeight) / 2;
     const int pixels = static_cast<int>(pixels64);
 
-    jbyte* bytes = env->GetByteArrayElements(inputArray, nullptr);
-    if (!bytes) return JNI_FALSE;
-    jboolean copied = JNI_FALSE;
-    jfloat* output = env->GetFloatArrayElements(outputArray, &copied);
-    if (!output) {
-        env->ReleaseByteArrayElements(inputArray, bytes, JNI_ABORT);
-        return JNI_FALSE;
-    }
-    std::fill(output, output + pixels * 3, pad);
-    const auto* data = reinterpret_cast<const uint8_t*>(bytes);
-
-    // Precompute source coordinates and interpolation weights once. The previous
-    // implementation repeated divisions and rotation mapping for every output pixel,
-    // including each NEON lane. This is especially costly for the USB NV21 path.
     auto makePoint = [&](int coordinate, bool horizontalAxis) -> Point {
         switch (rotation) {
             case 90:
@@ -132,6 +118,18 @@ Java_ru_dronegcs_ai_preprocess_NativeYuvPreprocessor_processNv21(
     };
     const auto xMaps = buildAxisMaps(resizedWidth, orientedWidth, true);
     const auto yMaps = buildAxisMaps(resizedHeight, orientedHeight, false);
+
+
+    jbyte* bytes = env->GetByteArrayElements(inputArray, nullptr);
+    if (!bytes) return JNI_FALSE;
+    jboolean copied = JNI_FALSE;
+    jfloat* output = env->GetFloatArrayElements(outputArray, &copied);
+    if (!output) {
+        env->ReleaseByteArrayElements(inputArray, bytes, JNI_ABORT);
+        return JNI_FALSE;
+    }
+    std::fill(output, output + pixels * 3, pad);
+    const auto* data = reinterpret_cast<const uint8_t*>(bytes);
 
     auto pixel = [&](const AxisMap& xm, const AxisMap& ym, float& r, float& g, float& b) {
         const Point p00{xm.first.x + ym.first.x, xm.first.y + ym.first.y};
