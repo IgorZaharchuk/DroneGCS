@@ -298,6 +298,13 @@ std::string runFastRpcLiteRtInference(
     auto compiledModel = CompiledModel::Create(
         *environment, modelPath, HwAccelerators::kNpu);
     if (!compiledModel) return "FAIL | LiteRT YOLO11n NPU model compilation failed";
+    auto nonCpuFullyAccelerated = compiledModel->IsNonCpuFullyAccelerated();
+    if (!nonCpuFullyAccelerated) {
+        return "FAIL | LiteRT could not verify full non-CPU model delegation";
+    }
+    if (!*nonCpuFullyAccelerated) {
+        return "FAIL | YOLO11n contains CPU or non-NPU delegated operations";
+    }
 
     auto inputRequirements = compiledModel->GetInputBufferRequirements(0);
     if (!inputRequirements) return "FAIL | LiteRT input buffer requirements query failed";
@@ -354,7 +361,7 @@ std::string runFastRpcLiteRtInference(
     return "PASS | model=YOLO11n-960-FP32; accelerator=NPU; inputBuffer=FastRPC; " +
         std::string("inputRequirementsBytes=") + std::to_string(*requiredBytes) +
         "; sharedAllocationBytes=" + std::to_string(allocationBytes) +
-        "; outputFinite=" + std::to_string(finiteValues) + "/" +
+        "; nonCpuFullyAccelerated=yes; outputFinite=" + std::to_string(finiteValues) + "/" +
         std::to_string(outputCount) + "; runMs=" + std::to_string(elapsed);
 }
 #endif
