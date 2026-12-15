@@ -50,7 +50,7 @@ internal object TestCatalog {
                 TestOutcome(TestStatus.FAIL, "Native preprocessing library failed to load")
             }
         },
-        LabTest("vulkan-runtime", "GPU / Vulkan", "Create a persistent Vulkan device, compute queue and three-slot command/fence ring") { _, _ ->
+        LabTest("vulkan-runtime", "GPU / Vulkan", "Create persistent Vulkan runtime and verify SPIR-V compute dispatch/readback") { _, _ ->
             if (!NativeYuvPreprocessor.available) {
                 return@LabTest TestOutcome(TestStatus.SKIP, "Native preprocessing library unavailable")
             }
