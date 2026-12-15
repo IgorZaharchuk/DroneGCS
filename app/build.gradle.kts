@@ -18,7 +18,7 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
-        testInstrumentationRunner = "android.test.InstrumentationTestRunner"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     compileOptions {
@@ -32,7 +32,6 @@ android {
 
     packaging {
         jniLibs {
-            // HTP DSP loading needs real filesystem paths for runtime libraries.
             useLegacyPackaging = true
             keepDebugSymbols += "**/*.so"
         }
@@ -57,6 +56,7 @@ if (qnnLibsDir != null) {
 
 dependencies {
     androidTestImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:runner:1.7.0")
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.fragment:fragment-ktx:1.8.9")
     implementation("androidx.camera:camera-camera2:1.5.3")
