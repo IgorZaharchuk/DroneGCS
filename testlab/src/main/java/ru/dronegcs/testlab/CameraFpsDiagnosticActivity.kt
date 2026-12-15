@@ -318,6 +318,8 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
     }
 
     private fun resetMeasurements() {
+        captureCallbackCount = 0
+        analyzerCallbackCount = 0
         synchronized(sensorTimestamps) { sensorTimestamps.clear(); frameCount = 0 }
         synchronized(analysisTimestamps) { analysisTimestamps.clear(); analysisCount = 0 }
         synchronized(timingLock) {
