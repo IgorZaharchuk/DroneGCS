@@ -284,7 +284,12 @@ std::string fastRpcVulkanImportProbe() {
 
     constexpr VkDeviceSize tensorBytes = VkDeviceSize(1280) * 1280 * 3 * sizeof(float);
     constexpr VkDeviceSize allocationBytes = tensorBytes + 65536;
-    void* rpcMemory = rpcAlloc(25, 1, static_cast<int>(allocationBytes));
+    // Qualcomm QAIRT HTP Shared Buffer Tutorial: RPCMEM_HEAP_ID_SYSTEM=25,
+    // RPCMEM_DEFAULT_FLAGS=1.
+    constexpr int kRpcmemHeapSystem = 25;
+    constexpr uint32_t kRpcmemDefaultFlags = 1;
+    void* rpcMemory = rpcAlloc(kRpcmemHeapSystem, kRpcmemDefaultFlags,
+                               static_cast<int>(allocationBytes));
     if (!rpcMemory) {
         dlclose(rpcHandle);
         return "UNSUPPORTED | rpcmem_alloc failed";
@@ -444,12 +449,11 @@ std::string fastRpcVulkanImportProbe() {
         cleanup();
         return "UNSUPPORTED | vkGetMemoryFdPropertiesKHR unavailable";
     }
-    VkMemoryGetFdPropertiesInfoKHR fdInfo{
-        VK_STRUCTURE_TYPE_MEMORY_GET_FD_PROPERTIES_INFO_KHR};
-    fdInfo.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
-    fdInfo.fd = rpcFd;
-    VkMemoryFdPropertiesKHR fdProperties{VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR};
-    vr = getFdProperties(device, &fdInfo, &fdProperties);
+    VkMemoryFdPropertiesKHR fdProperties{
+        VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR};
+    vr = getFdProperties(device,
+                         VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT,
+                         rpcFd, &fdProperties);
     if (vr != VK_SUCCESS) {
         cleanup();
         return std::string("UNSUPPORTED | FastRPC FD rejected by Vulkan: ") +
