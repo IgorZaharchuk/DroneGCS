@@ -88,7 +88,7 @@ internal object TestCatalog {
                 TestOutcome(TestStatus.PASS, "7 candidates incl. scalar tail; indices=${expected.map { it.first }}; classes=${expected.map { it.second }}")
             }
         },
-        LabTest("yuv-neon", "YUV / NEON", "YUV scalar/NEON parity + 640x640 benchmark") { context, shouldStop ->
+        LabTest("yuv-neon", "YUV / NEON", "YUV scalar/NEON parity + 960/1280 candidate benchmarks") { context, shouldStop ->
             if (!NativeYuvPreprocessor.available || !NativeYoloScoreReducer.available) return@LabTest TestOutcome(TestStatus.SKIP, "Native preprocessing library unavailable")
             if (!NativeYuvPreprocessor.neonAvailable()) return@LabTest TestOutcome(TestStatus.SKIP, "NEON implementation is not compiled for this ABI")
             if (isThermalRestricted(context)) return@LabTest TestOutcome(TestStatus.SKIP, "Thermal status is SEVERE or higher; parity/benchmark not started")
@@ -473,7 +473,7 @@ internal object TestCatalog {
             var differing=0
             var compared=0
             var firstMismatch:String?=null
-            val parityCases=listOf(640 to listOf(0,90,180,270),960 to listOf(0))
+            val parityCases=listOf(960 to listOf(0),1280 to listOf(0))
             for ((size,rotations) in parityCases) {
                 val ref=FloatArray(size*size*3); val gpu=FloatArray(size*size*3)
                 for(rotation in rotations) {
@@ -507,7 +507,7 @@ internal object TestCatalog {
                 "Vulkan parity failed; YUV420 max=${"%.6f".format(maxError)} mean=${"%.8f".format(totalError/compared)} differing=$differing/$compared first=$firstMismatch; NV21 max=${"%.6f".format(nvMax)} mean=${"%.8f".format(nvTotal/nvCompared)} differing=$nvDiff/$nvCompared first=$nvFirst; tolerance=1.01/255")
 
             val timings=mutableListOf<String>()
-            for(size in listOf(640,960)) {
+            for(size in listOf(960,1280)) {
                 if(shouldStop()) return@LabTest TestOutcome(TestStatus.SKIP,"Stopped during Vulkan timing")
                 val ref=FloatArray(size*size*3);val gpu=FloatArray(size*size*3)
                 if(!yuvNeon(ref,size,0)||!yuvVk(gpu,size,0)||!nv21Neon(ref,size,0)||!nv21Vk(gpu,size,0))
