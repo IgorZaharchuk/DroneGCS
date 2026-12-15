@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build debug APK
+    name: Build debug and Test Lab APKs
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -60,42 +60,52 @@ jobs:
       - name: Run AI core, preprocessing and YOLO unit tests
         run: gradle --no-daemon :ai-core:testDebugUnitTest :ai-preprocess:testDebugUnitTest :ai-yolo:testDebugUnitTest
 
-      - name: Build debug APK with Qualcomm QAIRT runtime
-        run: gradle --no-daemon assembleDebug -Pnpu.libs="$GITHUB_WORKSPACE/build/qairt-2.52.0"
+      - name: Build DroneGCS and Test Lab debug APKs
+        run: gradle --no-daemon :app:assembleDebug :testlab:assembleDebug -Pnpu.libs="$GITHUB_WORKSPACE/build/qairt-2.52.0"
 
       - name: Compile on-device JNI parity and stress tests
-        run: gradle --no-daemon assembleDebugAndroidTest -Pnpu.libs="$GITHUB_WORKSPACE/build/qairt-2.52.0"
+        run: gradle --no-daemon :app:assembleDebugAndroidTest -Pnpu.libs="$GITHUB_WORKSPACE/build/qairt-2.52.0"
 
       - name: Verify Qualcomm HTP libraries are packaged exactly once
         shell: bash
         run: |
           set -euo pipefail
-          APK="$(find app/build/outputs/apk/debug -name '*.apk' -print -quit)"
-          test -n "$APK"
-          APK_LIBS="$(mktemp)"
-          trap 'rm -f "$APK_LIBS"' EXIT
-          unzip -Z1 "$APK" | tee "$APK_LIBS"
-
-          for library in \
-            libQnnSystem.so \
-            libQnnHtp.so \
-            libQnnHtpPrepare.so \
-            libQnnHtpV79Stub.so \
-            libQnnHtpV79Skel.so \
-            libLiteRtDispatch_Qualcomm.so \
-            libLiteRtCompilerPlugin_Qualcomm.so; do
-            count="$(awk -F/ -v lib="$library" '$1 == "lib" && $2 == "arm64-v8a" && $3 == lib { count++ } END { print count + 0 }' "$APK_LIBS")"
-            if [[ "$count" -ne 1 ]]; then
-              echo "ERROR: expected exactly one arm64-v8a/$library in $APK, found $count"
-              exit 1
-            fi
+          for APK in app/build/outputs/apk/debug/*.apk testlab/build/outputs/apk/debug/*.apk; do
+            test -f "$APK"
+            APK_LIBS="$(mktemp)"
+            trap 'rm -f "$APK_LIBS"' EXIT
+            unzip -Z1 "$APK" > "$APK_LIBS"
+            for library in \
+              libQnnSystem.so \
+              libQnnHtp.so \
+              libQnnHtpPrepare.so \
+              libQnnHtpV79Stub.so \
+              libQnnHtpV79Skel.so \
+              libLiteRtDispatch_Qualcomm.so \
+              libLiteRtCompilerPlugin_Qualcomm.so; do
+              count="$(awk -F/ -v lib="$library" '$1 == "lib" && $2 == "arm64-v8a" && $3 == lib { count++ } END { print count + 0 }' "$APK_LIBS")"
+              if [[ "$count" -ne 1 ]]; then
+                echo "ERROR: expected exactly one arm64-v8a/$library in $APK, found $count"
+                exit 1
+              fi
+            done
+            rm -f "$APK_LIBS"
+            trap - EXIT
           done
 
-      - name: Upload debug APK
+      - name: Upload DroneGCS debug APK
         uses: actions/upload-artifact@v4
         with:
           name: DroneGCS-LiteRT-QNN-debug
           path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload DroneGCS Test Lab APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: DroneGCS-Test-Lab-debug
+          path: testlab/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
 
