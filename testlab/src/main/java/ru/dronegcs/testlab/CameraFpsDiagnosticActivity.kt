@@ -163,16 +163,15 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
                 supportedRanges = camera2Info.getCameraCharacteristic(
                     CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES
                 )?.toList().orEmpty()
-                selectedRange = supportedRanges
-                    .filter { it.upper >= 60 && it.lower <= 60 }
-                    .minWithOrNull(compareBy<Range<Int>> { it.upper }.thenByDescending { it.lower })
+                selectedRange = supportedRanges.firstOrNull { it.lower == 60 && it.upper == 60 }
+                    ?: error("Camera does not advertise an exact 60 FPS AE range: $supportedRanges")
                 val streamMap = camera2Info.getCameraCharacteristic(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
                 yuvSizes = streamMap?.getOutputSizes(android.graphics.ImageFormat.YUV_420_888)?.toList().orEmpty()
                 previewSizes = streamMap?.getOutputSizes(SurfaceTexture::class.java)?.toList().orEmpty()
                 pipelineMaxDepth = camera2Info.getCameraCharacteristic(CameraCharacteristics.REQUEST_PIPELINE_MAX_DEPTH)?.toInt()
 
                 val selector = ResolutionSelector.Builder().setResolutionStrategy(
-                    ResolutionStrategy(requestedSize, ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)
+                    ResolutionStrategy(requestedSize, ResolutionStrategy.FALLBACK_RULE_NONE)
                 ).build()
                 val previewBuilder = Preview.Builder().setResolutionSelector(selector)
                 selectedRange?.let(previewBuilder::setTargetFrameRate)
@@ -243,7 +242,17 @@ class CameraFpsDiagnosticActivity : ComponentActivity() {
                     useCases += analysis
                 }
                 cameraProvider.bindToLifecycle(this, selectedCamera, *useCases.toTypedArray())
-                infoView.text = report("Starting", preview.resolutionInfo?.resolution?.toString() ?: "pending")
+                val actualPreviewSize = preview.resolutionInfo?.resolution
+                    ?: error("CameraX did not report the negotiated Preview resolution")
+                val actualAnalysisSize = if (analysisEnabled) {
+                    useCases.filterIsInstance<ImageAnalysis>().first().resolutionInfo?.resolution
+                        ?: error("CameraX did not report the negotiated Analysis resolution")
+                } else null
+                check(actualPreviewSize == Size(1920, 1080) &&
+                    (!analysisEnabled || actualAnalysisSize == Size(1920, 1080))) {
+                    "Strict 1080p60 profile unavailable: Preview=$actualPreviewSize, Analysis=$actualAnalysisSize, AE range=$selectedRange"
+                }
+                infoView.text = report("Starting", actualPreviewSize.toString())
                 previewView.postDelayed(object : Runnable {
                     override fun run() {
                         if (generation != diagnosticGeneration || isFinishing || provider == null) return

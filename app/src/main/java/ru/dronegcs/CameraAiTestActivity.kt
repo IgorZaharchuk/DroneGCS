@@ -190,17 +190,15 @@ class CameraAiTestActivity : ComponentActivity() {
                     .getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
                     .orEmpty()
                 val requestedFpsRange = supportedFpsRanges
-                    .filter { it.upper >= 60 && it.lower <= 60 }
-                    .minWithOrNull(compareBy<Range<Int>> { it.upper }.thenByDescending { it.lower })
+                    .filter { it.lower == 60 && it.upper == 60 }
+                    .firstOrNull()
+                    ?: error("Camera does not advertise an exact 60 FPS AE range: $supportedFpsRanges")
 
-                // Request Full HD for both use cases. CameraX may negotiate a lower
-                // size when the camera cannot provide this combination concurrently.
+                // Full HD is a strict requirement for the production camera profile.
+                // Do not silently bind a different resolution.
                 val fullHdSelector = ResolutionSelector.Builder()
                     .setResolutionStrategy(
-                        ResolutionStrategy(
-                            Size(1920, 1080),
-                            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
-                        )
+                        ResolutionStrategy(Size(1920, 1080), ResolutionStrategy.FALLBACK_RULE_NONE)
                     )
                     .build()
 
@@ -305,9 +303,16 @@ class CameraAiTestActivity : ComponentActivity() {
                     preview,
                     analysis,
                 )
+                val actualPreviewSize = preview.resolutionInfo?.resolution
+                    ?: error("CameraX did not report the negotiated Preview resolution")
+                val actualAnalysisSize = analysis.resolutionInfo?.resolution
+                    ?: error("CameraX did not report the negotiated Analysis resolution")
+                check(actualPreviewSize == Size(1920, 1080) && actualAnalysisSize == Size(1920, 1080)) {
+                    "Strict 1080p60 profile unavailable: Preview=$actualPreviewSize, Analysis=$actualAnalysisSize, requested FPS=$requestedFpsRange"
+                }
                 statusView.text =
                     "Phone camera AI test\nLoading YOLO11n COCO / LiteRT NPU-only diagnostic…\n" +
-                    "Requested: 1920×1080; FPS range: ${requestedFpsRange ?: "camera default (60 unavailable)"}."
+                    "Requested/negotiated: Preview 1920×1080, Analysis 1920×1080; AE FPS range: $requestedFpsRange."
             } catch (error: Exception) {
                 statusView.text = "Camera start failed: ${error.message}"
             }
