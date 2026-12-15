@@ -118,7 +118,6 @@ Java_ru_dronegcs_ai_preprocess_NativeYuvPreprocessor_processNv21(
 #if defined(__aarch64__) && defined(__ARM_NEON)
     if (useNeon == JNI_TRUE) {
         const float32x4_t zero = vdupq_n_f32(0.0f);
-        const float32x4_t one = vdupq_n_f32(1.0f);
         const float32x4_t half = vdupq_n_f32(0.5f);
         auto lerp4 = [](float32x4_t a, float32x4_t b, float32x4_t t) {
             return vaddq_f32(a, vmulq_f32(vsubq_f32(b, a), t));
@@ -149,21 +148,32 @@ Java_ru_dronegcs_ai_preprocess_NativeYuvPreprocessor_processNv21(
         for (int dy = 0; dy < resizedHeight; ++dy) {
             int dx = 0;
             for (; dx + 4 <= resizedWidth; dx += 4) {
-                float ys[4], us[4], vs[4], xs[4], yweights[4];
+                float fxValues[4], y00[4], y10[4], y01[4], y11[4];
+                float u00[4], u10[4], u01[4], u11[4];
+                float v00[4], v10[4], v01[4], v11[4];
+                const Axis ay = axisMap(dy, orientedHeight, resizedHeight);
                 for (int lane = 0; lane < 4; ++lane) {
                     const Axis ax = axisMap(dx + lane, orientedWidth, resizedWidth);
-                    const Axis ay = axisMap(dy, orientedHeight, resizedHeight);
                     const Point p00 = sourcePoint(ax.first, ay.first, width, height, rotation);
                     const Point p10 = sourcePoint(ax.second, ay.first, width, height, rotation);
                     const Point p01 = sourcePoint(ax.first, ay.second, width, height, rotation);
                     const Point p11 = sourcePoint(ax.second, ay.second, width, height, rotation);
-                    const Yuv p = bilinearYuv(data,inputOffset,rowStride,width,p00,p10,p01,p11,
-                                               ax.weight,ay.weight);
-                    ys[lane]=p.y; us[lane]=p.u; vs[lane]=p.v; xs[lane]=ax.weight;
-                    yweights[lane]=ay.weight;
+                    const Yuv a = readYuv(data,inputOffset,rowStride,width,p00.x,p00.y);
+                    const Yuv b = readYuv(data,inputOffset,rowStride,width,p10.x,p10.y);
+                    const Yuv c = readYuv(data,inputOffset,rowStride,width,p01.x,p01.y);
+                    const Yuv d = readYuv(data,inputOffset,rowStride,width,p11.x,p11.y);
+                    fxValues[lane]=ax.weight;
+                    y00[lane]=a.y; y10[lane]=b.y; y01[lane]=c.y; y11[lane]=d.y;
+                    u00[lane]=a.u; u10[lane]=b.u; u01[lane]=c.u; u11[lane]=d.u;
+                    v00[lane]=a.v; v10[lane]=b.v; v01[lane]=c.v; v11[lane]=d.v;
                 }
+                const float32x4_t fx = vld1q_f32(fxValues);
+                const float32x4_t fy = vdupq_n_f32(ay.weight);
+                const float32x4_t yy = bilerp4(vld1q_f32(y00),vld1q_f32(y10),vld1q_f32(y01),vld1q_f32(y11),fx,fy);
+                const float32x4_t uu = bilerp4(vld1q_f32(u00),vld1q_f32(u10),vld1q_f32(u01),vld1q_f32(u11),fx,fy);
+                const float32x4_t vv = bilerp4(vld1q_f32(v00),vld1q_f32(v10),vld1q_f32(v01),vld1q_f32(v11),fx,fy);
                 float32x4_t r,g,b;
-                convert4(vld1q_f32(ys),vld1q_f32(us),vld1q_f32(vs),&r,&g,&b);
+                convert4(yy,uu,vv,&r,&g,&b);
                 const int index = (top + dy) * targetWidth + left + dx;
                 vst1q_f32(output + index, r);
                 vst1q_f32(output + pixels + index, g);
