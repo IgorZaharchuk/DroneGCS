@@ -5,6 +5,7 @@ import android.os.Build
 import android.os.PowerManager
 import ru.dronegcs.ai.preprocess.NativeYoloScoreReducer
 import ru.dronegcs.ai.preprocess.NativeYuvPreprocessor
+import ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor
 import java.io.File
 import java.security.MessageDigest
 
