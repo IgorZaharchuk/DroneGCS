@@ -436,6 +436,7 @@ std::string runManagedTensorBufferQualification(
     ScopedFd duplicatedDmaBufFd;
     std::string dmaBufReport;
     void* dmaBufAddress = nullptr;
+    int borrowedDmaBufFd = -1;
     size_t dmaBufOffsetBytes = 0;
     if (*actualInputType == TensorBufferType::kDmaBuf) {
         auto dmaBuf = inputBuffer->GetDmaBuf();
@@ -478,6 +479,7 @@ std::string runManagedTensorBufferQualification(
             return "FAIL | DMA-BUF address plus tensor offset overflows uintptr_t";
         }
         dmaBufAddress = dmaBuf->addr;
+        borrowedDmaBufFd = dmaBuf->fd;
         dmaBufOffsetBytes = *offset;
         dmaBufReport = "dmaBufApi=PASS; dmaBufFdValid=yes; dmaBufFdCloexec=" +
             std::string((fdFlags & FD_CLOEXEC) ? "yes" : "no") +
@@ -587,8 +589,8 @@ std::string runManagedTensorBufferQualification(
     if (!runResult) return "FAIL | Managed FastRPC/DmaBuf HTP Run failed";
     if (dmaBufAddress &&
         (::fcntl(duplicatedDmaBufFd.value, F_GETFD) < 0 ||
-         ::fcntl(static_cast<int>(inputBuffer ? -1 : -1), F_GETFD) >= 0)) {
-        return "FAIL | DMA-BUF fd validation failed during HTP inference";
+         ::fcntl(borrowedDmaBufFd, F_GETFD) < 0)) {
+        return "FAIL | Original or duplicated DMA-BUF fd became invalid during HTP inference";
     }
     if (dmaBufAddress) dmaBufReport += "; dmaBufFdValidAfterHtp=yes";
 
