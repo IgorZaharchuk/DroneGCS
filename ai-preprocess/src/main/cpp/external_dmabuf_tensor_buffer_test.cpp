@@ -106,7 +106,7 @@ bool runInference(
     double* runMs,
     std::string* outputTypeName) {
     auto output = TensorBuffer::CreateManagedFromRequirements(
-        environment, MakeRankedTensorType<float>({1, 84, outputElements / 84}),
+        environment, MakeRankedTensorType<float>({1, 84, static_cast<int>(outputElements / 84)}),
         outputRequirements);
     if (!output) return false;
 
