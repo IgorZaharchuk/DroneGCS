@@ -39,7 +39,7 @@ internal object VirtualVideoPipelineTest {
             val preprocessTimes = ArrayList<Double>(MEASURED_FRAMES)
             val inferenceTimes = ArrayList<Double>(MEASURED_FRAMES)
             val cpuTimes = ArrayList<Double>(MEASURED_FRAMES)
-            val stageTotals = DoubleArray(5)
+            val stageTotals = DoubleArray(6)
             var totalDetections = 0
             var busDetections = 0
             var personDetections = 0
@@ -84,12 +84,12 @@ internal object VirtualVideoPipelineTest {
             val p95 = percentile(pipelineTimes, .95)
             val summary = buildString {
                 append("source=synthetic photographic demo stream 1920x1080; formats=YUV_420_888,NV21; input=${INPUT_SIZE}x$INPUT_SIZE; backend=Vulkan; ")
-                append("persistent LiteRT Qualcomm HTP; warmup=$WARMUP_FRAMES; measured=${pipelineTimes.size}; modelInitMs=${fmt(initMs)}; ")
+                append("persistent LiteRT Qualcomm HTP; path=Vulkan→FloatArray→TensorBuffer baseline; reducedCopy=false; warmup=$WARMUP_FRAMES; measured=${pipelineTimes.size}; modelInitMs=${fmt(initMs)}; ")
                 append("sourceFrameMs[p50/p95]=${fmt(percentile(sourceTimes, .50))}/${fmt(percentile(sourceTimes, .95))}; ")
                 append("pipelineMs[p50/p95/max]=${fmt(percentile(pipelineTimes, .50))}/${fmt(p95)}/${fmt(pipelineTimes.maxOrNull() ?: 0.0)}; ")
                 append("preprocessMs[p50/p95]=${fmt(percentile(preprocessTimes, .50))}/${fmt(percentile(preprocessTimes, .95))}; ")
                 append("inference+decodeMs[p50/p95]=${fmt(percentile(inferenceTimes, .50))}/${fmt(percentile(inferenceTimes, .95))}; cpuMs/frame=${fmt(cpuTimes.average())}; ")
-                append("stageAvgMs[prep/write/run/read/decode]=${avgStages.joinToString("/") { fmt(it) }}; ")
+                append("stageAvgMs[prep/transfer/HTP/read/decodeWithoutNMS/NMS]=${avgStages.joinToString("/") { fmt(it) }}; ")
                 append("detections=$totalDetections framesWithDetections=$framesWithDetections bus=$busDetections person=$personDetections; ")
                 append("thermal=${thermalLabel(thermalStart)}→${thermalLabel(thermalEnd)}; cpuFreqKHz(start/end)=$perfStart/${cpuFrequencySnapshot()}; target50ms=${if (p95 <= 50.0) "PASS" else "NOT_MET"}")
             }
@@ -129,7 +129,10 @@ internal object VirtualVideoPipelineTest {
 
     private fun parseStages(diagnostics: String): DoubleArray? {
         val match = Regex("Stages ms: prep=([0-9.]+) write=([0-9.]+) run=([0-9.]+) read=([0-9.]+) decode=([0-9.]+)").find(diagnostics) ?: return null
-        return (1..5).map { match.groupValues[it].toDoubleOrNull() ?: 0.0 }.toDoubleArray()
+        val values = (1..5).map { match.groupValues[it].toDoubleOrNull() ?: 0.0 }
+        val nms = Regex("Decode ms: scores=[0-9.]+ boxes=[0-9.]+ nms=([0-9.]+)").find(diagnostics)
+            ?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0
+        return doubleArrayOf(values[0], values[1], values[2], values[3], (values[4] - nms).coerceAtLeast(0.0), nms)
     }
 
     private fun percentile(values: List<Double>, quantile: Double): Double {
