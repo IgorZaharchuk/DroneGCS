@@ -78,6 +78,23 @@ object VulkanYuvPreprocessor {
         inputSize: Int,
     ): String
 
+
+    fun ahwbInputQualificationInfo(
+        modelPath: String,
+        nativeLibraryDir: String,
+        inputSize: Int = 960,
+    ): String = if (NativeYuvPreprocessor.available) {
+        nativeAhwbInputQualificationInfo(modelPath, nativeLibraryDir, inputSize)
+    } else {
+        "UNSUPPORTED | Native preprocessing library unavailable"
+    }
+
+    private external fun nativeAhwbInputQualificationInfo(
+        modelPath: String,
+        nativeLibraryDir: String,
+        inputSize: Int,
+    ): String
+
     private external fun nativeInfo(): String
     private external fun nativeManagedTensorBufferInferenceInfo(
         modelPath: String, nativeLibraryDir: String, inputSize: Int, inputTensor: FloatArray,
