@@ -95,6 +95,50 @@ object VulkanYuvPreprocessor {
         inputSize: Int,
     ): String
 
+    /**
+     * Initializes and retains one Qualcomm HTP model plus input/output TensorBuffers.
+     * Must be called off the UI thread before reduced-copy frame processing.
+     */
+    fun initializeReducedCopyHtpSession(
+        modelPath: String,
+        nativeLibraryDir: String,
+        inputSize: Int = 960,
+    ): String = if (NativeYuvPreprocessor.available) {
+        nativeInitReducedCopyHtpSession(modelPath, nativeLibraryDir, inputSize)
+    } else {
+        "UNSUPPORTED | Native preprocessing library unavailable"
+    }
+
+    /**
+     * NV21 direct buffer -> Vulkan CHW FP32 -> one memcpy into persistent HTP shared input
+     * -> HTP inference -> output tensor. The returned string contains native stage timings.
+     */
+    fun runReducedCopyNv21Htp(
+        input: ByteBuffer,
+        inputOffset: Int,
+        inputLimit: Int,
+        rowStride: Int,
+        width: Int,
+        height: Int,
+        rotationDegrees: Int,
+        outputSize: Int,
+        output: FloatArray,
+        padValue: Float = 114f / 255f,
+    ): String = nativeRunReducedCopyNv21Htp(
+        input, inputOffset, inputLimit, rowStride, width, height,
+        rotationDegrees, outputSize, padValue, output,
+    )
+
+    private external fun nativeInitReducedCopyHtpSession(
+        modelPath: String, nativeLibraryDir: String, inputSize: Int,
+    ): String
+
+    private external fun nativeRunReducedCopyNv21Htp(
+        input: ByteBuffer, inputOffset: Int, inputLimit: Int, rowStride: Int,
+        width: Int, height: Int, rotationDegrees: Int, inputSize: Int,
+        padValue: Float, output: FloatArray,
+    ): String
+
     private external fun nativeInfo(): String
     private external fun nativeManagedTensorBufferInferenceInfo(
         modelPath: String, nativeLibraryDir: String, inputSize: Int, inputTensor: FloatArray,
