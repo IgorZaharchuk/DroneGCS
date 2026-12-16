@@ -117,7 +117,7 @@ internal class VirtualVideoSource(
             data[offset] = chromaV(r, g, b).toByte()
             data[offset + 1] = chromaU(r, g, b).toByte()
         }
-        val buffer = ByteBuffer.wrap(data)
+        val buffer = ByteBuffer.allocateDirect(data.size).apply { put(data); flip() }
         return object : VideoFrame {
             override val width = this@VirtualVideoSource.width
             override val height = this@VirtualVideoSource.height
