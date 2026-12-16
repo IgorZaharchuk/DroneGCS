@@ -34,7 +34,7 @@ class Yolo11nReducedCopyDetector(
     private val appContext = context.applicationContext
     private val modelFile = File(appContext.cacheDir, "yolo11n-reduced-copy-$inputSize.tflite")
     private val candidateCount = candidatesFor(inputSize)
-    private val output = FloatArray((CLASS_COUNT + 4) * candidateCount)
+    private var output: FloatArray? = null
     private var initReport: String = "Not initialized"
     private var closed = false
 
@@ -70,6 +70,7 @@ class Yolo11nReducedCopyDetector(
                 modelFile.outputStream().use { target -> source.copyTo(target) }
             }
         }
+        output = FloatArray((CLASS_COUNT + 4) * candidateCount)
         initReport = VulkanYuvPreprocessor.initializeReducedCopyHtpSession(
             modelFile.absolutePath,
             appContext.applicationInfo.nativeLibraryDir,
@@ -96,6 +97,7 @@ class Yolo11nReducedCopyDetector(
         require(input.isDirect) { "Reduced-copy NV21 input must be a direct ByteBuffer" }
 
         val startedNs = SystemClock.elapsedRealtimeNanos()
+        val outputTensor = checkNotNull(output) { "Output tensor is not initialized" }
         val nativeReport = VulkanYuvPreprocessor.runReducedCopyNv21Htp(
             input = input,
             inputOffset = input.position(),
@@ -105,7 +107,7 @@ class Yolo11nReducedCopyDetector(
             height = frame.height,
             rotationDegrees = frame.rotationDegrees,
             outputSize = inputSize,
-            output = output,
+            output = outputTensor,
         )
         check(nativeReport.startsWith("PASS | ")) {
             "Reduced-copy Vulkan/HTP inference failed: $nativeReport"
@@ -114,7 +116,7 @@ class Yolo11nReducedCopyDetector(
         val transform = createTransform(frame.width, frame.height, frame.rotationDegrees)
         val decodeStartedNs = SystemClock.elapsedRealtimeNanos()
         val decoded = decoder.decodeProfiled(
-            YoloOutputTensor(intArrayOf(1, CLASS_COUNT + 4, candidateCount), output),
+            YoloOutputTensor(intArrayOf(1, CLASS_COUNT + 4, candidateCount), outputTensor),
             transform,
         )
         val decodeWallMs = elapsedMs(decodeStartedNs)
