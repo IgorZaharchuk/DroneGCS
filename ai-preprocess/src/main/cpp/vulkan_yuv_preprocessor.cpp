@@ -698,7 +698,9 @@ std::string runAhwbInputQualification(
                            (inputSize / 32) * (inputSize / 32);
     const auto outputType = MakeRankedTensorType<float>({1, 84, candidates});
     auto alignment = inputReq->Alignment();
-    if (!alignment || *alignment == 0) return "FAIL | Invalid HTP input alignment";
+    if (!alignment || *alignment == 0 || ((*alignment) & ((*alignment) - 1)) != 0) {
+        return "FAIL | Invalid HTP input alignment";
+    }
     const size_t requestedBytes = std::max(*inputBytes, elements * sizeof(float));
     const size_t allocationBytes = (requestedBytes + *alignment - 1) & ~(*alignment - 1);
 
