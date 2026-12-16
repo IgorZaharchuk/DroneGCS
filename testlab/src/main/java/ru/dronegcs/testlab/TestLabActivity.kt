@@ -4,7 +4,6 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
@@ -60,7 +59,6 @@ class TestLabActivity : Activity() {
         runAllButton = button("Запустить все") { runTests(TestCatalog.tests) }
         actions.addView(runAllButton, weightedParams())
         actions.addView(button("Стоп") { stopRequested.set(true); appendLog("WARN", "Stop requested") }, weightedParams())
-        actions.addView(button("Camera FPS") { startActivity(Intent(this, CameraFpsDiagnosticActivity::class.java)) }, weightedParams())
         root.addView(actions)
 
         val copyActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
