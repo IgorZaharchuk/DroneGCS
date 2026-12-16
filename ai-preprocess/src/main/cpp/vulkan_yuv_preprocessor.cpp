@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 #include <new>
+#include <memory>
 #if defined(__aarch64__)
 #include <arm_neon.h>
 #endif
@@ -776,6 +777,220 @@ std::string runAhwbInputQualification(
            "; vulkanImport=NOT_TESTED";
 }
 
+
+
+struct ReducedCopyHtpSession {
+    std::unique_ptr<Environment> environment;
+    std::unique_ptr<CompiledModel> model;
+    std::vector<TensorBuffer> inputs;
+    std::vector<TensorBuffer> outputs;
+    int inputSize = 0;
+    size_t inputElements = 0;
+    size_t outputElements = 0;
+    std::string inputType;
+    std::string outputType;
+};
+std::unique_ptr<ReducedCopyHtpSession> gReducedCopySession;
+
+std::string initializeReducedCopyHtpSession(
+    const std::string& modelPath, const std::string& nativeLibraryDir, int inputSize) {
+    if (inputSize != 960 && inputSize != 1280) {
+        return "FAIL | Reduced-copy supports YOLO11n 960 or 1280 profiles only";
+    }
+    if (gReducedCopySession && gReducedCopySession->inputSize == inputSize) {
+        return "PASS | persistentHtpSession=reused; inputType=" +
+            gReducedCopySession->inputType + "; outputType=" + gReducedCopySession->outputType;
+    }
+    gReducedCopySession.reset();
+    auto session = std::make_unique<ReducedCopyHtpSession>();
+    std::vector<EnvironmentOptions::Option> environmentOptions;
+    environmentOptions.emplace_back(EnvironmentOptions::Tag::kDispatchLibraryDir, nativeLibraryDir.c_str());
+    environmentOptions.emplace_back(EnvironmentOptions::Tag::kCompilerPluginLibraryDir, nativeLibraryDir.c_str());
+    EnvironmentOptions options(environmentOptions);
+    auto environment = Environment::Create(options);
+    if (!environment) return "FAIL | LiteRT Qualcomm Environment creation failed";
+    session->environment = std::make_unique<Environment>(std::move(*environment));
+
+    auto model = CompiledModel::Create(*session->environment, modelPath, HwAccelerators::kNpu);
+    if (!model) return "FAIL | LiteRT YOLO11n HTP model compilation failed";
+    session->model = std::make_unique<CompiledModel>(std::move(*model));
+    auto delegated = session->model->IsNonCpuFullyAccelerated();
+    if (!delegated || !*delegated) {
+        return "FAIL | YOLO11n HTP model is not verified fully non-CPU accelerated";
+    }
+
+    auto inputReq = session->model->GetInputBufferRequirements(0);
+    auto outputReq = session->model->GetOutputBufferRequirements(0);
+    if (!inputReq || !outputReq) return "FAIL | HTP input/output requirements unavailable";
+    auto inputTypes = inputReq->SupportedTypes();
+    if (!inputTypes) return "FAIL | HTP input supported buffer types unavailable";
+    const bool supportsFastRpc =
+        std::find(inputTypes->begin(), inputTypes->end(), TensorBufferType::kFastRpc) != inputTypes->end();
+    const bool supportsDmaBuf =
+        std::find(inputTypes->begin(), inputTypes->end(), TensorBufferType::kDmaBuf) != inputTypes->end();
+    if (!supportsFastRpc && !supportsDmaBuf) {
+        std::string supported;
+        for (auto type : *inputTypes) {
+            if (!supported.empty()) supported += ",";
+            supported += managedBufferTypeName(type);
+        }
+        return "UNSUPPORTED | HTP input does not advertise FastRPC/DmaBuf; supported=" + supported;
+    }
+
+    const int candidates = (inputSize / 8) * (inputSize / 8) +
+                           (inputSize / 16) * (inputSize / 16) +
+                           (inputSize / 32) * (inputSize / 32);
+    const auto inputType = MakeRankedTensorType<float>({1, 3, inputSize, inputSize});
+    const auto outputType = MakeRankedTensorType<float>({1, 84, candidates});
+    auto inputBuffer = TensorBuffer::CreateManagedFromRequirements(
+        *session->environment, inputType, *inputReq);
+    if (!inputBuffer) return "FAIL | HTP managed input TensorBuffer allocation failed";
+    auto outputBuffer = TensorBuffer::CreateManagedFromRequirements(
+        *session->environment, outputType, *outputReq);
+    if (!outputBuffer) return "FAIL | HTP managed output TensorBuffer allocation failed";
+
+    auto actualInputType = inputBuffer->BufferType();
+    auto actualOutputType = outputBuffer->BufferType();
+    if (!actualInputType || !actualOutputType) {
+        return "FAIL | HTP TensorBuffer type query failed";
+    }
+    if (*actualInputType != TensorBufferType::kFastRpc &&
+        *actualInputType != TensorBufferType::kDmaBuf) {
+        return "UNSUPPORTED | HTP allocator selected non-shared input type=" +
+            managedBufferTypeName(*actualInputType);
+    }
+    auto packedInput = inputBuffer->PackedSize();
+    auto packedOutput = outputBuffer->PackedSize();
+    if (!packedInput || !packedOutput ||
+        *packedInput < size_t(3) * inputSize * inputSize * sizeof(float) ||
+        *packedOutput < size_t(84) * candidates * sizeof(float)) {
+        return "FAIL | HTP TensorBuffer packed sizes do not satisfy YOLO tensor contract";
+    }
+
+    session->inputType = managedBufferTypeName(*actualInputType);
+    session->outputType = managedBufferTypeName(*actualOutputType);
+    session->inputSize = inputSize;
+    session->inputElements = size_t(3) * inputSize * inputSize;
+    session->outputElements = size_t(84) * candidates;
+    session->inputs.emplace_back(std::move(*inputBuffer));
+    session->outputs.emplace_back(std::move(*outputBuffer));
+
+    // Verify that the shared allocation exposes the same address through Lock
+    // and the corresponding Qualcomm shared-buffer API before accepting frames.
+    void* sharedAddress = nullptr;
+    int sharedFd = -1;
+    if (*actualInputType == TensorBufferType::kDmaBuf) {
+        auto shared = session->inputs[0].GetDmaBuf();
+        if (!shared) return "FAIL | HTP DMA-BUF input handle unavailable";
+        sharedAddress = shared->addr;
+        sharedFd = shared->fd;
+    } else {
+        auto shared = session->inputs[0].GetFastRpcBuf();
+        if (!shared) return "FAIL | HTP FastRPC input handle unavailable";
+        sharedAddress = shared->addr;
+        sharedFd = shared->fd;
+    }
+    if (!sharedAddress || sharedFd < 0) return "FAIL | HTP shared input address/FD invalid";
+    struct stat sharedStat{};
+    if (::fstat(sharedFd, &sharedStat) != 0) {
+        return "FAIL | HTP shared input FD fstat failed; errno=" + std::to_string(errno);
+    }
+    auto inputLock = session->inputs[0].Lock(TensorBuffer::LockMode::kWrite);
+    if (!inputLock || !*inputLock) return "FAIL | HTP input Lock(kWrite) failed";
+    const bool addressMatch = *inputLock == sharedAddress;
+    auto inputUnlock = session->inputs[0].Unlock();
+    if (!inputUnlock) return "FAIL | HTP input Unlock failed during session validation";
+    if (!addressMatch) return "FAIL | HTP Lock pointer differs from shared-buffer address";
+
+    gReducedCopySession = std::move(session);
+    return "PASS | persistentHtpSession=ready; nonCpuFullyAccelerated=yes; inputType=" +
+        gReducedCopySession->inputType + "; outputType=" + gReducedCopySession->outputType +
+        "; sharedInputAddressMatch=yes; sharedInputFdValid=yes; inputBytes=" +
+        std::to_string(gReducedCopySession->inputElements * sizeof(float)) +
+        "; outputElements=" + std::to_string(gReducedCopySession->outputElements);
+}
+
+std::string runReducedCopyNv21Htp(
+    Runtime* r, JNIEnv* env, const uint8_t* nv21, size_t nv21Bytes,
+    int width, int height, int rowStride, int rotation, int inputSize,
+    float pad, jfloatArray outputArray) {
+    if (!r || !gReducedCopySession || !nv21 || !outputArray) {
+        return "FAIL | Reduced-copy runtime/session/input/output unavailable";
+    }
+    auto& session = *gReducedCopySession;
+    if (session.inputSize != inputSize || env->GetArrayLength(outputArray) !=
+        static_cast<jsize>(session.outputElements)) {
+        return "FAIL | Reduced-copy input profile or output tensor shape mismatch";
+    }
+    if (width <= 0 || height <= 0 || (width & 1) || (height & 1) ||
+        rowStride < width || (rotation != 0 && rotation != 90 && rotation != 180 && rotation != 270) ||
+        !std::isfinite(pad) || pad < 0.f || pad > 1.f) {
+        return "FAIL | Invalid NV21 dimensions, stride, rotation or pad";
+    }
+    const uint64_t required = uint64_t(height) * rowStride +
+        uint64_t(height / 2) * rowStride;
+    if (required > nv21Bytes || required > UINT32_MAX) {
+        return "FAIL | NV21 buffer is shorter than its declared dimensions/stride";
+    }
+
+    Params params{};
+    params.width = width;
+    params.height = height;
+    params.yStride = rowStride;
+    params.yPixel = 1;
+    params.targetWidth = inputSize;
+    params.targetHeight = inputSize;
+    params.rotation = rotation;
+    params.nv21 = 1;
+    params.nv21Stride = rowStride;
+    params.nv21Offset = 0;
+    params.pad = pad;
+    letterbox(&params);
+
+    const auto preprocessStart = std::chrono::steady_clock::now();
+    if (!ensureBuffer(r, &r->input, required)) {
+        return "FAIL | Vulkan NV21 input allocation failed: " + r->error;
+    }
+    std::memcpy(r->input.mapped, nv21, required);
+    if (!dispatch(r, params, static_cast<uint32_t>(required), nullptr, nullptr)) {
+        return "FAIL | Vulkan NV21 preprocessing failed: " + r->error;
+    }
+    const double preprocessMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - preprocessStart).count();
+
+    const auto transferStart = std::chrono::steady_clock::now();
+    auto inputLock = session.inputs[0].Lock(TensorBuffer::LockMode::kWrite);
+    if (!inputLock || !*inputLock) return "FAIL | HTP input Lock(kWrite) failed";
+    std::memcpy(*inputLock, r->output.mapped, session.inputElements * sizeof(float));
+    auto inputUnlock = session.inputs[0].Unlock();
+    if (!inputUnlock) return "FAIL | HTP input Unlock failed after reduced-copy transfer";
+    const double inputTransferMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - transferStart).count();
+
+    const auto runStart = std::chrono::steady_clock::now();
+    auto runResult = session.model->Run(session.inputs, session.outputs);
+    const double runMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - runStart).count();
+    if (!runResult) return "FAIL | Qualcomm HTP inference failed";
+
+    const auto readStart = std::chrono::steady_clock::now();
+    auto outputLock = session.outputs[0].Lock(TensorBuffer::LockMode::kRead);
+    if (!outputLock || !*outputLock) return "FAIL | HTP output Lock(kRead) failed";
+    env->SetFloatArrayRegion(outputArray, 0, static_cast<jsize>(session.outputElements),
+        static_cast<const jfloat*>(*outputLock));
+    auto outputUnlock = session.outputs[0].Unlock();
+    if (!outputUnlock) return "FAIL | HTP output Unlock failed";
+    if (env->ExceptionCheck()) return "FAIL | JNI failed to copy HTP output tensor";
+    const double readMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - readStart).count();
+
+    return "PASS | path=NV21->VulkanCHWFP32->oneMemcpy->HTP->YOLOTensor; inputType=" +
+        session.inputType + "; persistentSession=yes; nonCpuFullyAccelerated=yes; copiesToHtpInput=1; " +
+        "Stages ms: prep=" + std::to_string(preprocessMs) +
+        " write=" + std::to_string(inputTransferMs) +
+        " run=" + std::to_string(runMs) +
+        " read=" + std::to_string(readMs);
+}
 
 #endif
 
