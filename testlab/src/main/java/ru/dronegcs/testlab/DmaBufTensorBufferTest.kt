@@ -24,6 +24,22 @@ internal object DmaBufTensorBufferTest {
 
         val modelFile = modelFile(context)
             ?: return TestOutcome(TestStatus.SKIP, "YOLO11n 960 model asset unavailable")
+        val directImportProbe = try {
+            VulkanYuvPreprocessor.vulkanDmaBufImportCapabilityInfo(
+                modelFile.absolutePath,
+                context.applicationInfo.nativeLibraryDir,
+                960,
+            )
+        } catch (error: Throwable) {
+            return TestOutcome(TestStatus.FAIL, "Vulkan DMA-BUF import probe threw: ${error.message}")
+        }
+        if (directImportProbe.startsWith("FAIL |")) {
+            return TestOutcome(TestStatus.FAIL, directImportProbe)
+        }
+        if (!directImportProbe.startsWith("PASS |") && !directImportProbe.startsWith("UNSUPPORTED |")) {
+            return TestOutcome(TestStatus.FAIL, "Unexpected Vulkan DMA-BUF probe result: $directImportProbe")
+        }
+
         val source = try {
             VirtualVideoSource(context)
         } catch (error: Throwable) {
@@ -90,7 +106,7 @@ internal object DmaBufTensorBufferTest {
                     TestStatus.PASS,
                     "TensorBuffer::GetDmaBuf + FD lifecycle + HTP inference PASS; " +
                         "source=1920x1080 virtual YUV420; target=960 FP32; " +
-                        "Vulkan import and no-staging-copy are NOT tested; $report",
+                        "direct Vulkan import probe: $directImportProbe; $report",
                 )
             }
         }
