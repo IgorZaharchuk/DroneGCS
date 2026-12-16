@@ -40,6 +40,7 @@ internal object VirtualVideoPipelineTest {
             val inferenceTimes = ArrayList<Double>(MEASURED_FRAMES)
             val cpuTimes = ArrayList<Double>(MEASURED_FRAMES)
             val stageTotals = DoubleArray(6)
+            var stageSamples = 0
             var totalDetections = 0
             var busDetections = 0
             var personDetections = 0
@@ -65,7 +66,10 @@ internal object VirtualVideoPipelineTest {
                     busDetections += result.detections.count { it.classId == 5 }
                     personDetections += result.detections.count { it.classId == 0 }
                     if (result.detections.isNotEmpty()) framesWithDetections++
-                    parseStages(result.diagnostics.orEmpty())?.let { values -> for (i in values.indices) stageTotals[i] += values[i] }
+                    val parsedStages = parseStages(result.diagnostics.orEmpty())
+                        ?: return TestOutcome(TestStatus.FAIL, "Missing or malformed production stage timings at frame=$measuredIndex; diagnostics=${result.diagnostics}")
+                    for (i in parsedStages.indices) stageTotals[i] += parsedStages[i]
+                    stageSamples++
                     if (!result.diagnostics.orEmpty().contains("Preprocess backend: Vulkan")) return TestOutcome(TestStatus.FAIL, "Production detector did not select Vulkan at frame=$measuredIndex")
                     if (result.detections.any {
                         !it.confidence.isFinite() || it.confidence !in 0f..1f ||
@@ -79,6 +83,9 @@ internal object VirtualVideoPipelineTest {
             } finally { detector.close() }
 
             val thermalEnd = power.currentThermalStatus
+            if (stageSamples != MEASURED_FRAMES || stageTotals[2] <= 0.0 || stageTotals[4] + stageTotals[5] <= 0.0) {
+                return TestOutcome(TestStatus.FAIL, "Incomplete stage instrumentation: samples=$stageSamples/${MEASURED_FRAMES}; htpRunTotalMs=${stageTotals[2]}; decodeNmsTotalMs=${stageTotals[4] + stageTotals[5]}")
+            }
             val frames = pipelineTimes.size.coerceAtLeast(1)
             val avgStages = stageTotals.map { it / frames }
             val p95 = percentile(pipelineTimes, .95)
