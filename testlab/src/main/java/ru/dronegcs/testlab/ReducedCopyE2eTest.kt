@@ -132,7 +132,7 @@ internal object ReducedCopyE2eTest {
 
     private fun parseStages(diagnostics: String): Stages? {
         val match = Regex(
-            """Stages ms: prep=([0-9]+(?:\\.[0-9]+)?) write=([0-9]+(?:\\.[0-9]+)?) run=([0-9]+(?:\\.[0-9]+)?) read=([0-9]+(?:\\.[0-9]+)?)"""
+            """Stages ms: prep=([0-9]+(?:\.[0-9]+)?) write=([0-9]+(?:\.[0-9]+)?) run=([0-9]+(?:\.[0-9]+)?) read=([0-9]+(?:\.[0-9]+)?)"""
         ).find(diagnostics) ?: return null
         val values = match.groupValues.drop(1).map { it.toDoubleOrNull() ?: return null }
         if (values.size != 4 || values.any { !it.isFinite() || it <= 0.0 }) return null
@@ -141,7 +141,7 @@ internal object ReducedCopyE2eTest {
 
     private fun parseDecode(diagnostics: String): Decode? {
         val match = Regex(
-            """Decode ms: scores=([0-9]+(?:\\.[0-9]+)?) boxes=([0-9]+(?:\\.[0-9]+)?) nms=([0-9]+(?:\\.[0-9]+)?) wall=([0-9]+(?:\\.[0-9]+)?)"""
+            """Decode ms: scores=([0-9]+(?:\.[0-9]+)?) boxes=([0-9]+(?:\.[0-9]+)?) nms=([0-9]+(?:\.[0-9]+)?) wall=([0-9]+(?:\.[0-9]+)?)"""
         ).find(diagnostics) ?: return null
         val values = match.groupValues.drop(1).map { it.toDoubleOrNull() ?: return null }
         if (values.size != 4 || values.any { !it.isFinite() || it < 0.0 }) return null
