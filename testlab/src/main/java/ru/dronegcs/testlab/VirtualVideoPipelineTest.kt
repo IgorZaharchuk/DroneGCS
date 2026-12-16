@@ -158,8 +158,18 @@ internal object VirtualVideoPipelineTest {
                     return false to "managed-virtual-video-fast-rpc failed: " + reports.joinToString("; ")
                 }
             }
+            val y=frame.planes[0];val u=frame.planes[1];val v=frame.planes[2]
+            val directReport=ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor.managedYuv420FastRpcInferenceInfo(
+                modelFile.absolutePath,context.applicationInfo.nativeLibraryDir,960,
+                y.buffer,y.buffer.position(),y.buffer.limit(),y.rowStride,y.pixelStride,
+                u.buffer,u.buffer.position(),u.buffer.limit(),u.rowStride,u.pixelStride,
+                v.buffer,v.buffer.position(),v.buffer.limit(),v.rowStride,v.pixelStride,
+                frame.width,frame.height,frame.rotationDegrees,114f/255f)
+            reports += "NEON-direct: $directReport"
+            if(!directReport.startsWith("PASS | ")||!directReport.contains("inputSource=virtual-yuv420-neon-direct"))
+                return false to "managed direct NEON FastRPC path failed: "+reports.joinToString("; ")
             return true to "managed-virtual-video-fast-rpc=PASS; source=1920x1080 YUV420; " +
-                "preprocess=Vulkan+NEON; target=960 FP32; " + reports.joinToString("; ")
+                "preprocess=Vulkan+NEON+NEON-direct; target=960 FP32; " + reports.joinToString("; ")
         }
     }
 

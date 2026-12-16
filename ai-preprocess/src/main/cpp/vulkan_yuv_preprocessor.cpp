@@ -1,4 +1,5 @@
 #include <jni.h>
+#include "yuv_preprocessor.h"
 #ifndef VK_USE_PLATFORM_ANDROID_KHR
 #define VK_USE_PLATFORM_ANDROID_KHR
 #endif
@@ -278,6 +279,12 @@ void letterbox(Params* p) {
 
 
 
+struct Yuv420Input{
+const uint8_t* y;jint yPosition,yLimit;jlong yCapacity;jint yRow,yPixel;
+const uint8_t* u;jint uPosition,uLimit;jlong uCapacity;jint uRow,uPixel;
+const uint8_t* v;jint vPosition,vLimit;jlong vCapacity;jint vRow,vPixel;
+jint width,height,rotation;float pad;
+};
 #if DRONEGCS_HAS_LITERT_CPP
 using namespace litert;
 std::string managedBufferTypeName(TensorBufferType type) {
@@ -300,7 +307,8 @@ std::string runManagedTensorBufferQualification(
     const std::string& nativeLibraryDir,
     int inputSize,
     const float* tensorInput = nullptr,
-    size_t tensorElements = 0) {
+    size_t tensorElements = 0,
+    const Yuv420Input* yuvInput = nullptr) {
     using namespace litert;
     if (inputSize != 960 && inputSize != 1280) {
         return "FAIL | Unsupported input size; expected 960 or 1280";
@@ -366,19 +374,26 @@ std::string runManagedTensorBufferQualification(
     if (!inputLock || !*inputLock) return "FAIL | Managed input Lock(kWrite) failed";
     auto* inputValues = static_cast<float*>(*inputLock);
     const auto copyStart = std::chrono::steady_clock::now();
-    if (tensorInput != nullptr) {
-        if (tensorElements != inputElements) {
-            inputBuffer->Unlock();
-            return "FAIL | Virtual-frame tensor length does not match model input";
-        }
-        std::memcpy(inputValues, tensorInput, inputElements * sizeof(float));
-    } else {
-        for (size_t i = 0; i < inputElements; ++i) {
-            inputValues[i] = 0.114f + float(i % 31) * (0.5f / 31.0f);
-        }
+    if (*inputBytes < inputElements * sizeof(float)) {
+        auto unlock=inputBuffer->Unlock();
+        if(!unlock)return "FAIL | Managed input Unlock failed after undersized buffer";
+        return "FAIL | Managed input buffer is smaller than the FP32 tensor";
     }
-    const double inputCopyMs = std::chrono::duration<double, std::milli>(
-        std::chrono::steady_clock::now() - copyStart).count();
+    const char* inputSource="synthetic";
+    bool inputPrepared=true;
+    if(yuvInput){
+        inputPrepared=dronegcs_preprocess_yuv420(
+            yuvInput->y,yuvInput->yPosition,yuvInput->yLimit,yuvInput->yCapacity,yuvInput->yRow,yuvInput->yPixel,
+            yuvInput->u,yuvInput->uPosition,yuvInput->uLimit,yuvInput->uCapacity,yuvInput->uRow,yuvInput->uPixel,
+            yuvInput->v,yuvInput->vPosition,yuvInput->vLimit,yuvInput->vCapacity,yuvInput->vRow,yuvInput->vPixel,
+            yuvInput->width,yuvInput->height,yuvInput->rotation,inputValues,inputSize,inputSize,yuvInput->pad,true);
+        inputSource="virtual-yuv420-neon-direct";
+    }else if(tensorInput){
+        if(tensorElements!=inputElements){auto unlock=inputBuffer->Unlock();if(!unlock)return "FAIL | Managed input Unlock failed after tensor shape mismatch";return "FAIL | Virtual-frame tensor length does not match model input";}
+        std::memcpy(inputValues,tensorInput,inputElements*sizeof(float));inputSource="virtual-video-floatarray-copy";
+    }else{for(size_t i=0;i<inputElements;++i)inputValues[i]=0.114f+float(i%31u)*(0.5f/31.0f);}
+    const double inputPrepareMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-copyStart).count();
+    if(!inputPrepared){auto unlock=inputBuffer->Unlock();if(!unlock)return "FAIL | NEON preprocessing failed and managed input Unlock also failed";return "FAIL | Direct NEON preprocessing into managed FastRPC input failed";}
     lockStart = std::chrono::steady_clock::now();
     auto inputUnlock = inputBuffer->Unlock();
     const double inputUnlockMs = std::chrono::duration<double, std::milli>(
@@ -419,8 +434,8 @@ std::string runManagedTensorBufferQualification(
         "; inputRequirementsBytes=" + std::to_string(*inputBytes) +
         "; outputRequirementsBytes=" + std::to_string(*outputBytes) +
         "; lockWriteMs=" + std::to_string(inputLockMs) +
-        "; inputCopyMs=" + std::to_string(inputCopyMs) +
-        "; inputSource=" + std::string(tensorInput ? "virtual-video" : "synthetic") +
+        "; inputPrepareMs=" + std::to_string(inputPrepareMs) +
+        "; inputSource=" + std::string(inputSource) +
         "; unlockWriteMs=" + std::to_string(inputUnlockMs) +
         "; runMs=" + std::to_string(runMs) +
         "; lockReadMs=" + std::to_string(outputLockMs) +
@@ -550,6 +565,29 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeManagedTensorBufferIn
     env->ReleaseStringUTFChars(modelPath, modelChars);
     env->ReleaseStringUTFChars(nativeLibraryDir, libraryChars);
     return env->NewStringUTF(diagnostic.c_str());
+}
+
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeManagedYuv420FastRpcInferenceInfo(
+JNIEnv* env,jobject,jstring modelPath,jstring nativeLibraryDir,jint inputSize,
+jobject yb,jint yp,jint yl,jint yrs,jint yps,jobject ub,jint up,jint ul,jint urs,jint ups,
+jobject vb,jint vp,jint vl,jint vrs,jint vps,jint width,jint height,jint rotation,jfloat pad){
+if(!modelPath||!nativeLibraryDir||!yb||!ub||!vb)return env->NewStringUTF("FAIL | Missing model, library path or YUV plane");
+auto* y=static_cast<const uint8_t*>(env->GetDirectBufferAddress(yb));auto* u=static_cast<const uint8_t*>(env->GetDirectBufferAddress(ub));auto* v=static_cast<const uint8_t*>(env->GetDirectBufferAddress(vb));
+const jlong yc=env->GetDirectBufferCapacity(yb),uc=env->GetDirectBufferCapacity(ub),vc=env->GetDirectBufferCapacity(vb);
+if(!y||!u||!v||inputSize!=960||width<=0||height<=0||(rotation!=0&&rotation!=90&&rotation!=180&&rotation!=270)||!std::isfinite(pad)||pad<0||pad>1)
+return env->NewStringUTF("FAIL | Invalid direct YUV420 frame or unsupported input profile");
+const char* model=env->GetStringUTFChars(modelPath,nullptr);const char* libs=env->GetStringUTFChars(nativeLibraryDir,nullptr);
+if(!model||!libs){if(model)env->ReleaseStringUTFChars(modelPath,model);if(libs)env->ReleaseStringUTFChars(nativeLibraryDir,libs);return env->NewStringUTF("FAIL | Unable to read model or library path");}
+std::string diagnostic;
+#if DRONEGCS_HAS_LITERT_CPP
+Yuv420Input frame{y,yp,yl,yc,yrs,yps,u,up,ul,uc,urs,ups,v,vp,vl,vc,vrs,vps,width,height,rotation,pad};
+diagnostic=runManagedTensorBufferQualification(model,libs,inputSize,nullptr,0,&frame);
+#else
+diagnostic="UNSUPPORTED | LiteRT C++ SDK was not staged for this build";
+#endif
+env->ReleaseStringUTFChars(modelPath,model);env->ReleaseStringUTFChars(nativeLibraryDir,libs);return env->NewStringUTF(diagnostic.c_str());
 }
 
 extern "C" JNIEXPORT jstring JNICALL

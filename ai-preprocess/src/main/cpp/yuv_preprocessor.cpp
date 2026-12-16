@@ -41,51 +41,23 @@ inline void mapToSource(int x, int y, int width, int height, int rotation, int& 
     }
 }
 
-extern "C" JNIEXPORT jboolean JNICALL
-Java_ru_dronegcs_ai_preprocess_NativeYuvPreprocessor_process(
-    JNIEnv* env, jobject,
-    jobject yBuffer, jint yPosition, jint yLimit, jint yRow, jint yPixel,
-    jobject uBuffer, jint uPosition, jint uLimit, jint uRow, jint uPixel,
-    jobject vBuffer, jint vPosition, jint vLimit, jint vRow, jint vPixel,
-    jint width, jint height, jint format, jint rotation,
-    jfloatArray outputArray, jint targetWidth, jint targetHeight, jfloat pad, jboolean useNeon) {
-
-    // Native acceleration is deliberately limited to three-plane YUV_420_888.
-    // NV21 remains on the bounds-checked Kotlin path until its producer layout
-    // is represented explicitly rather than inferred from the luma row stride.
-    if (format != 1 || !yBuffer || !uBuffer || !vBuffer ||
-        width <= 0 || height <= 0 || targetWidth <= 0 || targetHeight <= 0 ||
-        (rotation != 0 && rotation != 90 && rotation != 180 && rotation != 270) ||
-        !std::isfinite(pad) || pad < 0.0f || pad > 1.0f) return JNI_FALSE;
-
-    auto* yBase = static_cast<uint8_t*>(env->GetDirectBufferAddress(yBuffer));
-    auto* uBase = static_cast<uint8_t*>(env->GetDirectBufferAddress(uBuffer));
-    auto* vBase = static_cast<uint8_t*>(env->GetDirectBufferAddress(vBuffer));
-    const jlong yCapacity = env->GetDirectBufferCapacity(yBuffer);
-    const jlong uCapacity = env->GetDirectBufferCapacity(uBuffer);
-    const jlong vCapacity = env->GetDirectBufferCapacity(vBuffer);
-    if (!yBase || !uBase || !vBase ||
-        !planeFits(yPosition, yLimit, yCapacity, width, height, yRow, yPixel) ||
-        !planeFits(uPosition, uLimit, uCapacity, (width + 1) / 2, (height + 1) / 2, uRow, uPixel) ||
-        !planeFits(vPosition, vLimit, vCapacity, (width + 1) / 2, (height + 1) / 2, vRow, vPixel)) {
-        return JNI_FALSE;
-    }
-
-    const int orientedWidth = (rotation == 90 || rotation == 270) ? height : width;
-    const int orientedHeight = (rotation == 90 || rotation == 270) ? width : height;
-    const jlong pixels64 = static_cast<jlong>(targetWidth) * targetHeight;
-    if (pixels64 <= 0 || pixels64 > std::numeric_limits<jint>::max() / 3 ||
-        !outputArray || env->GetArrayLength(outputArray) != pixels64 * 3) return JNI_FALSE;
-    const int pixels = static_cast<int>(pixels64);
-
-    const uint8_t* yp = yBase + yPosition;
-    const uint8_t* up = uBase + uPosition;
-    const uint8_t* vp = vBase + vPosition;
-
-    jboolean copied = JNI_FALSE;
-    auto* out = env->GetFloatArrayElements(outputArray, &copied);
-    if (!out) return JNI_FALSE;
-    std::fill(out, out + pixels * 3, pad);
+extern "C" bool dronegcs_preprocess_yuv420(
+const uint8_t* yBase,jint yPosition,jint yLimit,jlong yCapacity,jint yRow,jint yPixel,
+const uint8_t* uBase,jint uPosition,jint uLimit,jlong uCapacity,jint uRow,jint uPixel,
+const uint8_t* vBase,jint vPosition,jint vLimit,jlong vCapacity,jint vRow,jint vPixel,
+jint width,jint height,jint rotation,float* out,jint targetWidth,jint targetHeight,float pad,bool useNeon){
+if(!yBase||!uBase||!vBase||!out||width<=0||height<=0||targetWidth<=0||targetHeight<=0||
+(rotation!=0&&rotation!=90&&rotation!=180&&rotation!=270)||!std::isfinite(pad)||pad<0.0f||pad>1.0f)return false;
+if(!planeFits(yPosition,yLimit,yCapacity,width,height,yRow,yPixel)||
+!planeFits(uPosition,uLimit,uCapacity,(width+1)/2,(height+1)/2,uRow,uPixel)||
+!planeFits(vPosition,vLimit,vCapacity,(width+1)/2,(height+1)/2,vRow,vPixel))return false;
+const int orientedWidth=(rotation==90||rotation==270)?height:width;
+const int orientedHeight=(rotation==90||rotation==270)?width:height;
+const jlong pixels64=static_cast<jlong>(targetWidth)*targetHeight;
+if(pixels64<=0||pixels64>std::numeric_limits<jint>::max()/3)return false;
+const int pixels=static_cast<int>(pixels64);
+const uint8_t* yp=yBase+yPosition;const uint8_t* up=uBase+uPosition;const uint8_t* vp=vBase+vPosition;
+std::fill(out,out+pixels*3,pad);
 
     const float scale = std::min(static_cast<float>(targetWidth) / orientedWidth,
                                  static_cast<float>(targetHeight) / orientedHeight);
@@ -161,7 +133,7 @@ Java_ru_dronegcs_ai_preprocess_NativeYuvPreprocessor_process(
     };
 
 #if defined(__aarch64__) && defined(__ARM_NEON)
-    if (useNeon == JNI_TRUE) {
+    if (useNeon) {
     // Four output pixels per SIMD batch. Strided YUV reads are gathered safely
     // using the precomputed maps; interpolation and BT.601 conversion are NEON.
     // Keep the scalar tail so odd resize widths use exactly the same code path.
@@ -242,9 +214,30 @@ Java_ru_dronegcs_ai_preprocess_NativeYuvPreprocessor_process(
         for (int dx = 0; dx < rw; ++dx) processScalarPixel(dy, dx);
     }
 #endif
-    env->ReleaseFloatArrayElements(outputArray, out, 0);
-    return JNI_TRUE;
+    return true;
 }
+
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_ru_dronegcs_ai_preprocess_NativeYuvPreprocessor_process(JNIEnv* env,jobject,
+jobject yBuffer,jint yPosition,jint yLimit,jint yRow,jint yPixel,
+jobject uBuffer,jint uPosition,jint uLimit,jint uRow,jint uPixel,
+jobject vBuffer,jint vPosition,jint vLimit,jint vRow,jint vPixel,
+jint width,jint height,jint format,jint rotation,jfloatArray outputArray,
+jint targetWidth,jint targetHeight,jfloat pad,jboolean useNeon){
+if(format!=1||!yBuffer||!uBuffer||!vBuffer||!outputArray||width<=0||height<=0||targetWidth<=0||targetHeight<=0)return JNI_FALSE;
+const jlong count=static_cast<jlong>(targetWidth)*targetHeight*3;
+if(count<=0||count>std::numeric_limits<jint>::max()||env->GetArrayLength(outputArray)!=count)return JNI_FALSE;
+auto* y=static_cast<const uint8_t*>(env->GetDirectBufferAddress(yBuffer));
+auto* u=static_cast<const uint8_t*>(env->GetDirectBufferAddress(uBuffer));
+auto* v=static_cast<const uint8_t*>(env->GetDirectBufferAddress(vBuffer));
+const jlong yc=env->GetDirectBufferCapacity(yBuffer),uc=env->GetDirectBufferCapacity(uBuffer),vc=env->GetDirectBufferCapacity(vBuffer);
+jfloat* output=env->GetFloatArrayElements(outputArray,nullptr);if(!output)return JNI_FALSE;
+const bool ok=dronegcs_preprocess_yuv420(y,yPosition,yLimit,yc,yRow,yPixel,u,uPosition,uLimit,uc,uRow,uPixel,
+v,vPosition,vLimit,vc,vRow,vPixel,width,height,rotation,output,targetWidth,targetHeight,pad,useNeon==JNI_TRUE);
+env->ReleaseFloatArrayElements(outputArray,output,ok?0:JNI_ABORT);return ok?JNI_TRUE:JNI_FALSE;
+}
+
 
 
 extern "C" JNIEXPORT jboolean JNICALL
