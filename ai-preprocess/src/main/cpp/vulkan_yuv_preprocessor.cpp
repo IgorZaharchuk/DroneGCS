@@ -69,6 +69,7 @@ struct Runtime {
     bool externalHostMemorySupported=false;
     VkDeviceSize hostPointerAlignment=0;
     PFN_vkGetMemoryHostPointerPropertiesEXT getMemoryHostPointerProperties=nullptr;
+    PFN_vkGetPhysicalDeviceProperties2KHR getPhysicalDeviceProperties2=nullptr;
     ~Runtime() {
         if(device) {
             vkDeviceWaitIdle(device);
@@ -146,8 +147,19 @@ void updateDescriptors(Runtime* r) {
 bool init(Runtime* r) {
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName="DroneGCS Vulkan YUV"; app.apiVersion=VK_API_VERSION_1_0;
+    uint32_t instanceExtensionCount=0;
+    std::vector<VkExtensionProperties> instanceExtensions;
+    if(vkEnumerateInstanceExtensionProperties(nullptr,&instanceExtensionCount,nullptr)==VK_SUCCESS&&instanceExtensionCount){
+        instanceExtensions.resize(instanceExtensionCount);
+        if(vkEnumerateInstanceExtensionProperties(nullptr,&instanceExtensionCount,instanceExtensions.data())!=VK_SUCCESS)instanceExtensions.clear();
+    }
+    bool properties2Available=false;
+    for(const auto& extension:instanceExtensions)if(std::strcmp(extension.extensionName,VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME)==0){properties2Available=true;break;}
+    const char* enabledInstanceExtensions[]={VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME};
     VkInstanceCreateInfo ii{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO}; ii.pApplicationInfo=&app;
+    if(properties2Available){ii.enabledExtensionCount=1;ii.ppEnabledExtensionNames=enabledInstanceExtensions;}
     VkResult vr=vkCreateInstance(&ii,nullptr,&r->instance);
+    if(vr==VK_SUCCESS&&properties2Available)r->getPhysicalDeviceProperties2=reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2KHR>(vkGetInstanceProcAddr(r->instance,"vkGetPhysicalDeviceProperties2KHR"));
     if(vr!=VK_SUCCESS){r->error=vkError("vkCreateInstance",vr);return false;}
     uint32_t count=0; vr=vkEnumeratePhysicalDevices(r->instance,&count,nullptr);
     if(vr!=VK_SUCCESS||!count){r->error="No Vulkan physical device";return false;}
@@ -181,12 +193,14 @@ bool init(Runtime* r) {
     vkGetDeviceQueue(r->device,r->queueFamily,0,&r->queue);
     if(r->externalHostMemorySupported){
         r->getMemoryHostPointerProperties=reinterpret_cast<PFN_vkGetMemoryHostPointerPropertiesEXT>(vkGetDeviceProcAddr(r->device,"vkGetMemoryHostPointerPropertiesEXT"));
-        VkPhysicalDeviceExternalMemoryHostPropertiesEXT hostProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
-        VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
-        properties.pNext=&hostProperties;
-        vkGetPhysicalDeviceProperties2(r->physical,&properties);
-        r->hostPointerAlignment=hostProperties.minImportedHostPointerAlignment;
-        if(!r->getMemoryHostPointerProperties||!r->hostPointerAlignment)r->externalHostMemorySupported=false;
+        if(r->getPhysicalDeviceProperties2){
+            VkPhysicalDeviceExternalMemoryHostPropertiesEXT hostProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
+            VkPhysicalDeviceProperties2KHR properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+            properties.pNext=&hostProperties;
+            r->getPhysicalDeviceProperties2(r->physical,&properties);
+            r->hostPointerAlignment=hostProperties.minImportedHostPointerAlignment;
+        }
+        if(!r->getMemoryHostPointerProperties||!r->getPhysicalDeviceProperties2||!r->hostPointerAlignment)r->externalHostMemorySupported=false;
     }
     VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pi.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT; pi.queueFamilyIndex=r->queueFamily;
