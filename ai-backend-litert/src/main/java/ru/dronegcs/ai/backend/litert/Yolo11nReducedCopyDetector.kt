@@ -156,6 +156,7 @@ class Yolo11nReducedCopyDetector(
         if (!closed) {
             closed = true
             initReport = "Closed"
+            output = null
             VulkanYuvPreprocessor.shutdown()
         }
     }
