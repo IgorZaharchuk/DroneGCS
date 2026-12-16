@@ -26,9 +26,9 @@ internal object VirtualVideoPipelineTest {
             return TestOutcome(TestStatus.SKIP, "Virtual video assets unavailable: ${error.message}")
         }
         source.use {
-            val integrated = runManagedFastRpcVirtualFrameCheck(context, source)
+            val integrated = runManagedVirtualFrameCheck(context, source)
             val summaries = mutableListOf<String>()
-            summaries += "managed FastRPC routes " + (if (integrated.first) "PASS" else "FAIL") + ": " + integrated.second
+            summaries += "managed FastRPC/DMA-BUF routes " + (if (integrated.first) "PASS" else "FAIL") + ": " + integrated.second
             var allDetections = 0
             var busDetections = 0
             var personDetections = 0
@@ -126,16 +126,16 @@ internal object VirtualVideoPipelineTest {
     }
 
 
-    private fun runManagedFastRpcVirtualFrameCheck(
+    private fun runManagedVirtualFrameCheck(
         context: Context,
         source: VirtualVideoSource,
     ): Pair<Boolean, String> {
-        val modelFile = modelFile(context, 960) ?: return false to "managed-virtual-video-fast-rpc: 960 model asset missing"
+        val modelFile = modelFile(context, 960) ?: return false to "managed-virtual-video-buffer-routes: 960 model asset missing"
 
         val frame = try {
             source.frame(0, PixelFormat.YUV_420_888)
         } catch (error: Throwable) {
-            return false to "managed-virtual-video-fast-rpc: source frame failed: ${error.message}"
+            return false to "managed-virtual-video-buffer-routes: source frame failed: ${error.message}"
         }
         frame.use {
             val reports = mutableListOf<String>()
@@ -147,11 +147,11 @@ internal object VirtualVideoPipelineTest {
                 try {
                     preprocessor.process(frame, 960, 960, tensor)
                 } catch (error: Throwable) {
-                    return false to "managed-virtual-video-fast-rpc: preprocessing failed: ${error.message}"
+                    return false to "managed-virtual-video-buffer-routes: preprocessing failed: ${error.message}"
                 }
                 val expected = if (useVulkan) "Vulkan" else "NEON"
                 if (preprocessor.lastBackend != expected) {
-                    return false to "managed-virtual-video-fast-rpc: expected $expected, got ${preprocessor.lastBackend}"
+                    return false to "managed-virtual-video-buffer-routes: expected $expected, got ${preprocessor.lastBackend}"
                 }
                 val report = ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor.managedTensorBufferInferenceInfo(
                     modelFile.absolutePath,
@@ -161,7 +161,7 @@ internal object VirtualVideoPipelineTest {
                 )
                 reports += "$expected: $report"
                 if (!report.startsWith("PASS | ") || !report.contains("inputSource=virtual-video")) {
-                    return false to "managed-virtual-video-fast-rpc failed: " + reports.joinToString("; ")
+                    return false to "managed-virtual-video-buffer-routes failed: " + reports.joinToString("; ")
                 }
             }
             val y=frame.planes[0];val u=frame.planes[1];val v=frame.planes[2]
