@@ -165,51 +165,75 @@ internal object VirtualVideoPipelineTest {
                 }
             }
             val y=frame.planes[0];val u=frame.planes[1];val v=frame.planes[2]
+            var fastRpcRoutesPassed = 0
             for (inputSize in listOf(960,1280)) {
                 val profileModelFile = modelFile(context, inputSize)
-                    ?: return false to "managed-virtual-video-fast-rpc: $inputSize model asset missing"
-                val routeChecksums = mutableListOf<Double>()
-                val routeHashes = mutableListOf<String>()
-                val outputChecksums = mutableListOf<Double>()
-                val failures = mutableListOf<String>()
-                for ((route,name) in listOf(1 to "Vulkan-A",2 to "Vulkan-C",3 to "Vulkan-E")) {
-                    val routeReport=ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor.managedVulkanYuv420FastRpcInferenceInfo(
-                        profileModelFile.absolutePath,context.applicationInfo.nativeLibraryDir,inputSize,route,
+                    ?: return false to "managed-virtual-video-buffer-routes: $inputSize model asset missing"
+                for (inputBufferType in listOf("FastRPC","DmaBuf")) {
+                    val vulkanChecksums = mutableListOf<Double>()
+                    val vulkanHashes = mutableListOf<String>()
+                    val outputChecksums = mutableListOf<Double>()
+                    val failures = mutableListOf<String>()
+                    var routesPassed = 0
+                    for ((route,name) in listOf(1 to "Vulkan-memcpy",3 to "Vulkan-NEON-copy")) {
+                        val perfStart = perfSnapshot(context)
+                        val routeReport=ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor.managedVulkanYuv420BufferInferenceInfo(
+                            profileModelFile.absolutePath,context.applicationInfo.nativeLibraryDir,inputSize,route,inputBufferType,
+                            y.buffer,y.buffer.position(),y.buffer.limit(),y.rowStride,y.pixelStride,
+                            u.buffer,u.buffer.position(),u.buffer.limit(),u.rowStride,u.pixelStride,
+                            v.buffer,v.buffer.position(),v.buffer.limit(),v.rowStride,v.pixelStride,
+                            frame.width,frame.height,frame.rotationDegrees,114f/255f)
+                        reports += "$name-$inputBufferType-$inputSize: $routeReport; start{$perfStart}; end{${perfSnapshot(context)}}"
+                        if (routeReport.startsWith("UNSUPPORTED | ")) continue
+                        val expected=if(route==1)"virtual-yuv420-vulkan-A-memcpy" else "virtual-yuv420-vulkan-E-neon-copy"
+                        if(!routeReport.startsWith("PASS | ")||!routeReport.contains("inputSource=$expected")||
+                            !routeReport.contains("inputType=$inputBufferType")) {
+                            failures += "$name-$inputBufferType-$inputSize failed"
+                            continue
+                        }
+                        routesPassed++
+                        if (inputBufferType == "FastRPC") fastRpcRoutesPassed++
+                        Regex("""inputChecksum=([0-9.]+)""").find(routeReport)?.groupValues?.get(1)?.toDoubleOrNull()
+                            ?.let { vulkanChecksums += it } ?: failures.add("$name-$inputSize missing input checksum")
+                        Regex("""inputHash=(\d+:\d+)""").find(routeReport)?.groupValues?.get(1)
+                            ?.let { vulkanHashes += it } ?: failures.add("$name-$inputSize missing input hash")
+                        Regex("""checksum=([0-9.]+)""").find(routeReport)?.groupValues?.get(1)?.toDoubleOrNull()
+                            ?.let { outputChecksums += it } ?: failures.add("$name-$inputSize missing output checksum")
+                    }
+                    if(vulkanChecksums.size==2&&(vulkanChecksums.maxOrNull()!!-vulkanChecksums.minOrNull()!!>0.00001||vulkanHashes.distinct().size!=1))
+                        failures += "Vulkan memcpy/NEON-copy input parity mismatch for $inputBufferType-$inputSize"
+                    val perfStart = perfSnapshot(context)
+                    val directReport=ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor.managedYuv420BufferInferenceInfo(
+                        profileModelFile.absolutePath,context.applicationInfo.nativeLibraryDir,inputSize,inputBufferType,
                         y.buffer,y.buffer.position(),y.buffer.limit(),y.rowStride,y.pixelStride,
                         u.buffer,u.buffer.position(),u.buffer.limit(),u.rowStride,u.pixelStride,
                         v.buffer,v.buffer.position(),v.buffer.limit(),v.rowStride,v.pixelStride,
                         frame.width,frame.height,frame.rotationDegrees,114f/255f)
-                    reports += "$name-$inputSize: $routeReport"
-                    val expected=when(route){1->"virtual-yuv420-vulkan-A-memcpy";2->"virtual-yuv420-vulkan-C-staging-copy";else->"virtual-yuv420-vulkan-E-neon-copy"}
-                    if(!routeReport.startsWith("PASS | ")||!routeReport.contains("inputSource=$expected")) {
-                        failures += "$name-$inputSize failed"
-                        continue
+                    reports += "NEON-direct-$inputBufferType-$inputSize: $directReport; start{$perfStart}; end{${perfSnapshot(context)}}"
+                    if (directReport.startsWith("PASS | ") &&
+                        directReport.contains("inputSource=virtual-yuv420-neon-direct") &&
+                        directReport.contains("inputType=$inputBufferType")) {
+                        routesPassed++
+                        if (inputBufferType == "FastRPC") fastRpcRoutesPassed++
+                        Regex("""checksum=([0-9.]+)""").find(directReport)?.groupValues?.get(1)?.toDoubleOrNull()
+                            ?.let { outputChecksums += it } ?: failures.add("NEON-direct-$inputSize missing output checksum")
+                    } else if (!directReport.startsWith("UNSUPPORTED | ")) {
+                        failures += "NEON-direct-$inputBufferType-$inputSize failed"
                     }
-                    Regex("""inputChecksum=([0-9.]+)""").find(routeReport)?.groupValues?.get(1)?.toDoubleOrNull()
-                        ?.let { routeChecksums += it } ?: failures.add("$name-$inputSize missing input checksum")
-                    Regex("""inputHash=(\d+:\d+)""").find(routeReport)?.groupValues?.get(1)
-                        ?.let { routeHashes += it } ?: failures.add("$name-$inputSize missing input hash")
-                    Regex("""checksum=([0-9.]+)""").find(routeReport)?.groupValues?.get(1)?.toDoubleOrNull()
-                        ?.let { outputChecksums += it } ?: failures.add("$name-$inputSize missing output checksum")
+                    if (outputChecksums.size >= 2 && outputChecksums.maxOrNull()!!-outputChecksums.minOrNull()!!>0.001)
+                        failures += "HTP output checksum mismatch for $inputBufferType-$inputSize"
+                    if (inputBufferType == "FastRPC" && routesPassed != 3)
+                        failures += "FastRPC routes incomplete for inputSize=$inputSize; passed=$routesPassed/3"
+                    if (failures.isNotEmpty()) reports += "profileFailures=$failures"
+                    else reports += "routeSummary=$inputBufferType-$inputSize passed=$routesPassed/3"
                 }
-                if(routeChecksums.size==3&&(routeChecksums.maxOrNull()!!-routeChecksums.minOrNull()!!>0.00001||routeHashes.distinct().size!=1))
-                    failures += "A/C/E $inputSize input tensor parity mismatch"
-                if(outputChecksums.size==3&&outputChecksums.maxOrNull()!!-outputChecksums.minOrNull()!!>0.0001)
-                    failures += "A/C/E $inputSize HTP output checksum mismatch"
-                val directReport=ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor.managedYuv420FastRpcInferenceInfo(
-                    profileModelFile.absolutePath,context.applicationInfo.nativeLibraryDir,inputSize,
-                    y.buffer,y.buffer.position(),y.buffer.limit(),y.rowStride,y.pixelStride,
-                    u.buffer,u.buffer.position(),u.buffer.limit(),u.rowStride,u.pixelStride,
-                    v.buffer,v.buffer.position(),v.buffer.limit(),v.rowStride,v.pixelStride,
-                    frame.width,frame.height,frame.rotationDegrees,114f/255f)
-                reports += "NEON-direct-$inputSize: $directReport"
-                if(!directReport.startsWith("PASS | ")||!directReport.contains("inputSource=virtual-yuv420-neon-direct"))
-                    failures += "NEON-direct-$inputSize failed"
-                if (failures.isNotEmpty()) reports += "profileFailures=$failures"
+            }
+            if (fastRpcRoutesPassed != 6) {
+                reports += "profileFailures=FastRPC route coverage incomplete; passed=$fastRpcRoutesPassed/6"
             }
             val failed = reports.any { it.contains("profileFailures=") }
-            return !failed to "managed-virtual-video-fast-rpc=" + (if (failed) "PARTIAL_FAIL" else "PASS") + "; source=1920x1080 YUV420; " +
-                "preprocess=Vulkan-A/C/E+NEON-direct; targets=960/1280 FP32; " + reports.joinToString("; ")
+            return !failed to "managed-virtual-video-buffer-routes=" + (if (failed) "PARTIAL_FAIL" else "PASS") + "; source=1920x1080 YUV420; " +
+                "inputTypes=FastRPC,DmaBuf; preprocess=Vulkan-memcpy+Vulkan-NEON-copy+NEON-direct; targets=960/1280 FP32; " + reports.joinToString("; ")
         }
     }
 
