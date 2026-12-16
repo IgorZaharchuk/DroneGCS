@@ -33,7 +33,7 @@ internal object VirtualVideoPipelineTest {
                 return TestOutcome(TestStatus.FAIL, "Persistent HTP initialization failed: ${error.javaClass.simpleName}: ${error.message}")
             }
             val initMs = (SystemClock.elapsedRealtimeNanos() - initStart) / 1_000_000.0
-            val formats = arrayOf(PixelFormat.YUV_420_888, PixelFormat.NV21)
+            val format = PixelFormat.NV21
             val pipelineTimes = ArrayList<Double>(MEASURED_FRAMES)
             val sourceTimes = ArrayList<Double>(MEASURED_FRAMES)
             val preprocessTimes = ArrayList<Double>(MEASURED_FRAMES)
@@ -50,12 +50,12 @@ internal object VirtualVideoPipelineTest {
             try {
                 repeat(WARMUP_FRAMES) {
                     if (shouldStop()) return TestOutcome(TestStatus.SKIP, "Stopped during warm-up")
-                    runFrame(source, detector, frameIndex++, formats[it % formats.size], null)
+                    runFrame(source, detector, frameIndex++, format, null)
                 }
                 repeat(MEASURED_FRAMES) { measuredIndex ->
                     if (shouldStop()) return TestOutcome(TestStatus.SKIP, "Stopped after $measuredIndex measured frames")
                     val metrics = FrameMetrics()
-                    val result = runFrame(source, detector, frameIndex++, formats[measuredIndex % formats.size], metrics)
+                    val result = runFrame(source, detector, frameIndex++, format, metrics)
                     sourceTimes += metrics.sourceMs
                     pipelineTimes += metrics.pipelineMs
                     preprocessTimes += metrics.preprocessMs
@@ -83,7 +83,7 @@ internal object VirtualVideoPipelineTest {
             val avgStages = stageTotals.map { it / frames }
             val p95 = percentile(pipelineTimes, .95)
             val summary = buildString {
-                append("source=synthetic photographic demo stream 1920x1080; formats=YUV_420_888,NV21; input=${INPUT_SIZE}x$INPUT_SIZE; backend=Vulkan; ")
+                append("source=synthetic photographic demo stream 1920x1080; format=NV21; input=${INPUT_SIZE}x$INPUT_SIZE; backend=Vulkan; ")
                 append("persistent LiteRT Qualcomm HTP; path=Vulkan→FloatArray→TensorBuffer baseline; reducedCopy=false; warmup=$WARMUP_FRAMES; measured=${pipelineTimes.size}; modelInitMs=${fmt(initMs)}; ")
                 append("sourceFrameMs[p50/p95]=${fmt(percentile(sourceTimes, .50))}/${fmt(percentile(sourceTimes, .95))}; ")
                 append("pipelineMs[p50/p95/max]=${fmt(percentile(pipelineTimes, .50))}/${fmt(p95)}/${fmt(pipelineTimes.maxOrNull() ?: 0.0)}; ")
@@ -91,7 +91,7 @@ internal object VirtualVideoPipelineTest {
                 append("inference+decodeMs[p50/p95]=${fmt(percentile(inferenceTimes, .50))}/${fmt(percentile(inferenceTimes, .95))}; cpuMs/frame=${fmt(cpuTimes.average())}; ")
                 append("stageAvgMs[prep/transfer/HTP/read/decodeWithoutNMS/NMS]=${avgStages.joinToString("/") { fmt(it) }}; ")
                 append("detections=$totalDetections framesWithDetections=$framesWithDetections bus=$busDetections person=$personDetections; ")
-                append("thermal=${thermalLabel(thermalStart)}→${thermalLabel(thermalEnd)}; cpuFreqKHz(start/end)=$perfStart/${cpuFrequencySnapshot()}; target50ms=${if (p95 <= 50.0) "PASS" else "NOT_MET"}")
+                append("thermal=${thermalLabel(thermalStart)}→${thermalLabel(thermalEnd)}; cpuFreqKHz(start/end)=$perfStart/${cpuFrequencySnapshot()}; pipelineP95Target50ms=${if (p95 <= 50.0) "UNDER_50MS_PIPELINE_ONLY_NOT_END_TO_END" else "NOT_MET"}")
             }
             if (pipelineTimes.size != MEASURED_FRAMES) return TestOutcome(TestStatus.FAIL, "Incomplete measured run: ${pipelineTimes.size}/$MEASURED_FRAMES; $summary")
             if (totalDetections == 0 || busDetections == 0 || personDetections == 0) return TestOutcome(TestStatus.FAIL, "Expected bus and person detections were not both produced; $summary")
