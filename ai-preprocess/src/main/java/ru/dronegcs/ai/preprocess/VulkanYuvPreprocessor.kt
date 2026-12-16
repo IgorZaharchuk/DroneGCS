@@ -10,21 +10,6 @@ import java.nio.ByteBuffer
 object VulkanYuvPreprocessor {
     fun deviceInfo(): String = if (NativeYuvPreprocessor.available) nativeInfo() else "Native preprocessing library unavailable"
 
-    fun managedTensorBufferQualificationInfo(modelPath: String, nativeLibraryDir: String, inputSize: Int): String =
-        if (NativeYuvPreprocessor.available) nativeManagedTensorBufferQualificationInfo(modelPath, nativeLibraryDir, inputSize)
-        else "Native preprocessing library unavailable"
-
-    fun managedBufferWriteBandwidthInfo(
-        modelPath: String,
-        nativeLibraryDir: String,
-        inputSize: Int,
-        iterations: Int = 5,
-    ): String = if (NativeYuvPreprocessor.available) {
-        nativeManagedBufferWriteBandwidthInfo(modelPath, nativeLibraryDir, inputSize, iterations)
-    } else {
-        "Native preprocessing library unavailable"
-    }
-
     fun managedTensorBufferInferenceInfo(
         modelPath: String,
         nativeLibraryDir: String,
@@ -77,10 +62,6 @@ object VulkanYuvPreprocessor {
     fun shutdown() = nativeShutdown()
 
     private external fun nativeInfo(): String
-    private external fun nativeManagedTensorBufferQualificationInfo(modelPath: String, nativeLibraryDir: String, inputSize: Int): String
-    private external fun nativeManagedBufferWriteBandwidthInfo(
-        modelPath: String, nativeLibraryDir: String, inputSize: Int, iterations: Int,
-    ): String
     private external fun nativeManagedTensorBufferInferenceInfo(
         modelPath: String, nativeLibraryDir: String, inputSize: Int, inputTensor: FloatArray,
     ): String
