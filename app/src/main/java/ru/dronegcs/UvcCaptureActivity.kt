@@ -451,6 +451,7 @@ class UvcCaptureFragment : CameraFragment() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val frameCount = AtomicLong(0)
+    private val aiFrameBufferPool = UvcNv21BufferPool()
     private val lastUiUpdate = AtomicLong(0)
     private val fallbackStarted = AtomicBoolean(false)
     @Volatile private var lastFrameSize = 0
@@ -499,7 +500,10 @@ class UvcCaptureFragment : CameraFragment() {
             // AUSBC gives each callback a fresh packed NV21 ByteArray. The AI
             // consumer takes ownership; no Bitmap or extra frame copy is created.
             if (format == IPreviewDataCallBack.DataFormat.NV21) {
-                aiFrameProcessor?.submit(UvcNv21VideoFrame(data, width, height))
+                val processor = aiFrameProcessor
+                if (processor != null) {
+                    aiFrameBufferPool.acquire(data, width, height)?.let(processor::submit)
+                }
             }
 
             val frameNowNanos = SystemClock.elapsedRealtimeNanos()
@@ -774,7 +778,7 @@ class UvcCaptureFragment : CameraFragment() {
         aiLastResultCount = 0
         aiStatsText.text = "USB AI: initializing Qualcomm HTP…"
         aiFrameProcessor = LatestFrameProcessor(
-            detector = Yolo11nLiteRtDetector(requireContext()),
+            detector = Yolo11nReducedCopyDetector(requireContext()),
             onResult = { result ->
                 val count = aiResultCount.incrementAndGet()
                 val now = SystemClock.elapsedRealtime()
@@ -850,25 +854,65 @@ class UvcCaptureFragment : CameraFragment() {
 }
 
 
-/** AUSBC supplies a fresh, tightly packed NV21 frame for each callback. */
-private class UvcNv21VideoFrame(
-    private val data: ByteArray,
-    override val width: Int,
-    override val height: Int,
-) : VideoFrame {
-    override val pixelFormat: PixelFormat = PixelFormat.NV21
-    override val timestampNs: Long = SystemClock.elapsedRealtimeNanos()
-    override val receivedAtNs: Long = timestampNs
-    override val planes: List<FramePlane> = listOf(
-        FramePlane(ByteBuffer.wrap(data), rowStride = width, pixelStride = 1)
-    )
+/** Bounded direct-buffer pool for the AUSBC ByteArray callback. */
+private class UvcNv21BufferPool(
+    private val maxBuffers: Int = 3,
+) {
+    private val lock = Any()
+    private val available = ArrayDeque<ByteBuffer>()
+    private var allocated = 0
 
-    init {
+    fun acquire(data: ByteArray, width: Int, height: Int): VideoFrame? {
         require(width > 0 && height > 0 && width % 2 == 0 && height % 2 == 0)
         require(data.size == width * height * 3 / 2) {
             "Invalid packed NV21 frame: ${data.size} bytes for ${width}x${height}"
         }
+        val buffer = synchronized(lock) {
+            val reusable = available.firstOrNull { it.capacity() >= data.size }
+            when {
+                reusable != null -> {
+                    available.remove(reusable)
+                    reusable
+                }
+                allocated < maxBuffers -> {
+                    allocated++
+                    ByteBuffer.allocateDirect(data.size)
+                }
+                else -> null
+            }
+        } ?: return null
+
+        buffer.clear()
+        buffer.limit(data.size)
+        buffer.put(data)
+        buffer.flip()
+        return UvcNv21VideoFrame(buffer, width, height) { release(buffer) }
     }
 
-    override fun close() = Unit
+    private fun release(buffer: ByteBuffer) {
+        synchronized(lock) {
+            buffer.clear()
+            if (available.size < maxBuffers) available.addLast(buffer)
+        }
+    }
+}
+
+/** Direct NV21 frame retained until the inference worker finishes with it. */
+private class UvcNv21VideoFrame(
+    private val buffer: ByteBuffer,
+    override val width: Int,
+    override val height: Int,
+    private val releaseBuffer: (ByteBuffer) -> Unit,
+) : VideoFrame {
+    private val released = AtomicBoolean(false)
+    override val pixelFormat: PixelFormat = PixelFormat.NV21
+    override val timestampNs: Long = SystemClock.elapsedRealtimeNanos()
+    override val receivedAtNs: Long = timestampNs
+    override val planes: List<FramePlane> = listOf(
+        FramePlane(buffer, rowStride = width, pixelStride = 1)
+    )
+
+    override fun close() {
+        if (released.compareAndSet(false, true)) releaseBuffer(buffer)
+    }
 }
