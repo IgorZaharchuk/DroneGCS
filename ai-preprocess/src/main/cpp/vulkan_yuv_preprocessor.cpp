@@ -863,3 +863,115 @@ jobject vb,jint vp,jint vl,jint vrs,jint vps,jint width,jint height,jint rotatio
     env->ReleaseStringUTFChars(inputBufferTypeName,inputTypeName);
     return env->NewStringUTF(diagnostic.c_str());
 }
+
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeVulkanDmaBufImportCapabilityInfo(
+    JNIEnv* env, jobject, jstring modelPath, jstring nativeLibraryDir, jint inputSize) {
+    if (!modelPath || !nativeLibraryDir || inputSize != 960) {
+        return env->NewStringUTF("FAIL | Missing model/library path or unsupported input size");
+    }
+#if DRONEGCS_HAS_LITERT_CPP
+    const char* modelChars = env->GetStringUTFChars(modelPath, nullptr);
+    const char* libraryChars = env->GetStringUTFChars(nativeLibraryDir, nullptr);
+    if (!modelChars || !libraryChars) {
+        if (modelChars) env->ReleaseStringUTFChars(modelPath, modelChars);
+        if (libraryChars) env->ReleaseStringUTFChars(nativeLibraryDir, libraryChars);
+        return env->NewStringUTF("FAIL | Unable to read model or library path");
+    }
+    std::string report;
+    {
+        using namespace litert;
+        std::vector<EnvironmentOptions::Option> environmentOptions;
+        environmentOptions.emplace_back(EnvironmentOptions::Tag::kDispatchLibraryDir, libraryChars);
+        environmentOptions.emplace_back(EnvironmentOptions::Tag::kCompilerPluginLibraryDir, libraryChars);
+        EnvironmentOptions options(environmentOptions);
+        auto environment = Environment::Create(options);
+        if (!environment) {
+            report = "FAIL | LiteRT Qualcomm environment creation failed";
+        } else {
+            auto model = CompiledModel::Create(*environment, modelChars, HwAccelerators::kNpu);
+            if (!model) {
+                report = "FAIL | LiteRT YOLO11n NPU model compilation failed";
+            } else {
+                auto delegated = model->IsNonCpuFullyAccelerated();
+                auto inputReq = model->GetInputBufferRequirements(0);
+                if (!delegated || !*delegated || !inputReq) {
+                    report = "FAIL | HTP delegation or input requirements unavailable";
+                } else {
+                    auto supported = inputReq->SupportedTypes();
+                    auto bytes = inputReq->BufferSize();
+                    auto alignment = inputReq->Alignment();
+                    if (!supported || !bytes || !alignment ||
+                        std::find(supported->begin(), supported->end(), TensorBufferType::kDmaBuf) == supported->end()) {
+                        report = "UNSUPPORTED | HTP input requirements do not advertise DMA-BUF";
+                    } else {
+                        const size_t allocation = (*bytes + *alignment - 1) & ~(*alignment - 1);
+                        auto type = MakeRankedTensorType<float>({1, 3, inputSize, inputSize});
+                        auto input = TensorBuffer::CreateManaged(*environment, TensorBufferType::kDmaBuf, type, allocation);
+                        if (!input) {
+                            report = "UNSUPPORTED | LiteRT could not allocate an HTP DMA-BUF input";
+                        } else {
+                            auto dmaBuf = input->GetDmaBuf();
+                            if (!dmaBuf || dmaBuf->fd < 0 || !dmaBuf->addr) {
+                                report = "FAIL | HTP TensorBuffer did not expose a valid DMA-BUF";
+                            } else {
+                                struct stat fdStat{};
+                                if (::fstat(dmaBuf->fd, &fdStat) != 0) {
+                                    report = "FAIL | HTP DMA-BUF fstat failed; errno=" + std::to_string(errno);
+                                } else {
+                                    std::lock_guard<std::mutex> lock(gMutex);
+                                    Runtime* vk = runtime();
+                                    if (!vk) {
+                                        report = "FAIL | Vulkan runtime unavailable: " + (gRuntime ? gRuntime->error : std::string("initialization failed"));
+                                    } else {
+                                        uint32_t extensionCount = 0;
+                                        VkResult vr = vkEnumerateDeviceExtensionProperties(vk->physical, nullptr, &extensionCount, nullptr);
+                                        if (vr != VK_SUCCESS) {
+                                            report = "FAIL | vkEnumerateDeviceExtensionProperties failed: " + std::to_string(static_cast<int>(vr));
+                                        } else {
+                                            std::vector<VkExtensionProperties> extensions(extensionCount);
+                                            vr = vkEnumerateDeviceExtensionProperties(vk->physical, nullptr, &extensionCount, extensions.data());
+                                            if (vr != VK_SUCCESS) {
+                                                report = "FAIL | Vulkan device extension enumeration failed: " + std::to_string(static_cast<int>(vr));
+                                            } else {
+                                                const bool dmaBufExtension = std::any_of(
+                                                    extensions.begin(), extensions.end(),
+                                                    [](const VkExtensionProperties& e) {
+                                                        return std::strcmp(e.extensionName, "VK_EXT_external_memory_dma_buf") == 0;
+                                                    });
+                                                const bool fdExtension = std::any_of(
+                                                    extensions.begin(), extensions.end(),
+                                                    [](const VkExtensionProperties& e) {
+                                                        return std::strcmp(e.extensionName, "VK_KHR_external_memory_fd") == 0;
+                                                    });
+                                                const std::string fdFacts =
+                                                    "; htpDmaBufFd=valid; htpDmaBufFdSize=" +
+                                                    std::to_string(static_cast<uint64_t>(std::max<off_t>(0, fdStat.st_size))) +
+                                                    "; htpDmaBufAddress=non-null";
+                                                if (!dmaBufExtension) {
+                                                    report = "PASS | directVulkanDmaBufImport=UNSUPPORTED; reason=VK_EXT_external_memory_dma_buf absent on selected physical device" +
+                                                        fdFacts + "; VK_KHR_external_memory_fd=" + (fdExtension ? "yes" : "no") +
+                                                        "; importAttempt=not-issued; reason=DMA_BUF handle type is not exposed by driver; opaque-fd substitution forbidden";
+                                                } else {
+                                                    report = "UNSUPPORTED | VK_EXT_external_memory_dma_buf is advertised, but this build does not yet enable the extension and issue a DMA_BUF import; no import was attempted" +
+                                                        fdFacts + "; VK_KHR_external_memory_fd=" + (fdExtension ? "yes" : "no");
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    env->ReleaseStringUTFChars(modelPath, modelChars);
+    env->ReleaseStringUTFChars(nativeLibraryDir, libraryChars);
+#else
+    report = "UNSUPPORTED | LiteRT C++ SDK was not staged for this build";
+#endif
+    return env->NewStringUTF(report.c_str());
+}
