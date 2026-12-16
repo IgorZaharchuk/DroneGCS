@@ -20,6 +20,7 @@
 #endif
 #include <unistd.h>
 #include <chrono>
+#include <thread>
 #include <time.h>
 #if DRONEGCS_HAS_LITERT_CPP
 #include "litert/cc/litert_compiled_model.h"
@@ -66,10 +67,6 @@ struct Runtime {
     VkDescriptorSet descriptorSet=VK_NULL_HANDLE;
     Buffer input,output;
     std::string error;
-    bool externalHostMemorySupported=false;
-    VkDeviceSize hostPointerAlignment=0;
-    PFN_vkGetMemoryHostPointerPropertiesEXT getMemoryHostPointerProperties=nullptr;
-    PFN_vkGetPhysicalDeviceProperties2KHR getPhysicalDeviceProperties2=nullptr;
     ~Runtime() {
         if(device) {
             vkDeviceWaitIdle(device);
@@ -147,19 +144,9 @@ void updateDescriptors(Runtime* r) {
 bool init(Runtime* r) {
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName="DroneGCS Vulkan YUV"; app.apiVersion=VK_API_VERSION_1_0;
-    uint32_t instanceExtensionCount=0;
-    std::vector<VkExtensionProperties> instanceExtensions;
-    if(vkEnumerateInstanceExtensionProperties(nullptr,&instanceExtensionCount,nullptr)==VK_SUCCESS&&instanceExtensionCount){
-        instanceExtensions.resize(instanceExtensionCount);
-        if(vkEnumerateInstanceExtensionProperties(nullptr,&instanceExtensionCount,instanceExtensions.data())!=VK_SUCCESS)instanceExtensions.clear();
-    }
-    bool properties2Available=false;
-    for(const auto& extension:instanceExtensions)if(std::strcmp(extension.extensionName,VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME)==0){properties2Available=true;break;}
-    const char* enabledInstanceExtensions[]={VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME};
-    VkInstanceCreateInfo ii{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO}; ii.pApplicationInfo=&app;
-    if(properties2Available){ii.enabledExtensionCount=1;ii.ppEnabledExtensionNames=enabledInstanceExtensions;}
+    VkInstanceCreateInfo ii{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    ii.pApplicationInfo=&app;
     VkResult vr=vkCreateInstance(&ii,nullptr,&r->instance);
-    if(vr==VK_SUCCESS&&properties2Available)r->getPhysicalDeviceProperties2=reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2KHR>(vkGetInstanceProcAddr(r->instance,"vkGetPhysicalDeviceProperties2KHR"));
     if(vr!=VK_SUCCESS){r->error=vkError("vkCreateInstance",vr);return false;}
     uint32_t count=0; vr=vkEnumeratePhysicalDevices(r->instance,&count,nullptr);
     if(vr!=VK_SUCCESS||!count){r->error="No Vulkan physical device";return false;}
@@ -177,31 +164,12 @@ bool init(Runtime* r) {
     float priority=1.0f;
     VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
     qi.queueFamilyIndex=r->queueFamily; qi.queueCount=1; qi.pQueuePriorities=&priority;
-    uint32_t extensionCount=0;
-    std::vector<VkExtensionProperties> deviceExtensions;
-    if(vkEnumerateDeviceExtensionProperties(r->physical,nullptr,&extensionCount,nullptr)==VK_SUCCESS && extensionCount){
-        deviceExtensions.resize(extensionCount);
-        if(vkEnumerateDeviceExtensionProperties(r->physical,nullptr,&extensionCount,deviceExtensions.data())!=VK_SUCCESS)deviceExtensions.clear();
-    }
-    for(const auto& extension:deviceExtensions)if(r->getPhysicalDeviceProperties2&&std::strcmp(extension.extensionName,VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME)==0){r->externalHostMemorySupported=true;break;}
-    const char* enabledExtensions[]={VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME};
     VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
-    di.queueCreateInfoCount=1; di.pQueueCreateInfos=&qi;
-    if(r->externalHostMemorySupported){di.enabledExtensionCount=1;di.ppEnabledExtensionNames=enabledExtensions;}
+    di.queueCreateInfoCount=1;
+    di.pQueueCreateInfos=&qi;
     vr=vkCreateDevice(r->physical,&di,nullptr,&r->device);
     if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDevice",vr);return false;}
     vkGetDeviceQueue(r->device,r->queueFamily,0,&r->queue);
-    if(r->externalHostMemorySupported){
-        r->getMemoryHostPointerProperties=reinterpret_cast<PFN_vkGetMemoryHostPointerPropertiesEXT>(vkGetDeviceProcAddr(r->device,"vkGetMemoryHostPointerPropertiesEXT"));
-        if(r->getPhysicalDeviceProperties2){
-            VkPhysicalDeviceExternalMemoryHostPropertiesEXT hostProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
-            VkPhysicalDeviceProperties2KHR properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
-            properties.pNext=&hostProperties;
-            r->getPhysicalDeviceProperties2(r->physical,&properties);
-            r->hostPointerAlignment=hostProperties.minImportedHostPointerAlignment;
-        }
-        if(!r->getMemoryHostPointerProperties||!r->getPhysicalDeviceProperties2||!r->hostPointerAlignment)r->externalHostMemorySupported=false;
-    }
     VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pi.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT; pi.queueFamilyIndex=r->queueFamily;
     vr=vkCreateCommandPool(r->device,&pi,nullptr,&r->commandPool);
@@ -364,60 +332,6 @@ uint64_t currentThreadCpuNs() {
     return uint64_t(value.tv_sec) * 1000000000ull + uint64_t(value.tv_nsec);
 }
 
-// F qualifies FastRPC host-pointer import; the current Test Lab path deliberately retains memcpy for inference parity.
-std::string probeFastRpcHostImport(Runtime* r,void* pointer,size_t bytes){
-    if(!r||!r->externalHostMemorySupported||!r->getMemoryHostPointerProperties)
-        return "UNSUPPORTED:VK_EXT_external_memory_host";
-    if(!pointer||!bytes)return "REJECTED:empty-pointer-or-size";
-    const uintptr_t address=reinterpret_cast<uintptr_t>(pointer);
-    const VkDeviceSize alignment=r->hostPointerAlignment;
-    if(address%alignment)return "REJECTED:pointer-alignment="+std::to_string(address%alignment)+"/"+std::to_string(alignment);
-    VkMemoryHostPointerPropertiesEXT host{VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
-    VkResult vr=r->getMemoryHostPointerProperties(r->device,VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_MAPPED_FOREIGN_MEMORY_BIT_EXT,pointer,&host);
-    if(vr!=VK_SUCCESS)return "REJECTED:host-pointer-query-VkResult="+std::to_string(static_cast<int>(vr));
-    VkExternalMemoryBufferCreateInfo external{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
-    external.handleTypes=VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_MAPPED_FOREIGN_MEMORY_BIT_EXT;
-    VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    bufferInfo.pNext=&external;bufferInfo.size=bytes;bufferInfo.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
-    bufferInfo.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
-    VkBuffer buffer=VK_NULL_HANDLE;
-    vr=vkCreateBuffer(r->device,&bufferInfo,nullptr,&buffer);
-    if(vr!=VK_SUCCESS)return "REJECTED:external-buffer-create-VkResult="+std::to_string(static_cast<int>(vr));
-    VkMemoryRequirements requirements{};
-    vkGetBufferMemoryRequirements(r->device,buffer,&requirements);
-    if(requirements.size>bytes||requirements.size%alignment){
-        vkDestroyBuffer(r->device,buffer,nullptr);
-        return "REJECTED:allocation-size="+std::to_string(requirements.size)+";bytes="+std::to_string(bytes)+";alignment="+std::to_string(alignment);
-    }
-    const uint32_t compatible=host.memoryTypeBits&requirements.memoryTypeBits;
-    uint32_t selected=UINT32_MAX;
-    for(uint32_t i=0;i<r->memory.memoryTypeCount;i++){
-        if((compatible&(1u<<i))&&(r->memory.memoryTypes[i].propertyFlags&VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)){selected=i;break;}
-    }
-    if(selected==UINT32_MAX){
-        vkDestroyBuffer(r->device,buffer,nullptr);
-        return "REJECTED:no-compatible-host-visible-memory-type;bits="+std::to_string(compatible);
-    }
-    VkImportMemoryHostPointerInfoEXT importInfo{VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT};
-    importInfo.handleType=VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_MAPPED_FOREIGN_MEMORY_BIT_EXT;
-    importInfo.pHostPointer=pointer;
-    VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    allocation.pNext=&importInfo;allocation.allocationSize=requirements.size;allocation.memoryTypeIndex=selected;
-    VkDeviceMemory memory=VK_NULL_HANDLE;
-    vr=vkAllocateMemory(r->device,&allocation,nullptr,&memory);
-    if(vr!=VK_SUCCESS){
-        vkDestroyBuffer(r->device,buffer,nullptr);
-        return "REJECTED:host-pointer-import-VkResult="+std::to_string(static_cast<int>(vr))+";bits="+std::to_string(compatible);
-    }
-    vr=vkBindBufferMemory(r->device,buffer,memory,0);
-    if(vr!=VK_SUCCESS){
-        vkFreeMemory(r->device,memory,nullptr);vkDestroyBuffer(r->device,buffer,nullptr);
-        return "REJECTED:bind-imported-buffer-VkResult="+std::to_string(static_cast<int>(vr));
-    }
-    vkDestroyBuffer(r->device,buffer,nullptr);vkFreeMemory(r->device,memory,nullptr);
-    return "IMPORT_READY:alignment="+std::to_string(alignment)+";memoryTypeBits="+std::to_string(compatible)+";allocationBytes="+std::to_string(requirements.size);
-}
-
 std::string runManagedTensorBufferQualification(
     const std::string& modelPath,
     const std::string& nativeLibraryDir,
@@ -499,7 +413,6 @@ std::string runManagedTensorBufferQualification(
         return "FAIL | Managed input buffer is smaller than the FP32 tensor";
     }
     const char* inputSource="synthetic";
-    std::string hostImportProbe="not-run";
     bool inputPrepared=true;
     if(yuvInput){
         inputPrepared=dronegcs_preprocess_yuv420(
@@ -520,10 +433,6 @@ std::string runManagedTensorBufferQualification(
                 delete[] staging;
                 inputSource="virtual-yuv420-vulkan-C-staging-copy";
             }else inputPrepared=false;
-        }else if(vulkanRoute==4){
-            hostImportProbe=probeFastRpcHostImport(gRuntime,inputValues,inputElements*sizeof(float));
-            std::memcpy(inputValues,tensorInput,inputElements*sizeof(float));
-            inputSource="virtual-yuv420-vulkan-F-host-import-probe-copy";
         }else if(vulkanRoute==3){
 #if defined(__aarch64__) && defined(__ARM_NEON)
             size_t i=0;
@@ -584,6 +493,7 @@ std::string runManagedTensorBufferQualification(
     const double wallMs = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - wallStart).count();
     const uint64_t cpuNs = currentThreadCpuNs() - cpuStart;
+
     return "PASS | model=YOLO11n-FP32-" + std::to_string(inputSize) +
         "; nonCpuFullyAccelerated=yes; inputType=" + inputName + "; outputType=" + outputName +
         "; inputRequirementsBytes=" + std::to_string(*inputBytes) +
@@ -594,7 +504,6 @@ std::string runManagedTensorBufferQualification(
         "; inputChecksum=" + std::to_string(inputChecksum) +
         "; inputHash=" + std::to_string(static_cast<uint32_t>(inputHash >> 32)) + ":" + std::to_string(static_cast<uint32_t>(inputHash)) +
         "; inputSource=" + std::string(inputSource) +
-        "; hostImportProbe=" + hostImportProbe +
         "; unlockWriteMs=" + std::to_string(inputUnlockMs) +
         "; runMs=" + std::to_string(runMs) +
         "; lockReadMs=" + std::to_string(outputLockMs) +
@@ -603,6 +512,144 @@ std::string runManagedTensorBufferQualification(
         "; wallMs=" + std::to_string(wallMs + vulkanPreprocessMs) +
         "; vulkanThreadCpuMs=" + std::to_string(vulkanThreadCpuMs) +
         "; threadCpuMs=" + std::to_string(double(cpuNs) / 1e6 + vulkanThreadCpuMs);
+}
+
+std::string runManagedBufferWriteBandwidth(
+    const std::string& modelPath, const std::string& nativeLibraryDir,
+    int inputSize, int iterations) {
+    if ((inputSize != 960 && inputSize != 1280) || iterations < 3 || iterations > 20)
+        return "FAIL | Invalid size or iteration count";
+    std::vector<EnvironmentOptions::Option> environmentOptions;
+    environmentOptions.emplace_back(EnvironmentOptions::Tag::kDispatchLibraryDir, nativeLibraryDir.c_str());
+    environmentOptions.emplace_back(EnvironmentOptions::Tag::kCompilerPluginLibraryDir, nativeLibraryDir.c_str());
+    EnvironmentOptions options(environmentOptions);
+    auto environment = Environment::Create(options);
+    if (!environment) return "FAIL | LiteRT Qualcomm environment creation failed";
+    auto model = CompiledModel::Create(*environment, modelPath, HwAccelerators::kNpu);
+    if (!model) return "FAIL | LiteRT YOLO11n NPU model compilation failed";
+    auto requirements = model->GetInputBufferRequirements(0);
+    if (!requirements) return "FAIL | Input buffer requirements query failed";
+    auto supported = requirements->SupportedTypes();
+    auto bytes = requirements->BufferSize();
+    auto alignment = requirements->Alignment();
+    if (!supported || !bytes || !alignment || *alignment == 0 || ((*alignment) & ((*alignment) - 1)) != 0)
+        return "FAIL | Input requirements or alignment incomplete";
+    const auto tensorType = MakeRankedTensorType<float>({1, 3, inputSize, inputSize});
+    const size_t elements = size_t(3) * inputSize * inputSize;
+    if (*bytes < elements * sizeof(float)) return "FAIL | Requirements smaller than packed FP32 tensor";
+    const size_t allocationBytes = (*bytes + *alignment - 1) & ~(*alignment - 1);
+    std::vector<float> source(elements);
+    for (size_t i = 0; i < elements; ++i) source[i] = 0.125f + float(i % 251u) / 512.0f;
+
+    std::string report;
+    bool contractFailure = false;
+    const TensorBufferType candidates960[] = {TensorBufferType::kFastRpc, TensorBufferType::kDmaBuf};
+    const TensorBufferType candidates1280[] = {TensorBufferType::kDmaBuf, TensorBufferType::kFastRpc};
+    const TensorBufferType* candidates = inputSize == 960 ? candidates960 : candidates1280;
+    for (int candidateIndex = 0; candidateIndex < 2; ++candidateIndex) {
+        if (candidateIndex > 0) std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+        const TensorBufferType requested = candidates[candidateIndex];
+        const std::string name = managedBufferTypeName(requested);
+        if (std::find(supported->begin(), supported->end(), requested) == supported->end()) {
+            report += name + "=UNSUPPORTED(not-advertised);";
+            continue;
+        }
+        auto buffer = TensorBuffer::CreateManaged(*environment, requested, tensorType, allocationBytes);
+        if (!buffer) {
+            report += name + "=UNSUPPORTED(allocation-failed);";
+            continue;
+        }
+        auto actual = buffer->BufferType();
+        auto packed = buffer->PackedSize();
+        auto total = buffer->Size();
+        if (!actual || !packed || !total || *actual != requested || *packed < elements * sizeof(float)) {
+            report += name + "=FAIL(buffer-contract);";
+            contractFailure = true;
+            continue;
+        }
+        // Warm up the exact Lock -> CPU write -> Unlock path before timing.
+        for (int warm = 0; warm < 2; ++warm) {
+            auto lock = buffer->Lock(TensorBuffer::LockMode::kWrite);
+            if (!lock || !*lock) return "FAIL | " + name + " warmup Lock failed";
+            std::memcpy(*lock, source.data(), elements * sizeof(float));
+            auto unlock = buffer->Unlock();
+            if (!unlock) return "FAIL | " + name + " warmup Unlock failed";
+        }
+        double memcpyTotalMs = 0.0, memcpyCopyMs = 0.0, memcpyLockMs = 0.0, memcpyUnlockMs = 0.0;
+        uint64_t memcpyCpuNs = 0;
+        for (int run = 0; run < iterations; ++run) {
+            const uint64_t cpuStart = currentThreadCpuNs();
+            auto start = std::chrono::steady_clock::now();
+            auto lockStart = std::chrono::steady_clock::now();
+            auto locked = buffer->Lock(TensorBuffer::LockMode::kWrite);
+            memcpyLockMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now()-lockStart).count();
+            if (!locked || !*locked) return "FAIL | " + name + " memcpy Lock failed";
+            auto copyStart = std::chrono::steady_clock::now();
+            std::memcpy(*locked, source.data(), elements * sizeof(float));
+            const double copyMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now()-copyStart).count();
+            auto unlockStart = std::chrono::steady_clock::now();
+            auto unlocked = buffer->Unlock();
+            memcpyUnlockMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now()-unlockStart).count();
+            if (!unlocked) return "FAIL | " + name + " memcpy Unlock failed";
+            memcpyCopyMs += copyMs;
+            memcpyTotalMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now()-start).count();
+            memcpyCpuNs += currentThreadCpuNs()-cpuStart;
+        }
+        double neonTotalMs = 0.0, neonCopyMs = 0.0, neonLockMs = 0.0, neonUnlockMs = 0.0;
+        uint64_t neonCpuNs = 0;
+        for (int run = 0; run < iterations; ++run) {
+            const uint64_t cpuStart = currentThreadCpuNs();
+            auto start = std::chrono::steady_clock::now();
+            auto lockStart = std::chrono::steady_clock::now();
+            auto locked = buffer->Lock(TensorBuffer::LockMode::kWrite);
+            neonLockMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now()-lockStart).count();
+            if (!locked || !*locked) return "FAIL | " + name + " NEON Lock failed";
+            auto* destination = static_cast<float*>(*locked);
+            auto copyStart = std::chrono::steady_clock::now();
+#if defined(__aarch64__) && defined(__ARM_NEON)
+            size_t i = 0;
+            for (; i + 16 <= elements; i += 16) {
+                vst1q_f32(destination+i, vld1q_f32(source.data()+i));
+                vst1q_f32(destination+i+4, vld1q_f32(source.data()+i+4));
+                vst1q_f32(destination+i+8, vld1q_f32(source.data()+i+8));
+                vst1q_f32(destination+i+12, vld1q_f32(source.data()+i+12));
+            }
+            for (; i < elements; ++i) destination[i] = source[i];
+#else
+            std::memcpy(destination, source.data(), elements * sizeof(float));
+#endif
+            neonCopyMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now()-copyStart).count();
+            auto unlockStart = std::chrono::steady_clock::now();
+            auto unlocked = buffer->Unlock();
+            neonUnlockMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now()-unlockStart).count();
+            if (!unlocked) return "FAIL | " + name + " NEON Unlock failed";
+            neonTotalMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now()-start).count();
+            neonCpuNs += currentThreadCpuNs()-cpuStart;
+        }
+        const double bytesMiB = double(elements * sizeof(float)) / (1024.0 * 1024.0);
+        const double memcpyAvg = memcpyTotalMs / iterations;
+        const double neonAvg = neonTotalMs / iterations;
+        report += name + "=PASS;requirementsBytes=" + std::to_string(*bytes) +
+            ";alignment=" + std::to_string(*alignment) + ";allocationBytes=" + std::to_string(allocationBytes) +
+            ";packedBytes=" + std::to_string(*packed) + ";allocatedBytes=" + std::to_string(*total) +
+            ";memcpyTotalMs=" + std::to_string(memcpyAvg) +
+            ";memcpyCopyMs=" + std::to_string(memcpyCopyMs / iterations) +
+            ";memcpyCopyMiBs=" + std::to_string(bytesMiB / ((memcpyCopyMs / iterations) / 1000.0)) +
+            ";memcpyMiBs=" + std::to_string(bytesMiB / (memcpyAvg / 1000.0)) +
+            ";memcpyLockMs=" + std::to_string(memcpyLockMs / iterations) +
+            ";memcpyUnlockMs=" + std::to_string(memcpyUnlockMs / iterations) +
+            ";memcpyCpuMs=" + std::to_string(double(memcpyCpuNs) / iterations / 1e6) +
+            ";neonTotalMs=" + std::to_string(neonAvg) +
+            ";neonCopyMs=" + std::to_string(neonCopyMs / iterations) +
+            ";neonCopyMiBs=" + std::to_string(bytesMiB / ((neonCopyMs / iterations) / 1000.0)) +
+            ";neonMiBs=" + std::to_string(bytesMiB / (neonAvg / 1000.0)) +
+            ";neonLockMs=" + std::to_string(neonLockMs / iterations) +
+            ";neonUnlockMs=" + std::to_string(neonUnlockMs / iterations) +
+            ";neonCpuMs=" + std::to_string(double(neonCpuNs) / iterations / 1e6) + ";";
+    }
+    return std::string(contractFailure ? "FAIL | " : "PASS | ") +
+        "inputSize=" + std::to_string(inputSize) + ";iterations=" +
+        std::to_string(iterations) + ";" + report;
 }
 #endif
 
@@ -760,7 +807,7 @@ jobject vb,jint vp,jint vl,jint vrs,jint vps,jint width,jint height,jint rotatio
     auto* u=static_cast<const uint8_t*>(env->GetDirectBufferAddress(ub));
     auto* v=static_cast<const uint8_t*>(env->GetDirectBufferAddress(vb));
     const jlong yc=env->GetDirectBufferCapacity(yb),uc=env->GetDirectBufferCapacity(ub),vc=env->GetDirectBufferCapacity(vb);
-    if(!y||!u||!v||(inputSize!=960&&inputSize!=1280)||(route<1||route>4)||width<=0||height<=0||
+    if(!y||!u||!v||(inputSize!=960&&inputSize!=1280)||(route<1||route>3)||width<=0||height<=0||
        (rotation!=0&&rotation!=90&&rotation!=180&&rotation!=270)||!std::isfinite(pad)||pad<0||pad>1)
        return env->NewStringUTF("FAIL | Invalid Vulkan YUV420 input/profile/route");
     const char* model=env->GetStringUTFChars(modelPath,nullptr);
@@ -789,6 +836,29 @@ jobject vb,jint vp,jint vl,jint vrs,jint vps,jint width,jint height,jint rotatio
 #endif
     env->ReleaseStringUTFChars(modelPath,model);
     env->ReleaseStringUTFChars(nativeLibraryDir,libs);
+    return env->NewStringUTF(diagnostic.c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeManagedBufferWriteBandwidthInfo(
+    JNIEnv* env, jobject, jstring modelPath, jstring nativeLibraryDir,
+    jint inputSize, jint iterations) {
+    if (!modelPath || !nativeLibraryDir) return env->NewStringUTF("FAIL | Missing model or library path");
+    const char* model = env->GetStringUTFChars(modelPath, nullptr);
+    const char* libs = env->GetStringUTFChars(nativeLibraryDir, nullptr);
+    if (!model || !libs) {
+        if (model) env->ReleaseStringUTFChars(modelPath, model);
+        if (libs) env->ReleaseStringUTFChars(nativeLibraryDir, libs);
+        return env->NewStringUTF("FAIL | Unable to read model or library path");
+    }
+    std::string diagnostic;
+#if DRONEGCS_HAS_LITERT_CPP
+    diagnostic = runManagedBufferWriteBandwidth(model, libs, inputSize, iterations);
+#else
+    diagnostic = "UNSUPPORTED | LiteRT C++ SDK was not staged for this build";
+#endif
+    env->ReleaseStringUTFChars(modelPath, model);
+    env->ReleaseStringUTFChars(nativeLibraryDir, libs);
     return env->NewStringUTF(diagnostic.c_str());
 }
 

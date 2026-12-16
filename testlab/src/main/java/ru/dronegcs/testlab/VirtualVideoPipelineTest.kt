@@ -27,77 +27,91 @@ internal object VirtualVideoPipelineTest {
         }
         source.use {
             val integrated = runManagedFastRpcVirtualFrameCheck(context, source)
-            if (!integrated.first) return TestOutcome(TestStatus.FAIL, integrated.second)
             val summaries = mutableListOf<String>()
-            summaries += integrated.second
+            summaries += "managed FastRPC routes " + (if (integrated.first) "PASS" else "FAIL") + ": " + integrated.second
             var allDetections = 0
             var busDetections = 0
             var personDetections = 0
+            val backendFailures = mutableListOf<String>()
             for (size in listOf(960, 1280)) {
                 for (format in listOf(PixelFormat.YUV_420_888, PixelFormat.NV21)) {
-                    val resultsByBackend = linkedMapOf<Boolean, List<InferenceResult>>()
-                    for (useVulkan in listOf(true, false)) {
-                        if (shouldStop()) return TestOutcome(TestStatus.SKIP, "Stopped before size=$size format=$format")
-                        val detector = Yolo11nLiteRtDetector(
-                            context = context,
-                            inputSize = size,
-                            useVulkanPreprocessing = useVulkan,
-                        )
-                        val results = ArrayList<InferenceResult>(FRAMES_PER_CASE)
-                        val wallMs = ArrayList<Double>(FRAMES_PER_CASE)
-                        var cpuNs = 0L
-                        try {
-                            detector.initialize()
-                            repeat(FRAMES_PER_CASE) { frameIndex ->
-                                if (shouldStop()) return TestOutcome(TestStatus.SKIP, "Stopped during size=$size format=$format")
-                                val frame = source.frame(frameIndex, format)
-                                val cpuStart = Debug.threadCpuTimeNanos()
-                                val wallStart = SystemClock.elapsedRealtimeNanos()
-                                val prepared = try {
-                                    detector.preprocess(frame) ?: run {
+                    val resultsByBackend = linkedMapOf<Boolean, MutableList<InferenceResult>>()
+                    val wallTimesByBackend = linkedMapOf<Boolean, MutableList<Double>>()
+                    val cpuTimesByBackend = mutableMapOf<Boolean, Long>()
+                    var variantsCompleted = 0
+                    for (repeatIndex in 0 until 3) {
+                        val backendOrder = if ((repeatIndex + size / 320 + (if (format == PixelFormat.YUV_420_888) 0 else 1)) % 2 == 0) listOf(true, false) else listOf(false, true)
+                        for (useVulkan in backendOrder) {
+                            if (variantsCompleted > 0) SystemClock.sleep(1200)
+                            if (shouldStop()) return TestOutcome(TestStatus.SKIP, "Stopped before size=$size format=$format repeat=$repeatIndex")
+                            val perfStart = perfSnapshot(context)
+                            val detector = Yolo11nLiteRtDetector(
+                                context = context,
+                                inputSize = size,
+                                useVulkanPreprocessing = useVulkan,
+                            )
+                            val results = ArrayList<InferenceResult>(FRAMES_PER_CASE / 3)
+                            val wallMs = ArrayList<Double>(FRAMES_PER_CASE / 3)
+                            var cpuNs = 0L
+                            try {
+                                detector.initialize()
+                                repeat(FRAMES_PER_CASE / 3) { frameIndex ->
+                                    if (shouldStop()) throw InterruptedException("Stopped during size=$size format=$format")
+                                    val frame = source.frame(repeatIndex * (FRAMES_PER_CASE / 3) + frameIndex, format)
+                                    val cpuStart = Debug.threadCpuTimeNanos()
+                                    val wallStart = SystemClock.elapsedRealtimeNanos()
+                                    val prepared = try {
+                                        detector.preprocess(frame) ?: throw IllegalStateException("No staging slot available at frame=$frameIndex")
+                                    } catch (error: Throwable) {
                                         frame.close()
-                                        return TestOutcome(TestStatus.FAIL, "No staging slot available at frame=$frameIndex")
+                                        throw error
                                     }
-                                } catch (error: Throwable) {
-                                    frame.close()
-                                    throw error
+                                    val result = try {
+                                        detector.detectPrepared(prepared)
+                                    } finally {
+                                        prepared.close()
+                                        frame.close()
+                                    }
+                                    wallMs += (SystemClock.elapsedRealtimeNanos() - wallStart) / 1_000_000.0
+                                    cpuNs += Debug.threadCpuTimeNanos() - cpuStart
+                                    val expectedBackend = if (useVulkan) "Preprocess backend: Vulkan" else "Preprocess backend: NEON"
+                                    if (result.diagnostics?.contains(expectedBackend) != true) {
+                                        throw IllegalStateException("Expected $expectedBackend; diagnostics=${result.diagnostics}")
+                                    }
+                                    allDetections += result.detections.size
+                                    busDetections += result.detections.count { it.classId == 5 }
+                                    personDetections += result.detections.count { it.classId == 0 }
+                                    results += result
                                 }
-                                val result = try {
-                                    detector.detectPrepared(prepared)
-                                } finally {
-                                    prepared.close()
-                                    frame.close()
-                                }
-                                wallMs += (SystemClock.elapsedRealtimeNanos() - wallStart) / 1_000_000.0
-                                cpuNs += Debug.threadCpuTimeNanos() - cpuStart
-                                val expectedBackend = if (useVulkan) "Preprocess backend: Vulkan" else "Preprocess backend: NEON"
-                                if (result.diagnostics?.contains(expectedBackend) != true) {
-                                    return TestOutcome(
-                                        TestStatus.FAIL,
-                                        "Expected ${if (useVulkan) "Vulkan" else "NEON"} at $size/$format; diagnostics=${result.diagnostics}",
-                                    )
-                                }
-                                allDetections += result.detections.size
-                                busDetections += result.detections.count { it.classId == 5 }
-                                personDetections += result.detections.count { it.classId == 0 }
-                                results += result
+                            } catch (error: Throwable) {
+                                backendFailures += "size=$size format=$format backend=${if (useVulkan) "Vulkan" else "NEON"} repeat=$repeatIndex: ${error.javaClass.simpleName}: ${error.message}"
+                            } finally {
+                                detector.close()
                             }
-                        } catch (error: Throwable) {
-                            return TestOutcome(TestStatus.FAIL, "YOLO11n HTP failed at size=$size format=$format backend=${if (useVulkan) "Vulkan" else "NEON"}: ${error.javaClass.simpleName}: ${error.message}")
-                        } finally {
-                            detector.close()
+                            resultsByBackend.getOrPut(useVulkan) { mutableListOf() }.addAll(results)
+                            wallTimesByBackend.getOrPut(useVulkan) { mutableListOf() }.addAll(wallMs)
+                            cpuTimesByBackend[useVulkan] = (cpuTimesByBackend[useVulkan] ?: 0L) + cpuNs
+                            variantsCompleted++
+                            val backend = if (useVulkan) "Vulkan" else "NEON"
+                            summaries += "$size/$format/$backend repeat=$repeatIndex frames=${results.size} p50=${"%.2f".format(percentile(wallMs, 0.50))}ms p95=${"%.2f".format(percentile(wallMs, 0.95))}ms cpu/frame=${"%.2f".format(cpuNs / results.size.coerceAtLeast(1) / 1_000_000.0)}ms detections=${results.sumOf { it.detections.size }}; start{$perfStart}; end{${perfSnapshot(context)}}"
                         }
+                    }
+                    for (useVulkan in listOf(true, false)) {
                         val backend = if (useVulkan) "Vulkan" else "NEON"
-                        summaries += "$size/$format/$backend frames=${results.size} p50=${"%.2f".format(percentile(wallMs, 0.50))}ms p95=${"%.2f".format(percentile(wallMs, 0.95))}ms cpu/frame=${"%.2f".format(cpuNs / results.size.coerceAtLeast(1) / 1_000_000.0)}ms detections=${results.sumOf { it.detections.size }}"
-                        resultsByBackend[useVulkan] = results
+                        val timings = wallTimesByBackend[useVulkan].orEmpty()
+                        val frames = resultsByBackend[useVulkan].orEmpty().size
+                        val cpuMs = (cpuTimesByBackend[useVulkan] ?: 0L) / 1_000_000.0
+                        summaries += "$size/$format/$backend aggregate repeats=3 frames=$frames p50=${"%.2f".format(percentile(timings, 0.50))}ms p95=${"%.2f".format(percentile(timings, 0.95))}ms cpu/frame=${"%.2f".format(cpuMs / frames.coerceAtLeast(1))}ms"
                     }
                     val agreement = compare(resultsByBackend[true].orEmpty(), resultsByBackend[false].orEmpty())
                     if (agreement.second > 0 && agreement.first.toDouble() / agreement.second < 0.90) {
-                        return TestOutcome(TestStatus.FAIL, "Detection parity below 90% at size=$size format=$format; matched=${agreement.first}/${agreement.second}")
+                        backendFailures += "Detection parity below 90% at size=$size format=$format; matched=${agreement.first}/${agreement.second}"
                     }
                     summaries += "$size/$format detectionParity=${agreement.first}/${agreement.second}"
                 }
             }
+            if (backendFailures.isNotEmpty()) return TestOutcome(TestStatus.FAIL, "Backend test failures after all variants completed: " + backendFailures.joinToString(" | ") + "; " + summaries.joinToString("; "))
+            if (!integrated.first) return TestOutcome(TestStatus.FAIL, "Managed route qualification failed after remaining inference tests completed; " + summaries.joinToString("; "))
             if (allDetections == 0 || personDetections == 0 || busDetections == 0) {
                 return TestOutcome(
                     TestStatus.FAIL,
@@ -106,7 +120,7 @@ internal object VirtualVideoPipelineTest {
             }
             return TestOutcome(
                 TestStatus.PASS,
-                "source=1920x1080 photographic bus/person scenes; framesPerBackend=12; formats=YUV_420_888,NV21; profiles=960,1280; totalDetections=$allDetections person=$personDetections bus=$busDetections; " + summaries.joinToString("; "),
+                "source=1920x1080 photographic bus/person scenes; rounds=3; framesPerBackend=24; formats=YUV_420_888,NV21; profiles=960,1280; totalDetections=$allDetections person=$personDetections bus=$busDetections; " + summaries.joinToString("; "),
             )
         }
     }
@@ -116,16 +130,8 @@ internal object VirtualVideoPipelineTest {
         context: Context,
         source: VirtualVideoSource,
     ): Pair<Boolean, String> {
-        val modelFile = java.io.File(context.cacheDir, "yolo11n-960.tflite")
-        if (!modelFile.isFile || modelFile.length() == 0L) {
-            try {
-                context.assets.open("yolo11n-960.tflite").use { input ->
-                    modelFile.outputStream().use { output -> input.copyTo(output) }
-                }
-            } catch (error: Throwable) {
-                return false to "managed-virtual-video-fast-rpc: model asset missing: ${error.message}"
-            }
-        }
+        val modelFile = modelFile(context, 960) ?: return false to "managed-virtual-video-fast-rpc: 960 model asset missing"
+
         val frame = try {
             source.frame(0, PixelFormat.YUV_420_888)
         } catch (error: Throwable) {
@@ -160,56 +166,78 @@ internal object VirtualVideoPipelineTest {
             }
             val y=frame.planes[0];val u=frame.planes[1];val v=frame.planes[2]
             for (inputSize in listOf(960,1280)) {
+                val profileModelFile = modelFile(context, inputSize)
+                    ?: return false to "managed-virtual-video-fast-rpc: $inputSize model asset missing"
                 val routeChecksums = mutableListOf<Double>()
                 val routeHashes = mutableListOf<String>()
                 val outputChecksums = mutableListOf<Double>()
+                val failures = mutableListOf<String>()
                 for ((route,name) in listOf(1 to "Vulkan-A",2 to "Vulkan-C",3 to "Vulkan-E")) {
                     val routeReport=ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor.managedVulkanYuv420FastRpcInferenceInfo(
-                        modelFile.absolutePath,context.applicationInfo.nativeLibraryDir,inputSize,route,
+                        profileModelFile.absolutePath,context.applicationInfo.nativeLibraryDir,inputSize,route,
                         y.buffer,y.buffer.position(),y.buffer.limit(),y.rowStride,y.pixelStride,
                         u.buffer,u.buffer.position(),u.buffer.limit(),u.rowStride,u.pixelStride,
                         v.buffer,v.buffer.position(),v.buffer.limit(),v.rowStride,v.pixelStride,
                         frame.width,frame.height,frame.rotationDegrees,114f/255f)
                     reports += "$name-$inputSize: $routeReport"
                     val expected=when(route){1->"virtual-yuv420-vulkan-A-memcpy";2->"virtual-yuv420-vulkan-C-staging-copy";else->"virtual-yuv420-vulkan-E-neon-copy"}
-                    if(!routeReport.startsWith("PASS | ")||!routeReport.contains("inputSource=$expected"))
-                        return false to "$name-$inputSize managed FastRPC route failed: "+reports.joinToString("; ")
-                    val inputChecksum=Regex("""inputChecksum=([0-9.]+)""").find(routeReport)?.groupValues?.get(1)?.toDoubleOrNull()
-                        ?: return false to "$name-$inputSize did not report an input tensor checksum"
-                    routeChecksums += inputChecksum
-                    val inputHash=Regex("""inputHash=(\d+:\d+)""").find(routeReport)?.groupValues?.get(1)
-                        ?: return false to "$name-$inputSize did not report an input tensor hash"
-                    routeHashes += inputHash
-                    val outputChecksum=Regex("""checksum=([0-9.]+)""").find(routeReport)?.groupValues?.get(1)?.toDoubleOrNull()
-                        ?: return false to "$name-$inputSize did not report an HTP output checksum"
-                    outputChecksums += outputChecksum
+                    if(!routeReport.startsWith("PASS | ")||!routeReport.contains("inputSource=$expected")) {
+                        failures += "$name-$inputSize failed"
+                        continue
+                    }
+                    Regex("""inputChecksum=([0-9.]+)""").find(routeReport)?.groupValues?.get(1)?.toDoubleOrNull()
+                        ?.let { routeChecksums += it } ?: failures.add("$name-$inputSize missing input checksum")
+                    Regex("""inputHash=(\d+:\d+)""").find(routeReport)?.groupValues?.get(1)
+                        ?.let { routeHashes += it } ?: failures.add("$name-$inputSize missing input hash")
+                    Regex("""checksum=([0-9.]+)""").find(routeReport)?.groupValues?.get(1)?.toDoubleOrNull()
+                        ?.let { outputChecksums += it } ?: failures.add("$name-$inputSize missing output checksum")
                 }
-                val fReport=ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor.managedVulkanYuv420FastRpcInferenceInfo(
-                    modelFile.absolutePath,context.applicationInfo.nativeLibraryDir,inputSize,4,
-                    y.buffer,y.buffer.position(),y.buffer.limit(),y.rowStride,y.pixelStride,
-                    u.buffer,u.buffer.position(),u.buffer.limit(),u.rowStride,u.pixelStride,
-                    v.buffer,v.buffer.position(),v.buffer.limit(),v.rowStride,v.pixelStride,
-                    frame.width,frame.height,frame.rotationDegrees,114f/255f)
-                reports += "Vulkan-F-$inputSize: $fReport"
-                if(!fReport.startsWith("PASS | ")||!fReport.contains("inputSource=virtual-yuv420-vulkan-F-host-import-probe-copy")||!fReport.contains("hostImportProbe="))
-                    return false to "Vulkan F host-import probe failed at $inputSize: "+reports.joinToString("; ")
-                if(routeChecksums.size!=3||routeChecksums.maxOrNull()!!-routeChecksums.minOrNull()!!>0.00001||
-                    routeHashes.distinct().size!=1)
-                    return false to "Vulkan A/C/E $inputSize input tensor parity failed: sums="+routeChecksums.joinToString()+" hashes="+routeHashes.joinToString()
-                if(outputChecksums.size!=3||outputChecksums.maxOrNull()!!-outputChecksums.minOrNull()!!>0.0001)
-                    return false to "Vulkan A/C/E $inputSize HTP output parity failed: "+outputChecksums.joinToString()
+                if(routeChecksums.size==3&&(routeChecksums.maxOrNull()!!-routeChecksums.minOrNull()!!>0.00001||routeHashes.distinct().size!=1))
+                    failures += "A/C/E $inputSize input tensor parity mismatch"
+                if(outputChecksums.size==3&&outputChecksums.maxOrNull()!!-outputChecksums.minOrNull()!!>0.0001)
+                    failures += "A/C/E $inputSize HTP output checksum mismatch"
                 val directReport=ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor.managedYuv420FastRpcInferenceInfo(
-                    modelFile.absolutePath,context.applicationInfo.nativeLibraryDir,inputSize,
+                    profileModelFile.absolutePath,context.applicationInfo.nativeLibraryDir,inputSize,
                     y.buffer,y.buffer.position(),y.buffer.limit(),y.rowStride,y.pixelStride,
                     u.buffer,u.buffer.position(),u.buffer.limit(),u.rowStride,u.pixelStride,
                     v.buffer,v.buffer.position(),v.buffer.limit(),v.rowStride,v.pixelStride,
                     frame.width,frame.height,frame.rotationDegrees,114f/255f)
                 reports += "NEON-direct-$inputSize: $directReport"
                 if(!directReport.startsWith("PASS | ")||!directReport.contains("inputSource=virtual-yuv420-neon-direct"))
-                    return false to "managed direct NEON $inputSize FastRPC path failed: "+reports.joinToString("; ")
+                    failures += "NEON-direct-$inputSize failed"
+                if (failures.isNotEmpty()) reports += "profileFailures=$failures"
             }
-            return true to "managed-virtual-video-fast-rpc=PASS; source=1920x1080 YUV420; " +
+            val failed = reports.any { it.contains("profileFailures=") }
+            return !failed to "managed-virtual-video-fast-rpc=" + (if (failed) "PARTIAL_FAIL" else "PASS") + "; source=1920x1080 YUV420; " +
                 "preprocess=Vulkan-A/C/E+NEON-direct; targets=960/1280 FP32; " + reports.joinToString("; ")
+        }
+    }
+
+
+    private fun perfSnapshot(context: Context): String {
+        val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val thermal = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) power.currentThermalStatus else -1
+        val frequencies = listOf(0, 3, 6, 7).joinToString(",") { cpu ->
+            val root = "/sys/devices/system/cpu/cpu$cpu/cpufreq/"
+            val current = runCatching { java.io.File(root + "scaling_cur_freq").readText().trim() }.getOrDefault("na")
+            val maximum = runCatching { java.io.File(root + "cpuinfo_max_freq").readText().trim() }.getOrDefault("na")
+            "$cpu:$current/$maximum"
+        }
+        return "thermal=$thermal;cpuFreqKHz(cur/max)=$frequencies"
+    }
+
+    private fun modelFile(context: Context, inputSize: Int): java.io.File? {
+        require(inputSize == 960 || inputSize == 1280)
+        val name = "yolo11n-$inputSize.tflite"
+        val file = java.io.File(context.cacheDir, name)
+        if (file.isFile && file.length() > 0L) return file
+        return try {
+            context.assets.open(name).use { input ->
+                file.outputStream().use { output -> input.copyTo(output) }
+            }
+            file.takeIf { it.isFile && it.length() > 0L }
+        } catch (_: Throwable) {
+            null
         }
     }
 

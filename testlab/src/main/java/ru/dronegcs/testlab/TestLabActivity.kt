@@ -166,6 +166,9 @@ class TestLabActivity : Activity() {
     }
 
     private fun thermalName(status: Int) = when (status) {
+        0 -> "NONE"
+        1 -> "LIGHT"
+        2 -> "MODERATE"
         3 -> "SEVERE"
         4 -> "CRITICAL"
         5 -> "EMERGENCY"

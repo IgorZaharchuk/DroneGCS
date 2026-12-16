@@ -89,6 +89,42 @@ internal object TestCatalog {
             if (unsupported) TestOutcome(TestStatus.SKIP, reports.joinToString("; "))
             else TestOutcome(TestStatus.PASS, reports.joinToString("; "))
         },
+        LabTest("memory-write-bandwidth", "GPU / HTP", "Compare explicit FastRPC and DMA-BUF CPU write bandwidth at 960/1280") { context, shouldStop ->
+            if (!NativeYuvPreprocessor.available) return@LabTest TestOutcome(TestStatus.SKIP, "Native library unavailable")
+            if (isThermalRestricted(context)) return@LabTest TestOutcome(TestStatus.SKIP, "Thermal status is SEVERE or higher")
+            val reports = mutableListOf<String>()
+            var anySupported = false
+            for (size in listOf(960, 1280)) {
+                if (shouldStop()) return@LabTest TestOutcome(TestStatus.SKIP, "Stopped before size=$size")
+                val modelFile = File(context.cacheDir, "yolo11n-$size.tflite")
+                if (!modelFile.isFile || modelFile.length() == 0L) {
+                    try {
+                        context.assets.open("yolo11n-$size.tflite").use { input ->
+                            modelFile.outputStream().use { output -> input.copyTo(output) }
+                        }
+                    } catch (error: Throwable) {
+                        return@LabTest TestOutcome(TestStatus.SKIP, "YOLO11n $size model asset missing: ${error.message}")
+                    }
+                }
+                val perfStart = perfSnapshot(context)
+                val report = VulkanYuvPreprocessor.managedBufferWriteBandwidthInfo(
+                    modelFile.absolutePath,
+                    context.applicationInfo.nativeLibraryDir,
+                    size,
+                    5,
+                )
+                val perfEnd = perfSnapshot(context)
+                reports += "$size: $report; start{$perfStart}; end{$perfEnd}"
+                if (!report.startsWith("PASS | ")) {
+                    return@LabTest TestOutcome(TestStatus.FAIL, reports.joinToString("; "))
+                }
+                if (!report.contains("FastRPC=UNSUPPORTED") || !report.contains("DmaBuf=UNSUPPORTED")) {
+                    anySupported = true
+                }
+            }
+            if (anySupported) TestOutcome(TestStatus.PASS, reports.joinToString("; "))
+            else TestOutcome(TestStatus.SKIP, reports.joinToString("; "))
+        },
         LabTest("jni-parity", "JNI / NEON", "Compare native reducer with Kotlin reference, including NaN/Inf and ties") { _, _ ->
             if (!NativeYoloScoreReducer.available) return@LabTest TestOutcome(TestStatus.SKIP, "Native library unavailable")
             val candidates = 7
@@ -530,6 +566,18 @@ internal object TestCatalog {
             )
             override fun close() = Unit
         }
+    }
+
+    private fun perfSnapshot(context: Context): String {
+        val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val thermal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) power?.currentThermalStatus ?: -1 else -1
+        val frequencies = listOf(0, 3, 6, 7).joinToString(",") { cpu ->
+            val root = "/sys/devices/system/cpu/cpu$cpu/cpufreq/"
+            val current = runCatching { File(root + "scaling_cur_freq").readText().trim() }.getOrDefault("na")
+            val maximum = runCatching { File(root + "cpuinfo_max_freq").readText().trim() }.getOrDefault("na")
+            "$cpu:$current/$maximum"
+        }
+        return "thermal=$thermal;cpuFreqKHz(cur/max)=$frequencies"
     }
 
     private fun isThermalRestricted(context: Context): Boolean {
