@@ -199,3 +199,112 @@ internal object TestCatalog {
             }
             TestOutcome(TestStatus.PASS,"$info; source=1920x1080; parityTolerance=1.01/255; YUV420 max=${"%.6f".format(maxError)} mean=${"%.8f".format(totalError/compared)} differing=$differing/$compared; NV21 max=${"%.6f".format(nvMax)} mean=${"%.8f".format(nvTotal/nvCompared)} differing=$nvDiff/$nvCompared; "+timings.joinToString("; "))
         },
+
+
+    private fun makeNv21BenchmarkFrame(frameWidth: Int, frameHeight: Int): VideoFrame {
+        require(frameWidth > 0 && frameHeight > 0 && frameWidth % 2 == 0 && frameHeight % 2 == 0)
+        val data = ByteArray(frameWidth * frameHeight * 3 / 2)
+        for (row in 0 until frameHeight) {
+            val rowOffset = row * frameWidth
+            for (column in 0 until frameWidth) {
+                data[rowOffset + column] = (16 + (column * 13 + row * 7) % 220).toByte()
+            }
+        }
+        val chromaOffset = frameWidth * frameHeight
+        for (row in 0 until frameHeight / 2) {
+            val rowOffset = chromaOffset + row * frameWidth
+            for (column in 0 until frameWidth step 2) {
+                data[rowOffset + column] = (32 + (column * 17 + row * 3) % 192).toByte() // V
+                data[rowOffset + column + 1] = (32 + (column * 5 + row * 11) % 192).toByte() // U
+            }
+        }
+        val buffer = ByteBuffer.wrap(data)
+        return object : VideoFrame {
+            override val width: Int = frameWidth
+            override val height: Int = frameHeight
+            override val rotationDegrees = 0
+            override val pixelFormat = PixelFormat.NV21
+            override val timestampNs = 1L
+            override val planes = listOf(FramePlane(buffer, frameWidth, 1))
+            override fun close() = Unit
+        }
+    }
+
+    private fun makeBenchmarkFrame(frameWidth: Int, frameHeight: Int): VideoFrame {
+        val prefix = 5
+        val yRowStride = frameWidth + 32
+        val chromaWidth = frameWidth / 2
+        val chromaHeight = frameHeight / 2
+        val chromaRowStride = chromaWidth * 2 + 16
+        val y = ByteBuffer.allocateDirect(prefix + yRowStride * frameHeight + 8)
+        val u = ByteBuffer.allocateDirect(prefix + chromaRowStride * chromaHeight + 8)
+        val v = ByteBuffer.allocateDirect(prefix + chromaRowStride * chromaHeight + 8)
+        for (row in 0 until frameHeight) for (column in 0 until frameWidth) {
+            y.put(prefix + row * yRowStride + column, (16 + (column * 13 + row * 7) % 220).toByte())
+        }
+        for (row in 0 until chromaHeight) for (column in 0 until chromaWidth) {
+            val index = prefix + row * chromaRowStride + column * 2
+            u.put(index, (32 + (column * 5 + row * 11) % 192).toByte())
+            v.put(index, (32 + (column * 17 + row * 3) % 192).toByte())
+        }
+        listOf(y, u, v).forEach { buffer ->
+            buffer.position(prefix)
+            buffer.limit(buffer.capacity() - 8)
+        }
+        return object : VideoFrame {
+            override val width: Int = frameWidth
+            override val height: Int = frameHeight
+            override val rotationDegrees = 0
+            override val pixelFormat = PixelFormat.YUV_420_888
+            override val timestampNs = 1L
+            override val planes = listOf(
+                FramePlane(y, yRowStride, 1),
+                FramePlane(u, chromaRowStride, 2),
+                FramePlane(v, chromaRowStride, 2),
+            )
+            override fun close() = Unit
+        }
+    }
+
+    private fun perfSnapshot(context: Context): String {
+        val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val thermal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) power?.currentThermalStatus ?: -1 else -1
+        val frequencies = listOf(0, 3, 6, 7).joinToString(",") { cpu ->
+            val root = "/sys/devices/system/cpu/cpu$cpu/cpufreq/"
+            val current = runCatching { File(root + "scaling_cur_freq").readText().trim() }.getOrDefault("na")
+            val maximum = runCatching { File(root + "cpuinfo_max_freq").readText().trim() }.getOrDefault("na")
+            "$cpu:$current/$maximum"
+        }
+        return "thermal=$thermal;cpuFreqKHz(cur/max)=$frequencies"
+    }
+
+    private fun isThermalRestricted(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+        val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return false
+        return power.currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE
+    }
+
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(16 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun thermalLabel(status: Int): String = when (status) {
+        0 -> "NONE"
+        1 -> "LIGHT"
+        2 -> "MODERATE"
+        3 -> "SEVERE"
+        4 -> "CRITICAL"
+        5 -> "EMERGENCY"
+        6 -> "SHUTDOWN"
+        else -> "UNKNOWN($status)"
+    }
+}
