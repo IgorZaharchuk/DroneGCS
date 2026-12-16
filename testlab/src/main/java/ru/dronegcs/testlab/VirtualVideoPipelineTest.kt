@@ -26,7 +26,10 @@ internal object VirtualVideoPipelineTest {
             return TestOutcome(TestStatus.SKIP, "Virtual video assets unavailable: ${error.message}")
         }
         source.use {
+            val integrated = runManagedFastRpcVirtualFrameCheck(context, source)
+            if (!integrated.first) return TestOutcome(TestStatus.FAIL, integrated.second)
             val summaries = mutableListOf<String>()
+            summaries += integrated.second
             var allDetections = 0
             var busDetections = 0
             var personDetections = 0
@@ -105,6 +108,58 @@ internal object VirtualVideoPipelineTest {
                 TestStatus.PASS,
                 "source=1920x1080 photographic bus/person scenes; framesPerBackend=12; formats=YUV_420_888,NV21; profiles=960,1280; totalDetections=$allDetections person=$personDetections bus=$busDetections; " + summaries.joinToString("; "),
             )
+        }
+    }
+
+
+    private fun runManagedFastRpcVirtualFrameCheck(
+        context: Context,
+        source: VirtualVideoSource,
+    ): Pair<Boolean, String> {
+        val modelFile = java.io.File(context.cacheDir, "yolo11n-960.tflite")
+        if (!modelFile.isFile || modelFile.length() == 0L) {
+            try {
+                context.assets.open("yolo11n-960.tflite").use { input ->
+                    modelFile.outputStream().use { output -> input.copyTo(output) }
+                }
+            } catch (error: Throwable) {
+                return false to "managed-virtual-video-fast-rpc: model asset missing: ${error.message}"
+            }
+        }
+        val frame = try {
+            source.frame(0, PixelFormat.YUV_420_888)
+        } catch (error: Throwable) {
+            return false to "managed-virtual-video-fast-rpc: source frame failed: ${error.message}"
+        }
+        frame.use {
+            val reports = mutableListOf<String>()
+            for (useVulkan in listOf(true, false)) {
+                val tensor = FloatArray(3 * 960 * 960)
+                val preprocessor = ru.dronegcs.ai.preprocess.YuvLetterboxPreprocessor(
+                    preferVulkan = useVulkan,
+                )
+                try {
+                    preprocessor.process(frame, 960, 960, tensor)
+                } catch (error: Throwable) {
+                    return false to "managed-virtual-video-fast-rpc: preprocessing failed: ${error.message}"
+                }
+                val expected = if (useVulkan) "Vulkan" else "NEON"
+                if (preprocessor.lastBackend != expected) {
+                    return false to "managed-virtual-video-fast-rpc: expected $expected, got ${preprocessor.lastBackend}"
+                }
+                val report = ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor.managedTensorBufferInferenceInfo(
+                    modelFile.absolutePath,
+                    context.applicationInfo.nativeLibraryDir,
+                    960,
+                    tensor,
+                )
+                reports += "$expected: $report"
+                if (!report.startsWith("PASS | ") || !report.contains("inputSource=virtual-video")) {
+                    return false to "managed-virtual-video-fast-rpc failed: " + reports.joinToString("; ")
+                }
+            }
+            return true to "managed-virtual-video-fast-rpc=PASS; source=1920x1080 YUV420; " +
+                "preprocess=Vulkan+NEON; target=960 FP32; " + reports.joinToString("; ")
         }
     }
 

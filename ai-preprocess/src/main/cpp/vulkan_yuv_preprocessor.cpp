@@ -298,7 +298,9 @@ uint64_t currentThreadCpuNs() {
 std::string runManagedTensorBufferQualification(
     const std::string& modelPath,
     const std::string& nativeLibraryDir,
-    int inputSize) {
+    int inputSize,
+    const float* tensorInput = nullptr,
+    size_t tensorElements = 0) {
     using namespace litert;
     if (inputSize != 960 && inputSize != 1280) {
         return "FAIL | Unsupported input size; expected 960 or 1280";
@@ -363,9 +365,20 @@ std::string runManagedTensorBufferQualification(
         std::chrono::steady_clock::now() - lockStart).count();
     if (!inputLock || !*inputLock) return "FAIL | Managed input Lock(kWrite) failed";
     auto* inputValues = static_cast<float*>(*inputLock);
-    for (size_t i = 0; i < inputElements; ++i) {
-        inputValues[i] = 0.114f + float(i % 31) * (0.5f / 31.0f);
+    const auto copyStart = std::chrono::steady_clock::now();
+    if (tensorInput != nullptr) {
+        if (tensorElements != inputElements) {
+            inputBuffer->Unlock();
+            return "FAIL | Virtual-frame tensor length does not match model input";
+        }
+        std::memcpy(inputValues, tensorInput, inputElements * sizeof(float));
+    } else {
+        for (size_t i = 0; i < inputElements; ++i) {
+            inputValues[i] = 0.114f + float(i % 31) * (0.5f / 31.0f);
+        }
     }
+    const double inputCopyMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - copyStart).count();
     lockStart = std::chrono::steady_clock::now();
     auto inputUnlock = inputBuffer->Unlock();
     const double inputUnlockMs = std::chrono::duration<double, std::milli>(
@@ -406,6 +419,8 @@ std::string runManagedTensorBufferQualification(
         "; inputRequirementsBytes=" + std::to_string(*inputBytes) +
         "; outputRequirementsBytes=" + std::to_string(*outputBytes) +
         "; lockWriteMs=" + std::to_string(inputLockMs) +
+        "; inputCopyMs=" + std::to_string(inputCopyMs) +
+        "; inputSource=" + std::string(tensorInput ? "virtual-video" : "synthetic") +
         "; unlockWriteMs=" + std::to_string(inputUnlockMs) +
         "; runMs=" + std::to_string(runMs) +
         "; lockReadMs=" + std::to_string(outputLockMs) +
@@ -500,6 +515,44 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeShutdown(JNIEnv*,jobj
 
 
 extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeManagedTensorBufferInferenceInfo(
+    JNIEnv* env, jobject, jstring modelPath, jstring nativeLibraryDir,
+    jint inputSize, jfloatArray inputTensor) {
+    if (!modelPath || !nativeLibraryDir || !inputTensor) {
+        return env->NewStringUTF("FAIL | Missing model, library path or input tensor");
+    }
+    const jsize expected = inputSize == 960 ? 3 * 960 * 960 :
+                           inputSize == 1280 ? 3 * 1280 * 1280 : 0;
+    if (expected == 0 || env->GetArrayLength(inputTensor) != expected) {
+        return env->NewStringUTF("FAIL | Input tensor shape does not match 960/1280 FP32 profile");
+    }
+    const char* modelChars = env->GetStringUTFChars(modelPath, nullptr);
+    const char* libraryChars = env->GetStringUTFChars(nativeLibraryDir, nullptr);
+    if (!modelChars || !libraryChars) {
+        if (modelChars) env->ReleaseStringUTFChars(modelPath, modelChars);
+        if (libraryChars) env->ReleaseStringUTFChars(nativeLibraryDir, libraryChars);
+        return env->NewStringUTF("FAIL | Unable to read model or library path");
+    }
+    jfloat* tensor = env->GetFloatArrayElements(inputTensor, nullptr);
+    if (!tensor) {
+        env->ReleaseStringUTFChars(modelPath, modelChars);
+        env->ReleaseStringUTFChars(nativeLibraryDir, libraryChars);
+        return env->NewStringUTF("FAIL | Unable to access virtual-frame tensor");
+    }
+    std::string diagnostic;
+#if DRONEGCS_HAS_LITERT_CPP
+    diagnostic = runManagedTensorBufferQualification(
+        modelChars, libraryChars, inputSize, tensor, static_cast<size_t>(expected));
+#else
+    diagnostic = "UNSUPPORTED | LiteRT C++ SDK was not staged for this build";
+#endif
+    env->ReleaseFloatArrayElements(inputTensor, tensor, JNI_ABORT);
+    env->ReleaseStringUTFChars(modelPath, modelChars);
+    env->ReleaseStringUTFChars(nativeLibraryDir, libraryChars);
+    return env->NewStringUTF(diagnostic.c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeManagedTensorBufferQualificationInfo(
     JNIEnv* env, jobject, jstring modelPath, jstring nativeLibraryDir, jint inputSize) {
     if (!modelPath || !nativeLibraryDir) return env->NewStringUTF("FAIL | Missing model or library path");
@@ -512,7 +565,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeManagedTensorBufferQu
     }
     std::string diagnostic;
 #if DRONEGCS_HAS_LITERT_CPP
-    diagnostic = runManagedTensorBufferQualification(modelChars, libraryChars, inputSize);
+    diagnostic = runManagedTensorBufferQualification(modelChars, libraryChars, inputSize, nullptr, 0);
 #else
     diagnostic = "UNSUPPORTED | LiteRT C++ SDK was not staged for this build";
 #endif
