@@ -61,6 +61,13 @@ jobs:
           set -euo pipefail
           mkdir -p testlab/src/main/assets
           cp app/src/main/assets/yolo11n-960.tflite testlab/src/main/assets/yolo11n-960.tflite
+          cp app/src/main/assets/yolo11n-1280.tflite testlab/src/main/assets/yolo11n-1280.tflite
+          mkdir -p testlab/src/main/assets/virtual-video
+          ASSET_REV=191fd8f1acb04d7e752b690dc67994d70abb2fde
+          curl -fL --retry 3 "https://raw.githubusercontent.com/ultralytics/assets/${ASSET_REV}/im/bus.jpg" -o testlab/src/main/assets/virtual-video/bus.jpg
+          curl -fL --retry 3 "https://raw.githubusercontent.com/ultralytics/assets/${ASSET_REV}/im/zidane.jpg" -o testlab/src/main/assets/virtual-video/zidane.jpg
+          test "$(git hash-object testlab/src/main/assets/virtual-video/bus.jpg)" = "40eaaf5c330d0c498fbe1dcacf9bb8bf566797fe"
+          test "$(git hash-object testlab/src/main/assets/virtual-video/zidane.jpg)" = "eeab1cdcb282b0e026a57c5bf85df36024b4e1f6"
 
       - name: Cache Qualcomm QAIRT 2.52.0 libraries
         uses: actions/cache@v4

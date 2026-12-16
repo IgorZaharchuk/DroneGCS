@@ -1,0 +1,139 @@
+package ru.dronegcs.testlab
+
+import android.content.Context
+import android.os.Debug
+import android.os.PowerManager
+import android.os.SystemClock
+import ru.dronegcs.ai.backend.litert.Yolo11nLiteRtDetector
+import ru.dronegcs.ai.core.Detection
+import ru.dronegcs.ai.core.InferenceResult
+import ru.dronegcs.ai.core.PixelFormat
+import ru.dronegcs.ai.yolo.NonMaximumSuppression
+import kotlin.math.abs
+import kotlin.math.ceil
+
+internal object VirtualVideoPipelineTest {
+    private const val FRAMES_PER_CASE = 12
+
+    fun run(context: Context, shouldStop: () -> Boolean): TestOutcome {
+        val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        if (power.currentThermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) {
+            return TestOutcome(TestStatus.SKIP, "Thermal status is SEVERE or higher")
+        }
+        val source = try {
+            VirtualVideoSource(context)
+        } catch (error: Throwable) {
+            return TestOutcome(TestStatus.SKIP, "Virtual video assets unavailable: ${error.message}")
+        }
+        source.use {
+            val summaries = mutableListOf<String>()
+            var allDetections = 0
+            var busDetections = 0
+            var personDetections = 0
+            for (size in listOf(960, 1280)) {
+                for (format in listOf(PixelFormat.YUV_420_888, PixelFormat.NV21)) {
+                    val resultsByBackend = linkedMapOf<Boolean, List<InferenceResult>>()
+                    for (useVulkan in listOf(true, false)) {
+                        if (shouldStop()) return TestOutcome(TestStatus.SKIP, "Stopped before size=$size format=$format")
+                        val detector = Yolo11nLiteRtDetector(
+                            context = context,
+                            inputSize = size,
+                            useVulkanPreprocessing = useVulkan,
+                        )
+                        val results = ArrayList<InferenceResult>(FRAMES_PER_CASE)
+                        val wallMs = ArrayList<Double>(FRAMES_PER_CASE)
+                        var cpuNs = 0L
+                        try {
+                            detector.initialize()
+                            repeat(FRAMES_PER_CASE) { frameIndex ->
+                                if (shouldStop()) return TestOutcome(TestStatus.SKIP, "Stopped during size=$size format=$format")
+                                val frame = source.frame(frameIndex, format)
+                                val cpuStart = Debug.threadCpuTimeNanos()
+                                val wallStart = SystemClock.elapsedRealtimeNanos()
+                                val prepared = try {
+                                    detector.preprocess(frame)
+                                        ?: return TestOutcome(TestStatus.FAIL, "No staging slot available at frame=$frameIndex")
+                                } catch (error: Throwable) {
+                                    frame.close()
+                                    throw error
+                                }
+                                val result = try {
+                                    detector.detectPrepared(prepared)
+                                } finally {
+                                    prepared.close()
+                                    frame.close()
+                                }
+                                wallMs += (SystemClock.elapsedRealtimeNanos() - wallStart) / 1_000_000.0
+                                cpuNs += Debug.threadCpuTimeNanos() - cpuStart
+                                val expectedBackend = if (useVulkan) "Preprocess backend: Vulkan" else "Preprocess backend: NEON"
+                                if (result.diagnostics?.contains(expectedBackend) != true) {
+                                    return TestOutcome(
+                                        TestStatus.FAIL,
+                                        "Expected ${if (useVulkan) "Vulkan" else "NEON"} at $size/$format; diagnostics=${result.diagnostics}",
+                                    )
+                                }
+                                allDetections += result.detections.size
+                                busDetections += result.detections.count { it.classId == 5 }
+                                personDetections += result.detections.count { it.classId == 0 }
+                                results += result
+                            }
+                        } catch (error: Throwable) {
+                            return TestOutcome(TestStatus.FAIL, "YOLO11n HTP failed at size=$size format=$format backend=${if (useVulkan) "Vulkan" else "NEON"}: ${error.javaClass.simpleName}: ${error.message}")
+                        } finally {
+                            detector.close()
+                        }
+                        val backend = if (useVulkan) "Vulkan" else "NEON"
+                        summaries += "$size/$format/$backend frames=${results.size} p50=${"%.2f".format(percentile(wallMs, 0.50))}ms p95=${"%.2f".format(percentile(wallMs, 0.95))}ms cpu/frame=${"%.2f".format(cpuNs / results.size.coerceAtLeast(1) / 1_000_000.0)}ms detections=${results.sumOf { it.detections.size }}"
+                        resultsByBackend[useVulkan] = results
+                    }
+                    val agreement = compare(resultsByBackend[true].orEmpty(), resultsByBackend[false].orEmpty())
+                    if (agreement.second > 0 && agreement.first.toDouble() / agreement.second < 0.90) {
+                        return TestOutcome(TestStatus.FAIL, "Detection parity below 90% at size=$size format=$format; matched=${agreement.first}/${agreement.second}")
+                    }
+                    summaries += "$size/$format detectionParity=${agreement.first}/${agreement.second}"
+                }
+            }
+            if (allDetections == 0 || personDetections == 0 || busDetections == 0) {
+                return TestOutcome(
+                    TestStatus.FAIL,
+                    "Expected real-object detections missing; total=$allDetections person=$personDetections bus=$busDetections; " + summaries.joinToString("; "),
+                )
+            }
+            return TestOutcome(
+                TestStatus.PASS,
+                "source=1920x1080 photographic bus/person scenes; framesPerBackend=12; formats=YUV_420_888,NV21; profiles=960,1280; totalDetections=$allDetections person=$personDetections bus=$busDetections; " + summaries.joinToString("; "),
+            )
+        }
+    }
+
+    private fun compare(first: List<InferenceResult>, second: List<InferenceResult>): Pair<Int, Int> {
+        var matched = 0
+        var total = 0
+        for (index in 0 until minOf(first.size, second.size)) {
+            val a = first[index].detections
+            val b = second[index].detections.toMutableList()
+            total += maxOf(a.size, b.size)
+            for (detection in a) {
+                val candidate = b.indices
+                    .filter { b[it].classId == detection.classId }
+                    .maxByOrNull { NonMaximumSuppression.intersectionOverUnion(detection, b[it]) }
+                if (candidate != null) {
+                    val other = b[candidate]
+                    val iou = NonMaximumSuppression.intersectionOverUnion(detection, other)
+                    if (iou >= 0.85f && abs(detection.confidence - other.confidence) <= 0.12f) {
+                        matched++
+                        b.removeAt(candidate)
+                    }
+                }
+            }
+        }
+        return matched to total
+    }
+
+    private fun percentile(values: List<Double>, percentile: Double): Double {
+        if (values.isEmpty()) return 0.0
+        val sorted = values.sorted()
+        val index = (ceil(percentile * sorted.size).toInt() - 1).coerceIn(0, sorted.lastIndex)
+        return sorted[index]
+    }
+}

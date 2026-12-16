@@ -103,6 +103,9 @@ internal object TestCatalog {
                 else -> TestOutcome(TestStatus.FAIL, diagnostic)
             }
         },
+        LabTest("virtual-video-htp", "Virtual video / HTP", "Run real-object virtual video through Vulkan and NEON preprocessing + YOLO11n HTP at 960/1280, YUV420/NV21") { context, shouldStop ->
+            VirtualVideoPipelineTest.run(context, shouldStop)
+        },
         LabTest("jni-parity", "JNI / NEON", "Compare native reducer with Kotlin reference, including NaN/Inf and ties") { _, _ ->
             if (!NativeYoloScoreReducer.available) return@LabTest TestOutcome(TestStatus.SKIP, "Native library unavailable")
             val candidates = 7
