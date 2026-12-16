@@ -66,6 +66,9 @@ struct Runtime {
     VkDescriptorSet descriptorSet=VK_NULL_HANDLE;
     Buffer input,output;
     std::string error;
+    bool externalHostMemorySupported=false;
+    VkDeviceSize hostPointerAlignment=0;
+    PFN_vkGetMemoryHostPointerPropertiesEXT getMemoryHostPointerProperties=nullptr;
     ~Runtime() {
         if(device) {
             vkDeviceWaitIdle(device);
@@ -162,11 +165,29 @@ bool init(Runtime* r) {
     float priority=1.0f;
     VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
     qi.queueFamilyIndex=r->queueFamily; qi.queueCount=1; qi.pQueuePriorities=&priority;
+    uint32_t extensionCount=0;
+    std::vector<VkExtensionProperties> deviceExtensions;
+    if(vkEnumerateDeviceExtensionProperties(r->physical,nullptr,&extensionCount,nullptr)==VK_SUCCESS && extensionCount){
+        deviceExtensions.resize(extensionCount);
+        if(vkEnumerateDeviceExtensionProperties(r->physical,nullptr,&extensionCount,deviceExtensions.data())!=VK_SUCCESS)deviceExtensions.clear();
+    }
+    for(const auto& extension:deviceExtensions)if(std::strcmp(extension.extensionName,VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME)==0){r->externalHostMemorySupported=true;break;}
+    const char* enabledExtensions[]={VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME};
     VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     di.queueCreateInfoCount=1; di.pQueueCreateInfos=&qi;
+    if(r->externalHostMemorySupported){di.enabledExtensionCount=1;di.ppEnabledExtensionNames=enabledExtensions;}
     vr=vkCreateDevice(r->physical,&di,nullptr,&r->device);
     if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDevice",vr);return false;}
     vkGetDeviceQueue(r->device,r->queueFamily,0,&r->queue);
+    if(r->externalHostMemorySupported){
+        r->getMemoryHostPointerProperties=reinterpret_cast<PFN_vkGetMemoryHostPointerPropertiesEXT>(vkGetDeviceProcAddr(r->device,"vkGetMemoryHostPointerPropertiesEXT"));
+        VkPhysicalDeviceExternalMemoryHostPropertiesEXT hostProperties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT};
+        VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        properties.pNext=&hostProperties;
+        vkGetPhysicalDeviceProperties2(r->physical,&properties);
+        r->hostPointerAlignment=hostProperties.minImportedHostPointerAlignment;
+        if(!r->getMemoryHostPointerProperties||!r->hostPointerAlignment)r->externalHostMemorySupported=false;
+    }
     VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pi.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT; pi.queueFamilyIndex=r->queueFamily;
     vr=vkCreateCommandPool(r->device,&pi,nullptr,&r->commandPool);
@@ -328,6 +349,60 @@ uint64_t currentThreadCpuNs() {
     if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &value) != 0) return 0;
     return uint64_t(value.tv_sec) * 1000000000ull + uint64_t(value.tv_nsec);
 }
+
+std::string probeFastRpcHostImport(Runtime* r,void* pointer,size_t bytes){
+    if(!r||!r->externalHostMemorySupported||!r->getMemoryHostPointerProperties)
+        return "UNSUPPORTED:VK_EXT_external_memory_host";
+    if(!pointer||!bytes)return "REJECTED:empty-pointer-or-size";
+    const uintptr_t address=reinterpret_cast<uintptr_t>(pointer);
+    const VkDeviceSize alignment=r->hostPointerAlignment;
+    if(address%alignment)return "REJECTED:pointer-alignment="+std::to_string(address%alignment)+"/"+std::to_string(alignment);
+    VkMemoryHostPointerPropertiesEXT host{VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
+    VkResult vr=r->getMemoryHostPointerProperties(r->device,VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_MAPPED_FOREIGN_MEMORY_BIT_EXT,pointer,&host);
+    if(vr!=VK_SUCCESS)return "REJECTED:host-pointer-query-VkResult="+std::to_string(static_cast<int>(vr));
+    VkExternalMemoryBufferCreateInfo external{VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO};
+    external.handleTypes=VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_MAPPED_FOREIGN_MEMORY_BIT_EXT;
+    VkBufferCreateInfo bufferInfo{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bufferInfo.pNext=&external;bufferInfo.size=bytes;bufferInfo.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    bufferInfo.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
+    VkBuffer buffer=VK_NULL_HANDLE;
+    vr=vkCreateBuffer(r->device,&bufferInfo,nullptr,&buffer);
+    if(vr!=VK_SUCCESS)return "REJECTED:external-buffer-create-VkResult="+std::to_string(static_cast<int>(vr));
+    VkMemoryRequirements requirements{};
+    vkGetBufferMemoryRequirements(r->device,buffer,&requirements);
+    if(requirements.size>bytes||requirements.size%alignment){
+        vkDestroyBuffer(r->device,buffer,nullptr);
+        return "REJECTED:allocation-size="+std::to_string(requirements.size)+";bytes="+std::to_string(bytes)+";alignment="+std::to_string(alignment);
+    }
+    const uint32_t compatible=host.memoryTypeBits&requirements.memoryTypeBits;
+    uint32_t selected=UINT32_MAX;
+    for(uint32_t i=0;i<r->memory.memoryTypeCount;i++){
+        if((compatible&(1u<<i))&&(r->memory.memoryTypes[i].propertyFlags&VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)){selected=i;break;}
+    }
+    if(selected==UINT32_MAX){
+        vkDestroyBuffer(r->device,buffer,nullptr);
+        return "REJECTED:no-compatible-host-visible-memory-type;bits="+std::to_string(compatible);
+    }
+    VkImportMemoryHostPointerInfoEXT importInfo{VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT};
+    importInfo.handleType=VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_MAPPED_FOREIGN_MEMORY_BIT_EXT;
+    importInfo.pHostPointer=pointer;
+    VkMemoryAllocateInfo allocation{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    allocation.pNext=&importInfo;allocation.allocationSize=requirements.size;allocation.memoryTypeIndex=selected;
+    VkDeviceMemory memory=VK_NULL_HANDLE;
+    vr=vkAllocateMemory(r->device,&allocation,nullptr,&memory);
+    if(vr!=VK_SUCCESS){
+        vkDestroyBuffer(r->device,buffer,nullptr);
+        return "REJECTED:host-pointer-import-VkResult="+std::to_string(static_cast<int>(vr))+";bits="+std::to_string(compatible);
+    }
+    vr=vkBindBufferMemory(r->device,buffer,memory,0);
+    if(vr!=VK_SUCCESS){
+        vkFreeMemory(r->device,memory,nullptr);vkDestroyBuffer(r->device,buffer,nullptr);
+        return "REJECTED:bind-imported-buffer-VkResult="+std::to_string(static_cast<int>(vr));
+    }
+    vkDestroyBuffer(r->device,buffer,nullptr);vkFreeMemory(r->device,memory,nullptr);
+    return "IMPORT_READY:alignment="+std::to_string(alignment)+";memoryTypeBits="+std::to_string(compatible)+";allocationBytes="+std::to_string(requirements.size);
+}
+
 std::string runManagedTensorBufferQualification(
     const std::string& modelPath,
     const std::string& nativeLibraryDir,
@@ -409,6 +484,7 @@ std::string runManagedTensorBufferQualification(
         return "FAIL | Managed input buffer is smaller than the FP32 tensor";
     }
     const char* inputSource="synthetic";
+    std::string hostImportProbe="not-run";
     bool inputPrepared=true;
     if(yuvInput){
         inputPrepared=dronegcs_preprocess_yuv420(
@@ -422,12 +498,17 @@ std::string runManagedTensorBufferQualification(
         if(vulkanRoute==1){
             std::memcpy(inputValues,tensorInput,inputElements*sizeof(float));inputSource="virtual-yuv420-vulkan-A-memcpy";
         }else if(vulkanRoute==2){
-            try {
-                std::vector<float> staging(inputElements);
-                std::memcpy(staging.data(),tensorInput,inputElements*sizeof(float));
-                std::memcpy(inputValues,staging.data(),inputElements*sizeof(float));
+            float* staging=new(std::nothrow) float[inputElements];
+            if(staging){
+                std::memcpy(staging,tensorInput,inputElements*sizeof(float));
+                std::memcpy(inputValues,staging,inputElements*sizeof(float));
+                delete[] staging;
                 inputSource="virtual-yuv420-vulkan-C-staging-copy";
-            } catch(const std::bad_alloc&) { inputPrepared=false; }
+            }else inputPrepared=false;
+        }else if(vulkanRoute==4){
+            hostImportProbe=probeFastRpcHostImport(gRuntime,inputValues,inputElements*sizeof(float));
+            std::memcpy(inputValues,tensorInput,inputElements*sizeof(float));
+            inputSource="virtual-yuv420-vulkan-F-host-import-probe-copy";
         }else if(vulkanRoute==3){
 #if defined(__aarch64__) && defined(__ARM_NEON)
             size_t i=0;
@@ -498,6 +579,7 @@ std::string runManagedTensorBufferQualification(
         "; inputChecksum=" + std::to_string(inputChecksum) +
         "; inputHash=" + std::to_string(static_cast<uint32_t>(inputHash >> 32)) + ":" + std::to_string(static_cast<uint32_t>(inputHash)) +
         "; inputSource=" + std::string(inputSource) +
+        "; hostImportProbe=" + hostImportProbe +
         "; unlockWriteMs=" + std::to_string(inputUnlockMs) +
         "; runMs=" + std::to_string(runMs) +
         "; lockReadMs=" + std::to_string(outputLockMs) +
@@ -663,7 +745,7 @@ jobject vb,jint vp,jint vl,jint vrs,jint vps,jint width,jint height,jint rotatio
     auto* u=static_cast<const uint8_t*>(env->GetDirectBufferAddress(ub));
     auto* v=static_cast<const uint8_t*>(env->GetDirectBufferAddress(vb));
     const jlong yc=env->GetDirectBufferCapacity(yb),uc=env->GetDirectBufferCapacity(ub),vc=env->GetDirectBufferCapacity(vb);
-    if(!y||!u||!v||(inputSize!=960&&inputSize!=1280)||(route<1||route>3)||width<=0||height<=0||
+    if(!y||!u||!v||(inputSize!=960&&inputSize!=1280)||(route<1||route>4)||width<=0||height<=0||
        (rotation!=0&&rotation!=90&&rotation!=180&&rotation!=270)||!std::isfinite(pad)||pad<0||pad>1)
        return env->NewStringUTF("FAIL | Invalid Vulkan YUV420 input/profile/route");
     const char* model=env->GetStringUTFChars(modelPath,nullptr);

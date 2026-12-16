@@ -184,6 +184,15 @@ internal object VirtualVideoPipelineTest {
                         ?: return false to "$name-$inputSize did not report an HTP output checksum"
                     outputChecksums += outputChecksum
                 }
+                val fReport=ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor.managedVulkanYuv420FastRpcInferenceInfo(
+                    modelFile.absolutePath,context.applicationInfo.nativeLibraryDir,inputSize,4,
+                    y.buffer,y.buffer.position(),y.buffer.limit(),y.rowStride,y.pixelStride,
+                    u.buffer,u.buffer.position(),u.buffer.limit(),u.rowStride,u.pixelStride,
+                    v.buffer,v.buffer.position(),v.buffer.limit(),v.rowStride,v.pixelStride,
+                    frame.width,frame.height,frame.rotationDegrees,114f/255f)
+                reports += "Vulkan-F-$inputSize: $fReport"
+                if(!fReport.startsWith("PASS | ")||!fReport.contains("inputSource=virtual-yuv420-vulkan-F-host-import-probe-copy")||!fReport.contains("hostImportProbe="))
+                    return false to "Vulkan F host-import probe failed at $inputSize: "+reports.joinToString("; ")
                 if(routeChecksums.size!=3||routeChecksums.maxOrNull()!!-routeChecksums.minOrNull()!!>0.00001||
                     routeHashes.distinct().size!=1)
                     return false to "Vulkan A/C/E $inputSize input tensor parity failed: sums="+routeChecksums.joinToString()+" hashes="+routeHashes.joinToString()
