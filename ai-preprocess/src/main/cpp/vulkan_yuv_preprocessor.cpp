@@ -824,6 +824,7 @@ std::string fastRpcVulkanImportProbe(const std::string& modelPath, const std::st
 }
 
 #if DRONEGCS_HAS_LITERT_CPP
+using namespace litert;
 std::string managedBufferTypeName(TensorBufferType type) {
     switch (type) {
         case TensorBufferType::kFastRpc: return "FastRPC";
