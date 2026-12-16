@@ -871,6 +871,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeVulkanDmaBufImportCap
     if (!modelPath || !nativeLibraryDir || inputSize != 960) {
         return env->NewStringUTF("FAIL | Missing model/library path or unsupported input size");
     }
+    std::string report;
 #if DRONEGCS_HAS_LITERT_CPP
     const char* modelChars = env->GetStringUTFChars(modelPath, nullptr);
     const char* libraryChars = env->GetStringUTFChars(nativeLibraryDir, nullptr);
@@ -879,7 +880,6 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeVulkanDmaBufImportCap
         if (libraryChars) env->ReleaseStringUTFChars(nativeLibraryDir, libraryChars);
         return env->NewStringUTF("FAIL | Unable to read model or library path");
     }
-    std::string report;
     {
         using namespace litert;
         std::vector<EnvironmentOptions::Option> environmentOptions;
