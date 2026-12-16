@@ -123,7 +123,7 @@ class Yolo11nLiteRtDetector(
             slotInUse.indices.firstOrNull { !slotInUse[it] }?.also { slotInUse[it] = true }
         } ?: return null
 
-        val startedNs = SystemClock.elapsedRealtimeNanos()
+        val preprocessStartedNs = SystemClock.elapsedRealtimeNanos()
         try {
             val letterboxed = preprocessor.process(
                 frame, inputSize, inputSize, outputBuffer = tensorSlots[slotIndex],
@@ -134,6 +134,8 @@ class Yolo11nLiteRtDetector(
                 tensor = tensorSlots[slotIndex],
                 transform = letterboxed.transform,
                 preprocessMs = preprocessMs,
+                preprocessStartedNs = preprocessStartedNs,
+                preprocessCompletedNs = SystemClock.elapsedRealtimeNanos(),
                 frameTimestampNs = frame.timestampNs,
                 frameReceivedNs = frame.receivedAtNs,
                 sourceWidth = frame.width,
@@ -217,6 +219,8 @@ class Yolo11nLiteRtDetector(
         val tensor: FloatArray,
         val transform: LetterboxTransform,
         val preprocessMs: Double,
+        override val preprocessStartedNs: Long,
+        override val preprocessCompletedNs: Long,
         override val frameTimestampNs: Long,
         override val frameReceivedNs: Long,
         override val sourceWidth: Int,
