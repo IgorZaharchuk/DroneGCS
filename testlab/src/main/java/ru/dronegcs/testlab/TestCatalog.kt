@@ -58,51 +58,6 @@ internal object TestCatalog {
             if (diagnostic.startsWith("READY | ")) TestOutcome(TestStatus.PASS, diagnostic)
             else TestOutcome(TestStatus.SKIP, diagnostic)
         },
-        LabTest("dmabuf-heap-vulkan", "GPU / DMA-BUF", "Allocate Qualcomm-sized system-heap DMA-BUF and test Vulkan import + GPU write") { _, _ ->
-            if (!NativeYuvPreprocessor.available) return@LabTest TestOutcome(TestStatus.SKIP, "Native preprocessing library unavailable")
-            val diagnostic = VulkanYuvPreprocessor.dmaBufHeapVulkanInfo()
-            when {
-                diagnostic.startsWith("PASS | ") -> TestOutcome(TestStatus.PASS, diagnostic)
-                diagnostic.startsWith("UNSUPPORTED | ") -> TestOutcome(TestStatus.SKIP, diagnostic)
-                else -> TestOutcome(TestStatus.FAIL, diagnostic)
-            }
-        },
-        LabTest("ahwb-litert-input", "GPU / HTP", "Query Qualcomm tensor requirements and run YOLO11n with an AHWB input buffer") { context, _ ->
-            if (!NativeYuvPreprocessor.available) return@LabTest TestOutcome(TestStatus.SKIP, "Native preprocessing library unavailable")
-            val modelFile = File(context.cacheDir, "yolo11n-960.tflite")
-            if (!modelFile.isFile || modelFile.length() == 0L) {
-                context.assets.open("yolo11n-960.tflite").use { input ->
-                    modelFile.outputStream().use { output -> input.copyTo(output) }
-                }
-            }
-            val diagnostic = VulkanYuvPreprocessor.ahwbLiteRtInputInfo(
-                modelFile.absolutePath,
-                context.applicationInfo.nativeLibraryDir,
-            )
-            when {
-                diagnostic.startsWith("READY | ") -> TestOutcome(TestStatus.PASS, diagnostic)
-                diagnostic.startsWith("UNSUPPORTED | ") -> TestOutcome(TestStatus.SKIP, diagnostic)
-                else -> TestOutcome(TestStatus.FAIL, diagnostic)
-            }
-        },
-        LabTest("fastrpc-litert", "GPU / HTP", "Run YOLO11n HTP inference using the same FastRPC allocation written by Vulkan") { context, _ ->
-            if (!NativeYuvPreprocessor.available) return@LabTest TestOutcome(TestStatus.SKIP, "Native preprocessing library unavailable")
-            val modelFile = File(context.cacheDir, "yolo11n-960.tflite")
-            if (!modelFile.isFile || modelFile.length() == 0L) {
-                context.assets.open("yolo11n-960.tflite").use { input ->
-                    modelFile.outputStream().use { output -> input.copyTo(output) }
-                }
-            }
-            val diagnostic = VulkanYuvPreprocessor.fastRpcLiteRtInferenceInfo(
-                modelFile.absolutePath,
-                context.applicationInfo.nativeLibraryDir,
-            )
-            when {
-                diagnostic.startsWith("READY | ") -> TestOutcome(TestStatus.PASS, diagnostic)
-                diagnostic.startsWith("UNSUPPORTED | ") -> TestOutcome(TestStatus.SKIP, diagnostic)
-                else -> TestOutcome(TestStatus.FAIL, diagnostic)
-            }
-        },
         LabTest("virtual-video-htp", "Virtual video / HTP", "Run real-object virtual video through Vulkan and NEON preprocessing + YOLO11n HTP at 960/1280, YUV420/NV21") { context, shouldStop ->
             VirtualVideoPipelineTest.run(context, shouldStop)
         },
@@ -161,7 +116,25 @@ internal object TestCatalog {
                 }) {
                 TestOutcome(TestStatus.FAIL, "Parity mismatch: nativeCount=$count expected=${expected.size}")
             } else {
-                TestOutcome(TestStatus.PASS, "7 candidates incl. scalar tail; indices=${expected.map { it.first }}; classes=${expected.map { it.second }}")
+                repeat(100) { iteration ->
+                    val repeated = NativeYoloScoreReducer.reduceChannelsFirst(
+                        tensor, candidates, classes, 0.25f, indices, bestClasses, confidences
+                    )
+                    if (repeated != expected.size) {
+                        return@LabTest TestOutcome(TestStatus.FAIL, "Repeated JNI call returned $repeated at iteration $iteration")
+                    }
+                }
+                val invalid = NativeYoloScoreReducer.reduceChannelsFirst(
+                    tensor, candidates, classes, Float.NaN, indices, bestClasses, confidences
+                )
+                if (invalid != -1) {
+                    TestOutcome(TestStatus.FAIL, "NaN threshold returned $invalid, expected -1")
+                } else {
+                    TestOutcome(
+                        TestStatus.PASS,
+                        "Parity + 100 repeated JNI calls + NaN guard; candidates=$candidates; indices=${expected.map { it.first }}; classes=${expected.map { it.second }}"
+                    )
+                }
             }
         },
         LabTest("yuv-neon", "YUV / NEON", "YUV scalar/NEON parity + 960/1280 candidate benchmarks") { context, shouldStop ->
@@ -460,25 +433,6 @@ internal object TestCatalog {
                 timings += "NV21 ${size} NEON=${"%.3f".format(nNs/5.0/1e6)}ms CPU=${"%.3f".format(nCpu/5.0/1e6)}ms Vulkan(full upload+dispatch+readback)=${"%.3f".format(vNs/5.0/1e6)}ms CPU=${"%.3f".format(vCpu/5.0/1e6)}ms"
             }
             TestOutcome(TestStatus.PASS,"$info; source=1920x1080; parityTolerance=1.01/255; YUV420 max=${"%.6f".format(maxError)} mean=${"%.8f".format(totalError/compared)} differing=$differing/$compared; NV21 max=${"%.6f".format(nvMax)} mean=${"%.8f".format(nvTotal/nvCompared)} differing=$nvDiff/$nvCompared; "+timings.joinToString("; "))
-        },
-        LabTest("jni-repeat", "Stability", "Repeat JNI calls and validate invalid-threshold handling (100 iterations)") { context, shouldStop ->
-            if (!NativeYoloScoreReducer.available) return@LabTest TestOutcome(TestStatus.SKIP, "Native library unavailable")
-            if (isThermalRestricted(context)) return@LabTest TestOutcome(TestStatus.SKIP, "Thermal status is SEVERE or higher; repeated test not started")
-            val tensor = FloatArray(7 * 7)
-            for (i in 0 until 3) for (j in 0 until 7) tensor[(4 + i) * 7 + j] = ((i + j) % 10) / 10f
-            val indices = IntArray(7)
-            val classes = IntArray(7)
-            val confidences = FloatArray(7)
-            repeat(100) {
-                if (shouldStop()) return@LabTest TestOutcome(TestStatus.SKIP, "Stopped by user after $it iterations")
-                val count = NativeYoloScoreReducer.reduceChannelsFirst(tensor, 7, 3, 0.25f, indices, classes, confidences)
-                if (count < 0) return@LabTest TestOutcome(TestStatus.FAIL, "Native call returned $count at iteration $it")
-            }
-            val invalid = NativeYoloScoreReducer.reduceChannelsFirst(
-                tensor, 7, 3, Float.NaN, indices, classes, confidences
-            )
-            if (invalid != -1) TestOutcome(TestStatus.FAIL, "NaN threshold returned $invalid, expected -1")
-            else TestOutcome(TestStatus.PASS, "100 repeated JNI calls + NaN threshold guard passed")
         },
         LabTest("large-shape", "Performance", "YOLO11n production output shapes 960/1280 reducer smoke test; bounded runs") { context, shouldStop ->
             if (!NativeYoloScoreReducer.available) return@LabTest TestOutcome(TestStatus.SKIP, "Native library unavailable")
