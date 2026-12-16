@@ -891,13 +891,19 @@ std::string initializeReducedCopyHtpSession(
         sharedFd = shared->fd;
     }
     if (!sharedAddress || sharedFd < 0) return "FAIL | HTP shared input address/FD invalid";
+    auto sharedOffset = session->inputs[0].Offset();
+    if (!sharedOffset) return "FAIL | HTP shared input offset query failed";
+    const uintptr_t baseAddress = reinterpret_cast<uintptr_t>(sharedAddress);
+    if (baseAddress > std::numeric_limits<uintptr_t>::max() - *sharedOffset) {
+        return "FAIL | HTP shared input address plus offset overflows uintptr_t";
+    }
     struct stat sharedStat{};
     if (::fstat(sharedFd, &sharedStat) != 0) {
         return "FAIL | HTP shared input FD fstat failed; errno=" + std::to_string(errno);
     }
     auto inputLock = session->inputs[0].Lock(TensorBuffer::LockMode::kWrite);
     if (!inputLock || !*inputLock) return "FAIL | HTP input Lock(kWrite) failed";
-    const bool addressMatch = *inputLock == sharedAddress;
+    const bool addressMatch = reinterpret_cast<uintptr_t>(*inputLock) == baseAddress + *sharedOffset;
     auto inputUnlock = session->inputs[0].Unlock();
     if (!inputUnlock) return "FAIL | HTP input Unlock failed during session validation";
     if (!addressMatch) return "FAIL | HTP Lock pointer differs from shared-buffer address";
