@@ -159,17 +159,48 @@ internal object VirtualVideoPipelineTest {
                 }
             }
             val y=frame.planes[0];val u=frame.planes[1];val v=frame.planes[2]
-            val directReport=ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor.managedYuv420FastRpcInferenceInfo(
-                modelFile.absolutePath,context.applicationInfo.nativeLibraryDir,960,
-                y.buffer,y.buffer.position(),y.buffer.limit(),y.rowStride,y.pixelStride,
-                u.buffer,u.buffer.position(),u.buffer.limit(),u.rowStride,u.pixelStride,
-                v.buffer,v.buffer.position(),v.buffer.limit(),v.rowStride,v.pixelStride,
-                frame.width,frame.height,frame.rotationDegrees,114f/255f)
-            reports += "NEON-direct: $directReport"
-            if(!directReport.startsWith("PASS | ")||!directReport.contains("inputSource=virtual-yuv420-neon-direct"))
-                return false to "managed direct NEON FastRPC path failed: "+reports.joinToString("; ")
+            for (inputSize in listOf(960,1280)) {
+                val routeChecksums = mutableListOf<Double>()
+                val routeHashes = mutableListOf<String>()
+                val outputChecksums = mutableListOf<Double>()
+                for ((route,name) in listOf(1 to "Vulkan-A",2 to "Vulkan-C",3 to "Vulkan-E")) {
+                    val routeReport=ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor.managedVulkanYuv420FastRpcInferenceInfo(
+                        modelFile.absolutePath,context.applicationInfo.nativeLibraryDir,inputSize,route,
+                        y.buffer,y.buffer.position(),y.buffer.limit(),y.rowStride,y.pixelStride,
+                        u.buffer,u.buffer.position(),u.buffer.limit(),u.rowStride,u.pixelStride,
+                        v.buffer,v.buffer.position(),v.buffer.limit(),v.rowStride,v.pixelStride,
+                        frame.width,frame.height,frame.rotationDegrees,114f/255f)
+                    reports += "$name-$inputSize: $routeReport"
+                    val expected=when(route){1->"virtual-yuv420-vulkan-A-memcpy";2->"virtual-yuv420-vulkan-C-staging-copy";else->"virtual-yuv420-vulkan-E-neon-copy"}
+                    if(!routeReport.startsWith("PASS | ")||!routeReport.contains("inputSource=$expected"))
+                        return false to "$name-$inputSize managed FastRPC route failed: "+reports.joinToString("; ")
+                    val inputChecksum=Regex("""inputChecksum=([0-9.]+)""").find(routeReport)?.groupValues?.get(1)?.toDoubleOrNull()
+                        ?: return false to "$name-$inputSize did not report an input tensor checksum"
+                    routeChecksums += inputChecksum
+                    val inputHash=Regex("""inputHash=(\d+:\d+)""").find(routeReport)?.groupValues?.get(1)
+                        ?: return false to "$name-$inputSize did not report an input tensor hash"
+                    routeHashes += inputHash
+                    val outputChecksum=Regex("""checksum=([0-9.]+)""").find(routeReport)?.groupValues?.get(1)?.toDoubleOrNull()
+                        ?: return false to "$name-$inputSize did not report an HTP output checksum"
+                    outputChecksums += outputChecksum
+                }
+                if(routeChecksums.size!=3||routeChecksums.maxOrNull()!!-routeChecksums.minOrNull()!!>0.00001||
+                    routeHashes.distinct().size!=1)
+                    return false to "Vulkan A/C/E $inputSize input tensor parity failed: sums="+routeChecksums.joinToString()+" hashes="+routeHashes.joinToString()
+                if(outputChecksums.size!=3||outputChecksums.maxOrNull()!!-outputChecksums.minOrNull()!!>0.0001)
+                    return false to "Vulkan A/C/E $inputSize HTP output parity failed: "+outputChecksums.joinToString()
+                val directReport=ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor.managedYuv420FastRpcInferenceInfo(
+                    modelFile.absolutePath,context.applicationInfo.nativeLibraryDir,inputSize,
+                    y.buffer,y.buffer.position(),y.buffer.limit(),y.rowStride,y.pixelStride,
+                    u.buffer,u.buffer.position(),u.buffer.limit(),u.rowStride,u.pixelStride,
+                    v.buffer,v.buffer.position(),v.buffer.limit(),v.rowStride,v.pixelStride,
+                    frame.width,frame.height,frame.rotationDegrees,114f/255f)
+                reports += "NEON-direct-$inputSize: $directReport"
+                if(!directReport.startsWith("PASS | ")||!directReport.contains("inputSource=virtual-yuv420-neon-direct"))
+                    return false to "managed direct NEON $inputSize FastRPC path failed: "+reports.joinToString("; ")
+            }
             return true to "managed-virtual-video-fast-rpc=PASS; source=1920x1080 YUV420; " +
-                "preprocess=Vulkan+NEON+NEON-direct; target=960 FP32; " + reports.joinToString("; ")
+                "preprocess=Vulkan-A/C/E+NEON-direct; targets=960/1280 FP32; " + reports.joinToString("; ")
         }
     }
 

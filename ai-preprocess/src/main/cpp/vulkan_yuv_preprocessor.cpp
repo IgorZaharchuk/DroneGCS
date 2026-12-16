@@ -14,6 +14,10 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#include <new>
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
 #include <unistd.h>
 #include <chrono>
 #include <time.h>
@@ -265,8 +269,8 @@ bool dispatch(Runtime* r,const Params& p,uint32_t inputBytes,jfloatArray outputA
     vr=vkWaitForFences(r->device,1,&r->fence,VK_TRUE,UINT64_MAX);
     if(vr!=VK_SUCCESS){r->error=vkError("vkWaitForFences(compute)",vr);return false;}
     if(!invalidate(r,r->output))return false;
-    env->SetFloatArrayRegion(outputArray,0,static_cast<jsize>(pixels*3),static_cast<const jfloat*>(r->output.mapped));
-    return !env->ExceptionCheck();
+    if(outputArray){ if(!env)return false; env->SetFloatArrayRegion(outputArray,0,static_cast<jsize>(pixels*3),static_cast<const jfloat*>(r->output.mapped)); return !env->ExceptionCheck(); }
+    return true;
 }
 void letterbox(Params* p) {
     int ow=(p->rotation==90||p->rotation==270)?p->height:p->width;
@@ -285,6 +289,28 @@ const uint8_t* u;jint uPosition,uLimit;jlong uCapacity;jint uRow,uPixel;
 const uint8_t* v;jint vPosition,vLimit;jlong vCapacity;jint vRow,vPixel;
 jint width,height,rotation;float pad;
 };
+
+bool runVulkanYuv420ToTensor(Runtime* r,const Yuv420Input& f,int inputSize) {
+    if(!f.y||!f.u||!f.v||(inputSize!=960&&inputSize!=1280)||f.width<=0||f.height<=0||
+       (f.rotation!=0&&f.rotation!=90&&f.rotation!=180&&f.rotation!=270)){r->error="Invalid Vulkan YUV420 input";return false;}
+    const int cw=(f.width+1)/2,ch=(f.height+1)/2;
+    auto fits=[](jint pos,jint lim,jlong cap,int w,int h,int row,int pixel){
+        if(pos<0||lim<pos||lim>cap||w<=0||h<=0||row<=0||pixel<=0)return false;
+        jlong extent=jlong(w-1)*pixel+1;
+        return extent<=row&&jlong(pos)+jlong(h-1)*row+extent<=lim;
+    };
+    if(!fits(f.yPosition,f.yLimit,f.yCapacity,f.width,f.height,f.yRow,f.yPixel)||
+       !fits(f.uPosition,f.uLimit,f.uCapacity,cw,ch,f.uRow,f.uPixel)||
+       !fits(f.vPosition,f.vLimit,f.vCapacity,cw,ch,f.vRow,f.vPixel)){r->error="Invalid YUV420 plane bounds";return false;}
+    const uint64_t ys=uint64_t(f.yLimit-f.yPosition),us=uint64_t(f.uLimit-f.uPosition),vs=uint64_t(f.vLimit-f.vPosition),total=ys+us+vs;
+    if(!total||total>UINT32_MAX||ys>INT32_MAX||ys+us>INT32_MAX){r->error="YUV420 input size overflow";return false;}
+    Params p{};p.width=f.width;p.height=f.height;p.yStride=f.yRow;p.yPixel=f.yPixel;p.uStride=f.uRow;p.uPixel=f.uPixel;p.vStride=f.vRow;p.vPixel=f.vPixel;
+    p.yOffset=0;p.uOffset=static_cast<int32_t>(ys);p.vOffset=static_cast<int32_t>(ys+us);p.targetWidth=inputSize;p.targetHeight=inputSize;p.rotation=f.rotation;p.pad=f.pad;letterbox(&p);
+    if(!ensureBuffer(r,&r->input,total))return false;
+    auto* dst=static_cast<uint8_t*>(r->input.mapped);
+    std::memcpy(dst,f.y+f.yPosition,ys);std::memcpy(dst+p.uOffset,f.u+f.uPosition,us);std::memcpy(dst+p.vOffset,f.v+f.vPosition,vs);
+    return dispatch(r,p,static_cast<uint32_t>(total),nullptr,nullptr);
+}
 #if DRONEGCS_HAS_LITERT_CPP
 using namespace litert;
 std::string managedBufferTypeName(TensorBufferType type) {
@@ -308,7 +334,10 @@ std::string runManagedTensorBufferQualification(
     int inputSize,
     const float* tensorInput = nullptr,
     size_t tensorElements = 0,
-    const Yuv420Input* yuvInput = nullptr) {
+    const Yuv420Input* yuvInput = nullptr,
+    int vulkanRoute = 0,
+    double vulkanPreprocessMs = 0.0,
+    double vulkanThreadCpuMs = 0.0) {
     using namespace litert;
     if (inputSize != 960 && inputSize != 1280) {
         return "FAIL | Unsupported input size; expected 960 or 1280";
@@ -390,10 +419,40 @@ std::string runManagedTensorBufferQualification(
         inputSource="virtual-yuv420-neon-direct";
     }else if(tensorInput){
         if(tensorElements!=inputElements){auto unlock=inputBuffer->Unlock();if(!unlock)return "FAIL | Managed input Unlock failed after tensor shape mismatch";return "FAIL | Virtual-frame tensor length does not match model input";}
-        std::memcpy(inputValues,tensorInput,inputElements*sizeof(float));inputSource="virtual-video-floatarray-copy";
+        if(vulkanRoute==1){
+            std::memcpy(inputValues,tensorInput,inputElements*sizeof(float));inputSource="virtual-yuv420-vulkan-A-memcpy";
+        }else if(vulkanRoute==2){
+            try {
+                std::vector<float> staging(inputElements);
+                std::memcpy(staging.data(),tensorInput,inputElements*sizeof(float));
+                std::memcpy(inputValues,staging.data(),inputElements*sizeof(float));
+                inputSource="virtual-yuv420-vulkan-C-staging-copy";
+            } catch(const std::bad_alloc&) { inputPrepared=false; }
+        }else if(vulkanRoute==3){
+#if defined(__aarch64__) && defined(__ARM_NEON)
+            size_t i=0;
+            for(;i+16<=inputElements;i+=16){
+                vst1q_f32(inputValues+i,vld1q_f32(tensorInput+i));
+                vst1q_f32(inputValues+i+4,vld1q_f32(tensorInput+i+4));
+                vst1q_f32(inputValues+i+8,vld1q_f32(tensorInput+i+8));
+                vst1q_f32(inputValues+i+12,vld1q_f32(tensorInput+i+12));
+            }
+            for(;i<inputElements;++i)inputValues[i]=tensorInput[i];
+#else
+            std::memcpy(inputValues,tensorInput,inputElements*sizeof(float));
+#endif
+            inputSource="virtual-yuv420-vulkan-E-neon-copy";
+        }else{
+            std::memcpy(inputValues,tensorInput,inputElements*sizeof(float));inputSource="virtual-video-floatarray-copy";
+        }
     }else{for(size_t i=0;i<inputElements;++i)inputValues[i]=0.114f+float(i%31u)*(0.5f/31.0f);}
     const double inputPrepareMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-copyStart).count();
-    if(!inputPrepared){auto unlock=inputBuffer->Unlock();if(!unlock)return "FAIL | NEON preprocessing failed and managed input Unlock also failed";return "FAIL | Direct NEON preprocessing into managed FastRPC input failed";}
+    double inputChecksum=0.0;
+    for(size_t i=0;i<inputElements;i+=97u)if(std::isfinite(inputValues[i]))inputChecksum+=inputValues[i];
+    uint64_t inputHash=14695981039346656037ull;
+    const auto* inputBytesForHash=reinterpret_cast<const uint8_t*>(inputValues);
+    for(size_t i=0;i<inputElements*sizeof(float);++i){inputHash^=inputBytesForHash[i];inputHash*=1099511628211ull;}
+    if(!inputPrepared){auto unlock=inputBuffer->Unlock();if(!unlock)return "FAIL | Input preparation failed and managed input Unlock also failed";return "FAIL | Managed FastRPC input preparation failed";}
     lockStart = std::chrono::steady_clock::now();
     auto inputUnlock = inputBuffer->Unlock();
     const double inputUnlockMs = std::chrono::duration<double, std::milli>(
@@ -434,15 +493,19 @@ std::string runManagedTensorBufferQualification(
         "; inputRequirementsBytes=" + std::to_string(*inputBytes) +
         "; outputRequirementsBytes=" + std::to_string(*outputBytes) +
         "; lockWriteMs=" + std::to_string(inputLockMs) +
+        "; vulkanPreprocessMs=" + std::to_string(vulkanPreprocessMs) +
         "; inputPrepareMs=" + std::to_string(inputPrepareMs) +
+        "; inputChecksum=" + std::to_string(inputChecksum) +
+        "; inputHash=" + std::to_string(static_cast<uint32_t>(inputHash >> 32)) + ":" + std::to_string(static_cast<uint32_t>(inputHash)) +
         "; inputSource=" + std::string(inputSource) +
         "; unlockWriteMs=" + std::to_string(inputUnlockMs) +
         "; runMs=" + std::to_string(runMs) +
         "; lockReadMs=" + std::to_string(outputLockMs) +
         "; finite=" + std::to_string(finiteValues) + "/" + std::to_string(outputElements) +
         "; checksum=" + std::to_string(checksum) +
-        "; wallMs=" + std::to_string(wallMs) +
-        "; threadCpuMs=" + std::to_string(double(cpuNs) / 1e6);
+        "; wallMs=" + std::to_string(wallMs + vulkanPreprocessMs) +
+        "; vulkanThreadCpuMs=" + std::to_string(vulkanThreadCpuMs) +
+        "; threadCpuMs=" + std::to_string(double(cpuNs) / 1e6 + vulkanThreadCpuMs);
 }
 #endif
 
@@ -576,7 +639,7 @@ jobject vb,jint vp,jint vl,jint vrs,jint vps,jint width,jint height,jint rotatio
 if(!modelPath||!nativeLibraryDir||!yb||!ub||!vb)return env->NewStringUTF("FAIL | Missing model, library path or YUV plane");
 auto* y=static_cast<const uint8_t*>(env->GetDirectBufferAddress(yb));auto* u=static_cast<const uint8_t*>(env->GetDirectBufferAddress(ub));auto* v=static_cast<const uint8_t*>(env->GetDirectBufferAddress(vb));
 const jlong yc=env->GetDirectBufferCapacity(yb),uc=env->GetDirectBufferCapacity(ub),vc=env->GetDirectBufferCapacity(vb);
-if(!y||!u||!v||inputSize!=960||width<=0||height<=0||(rotation!=0&&rotation!=90&&rotation!=180&&rotation!=270)||!std::isfinite(pad)||pad<0||pad>1)
+if(!y||!u||!v||(inputSize!=960&&inputSize!=1280)||width<=0||height<=0||(rotation!=0&&rotation!=90&&rotation!=180&&rotation!=270)||!std::isfinite(pad)||pad<0||pad>1)
 return env->NewStringUTF("FAIL | Invalid direct YUV420 frame or unsupported input profile");
 const char* model=env->GetStringUTFChars(modelPath,nullptr);const char* libs=env->GetStringUTFChars(nativeLibraryDir,nullptr);
 if(!model||!libs){if(model)env->ReleaseStringUTFChars(modelPath,model);if(libs)env->ReleaseStringUTFChars(nativeLibraryDir,libs);return env->NewStringUTF("FAIL | Unable to read model or library path");}
@@ -588,6 +651,48 @@ diagnostic=runManagedTensorBufferQualification(model,libs,inputSize,nullptr,0,&f
 diagnostic="UNSUPPORTED | LiteRT C++ SDK was not staged for this build";
 #endif
 env->ReleaseStringUTFChars(modelPath,model);env->ReleaseStringUTFChars(nativeLibraryDir,libs);return env->NewStringUTF(diagnostic.c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeManagedVulkanYuv420FastRpcInferenceInfo(
+JNIEnv* env,jobject,jstring modelPath,jstring nativeLibraryDir,jint inputSize,jint route,
+jobject yb,jint yp,jint yl,jint yrs,jint yps,jobject ub,jint up,jint ul,jint urs,jint ups,
+jobject vb,jint vp,jint vl,jint vrs,jint vps,jint width,jint height,jint rotation,jfloat pad){
+    if(!modelPath||!nativeLibraryDir||!yb||!ub||!vb)return env->NewStringUTF("FAIL | Missing model, library path or YUV plane");
+    auto* y=static_cast<const uint8_t*>(env->GetDirectBufferAddress(yb));
+    auto* u=static_cast<const uint8_t*>(env->GetDirectBufferAddress(ub));
+    auto* v=static_cast<const uint8_t*>(env->GetDirectBufferAddress(vb));
+    const jlong yc=env->GetDirectBufferCapacity(yb),uc=env->GetDirectBufferCapacity(ub),vc=env->GetDirectBufferCapacity(vb);
+    if(!y||!u||!v||(inputSize!=960&&inputSize!=1280)||(route<1||route>3)||width<=0||height<=0||
+       (rotation!=0&&rotation!=90&&rotation!=180&&rotation!=270)||!std::isfinite(pad)||pad<0||pad>1)
+       return env->NewStringUTF("FAIL | Invalid Vulkan YUV420 input/profile/route");
+    const char* model=env->GetStringUTFChars(modelPath,nullptr);
+    const char* libs=env->GetStringUTFChars(nativeLibraryDir,nullptr);
+    if(!model||!libs){if(model)env->ReleaseStringUTFChars(modelPath,model);if(libs)env->ReleaseStringUTFChars(nativeLibraryDir,libs);return env->NewStringUTF("FAIL | Unable to read model or library path");}
+    std::string diagnostic;
+#if DRONEGCS_HAS_LITERT_CPP
+    const uint64_t cpuStart=currentThreadCpuNs();
+    auto preprocessStart=std::chrono::steady_clock::now();
+    Yuv420Input frame{y,yp,yl,yc,yrs,yps,u,up,ul,uc,urs,ups,v,vp,vl,vc,vrs,vps,width,height,rotation,pad};
+    {
+        std::lock_guard<std::mutex> lock(gMutex);
+        Runtime* r=runtime();
+        if(!r)diagnostic="FAIL | Vulkan runtime unavailable";
+        else if(!runVulkanYuv420ToTensor(r,frame,inputSize))diagnostic="FAIL | Vulkan preprocessing failed: "+r->error;
+        else {
+            const double preprocessMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-preprocessStart).count();
+            const double preprocessCpuMs=double(currentThreadCpuNs()-cpuStart)/1e6;
+            diagnostic=runManagedTensorBufferQualification(model,libs,inputSize,
+                static_cast<const float*>(r->output.mapped),size_t(3)*inputSize*inputSize,nullptr,
+                route,preprocessMs,preprocessCpuMs);
+        }
+    }
+#else
+    diagnostic="UNSUPPORTED | LiteRT C++ SDK was not staged for this build";
+#endif
+    env->ReleaseStringUTFChars(modelPath,model);
+    env->ReleaseStringUTFChars(nativeLibraryDir,libs);
+    return env->NewStringUTF(diagnostic.c_str());
 }
 
 extern "C" JNIEXPORT jstring JNICALL
