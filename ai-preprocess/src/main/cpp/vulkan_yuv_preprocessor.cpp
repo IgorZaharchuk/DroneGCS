@@ -19,6 +19,8 @@
 #include <arm_neon.h>
 #endif
 #include <unistd.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <chrono>
 #include <time.h>
 #if DRONEGCS_HAS_LITERT_CPP
@@ -343,6 +345,14 @@ uint64_t currentThreadCpuNs() {
     return uint64_t(value.tv_sec) * 1000000000ull + uint64_t(value.tv_nsec);
 }
 
+struct ScopedFd {
+    int value = -1;
+    ~ScopedFd() { if (value >= 0) ::close(value); }
+    ScopedFd() = default;
+    ScopedFd(const ScopedFd&) = delete;
+    ScopedFd& operator=(const ScopedFd&) = delete;
+};
+
 std::string runManagedTensorBufferQualification(
     const std::string& modelPath,
     const std::string& nativeLibraryDir,
@@ -418,6 +428,61 @@ std::string runManagedTensorBufferQualification(
     if (!actualInputType || !actualOutputType) return "FAIL | Managed TensorBuffer::BufferType query failed";
     const std::string inputName = managedBufferTypeName(*actualInputType);
     const std::string outputName = managedBufferTypeName(*actualOutputType);
+    if (requestedInputType && *actualInputType != *requestedInputType) {
+        return "FAIL | Managed allocator returned unexpected input type; requested=" +
+            managedBufferTypeName(*requestedInputType) + "; actual=" + inputName;
+    }
+    ScopedFd duplicatedDmaBufFd;
+    std::string dmaBufReport;
+    void* dmaBufAddress = nullptr;
+    size_t dmaBufOffsetBytes = 0;
+    if (*actualInputType == TensorBufferType::kDmaBuf) {
+        auto dmaBuf = inputBuffer->GetDmaBuf();
+        if (!dmaBuf) {
+            return "UNSUPPORTED | TensorBuffer::GetDmaBuf failed; DMA-BUF support may be disabled in this LiteRT build";
+        }
+        auto offset = inputBuffer->Offset();
+        if (!offset) return "FAIL | DMA-BUF TensorBuffer::Offset query failed";
+        if (!dmaBuf->addr || dmaBuf->fd < 0) {
+            return "FAIL | TensorBuffer::GetDmaBuf returned null addr or invalid fd";
+        }
+        struct stat fdStat{};
+        if (::fstat(dmaBuf->fd, &fdStat) != 0) {
+            return "FAIL | TensorBuffer::GetDmaBuf fd fstat failed; errno=" + std::to_string(errno);
+        }
+        const int fdFlags = ::fcntl(dmaBuf->fd, F_GETFD);
+        if (fdFlags < 0) {
+            return "FAIL | TensorBuffer::GetDmaBuf fd F_GETFD failed; errno=" + std::to_string(errno);
+        }
+        duplicatedDmaBufFd.value = ::fcntl(dmaBuf->fd, F_DUPFD_CLOEXEC, 0);
+        if (duplicatedDmaBufFd.value < 0) {
+            return "FAIL | TensorBuffer::GetDmaBuf fd duplication failed; errno=" + std::to_string(errno);
+        }
+        struct stat duplicateStat{};
+        if (::fstat(duplicatedDmaBufFd.value, &duplicateStat) != 0 ||
+            duplicateStat.st_dev != fdStat.st_dev || duplicateStat.st_ino != fdStat.st_ino) {
+            return "FAIL | Duplicated DMA-BUF fd does not identify the same kernel object";
+        }
+        const size_t requiredEnd = *offset + *actualInputPacked;
+        if (requiredEnd < *offset || requiredEnd > *actualInputAllocation) {
+            return "FAIL | DMA-BUF tensor offset/packed size exceeds allocation";
+        }
+        if (fdStat.st_size > 0 && static_cast<uint64_t>(fdStat.st_size) < requiredEnd) {
+            return "FAIL | DMA-BUF fd-reported size is smaller than tensor offset plus packed size";
+        }
+        const uintptr_t address = reinterpret_cast<uintptr_t>(dmaBuf->addr);
+        if (address > std::numeric_limits<uintptr_t>::max() - *offset) {
+            return "FAIL | DMA-BUF address plus tensor offset overflows uintptr_t";
+        }
+        dmaBufAddress = dmaBuf->addr;
+        dmaBufOffsetBytes = *offset;
+        dmaBufReport = "dmaBufApi=PASS; dmaBufFdValid=yes; dmaBufFdCloexec=" +
+            std::string((fdFlags & FD_CLOEXEC) ? "yes" : "no") +
+            "; dmaBufFdDuplicate=PASS; dmaBufAddr=non-null; dmaBufOffset=" + std::to_string(*offset) +
+            "; dmaBufSize=" + std::to_string(*actualInputAllocation) +
+            "; dmaBufPackedSize=" + std::to_string(*actualInputPacked) +
+            "; dmaBufFdStatSize=" + std::to_string(static_cast<uint64_t>(std::max<off_t>(0, fdStat.st_size)));
+    }
     const auto isShared = [](TensorBufferType type) {
         return type == TensorBufferType::kFastRpc || type == TensorBufferType::kDmaBuf;
     };
@@ -441,6 +506,11 @@ std::string runManagedTensorBufferQualification(
         std::chrono::steady_clock::now() - lockStart).count();
     if (!inputLock || !*inputLock) return "FAIL | Managed input Lock(kWrite) failed";
     auto* inputValues = static_cast<float*>(*inputLock);
+    if (dmaBufAddress) {
+        const uintptr_t expectedAddress = reinterpret_cast<uintptr_t>(dmaBufAddress) + dmaBufOffsetBytes;
+        const bool lockAddressMatch = reinterpret_cast<uintptr_t>(inputValues) == expectedAddress;
+        dmaBufReport += std::string("; dmaBufLockAddressMatch=") + (lockAddressMatch ? "yes" : "no");
+    }
     const auto copyStart = std::chrono::steady_clock::now();
     if (*inputBytes < inputElements * sizeof(float)) {
         auto unlock=inputBuffer->Unlock();
@@ -512,6 +582,10 @@ std::string runManagedTensorBufferQualification(
     const double runMs = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - runStart).count();
     if (!runResult) return "FAIL | Managed FastRPC/DmaBuf HTP Run failed";
+    if (dmaBufAddress && ::fcntl(duplicatedDmaBufFd.value, F_GETFD) < 0) {
+        return "FAIL | Duplicated DMA-BUF fd became invalid during HTP inference";
+    }
+    if (dmaBufAddress) dmaBufReport += "; dmaBufFdValidAfterHtp=yes";
 
     lockStart = std::chrono::steady_clock::now();
     auto outputLock = outputs[0].Lock(TensorBuffer::LockMode::kRead);
@@ -541,6 +615,7 @@ std::string runManagedTensorBufferQualification(
 
     return "PASS | model=YOLO11n-FP32-" + std::to_string(inputSize) +
         "; nonCpuFullyAccelerated=yes; inputType=" + inputName + "; outputType=" + outputName +
+        (dmaBufReport.empty() ? std::string() : "; " + dmaBufReport) +
         "; inputRequirementsBytes=" + std::to_string(*inputBytes) +
         "; outputRequirementsBytes=" + std::to_string(*outputBytes) +
         "; lockWriteMs=" + std::to_string(inputLockMs) +
