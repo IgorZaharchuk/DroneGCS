@@ -128,7 +128,7 @@ class Yolo11nLiteRtDetector(
             val letterboxed = preprocessor.process(
                 frame, inputSize, inputSize, outputBuffer = tensorSlots[slotIndex],
             )
-            val preprocessMs = elapsedMs(startedNs)
+            val preprocessMs = elapsedMs(preprocessStartedNs)
             return PreparedYoloFrame(
                 slotIndex = slotIndex,
                 tensor = tensorSlots[slotIndex],
