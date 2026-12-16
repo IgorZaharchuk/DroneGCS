@@ -58,6 +58,27 @@ internal object TestCatalog {
             if (diagnostic.startsWith("READY | ")) TestOutcome(TestStatus.PASS, diagnostic)
             else TestOutcome(TestStatus.SKIP, diagnostic)
         },
+        LabTest("vulkan-dmabuf-capabilities", "GPU / DMA-BUF", "Probe Vulkan DMA-BUF and external-memory-FD support; capability only, not an import/zero-copy claim") { _, _ ->
+            if (!NativeYuvPreprocessor.available) {
+                return@LabTest TestOutcome(TestStatus.SKIP, "Native preprocessing library unavailable")
+            }
+            val diagnostic = VulkanYuvPreprocessor.deviceInfo()
+            if (!diagnostic.startsWith("READY | ")) {
+                return@LabTest TestOutcome(TestStatus.SKIP, diagnostic)
+            }
+            val dmaBuf = diagnostic.contains("VK_EXT_external_memory_dma_buf=yes")
+            val externalFd = diagnostic.contains("VK_KHR_external_memory_fd=yes")
+            when {
+                dmaBuf && externalFd -> TestOutcome(
+                    TestStatus.PASS,
+                    "$diagnostic; result=EXTENSIONS_PRESENT_ONLY; TensorBuffer FD import, Vulkan binding, GPU write and no-staging-copy are NOT yet verified",
+                )
+                else -> TestOutcome(
+                    TestStatus.SKIP,
+                    "$diagnostic; result=DMA_BUF_IMPORT_UNAVAILABLE; requires VK_EXT_external_memory_dma_buf and VK_KHR_external_memory_fd",
+                )
+            }
+        },
         LabTest("virtual-video-htp", "Virtual video / HTP", "Run real-object virtual video through Vulkan and NEON preprocessing + YOLO11n HTP at 960/1280, YUV420/NV21") { context, shouldStop ->
             VirtualVideoPipelineTest.run(context, shouldStop)
         },
