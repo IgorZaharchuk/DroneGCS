@@ -50,7 +50,7 @@ internal object ReducedCopyE2eTest {
                 maxDetections = 100,
                 classAwareNms = true,
             ))
-            val output = FloatArray(CLASSES * CANDIDATES)
+            val output = FloatArray((CLASSES + 4) * CANDIDATES)
             val source = VirtualVideoSource(context)
             val e2e = ArrayList<Double>(MEASURED)
             val sourceMs = ArrayList<Double>(MEASURED)
