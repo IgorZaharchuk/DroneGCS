@@ -83,7 +83,6 @@ class Yolo11nLiteRtDetector(
             qualcommOptions = CompiledModel.QualcommOptions(
                 enableJustInTime = true,
                 htpPerformanceMode = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST,
-                profiling = CompiledModel.QualcommOptions.Profiling.BASIC,
             )
         }
         require(inputSize in SUPPORTED_INPUT_SIZES) {
