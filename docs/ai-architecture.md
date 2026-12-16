@@ -142,3 +142,33 @@ pixels, 80 class scores, and no additional objectness channel.
 ## Native YOLO score reduction
 
 For the YOLO11n channels-first output `[1,84,8400]`, the ARM NEON score reducer scans each class plane sequentially across candidates. It maintains per-candidate best scores and class indices in reusable output arrays, then compacts only candidates meeting the confidence threshold. Geometry mapping and NMS remain in Kotlin. The native path is used only for class-only, non-activated channels-first scores; all other model contracts retain the generic Kotlin decoder. The scalar native tail/fallback preserves first-class tie behavior and ignores non-finite scores. Performance claims require on-device profiling against the Kotlin baseline.
+
+## Fold 7 memory-sharing qualification
+
+The following Vulkan-to-HTP sharing routes were tested on the Galaxy Z Fold 7
+(SM-F966B, Adreno 830, Android 17) with the Qualcomm Dispatch 2.4.1 setup and
+are not production candidates for this configuration:
+
+- **AHardwareBuffer → LiteRT Dispatch:** rejected because the Dispatch input
+  and output requirements advertise FastRPC and DMA-BUF, not AHWB.
+- **FastRPC FD → Vulkan opaque-FD import:** rejected because the FastRPC FD
+  has no Vulkan-compatible memory type on this device.
+- **DMA-BUF heap → Vulkan import:** system-heap allocation succeeds, but the
+  device does not advertise `VK_EXT_external_memory_dma_buf`; the Vulkan
+  import route is unavailable.
+
+These results rule out the tested sharing mechanisms, not every possible
+shared-memory design on every Qualcomm device. Do not retry these probes
+without a changed driver/runtime capability or a new documented API contract.
+Do not use private native-handle extraction, guessed FD passing, or
+`CreateFromHostMemory` as a substitute for a supported Dispatch input type.
+
+The current engineering direction is reduced-copy, not a claim of zero-copy:
+Vulkan preprocessing with explicit readback followed by one copy into a
+qualified managed FastRPC/DMA-BUF input, and NEON preprocessing directly into
+a managed input where supported. Managed TensorBuffer `Lock/Unlock` success
+does not by itself prove that the runtime avoids internal staging copies.
+Output mapping and copy behavior must be qualified separately.
+
+The Test Lab no longer exposes the rejected AHWB, FastRPC-import, and
+DMA-BUF-import probes as routine tests. Their conclusions are retained here.
