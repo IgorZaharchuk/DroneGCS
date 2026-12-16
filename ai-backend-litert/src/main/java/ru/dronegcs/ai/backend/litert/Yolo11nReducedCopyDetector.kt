@@ -36,6 +36,7 @@ class Yolo11nReducedCopyDetector(
     private val candidateCount = candidatesFor(inputSize)
     private val output = FloatArray((CLASS_COUNT + 4) * candidateCount)
     private var initReport: String = "Not initialized"
+    private var closed = false
 
     private val decoder = YoloDecoder(
         YoloDecoderConfig(
@@ -57,7 +58,7 @@ class Yolo11nReducedCopyDetector(
         "Vulkan reduced-copy + LiteRT Qualcomm HTP / YOLO11n ${inputSize}x${inputSize}"
 
     override fun initialize() {
-        check(initReport == "Not initialized") { "Detector is already initialized" }
+        check(!closed && initReport == "Not initialized") { "Detector is already initialized or closed" }
         require(inputSize == DEFAULT_INPUT_SIZE || inputSize == 1280) {
             "Unsupported YOLO11n input profile: $inputSize"
         }
@@ -150,7 +151,8 @@ class Yolo11nReducedCopyDetector(
     }
 
     override fun close() {
-        if (initReport != "Not initialized") {
+        if (!closed) {
+            closed = true
             initReport = "Closed"
             VulkanYuvPreprocessor.shutdown()
         }
