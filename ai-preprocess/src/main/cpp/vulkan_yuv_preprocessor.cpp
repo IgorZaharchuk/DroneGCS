@@ -483,7 +483,7 @@ std::string runManagedTensorBufferQualification(
         dmaBufOffsetBytes = *offset;
         dmaBufReport = "dmaBufApi=PASS; dmaBufFdValid=yes; dmaBufFdCloexec=" +
             std::string((fdFlags & FD_CLOEXEC) ? "yes" : "no") +
-            "; dmaBufFdDuplicate=PASS; dmaBufAddr=non-null; dmaBufOffset=" + std::to_string(*offset) +
+            "; dmaBufFdDuplicate=PASS; dmaBufOriginalFdOwnership=borrowed; dmaBufDuplicateClose=RAII; dmaBufAddr=non-null; dmaBufOffset=" + std::to_string(*offset) +
             "; dmaBufSize=" + std::to_string(*actualInputAllocation) +
             "; dmaBufPackedSize=" + std::to_string(*actualInputPacked) +
             "; dmaBufFdStatSize=" + std::to_string(static_cast<uint64_t>(std::max<off_t>(0, fdStat.st_size)));
