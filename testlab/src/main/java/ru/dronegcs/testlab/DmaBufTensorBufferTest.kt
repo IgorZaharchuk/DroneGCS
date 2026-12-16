@@ -69,6 +69,8 @@ internal object DmaBufTensorBufferTest {
                     "dmaBufApi=PASS",
                     "dmaBufFdValid=yes",
                     "dmaBufFdDuplicate=PASS",
+                    "dmaBufOriginalFdOwnership=borrowed",
+                    "dmaBufDuplicateClose=RAII",
                     "dmaBufAddr=non-null",
                     "dmaBufLockAddressMatch=yes",
                     "dmaBufOffset=",
