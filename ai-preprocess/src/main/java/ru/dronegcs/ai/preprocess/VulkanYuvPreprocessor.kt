@@ -37,14 +37,14 @@ object VulkanYuvPreprocessor {
     }
 
 
-    fun managedYuv420FastRpcInferenceInfo(
-        modelPath:String,nativeLibraryDir:String,inputSize:Int,
+    fun managedYuv420BufferInferenceInfo(
+        modelPath:String,nativeLibraryDir:String,inputSize:Int,inputBufferType:String,
         yBuffer:ByteBuffer,yPosition:Int,yLimit:Int,yRowStride:Int,yPixelStride:Int,
         uBuffer:ByteBuffer,uPosition:Int,uLimit:Int,uRowStride:Int,uPixelStride:Int,
         vBuffer:ByteBuffer,vPosition:Int,vLimit:Int,vRowStride:Int,vPixelStride:Int,
         width:Int,height:Int,rotationDegrees:Int,padValue:Float,
-    ):String=if(NativeYuvPreprocessor.available) nativeManagedYuv420FastRpcInferenceInfo(
-        modelPath,nativeLibraryDir,inputSize,yBuffer,yPosition,yLimit,yRowStride,yPixelStride,
+    ):String=if(NativeYuvPreprocessor.available) nativeManagedYuv420BufferInferenceInfo(
+        modelPath,nativeLibraryDir,inputSize,inputBufferType,yBuffer,yPosition,yLimit,yRowStride,yPixelStride,
         uBuffer,uPosition,uLimit,uRowStride,uPixelStride,vBuffer,vPosition,vLimit,vRowStride,vPixelStride,
         width,height,rotationDegrees,padValue) else "Native preprocessing library unavailable"
 
@@ -85,26 +85,26 @@ object VulkanYuvPreprocessor {
         modelPath: String, nativeLibraryDir: String, inputSize: Int, inputTensor: FloatArray,
     ): String
 
-    fun managedVulkanYuv420FastRpcInferenceInfo(
-        modelPath:String,nativeLibraryDir:String,inputSize:Int,route:Int,
+    fun managedVulkanYuv420BufferInferenceInfo(
+        modelPath:String,nativeLibraryDir:String,inputSize:Int,route:Int,inputBufferType:String,
         yBuffer:ByteBuffer,yPosition:Int,yLimit:Int,yRowStride:Int,yPixelStride:Int,
         uBuffer:ByteBuffer,uPosition:Int,uLimit:Int,uRowStride:Int,uPixelStride:Int,
         vBuffer:ByteBuffer,vPosition:Int,vLimit:Int,vRowStride:Int,vPixelStride:Int,
         width:Int,height:Int,rotationDegrees:Int,padValue:Float,
-    ):String=if(NativeYuvPreprocessor.available) nativeManagedVulkanYuv420FastRpcInferenceInfo(
-        modelPath,nativeLibraryDir,inputSize,route,yBuffer,yPosition,yLimit,yRowStride,yPixelStride,
+    ):String=if(NativeYuvPreprocessor.available) nativeManagedVulkanYuv420BufferInferenceInfo(
+        modelPath,nativeLibraryDir,inputSize,route,inputBufferType,yBuffer,yPosition,yLimit,yRowStride,yPixelStride,
         uBuffer,uPosition,uLimit,uRowStride,uPixelStride,vBuffer,vPosition,vLimit,vRowStride,vPixelStride,
         width,height,rotationDegrees,padValue) else "Native preprocessing library unavailable"
 
-    private external fun nativeManagedVulkanYuv420FastRpcInferenceInfo(
-        modelPath:String,nativeLibraryDir:String,inputSize:Int,route:Int,
+    private external fun nativeManagedVulkanYuv420BufferInferenceInfo(
+        modelPath:String,nativeLibraryDir:String,inputSize:Int,route:Int,inputBufferType:String,
         yBuffer:ByteBuffer,yPosition:Int,yLimit:Int,yRowStride:Int,yPixelStride:Int,
         uBuffer:ByteBuffer,uPosition:Int,uLimit:Int,uRowStride:Int,uPixelStride:Int,
         vBuffer:ByteBuffer,vPosition:Int,vLimit:Int,vRowStride:Int,vPixelStride:Int,
         width:Int,height:Int,rotationDegrees:Int,padValue:Float,
     ):String
-    private external fun nativeManagedYuv420FastRpcInferenceInfo(
-        modelPath:String,nativeLibraryDir:String,inputSize:Int,
+    private external fun nativeManagedYuv420BufferInferenceInfo(
+        modelPath:String,nativeLibraryDir:String,inputSize:Int,inputBufferType:String,
         yBuffer:ByteBuffer,yPosition:Int,yLimit:Int,yRowStride:Int,yPixelStride:Int,
         uBuffer:ByteBuffer,uPosition:Int,uLimit:Int,uRowStride:Int,uPixelStride:Int,
         vBuffer:ByteBuffer,vPosition:Int,vLimit:Int,vRowStride:Int,vPixelStride:Int,
