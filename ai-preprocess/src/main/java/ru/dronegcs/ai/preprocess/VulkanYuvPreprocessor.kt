@@ -22,6 +22,20 @@ object VulkanYuvPreprocessor {
     }
 
 
+    fun externalDmaBufTensorBufferInferenceInfo(
+        modelPath: String, nativeLibraryDir: String, inputSize: Int,
+        yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
+        uBuffer: ByteBuffer, uPosition: Int, uLimit: Int, uRowStride: Int, uPixelStride: Int,
+        vBuffer: ByteBuffer, vPosition: Int, vLimit: Int, vRowStride: Int, vPixelStride: Int,
+        width: Int, height: Int, rotationDegrees: Int, padValue: Float,
+    ): String = if (NativeYuvPreprocessor.available) nativeExternalDmaBufTensorBufferInferenceInfo(
+        modelPath, nativeLibraryDir, inputSize,
+        yBuffer, yPosition, yLimit, yRowStride, yPixelStride,
+        uBuffer, uPosition, uLimit, uRowStride, uPixelStride,
+        vBuffer, vPosition, vLimit, vRowStride, vPixelStride,
+        width, height, rotationDegrees, padValue,
+    ) else "Native preprocessing library unavailable"
+
     fun managedYuv420BufferInferenceInfo(
         modelPath:String,nativeLibraryDir:String,inputSize:Int,inputBufferType:String,
         yBuffer:ByteBuffer,yPosition:Int,yLimit:Int,yRowStride:Int,yPixelStride:Int,
@@ -62,6 +76,13 @@ object VulkanYuvPreprocessor {
     fun shutdown() = nativeShutdown()
 
     private external fun nativeInfo(): String
+    private external fun nativeExternalDmaBufTensorBufferInferenceInfo(
+        modelPath: String, nativeLibraryDir: String, inputSize: Int,
+        yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
+        uBuffer: ByteBuffer, uPosition: Int, uLimit: Int, uRowStride: Int, uPixelStride: Int,
+        vBuffer: ByteBuffer, vPosition: Int, vLimit: Int, vRowStride: Int, vPixelStride: Int,
+        width: Int, height: Int, rotationDegrees: Int, padValue: Float,
+    ): String
     private external fun nativeManagedTensorBufferInferenceInfo(
         modelPath: String, nativeLibraryDir: String, inputSize: Int, inputTensor: FloatArray,
     ): String
