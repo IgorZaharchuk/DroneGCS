@@ -13,7 +13,7 @@ import kotlin.math.roundToInt
 internal object ReducedCopyE2eTest {
     private const val SIZE = 960
     private const val CLASSES = 80
-    private const val CANDIDATES = 8400
+    private const val CANDIDATES = 18_900
     private const val WARMUP = 30
     private const val MEASURED = 60
     private const val PAD = 114f / 255f
