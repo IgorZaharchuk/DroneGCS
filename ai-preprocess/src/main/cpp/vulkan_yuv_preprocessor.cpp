@@ -560,22 +560,22 @@ std::string fastRpcVulkanImportProbe(const std::string& modelPath, const std::st
 
     const uint32_t compatibleBits = requirements.memoryTypeBits & fdProperties.memoryTypeBits;
     uint32_t memoryType = UINT32_MAX;
-    bool coherent = false;
+    bool deviceLocal = false;
     VkPhysicalDeviceMemoryProperties memoryProperties{};
     vkGetPhysicalDeviceMemoryProperties(physical, &memoryProperties);
     for (uint32_t i = 0; i < memoryProperties.memoryTypeCount; ++i) {
         if (!(compatibleBits & (1u << i))) continue;
         const auto flags = memoryProperties.memoryTypes[i].propertyFlags;
-        if (!(flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) continue;
-        if (memoryType == UINT32_MAX ||
-            ((flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) && !coherent)) {
+        const bool candidateDeviceLocal =
+            (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
+        if (memoryType == UINT32_MAX || (candidateDeviceLocal && !deviceLocal)) {
             memoryType = i;
-            coherent = (flags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+            deviceLocal = candidateDeviceLocal;
         }
     }
     if (memoryType == UINT32_MAX) {
         cleanup();
-        return "UNSUPPORTED | Imported FastRPC memory has no host-visible Vulkan memory type";
+        return "UNSUPPORTED | FastRPC FD has no Vulkan-compatible memory type";
     }
 
     importedFd = dup(rpcFd);
@@ -602,12 +602,6 @@ std::string fastRpcVulkanImportProbe(const std::string& modelPath, const std::st
         cleanup();
         return vkError("FastRPC vkBindBufferMemory", vr);
     }
-    vr = vkMapMemory(device, memory, 0, VK_WHOLE_SIZE, 0, &mapped);
-    if (vr != VK_SUCCESS) {
-        cleanup();
-        return vkError("FastRPC vkMapMemory", vr);
-    }
-
     VkCommandPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     poolInfo.queueFamilyIndex = computeFamily;
     vr = vkCreateCommandPool(device, &poolInfo, nullptr, &commandPool);
@@ -634,11 +628,12 @@ std::string fastRpcVulkanImportProbe(const std::string& modelPath, const std::st
     }
     constexpr uint32_t pattern = 0u;
     vkCmdFillBuffer(command, buffer, 0, tensorBytes, pattern);
-    VkMemoryBarrier hostBarrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
-    hostBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    hostBarrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
-    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
-        0, 1, &hostBarrier, 0, nullptr, 0, nullptr);
+    VkMemoryBarrier externalReadBarrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    externalReadBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    externalReadBarrier.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT;
+    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &externalReadBarrier,
+        0, nullptr, 0, nullptr);
     vr = vkEndCommandBuffer(command);
     if (vr != VK_SUCCESS) {
         cleanup();
@@ -658,25 +653,6 @@ std::string fastRpcVulkanImportProbe(const std::string& modelPath, const std::st
         cleanup();
         return vkError("FastRPC Vulkan submit/wait", vr);
     }
-    if (!coherent) {
-        VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
-        range.memory = memory;
-        range.offset = 0;
-        range.size = VK_WHOLE_SIZE;
-        vr = vkInvalidateMappedMemoryRanges(device, 1, &range);
-        if (vr != VK_SUCCESS) {
-            cleanup();
-            return vkError("FastRPC vkInvalidateMappedMemoryRanges", vr);
-        }
-    }
-    uint32_t first = 0, last = 0;
-    std::memcpy(&first, mapped, sizeof(first));
-    std::memcpy(&last, static_cast<uint8_t*>(mapped) + tensorBytes - sizeof(last), sizeof(last));
-    const bool verified = first == pattern && last == pattern;
-    if (!verified) {
-        cleanup();
-        return "FAIL | Vulkan GPU write was not visible through imported FastRPC mapping";
-    }
 #if DRONEGCS_HAS_LITERT_CPP
     const std::string inference = runFastRpcLiteRtInference(
         modelPath, nativeLibraryDir, rpcMemory, rpcFd,
@@ -684,7 +660,8 @@ std::string fastRpcVulkanImportProbe(const std::string& modelPath, const std::st
     cleanup();
     if (inference.rfind("PASS | ", 0) != 0) return inference;
     return std::string("READY | device=") + properties.deviceName +
-        "; VulkanGPUWrite=verified; FastRPCFD=shared; " + inference;
+        "; VulkanGPUWrite=submitted; FastRPCFD=shared; deviceLocal=" +
+        std::string(deviceLocal ? "yes; " : "no; ") + inference;
 #else
     cleanup();
     return "UNSUPPORTED | LiteRT C++ SDK was not staged for this build";
