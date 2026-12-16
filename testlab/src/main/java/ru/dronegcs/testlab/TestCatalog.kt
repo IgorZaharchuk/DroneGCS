@@ -31,6 +31,10 @@ internal object TestCatalog {
             if (info.startsWith("READY | ")) TestOutcome(TestStatus.PASS, info) else TestOutcome(TestStatus.FAIL, info)
         },
 
+        LabTest("reduced-copy-e2e", "End-to-end AI", "NV21 → Vulkan → one-copy HTP → YOLO decode/NMS") { context, shouldStop ->
+            ReducedCopyE2eTest.run(context, shouldStop)
+        },
+
     )
 
     private fun sha256(file: File): String {
