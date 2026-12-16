@@ -166,6 +166,7 @@ internal object VirtualVideoPipelineTest {
             }
             val y=frame.planes[0];val u=frame.planes[1];val v=frame.planes[2]
             var fastRpcRoutesPassed = 0
+            var managedRouteRuns = 0
             for (inputSize in listOf(960,1280)) {
                 val profileModelFile = modelFile(context, inputSize)
                     ?: return false to "managed-virtual-video-buffer-routes: $inputSize model asset missing"
@@ -176,6 +177,7 @@ internal object VirtualVideoPipelineTest {
                     val failures = mutableListOf<String>()
                     var routesPassed = 0
                     for ((route,name) in listOf(1 to "Vulkan-memcpy",3 to "Vulkan-NEON-copy")) {
+                        if (managedRouteRuns++ > 0) SystemClock.sleep(1200)
                         val perfStart = perfSnapshot(context)
                         val routeReport=ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor.managedVulkanYuv420BufferInferenceInfo(
                             profileModelFile.absolutePath,context.applicationInfo.nativeLibraryDir,inputSize,route,inputBufferType,
@@ -202,6 +204,7 @@ internal object VirtualVideoPipelineTest {
                     }
                     if(vulkanChecksums.size==2&&(vulkanChecksums.maxOrNull()!!-vulkanChecksums.minOrNull()!!>0.00001||vulkanHashes.distinct().size!=1))
                         failures += "Vulkan memcpy/NEON-copy input parity mismatch for $inputBufferType-$inputSize"
+                    if (managedRouteRuns++ > 0) SystemClock.sleep(1200)
                     val perfStart = perfSnapshot(context)
                     val directReport=ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor.managedYuv420BufferInferenceInfo(
                         profileModelFile.absolutePath,context.applicationInfo.nativeLibraryDir,inputSize,inputBufferType,
