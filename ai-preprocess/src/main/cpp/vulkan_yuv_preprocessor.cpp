@@ -183,7 +183,7 @@ bool init(Runtime* r) {
         deviceExtensions.resize(extensionCount);
         if(vkEnumerateDeviceExtensionProperties(r->physical,nullptr,&extensionCount,deviceExtensions.data())!=VK_SUCCESS)deviceExtensions.clear();
     }
-    for(const auto& extension:deviceExtensions)if(std::strcmp(extension.extensionName,VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME)==0){r->externalHostMemorySupported=true;break;}
+    for(const auto& extension:deviceExtensions)if(r->getPhysicalDeviceProperties2&&std::strcmp(extension.extensionName,VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME)==0){r->externalHostMemorySupported=true;break;}
     const char* enabledExtensions[]={VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME};
     VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     di.queueCreateInfoCount=1; di.pQueueCreateInfos=&qi;
