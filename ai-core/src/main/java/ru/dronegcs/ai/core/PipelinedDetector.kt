@@ -7,6 +7,10 @@ package ru.dronegcs.ai.core
 interface PreparedAiFrame : AutoCloseable {
     val frameTimestampNs: Long
     val frameReceivedNs: Long
+    /** Start of preprocessing, in elapsedRealtimeNanos clock domain. */
+    val preprocessStartedNs: Long get() = 0L
+    /** Completion of preprocessing, in elapsedRealtimeNanos clock domain. */
+    val preprocessCompletedNs: Long get() = 0L
     val sourceWidth: Int
     val sourceHeight: Int
     val sourceRotationDegrees: Int
