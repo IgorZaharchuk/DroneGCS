@@ -118,9 +118,7 @@ internal object TestCatalog {
                 if (!report.startsWith("PASS | ")) {
                     return@LabTest TestOutcome(TestStatus.FAIL, reports.joinToString("; "))
                 }
-                if (!report.contains("FastRPC=UNSUPPORTED") || !report.contains("DmaBuf=UNSUPPORTED")) {
-                    anySupported = true
-                }
+                anySupported = anySupported || report.contains("FastRPC=PASS") || report.contains("DmaBuf=PASS")
             }
             if (anySupported) TestOutcome(TestStatus.PASS, reports.joinToString("; "))
             else TestOutcome(TestStatus.SKIP, reports.joinToString("; "))
