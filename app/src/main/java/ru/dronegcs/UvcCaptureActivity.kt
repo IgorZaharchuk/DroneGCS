@@ -33,7 +33,7 @@ import com.jiangdg.ausbc.widget.AspectRatioTextureView
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.ArrayDeque
-import ru.dronegcs.ai.backend.litert.Yolo11nLiteRtDetector
+import ru.dronegcs.ai.backend.litert.Yolo11nReducedCopyDetector
 import ru.dronegcs.ai.core.FramePlane
 import ru.dronegcs.ai.core.LatestFrameProcessor
 import ru.dronegcs.ai.core.PixelFormat
