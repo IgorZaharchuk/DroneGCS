@@ -326,6 +326,18 @@ std::string managedBufferTypeName(TensorBufferType type) {
         default: return "Other(" + std::to_string(static_cast<int>(type)) + ")";
     }
 }
+bool parseManagedBufferType(const char* name, TensorBufferType* type) {
+    if (!name || !type) return false;
+    if (std::strcmp(name, "FastRPC") == 0) {
+        *type = TensorBufferType::kFastRpc;
+        return true;
+    }
+    if (std::strcmp(name, "DmaBuf") == 0) {
+        *type = TensorBufferType::kDmaBuf;
+        return true;
+    }
+    return false;
+}
 uint64_t currentThreadCpuNs() {
     timespec value{};
     if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &value) != 0) return 0;
@@ -341,7 +353,8 @@ std::string runManagedTensorBufferQualification(
     const Yuv420Input* yuvInput = nullptr,
     int vulkanRoute = 0,
     double vulkanPreprocessMs = 0.0,
-    double vulkanThreadCpuMs = 0.0) {
+    double vulkanThreadCpuMs = 0.0,
+    const TensorBufferType* requestedInputType = nullptr) {
     using namespace litert;
     if (inputSize != 960 && inputSize != 1280) {
         return "FAIL | Unsupported input size; expected 960 or 1280";
@@ -380,8 +393,25 @@ std::string runManagedTensorBufferQualification(
                            (inputSize / 32) * (inputSize / 32);
     const auto inputType = MakeRankedTensorType<float>({1, 3, inputSize, inputSize});
     const auto outputType = MakeRankedTensorType<float>({1, 84, candidates});
-    auto inputBuffer = TensorBuffer::CreateManagedFromRequirements(*environment, inputType, *inputReq);
-    if (!inputBuffer) return "UNSUPPORTED | CreateManagedFromRequirements(input) failed";
+    size_t inputAllocationBytes = *inputBytes;
+    if (requestedInputType) {
+        if (std::find(inputTypes->begin(), inputTypes->end(), *requestedInputType) == inputTypes->end()) {
+            return "UNSUPPORTED | Requested input type is not advertised: " +
+                managedBufferTypeName(*requestedInputType);
+        }
+        auto inputAlignment = inputReq->Alignment();
+        if (!inputAlignment || *inputAlignment == 0 ||
+            ((*inputAlignment) & ((*inputAlignment) - 1)) != 0) {
+            return "FAIL | Requested input type has invalid alignment requirements";
+        }
+        inputAllocationBytes = (*inputBytes + *inputAlignment - 1) & ~(*inputAlignment - 1);
+    }
+    auto inputBuffer = requestedInputType
+        ? TensorBuffer::CreateManaged(*environment, *requestedInputType, inputType, inputAllocationBytes)
+        : TensorBuffer::CreateManagedFromRequirements(*environment, inputType, *inputReq);
+    if (!inputBuffer) return requestedInputType
+        ? "UNSUPPORTED | Explicit managed input allocation failed: " + managedBufferTypeName(*requestedInputType)
+        : "UNSUPPORTED | CreateManagedFromRequirements(input) failed";
     auto outputBuffer = TensorBuffer::CreateManagedFromRequirements(*environment, outputType, *outputReq);
     if (!outputBuffer) return "UNSUPPORTED | CreateManagedFromRequirements(output) failed";
     auto actualInputType = inputBuffer->BufferType();
@@ -776,45 +806,60 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeManagedTensorBufferIn
 
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeManagedYuv420FastRpcInferenceInfo(
-JNIEnv* env,jobject,jstring modelPath,jstring nativeLibraryDir,jint inputSize,
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeManagedYuv420BufferInferenceInfo(
+JNIEnv* env,jobject,jstring modelPath,jstring nativeLibraryDir,jint inputSize,jstring inputBufferTypeName,
 jobject yb,jint yp,jint yl,jint yrs,jint yps,jobject ub,jint up,jint ul,jint urs,jint ups,
 jobject vb,jint vp,jint vl,jint vrs,jint vps,jint width,jint height,jint rotation,jfloat pad){
-if(!modelPath||!nativeLibraryDir||!yb||!ub||!vb)return env->NewStringUTF("FAIL | Missing model, library path or YUV plane");
+if(!modelPath||!nativeLibraryDir||!inputBufferTypeName||!yb||!ub||!vb)return env->NewStringUTF("FAIL | Missing model, library path, buffer type or YUV plane");
+const char* inputTypeName=env->GetStringUTFChars(inputBufferTypeName,nullptr);
+if(!inputTypeName)return env->NewStringUTF("FAIL | Unable to read managed input type");
 auto* y=static_cast<const uint8_t*>(env->GetDirectBufferAddress(yb));auto* u=static_cast<const uint8_t*>(env->GetDirectBufferAddress(ub));auto* v=static_cast<const uint8_t*>(env->GetDirectBufferAddress(vb));
 const jlong yc=env->GetDirectBufferCapacity(yb),uc=env->GetDirectBufferCapacity(ub),vc=env->GetDirectBufferCapacity(vb);
-if(!y||!u||!v||(inputSize!=960&&inputSize!=1280)||width<=0||height<=0||(rotation!=0&&rotation!=90&&rotation!=180&&rotation!=270)||!std::isfinite(pad)||pad<0||pad>1)
+if(!y||!u||!v||(inputSize!=960&&inputSize!=1280)||width<=0||height<=0||(rotation!=0&&rotation!=90&&rotation!=180&&rotation!=270)||!std::isfinite(pad)||pad<0||pad>1) {
+env->ReleaseStringUTFChars(inputBufferTypeName,inputTypeName);
 return env->NewStringUTF("FAIL | Invalid direct YUV420 frame or unsupported input profile");
+}
 const char* model=env->GetStringUTFChars(modelPath,nullptr);const char* libs=env->GetStringUTFChars(nativeLibraryDir,nullptr);
-if(!model||!libs){if(model)env->ReleaseStringUTFChars(modelPath,model);if(libs)env->ReleaseStringUTFChars(nativeLibraryDir,libs);return env->NewStringUTF("FAIL | Unable to read model or library path");}
+if(!model||!libs){if(model)env->ReleaseStringUTFChars(modelPath,model);if(libs)env->ReleaseStringUTFChars(nativeLibraryDir,libs);env->ReleaseStringUTFChars(inputBufferTypeName,inputTypeName);return env->NewStringUTF("FAIL | Unable to read model or library path");}
 std::string diagnostic;
 #if DRONEGCS_HAS_LITERT_CPP
-Yuv420Input frame{y,yp,yl,yc,yrs,yps,u,up,ul,uc,urs,ups,v,vp,vl,vc,vrs,vps,width,height,rotation,pad};
-diagnostic=runManagedTensorBufferQualification(model,libs,inputSize,nullptr,0,&frame);
+TensorBufferType requestedType;
+if(!parseManagedBufferType(inputTypeName,&requestedType)) {
+    diagnostic="FAIL | Unsupported managed input type name";
+} else {
+    Yuv420Input frame{y,yp,yl,yc,yrs,yps,u,up,ul,uc,urs,ups,v,vp,vl,vc,vrs,vps,width,height,rotation,pad};
+    diagnostic=runManagedTensorBufferQualification(model,libs,inputSize,nullptr,0,&frame,0,0.0,0.0,&requestedType);
+}
 #else
 diagnostic="UNSUPPORTED | LiteRT C++ SDK was not staged for this build";
 #endif
-env->ReleaseStringUTFChars(modelPath,model);env->ReleaseStringUTFChars(nativeLibraryDir,libs);return env->NewStringUTF(diagnostic.c_str());
+env->ReleaseStringUTFChars(modelPath,model);env->ReleaseStringUTFChars(nativeLibraryDir,libs);env->ReleaseStringUTFChars(inputBufferTypeName,inputTypeName);return env->NewStringUTF(diagnostic.c_str());
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeManagedVulkanYuv420FastRpcInferenceInfo(
-JNIEnv* env,jobject,jstring modelPath,jstring nativeLibraryDir,jint inputSize,jint route,
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeManagedVulkanYuv420BufferInferenceInfo(
+JNIEnv* env,jobject,jstring modelPath,jstring nativeLibraryDir,jint inputSize,jint route,jstring inputBufferTypeName,
 jobject yb,jint yp,jint yl,jint yrs,jint yps,jobject ub,jint up,jint ul,jint urs,jint ups,
 jobject vb,jint vp,jint vl,jint vrs,jint vps,jint width,jint height,jint rotation,jfloat pad){
-    if(!modelPath||!nativeLibraryDir||!yb||!ub||!vb)return env->NewStringUTF("FAIL | Missing model, library path or YUV plane");
+    if(!modelPath||!nativeLibraryDir||!inputBufferTypeName||!yb||!ub||!vb)return env->NewStringUTF("FAIL | Missing model, library path, buffer type or YUV plane");
+    const char* inputTypeName=env->GetStringUTFChars(inputBufferTypeName,nullptr);
+    if(!inputTypeName)return env->NewStringUTF("FAIL | Unable to read managed input type");
     auto* y=static_cast<const uint8_t*>(env->GetDirectBufferAddress(yb));
     auto* u=static_cast<const uint8_t*>(env->GetDirectBufferAddress(ub));
     auto* v=static_cast<const uint8_t*>(env->GetDirectBufferAddress(vb));
     const jlong yc=env->GetDirectBufferCapacity(yb),uc=env->GetDirectBufferCapacity(ub),vc=env->GetDirectBufferCapacity(vb);
     if(!y||!u||!v||(inputSize!=960&&inputSize!=1280)||(route<1||route>3)||width<=0||height<=0||
        (rotation!=0&&rotation!=90&&rotation!=180&&rotation!=270)||!std::isfinite(pad)||pad<0||pad>1)
-       return env->NewStringUTF("FAIL | Invalid Vulkan YUV420 input/profile/route");
+       { env->ReleaseStringUTFChars(inputBufferTypeName,inputTypeName); return env->NewStringUTF("FAIL | Invalid Vulkan YUV420 input/profile/route"); }
     const char* model=env->GetStringUTFChars(modelPath,nullptr);
     const char* libs=env->GetStringUTFChars(nativeLibraryDir,nullptr);
-    if(!model||!libs){if(model)env->ReleaseStringUTFChars(modelPath,model);if(libs)env->ReleaseStringUTFChars(nativeLibraryDir,libs);return env->NewStringUTF("FAIL | Unable to read model or library path");}
+    if(!model||!libs){if(model)env->ReleaseStringUTFChars(modelPath,model);if(libs)env->ReleaseStringUTFChars(nativeLibraryDir,libs);env->ReleaseStringUTFChars(inputBufferTypeName,inputTypeName);return env->NewStringUTF("FAIL | Unable to read model or library path");}
     std::string diagnostic;
 #if DRONEGCS_HAS_LITERT_CPP
+    TensorBufferType requestedType;
+    if(!parseManagedBufferType(inputTypeName,&requestedType)) {
+        diagnostic="FAIL | Unsupported managed input type name";
+    } else {
     const uint64_t cpuStart=currentThreadCpuNs();
     auto preprocessStart=std::chrono::steady_clock::now();
     Yuv420Input frame{y,yp,yl,yc,yrs,yps,u,up,ul,uc,urs,ups,v,vp,vl,vc,vrs,vps,width,height,rotation,pad};
@@ -828,14 +873,16 @@ jobject vb,jint vp,jint vl,jint vrs,jint vps,jint width,jint height,jint rotatio
             const double preprocessCpuMs=double(currentThreadCpuNs()-cpuStart)/1e6;
             diagnostic=runManagedTensorBufferQualification(model,libs,inputSize,
                 static_cast<const float*>(r->output.mapped),size_t(3)*inputSize*inputSize,nullptr,
-                route,preprocessMs,preprocessCpuMs);
+                route,preprocessMs,preprocessCpuMs,&requestedType);
         }
+    }
     }
 #else
     diagnostic="UNSUPPORTED | LiteRT C++ SDK was not staged for this build";
 #endif
     env->ReleaseStringUTFChars(modelPath,model);
     env->ReleaseStringUTFChars(nativeLibraryDir,libs);
+    env->ReleaseStringUTFChars(inputBufferTypeName,inputTypeName);
     return env->NewStringUTF(diagnostic.c_str());
 }
 
