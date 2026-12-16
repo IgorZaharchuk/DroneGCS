@@ -326,6 +326,12 @@ std::string managedBufferTypeName(TensorBufferType type) {
         case TensorBufferType::kAhwb: return "AHWB";
         case TensorBufferType::kHostMemory: return "HostMemory";
         case TensorBufferType::kIon: return "ION";
+        case TensorBufferType::kVulkanBuffer: return "VulkanBuffer";
+        case TensorBufferType::kVulkanBufferPacked: return "VulkanBufferPacked";
+        case TensorBufferType::kVulkanImageBuffer: return "VulkanImageBuffer";
+        case TensorBufferType::kVulkanTexture: return "VulkanTexture";
+        case TensorBufferType::kGlBuffer: return "GLBuffer";
+        case TensorBufferType::kGlTexture: return "GLTexture";
         default: return "Other(" + std::to_string(static_cast<int>(type)) + ")";
     }
 }
