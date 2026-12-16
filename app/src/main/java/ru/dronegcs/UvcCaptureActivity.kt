@@ -503,7 +503,7 @@ class UvcCaptureFragment : CameraFragment() {
             if (format == IPreviewDataCallBack.DataFormat.NV21) {
                 val processor = aiFrameProcessor
                 if (processor != null) {
-                    aiFrameBufferPool.acquire(data, width, height)?.let(processor::submit)
+                    aiFrameBufferPool.acquire(data, width, height, callbackStartedNanos)?.let(processor::submit)
                 }
             }
 
@@ -863,7 +863,7 @@ private class UvcNv21BufferPool(
     private val available = ArrayDeque<ByteBuffer>()
     private var allocated = 0
 
-    fun acquire(data: ByteArray, width: Int, height: Int): VideoFrame? {
+    fun acquire(data: ByteArray, width: Int, height: Int, timestampNs: Long): VideoFrame? {
         require(width > 0 && height > 0 && width % 2 == 0 && height % 2 == 0)
         require(data.size == width * height * 3 / 2) {
             "Invalid packed NV21 frame: ${data.size} bytes for ${width}x${height}"
@@ -892,7 +892,7 @@ private class UvcNv21BufferPool(
         buffer.limit(data.size)
         buffer.put(data)
         buffer.flip()
-        return UvcNv21VideoFrame(buffer, width, height) { release(buffer) }
+        return UvcNv21VideoFrame(buffer, width, height, timestampNs) { release(buffer) }
     }
 
     private fun release(buffer: ByteBuffer) {
@@ -908,11 +908,11 @@ private class UvcNv21VideoFrame(
     private val buffer: ByteBuffer,
     override val width: Int,
     override val height: Int,
+    override val timestampNs: Long,
     private val releaseBuffer: (ByteBuffer) -> Unit,
 ) : VideoFrame {
     private val released = AtomicBoolean(false)
     override val pixelFormat: PixelFormat = PixelFormat.NV21
-    override val timestampNs: Long = SystemClock.elapsedRealtimeNanos()
     override val receivedAtNs: Long = timestampNs
     override val planes: List<FramePlane> = listOf(
         FramePlane(buffer, rowStride = width, pixelStride = 1)
