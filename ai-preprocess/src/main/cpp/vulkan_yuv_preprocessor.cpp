@@ -654,6 +654,120 @@ std::string runManagedTensorBufferQualification(
 }
 
 
+
+std::string runAhwbInputQualification(
+    const std::string& modelPath,
+    const std::string& nativeLibraryDir,
+    int inputSize) {
+    using namespace litert;
+    if (inputSize != 960 && inputSize != 1280) {
+        return "UNSUPPORTED | AHWB profile supports 960 or 1280 only";
+    }
+    std::vector<EnvironmentOptions::Option> environmentOptions;
+    environmentOptions.emplace_back(EnvironmentOptions::Tag::kDispatchLibraryDir, nativeLibraryDir.c_str());
+    environmentOptions.emplace_back(EnvironmentOptions::Tag::kCompilerPluginLibraryDir, nativeLibraryDir.c_str());
+    EnvironmentOptions options(environmentOptions);
+    auto environment = Environment::Create(options);
+    if (!environment) return "FAIL | LiteRT environment creation failed";
+    auto model = CompiledModel::Create(*environment, modelPath, HwAccelerators::kNpu);
+    if (!model) return "FAIL | YOLO11n HTP compilation failed";
+    auto delegated = model->IsNonCpuFullyAccelerated();
+    if (!delegated || !*delegated) return "FAIL | YOLO11n is not fully non-CPU accelerated";
+
+    auto inputReq = model->GetInputBufferRequirements(0);
+    auto outputReq = model->GetOutputBufferRequirements(0);
+    if (!inputReq || !outputReq) return "FAIL | Tensor buffer requirements query failed";
+    auto inputTypes = inputReq->SupportedTypes();
+    auto inputBytes = inputReq->BufferSize();
+    auto outputBytes = outputReq->BufferSize();
+    if (!inputTypes || !inputBytes || !outputBytes) return "FAIL | Incomplete tensor buffer requirements";
+    if (std::find(inputTypes->begin(), inputTypes->end(), TensorBufferType::kAhwb) == inputTypes->end()) {
+        std::string supported;
+        for (auto type : *inputTypes) {
+            if (!supported.empty()) supported += ",";
+            supported += managedBufferTypeName(type);
+        }
+        return "UNSUPPORTED | HTP input requirements do not advertise AHWB; supported=" + supported;
+    }
+
+    const size_t elements = size_t(3) * inputSize * inputSize;
+    const auto inputType = MakeRankedTensorType<float>({1, 3, inputSize, inputSize});
+    const int candidates = (inputSize / 8) * (inputSize / 8) +
+                           (inputSize / 16) * (inputSize / 16) +
+                           (inputSize / 32) * (inputSize / 32);
+    const auto outputType = MakeRankedTensorType<float>({1, 84, candidates});
+    auto alignment = inputReq->Alignment();
+    if (!alignment || *alignment == 0) return "FAIL | Invalid HTP input alignment";
+    const size_t requestedBytes = std::max(*inputBytes, elements * sizeof(float));
+    const size_t allocationBytes = (requestedBytes + *alignment - 1) & ~(*alignment - 1);
+
+    AHardwareBuffer_Desc desc{};
+    desc.width = static_cast<uint32_t>(allocationBytes);
+    desc.height = 1;
+    desc.layers = 1;
+    desc.format = AHARDWAREBUFFER_FORMAT_BLOB;
+    desc.usage = AHARDWAREBUFFER_USAGE_GPU_DATA_BUFFER |
+                 AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN;
+    AHardwareBuffer* ahwb = nullptr;
+    int allocationResult = AHardwareBuffer_allocate(&desc, &ahwb);
+    if (allocationResult != 0 || !ahwb) {
+        return "UNSUPPORTED | AHardwareBuffer_allocate(BLOB) failed; status=" +
+               std::to_string(allocationResult);
+    }
+    struct AhwbRelease {
+        AHardwareBuffer* value;
+        ~AhwbRelease() { if (value) AHardwareBuffer_release(value); }
+    } release{ahwb};
+
+    AHardwareBuffer_Desc actualDesc{};
+    AHardwareBuffer_describe(ahwb, &actualDesc);
+    const uint64_t actualBytes = uint64_t(actualDesc.stride) * actualDesc.height *
+                                 actualDesc.layers;
+    if (actualBytes < requestedBytes) {
+        return "UNSUPPORTED | Allocated AHWB is smaller than HTP input requirement; actual=" +
+               std::to_string(actualBytes) + "; required=" + std::to_string(requestedBytes);
+    }
+
+    auto inputBuffer = TensorBuffer::CreateFromAhwb(*environment, inputType, ahwb, 0);
+    if (!inputBuffer) {
+        return "UNSUPPORTED | LiteRT TensorBuffer::CreateFromAhwb failed for HTP input requirements";
+    }
+    auto actualType = inputBuffer->BufferType();
+    if (!actualType || *actualType != TensorBufferType::kAhwb) {
+        return "FAIL | LiteRT did not preserve AHWB input backing type";
+    }
+    auto packedSize = inputBuffer->PackedSize();
+    if (!packedSize || *packedSize < elements * sizeof(float)) {
+        return "FAIL | AHWB TensorBuffer packed size is smaller than YOLO input";
+    }
+    auto inputLock = inputBuffer->Lock(TensorBuffer::LockMode::kWrite);
+    if (!inputLock || !*inputLock) {
+        return "UNSUPPORTED | LiteRT could not lock AHWB input for initial test data";
+    }
+    std::memset(*inputLock, 0, elements * sizeof(float));
+    auto inputUnlock = inputBuffer->Unlock();
+    if (!inputUnlock) return "FAIL | AHWB input unlock failed";
+
+    auto outputBuffer = TensorBuffer::CreateManagedFromRequirements(*environment, outputType, *outputReq);
+    if (!outputBuffer) return "FAIL | HTP output TensorBuffer allocation failed";
+    std::vector<TensorBuffer> inputs;
+    inputs.emplace_back(std::move(*inputBuffer));
+    std::vector<TensorBuffer> outputs;
+    outputs.emplace_back(std::move(*outputBuffer));
+    const auto runStart = std::chrono::steady_clock::now();
+    auto run = model->Run(inputs, outputs);
+    const double runMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - runStart).count();
+    if (!run) return "FAIL | HTP inference using AHWB-backed input failed";
+    return "PASS | ahwbInput=accepted; tensorBufferType=AHWB; nonCpuFullyAccelerated=yes; " +
+           std::string("inputRequirementBytes=") + std::to_string(*inputBytes) +
+           "; ahwbAllocationBytes=" + std::to_string(actualBytes) +
+           "; outputRequirementBytes=" + std::to_string(*outputBytes) +
+           "; htpRunMs=" + std::to_string(runMs) +
+           "; vulkanImport=NOT_TESTED";
+}
+
+
 #endif
 
 }
