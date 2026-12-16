@@ -10,6 +10,10 @@ import java.nio.ByteBuffer
 object VulkanYuvPreprocessor {
     fun deviceInfo(): String = if (NativeYuvPreprocessor.available) nativeInfo() else "Native preprocessing library unavailable"
 
+    fun ahwbLiteRtInputInfo(modelPath: String, nativeLibraryDir: String): String =
+        if (NativeYuvPreprocessor.available) nativeAhwbLiteRtInputInfo(modelPath, nativeLibraryDir)
+        else "Native preprocessing library unavailable"
+
     fun fastRpcLiteRtInferenceInfo(modelPath: String, nativeLibraryDir: String): String =
         if (NativeYuvPreprocessor.available) nativeFastRpcLiteRtInferenceInfo(modelPath, nativeLibraryDir)
         else "Native preprocessing library unavailable"
@@ -43,6 +47,7 @@ object VulkanYuvPreprocessor {
     fun shutdown() = nativeShutdown()
 
     private external fun nativeInfo(): String
+    private external fun nativeAhwbLiteRtInputInfo(modelPath: String, nativeLibraryDir: String): String
     private external fun nativeFastRpcLiteRtInferenceInfo(modelPath: String, nativeLibraryDir: String): String
     private external fun nativeProcessYuv420(
         yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,

@@ -1,4 +1,5 @@
 #include <jni.h>
+#include <android/hardware_buffer.h>
 #ifndef VK_USE_PLATFORM_ANDROID_KHR
 #define VK_USE_PLATFORM_ANDROID_KHR
 #endif
@@ -366,6 +367,159 @@ std::string runFastRpcLiteRtInference(
 }
 #endif
 
+
+#if DRONEGCS_HAS_LITERT_CPP
+std::string runAhwbLiteRtInputProbe(
+    const std::string& modelPath,
+    const std::string& nativeLibraryDir) {
+    using namespace litert;
+    std::vector<EnvironmentOptions::Option> environmentOptions;
+    environmentOptions.emplace_back(EnvironmentOptions::Tag::kDispatchLibraryDir, nativeLibraryDir.c_str());
+    environmentOptions.emplace_back(EnvironmentOptions::Tag::kCompilerPluginLibraryDir, nativeLibraryDir.c_str());
+    EnvironmentOptions options(environmentOptions);
+    auto environment = Environment::Create(options);
+    if (!environment) return "FAIL | LiteRT Qualcomm environment creation failed";
+    auto compiledModel = CompiledModel::Create(*environment, modelPath, HwAccelerators::kNpu);
+    if (!compiledModel) return "FAIL | LiteRT YOLO11n NPU model compilation failed";
+    auto delegated = compiledModel->IsNonCpuFullyAccelerated();
+    if (!delegated || !*delegated) return "FAIL | YOLO11n is not verified as fully NPU delegated";
+
+    auto inputReq = compiledModel->GetInputBufferRequirements(0);
+    auto outputReq = compiledModel->GetOutputBufferRequirements(0);
+    if (!inputReq || !outputReq) return "FAIL | LiteRT input/output requirements query failed";
+    auto inputTypes = inputReq->SupportedTypes();
+    auto outputTypes = outputReq->SupportedTypes();
+    auto inputBytes = inputReq->BufferSize();
+    auto outputBytes = outputReq->BufferSize();
+    auto inputStrides = inputReq->Strides();
+    auto outputStrides = outputReq->Strides();
+    auto inputAlignment = inputReq->Alignment();
+    auto outputAlignment = outputReq->Alignment();
+    if (!inputTypes || !outputTypes || !inputBytes || !outputBytes ||
+        !inputStrides || !outputStrides || !inputAlignment || !outputAlignment) {
+        return "FAIL | LiteRT buffer requirements are incomplete";
+    }
+    auto hasAhwb = [](const std::vector<TensorBufferType>& types) {
+        return std::find(types.begin(), types.end(), TensorBufferType::kAhwb) != types.end();
+    };
+    auto typeList = [](const std::vector<TensorBufferType>& types) {
+        std::string out;
+        for (auto type : types) {
+            if (!out.empty()) out += ",";
+            switch (type) {
+                case TensorBufferType::kHostMemory: out += "HostMemory"; break;
+                case TensorBufferType::kAhwb: out += "AHWB"; break;
+                case TensorBufferType::kIon: out += "ION"; break;
+                case TensorBufferType::kDmaBuf: out += "DmaBuf"; break;
+                case TensorBufferType::kFastRpc: out += "FastRPC"; break;
+                default: out += "Other(" + std::to_string(static_cast<int>(type)) + ")"; break;
+            }
+        }
+        return out;
+    };
+    auto strideList = [](const auto& strides) {
+        std::string out;
+        for (uint32_t stride : strides) {
+            if (!out.empty()) out += ",";
+            out += std::to_string(stride);
+        }
+        return out.empty() ? std::string("packed-unspecified") : out;
+    };
+    const std::string report =
+        "inputTypes=" + typeList(*inputTypes) + "; inputBytes=" + std::to_string(*inputBytes) +
+        "; inputAlignment=" + std::to_string(*inputAlignment) +
+        "; inputStrides=" + strideList(*inputStrides) +
+        "; outputTypes=" + typeList(*outputTypes) + "; outputBytes=" + std::to_string(*outputBytes) +
+        "; outputAlignment=" + std::to_string(*outputAlignment) +
+        "; outputStrides=" + strideList(*outputStrides);
+    if (!hasAhwb(*inputTypes)) return "UNSUPPORTED | Qualcomm Dispatch input does not advertise AHWB; " + report;
+    if (*inputBytes == 0 || *inputBytes > UINT32_MAX) return "UNSUPPORTED | AHWB BLOB size is invalid; " + report;
+
+    AHardwareBuffer_Desc desc{};
+    desc.width = static_cast<uint32_t>(*inputBytes);
+    desc.height = 1;
+    desc.layers = 1;
+    desc.format = AHARDWAREBUFFER_FORMAT_BLOB;
+    desc.usage = AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN | AHARDWAREBUFFER_USAGE_GPU_DATA_BUFFER;
+    AHardwareBuffer* ahwb = nullptr;
+    const int allocationStatus = AHardwareBuffer_allocate(&desc, &ahwb);
+    if (allocationStatus != 0 || !ahwb) {
+        return "UNSUPPORTED | AHardwareBuffer BLOB allocation failed; status=" +
+            std::to_string(allocationStatus) + "; " + report;
+    }
+    AHardwareBuffer_Desc actual{};
+    AHardwareBuffer_describe(ahwb, &actual);
+    const size_t actualBytes = static_cast<size_t>(actual.stride) * actual.height;
+    if (actualBytes < *inputBytes) {
+        AHardwareBuffer_release(ahwb);
+        return "UNSUPPORTED | Allocated AHWB smaller than input requirements; " + report;
+    }
+    void* mapped = nullptr;
+    const int lockStatus = AHardwareBuffer_lock(
+        ahwb, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, nullptr, &mapped);
+    if (lockStatus != 0 || !mapped) {
+        AHardwareBuffer_release(ahwb);
+        return "UNSUPPORTED | AHWB CPU initialization failed; status=" +
+            std::to_string(lockStatus) + "; " + report;
+    }
+    std::memset(mapped, 0, *inputBytes);
+    const int unlockStatus = AHardwareBuffer_unlock(ahwb, nullptr);
+    if (unlockStatus != 0) {
+        AHardwareBuffer_release(ahwb);
+        return "FAIL | AHWB unlock failed; status=" + std::to_string(unlockStatus);
+    }
+
+    std::string result;
+    {
+        const auto inputType = MakeRankedTensorType<float>({1, 3, 960, 960});
+        auto inputBuffer = TensorBuffer::CreateFromAhwb(*environment, inputType, ahwb, 0);
+        if (!inputBuffer) {
+            result = "UNSUPPORTED | LiteRT CreateFromAhwb rejected Qualcomm input; " + report;
+        } else {
+            const auto outputType = MakeRankedTensorType<float>({1, 84, 18900});
+            auto outputBuffer = TensorBuffer::CreateManagedFromRequirements(
+                *environment, outputType, *outputReq);
+            if (!outputBuffer) {
+                result = "FAIL | LiteRT could not allocate output from requirements; " + report;
+            } else {
+                std::vector<TensorBuffer> inputs;
+                inputs.emplace_back(std::move(*inputBuffer));
+                std::vector<TensorBuffer> outputs;
+                outputs.emplace_back(std::move(*outputBuffer));
+                const auto started = std::chrono::steady_clock::now();
+                auto runResult = compiledModel->Run(inputs, outputs);
+                const double runMs = std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - started).count();
+                if (!runResult) {
+                    result = "UNSUPPORTED | Qualcomm Dispatch rejected AHWB input during Run; " + report;
+                } else {
+                    auto outputLock = TensorBufferScopedLock::Create<float>(
+                        outputs[0], TensorBuffer::LockMode::kRead);
+                    if (!outputLock) {
+                        result = "FAIL | Output tensor could not be mapped after AHWB input Run";
+                    } else {
+                        constexpr size_t count = 84u * 18900u;
+                        size_t finite = 0;
+                        for (size_t i = 0; i < count; ++i) if (std::isfinite(outputLock->second[i])) ++finite;
+                        if (finite != count) {
+                            result = "FAIL | Non-finite output after AHWB input Run; finite=" +
+                                std::to_string(finite) + "/" + std::to_string(count);
+                        } else {
+                            result = "READY | input=AHWB; backend=Qualcomm NPU; nonCpuFullyAccelerated=yes; " +
+                                report + "; outputFinite=" + std::to_string(finite) + "/" +
+                                std::to_string(count) + "; runMs=" + std::to_string(runMs) +
+                                "; note=LiteRT AHWB acceptance proven; Vulkan import and no-staging not yet proven";
+                        }
+                    }
+                }
+            }
+        }
+    }
+    AHardwareBuffer_release(ahwb);
+    return result;
+}
+#endif
+
 std::string fastRpcVulkanImportProbe(const std::string& modelPath, const std::string& nativeLibraryDir) {
     using RpcmemAlloc = void* (*)(int, uint32_t, int);
     using RpcmemToFd = int (*)(void*);
@@ -670,6 +824,29 @@ std::string fastRpcVulkanImportProbe(const std::string& modelPath, const std::st
 }
 
 extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAhwbLiteRtInputInfo(
+    JNIEnv* env, jobject, jstring modelPath, jstring nativeLibraryDir) {
+    if (!modelPath || !nativeLibraryDir) return env->NewStringUTF("FAIL | Missing model or library path");
+    const char* modelChars = env->GetStringUTFChars(modelPath, nullptr);
+    const char* libraryChars = env->GetStringUTFChars(nativeLibraryDir, nullptr);
+    if (!modelChars || !libraryChars) {
+        if (modelChars) env->ReleaseStringUTFChars(modelPath, modelChars);
+        if (libraryChars) env->ReleaseStringUTFChars(nativeLibraryDir, libraryChars);
+        return env->NewStringUTF("FAIL | Could not read JNI string arguments");
+    }
+    const std::string model(modelChars), libraryDir(libraryChars);
+    env->ReleaseStringUTFChars(modelPath, modelChars);
+    env->ReleaseStringUTFChars(nativeLibraryDir, libraryChars);
+#if DRONEGCS_HAS_LITERT_CPP
+    std::lock_guard<std::mutex> lock(gMutex);
+    const std::string result = runAhwbLiteRtInputProbe(model, libraryDir);
+    return env->NewStringUTF(result.c_str());
+#else
+    return env->NewStringUTF("UNSUPPORTED | LiteRT C++ SDK was not staged for this build");
+#endif
+}
+
+extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeFastRpcLiteRtInferenceInfo(
     JNIEnv* env, jobject, jstring modelPath, jstring nativeLibraryDir) {
     if (!modelPath || !nativeLibraryDir) {
@@ -745,8 +922,25 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInfo(JNIEnv* env,jobj
     std::lock_guard<std::mutex> lock(gMutex);Runtime* r=runtime();
     std::string s;
     if(!r)s="Vulkan YUV unavailable";
-    else {VkPhysicalDeviceProperties p{};vkGetPhysicalDeviceProperties(r->physical,&p);
-        s=std::string("READY | ")+p.deviceName+" | Vulkan YUV compute | persistent mapped buffers | CHW FP32 readback";}
+    else {
+        VkPhysicalDeviceProperties p{};
+        vkGetPhysicalDeviceProperties(r->physical,&p);
+        uint32_t extensionCount=0;
+        bool ahwbInterop=false;
+        if(vkEnumerateDeviceExtensionProperties(r->physical,nullptr,&extensionCount,nullptr)==VK_SUCCESS) {
+            std::vector<VkExtensionProperties> extensions(extensionCount);
+            if(vkEnumerateDeviceExtensionProperties(r->physical,nullptr,&extensionCount,extensions.data())==VK_SUCCESS) {
+                for(const auto& extension:extensions) {
+                    if(std::strcmp(extension.extensionName,
+                        VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME)==0) {
+                        ahwbInterop=true;
+                        break;
+                    }
+                }
+            }
+        }
+        s=std::string("READY | ")+p.deviceName+" | Vulkan YUV compute | persistent mapped buffers | CHW FP32 readback | VK_ANDROID_external_memory_android_hardware_buffer="+(ahwbInterop?"yes":"no");
+    }
     return env->NewStringUTF(s.c_str());
 }
 extern "C" JNIEXPORT void JNICALL

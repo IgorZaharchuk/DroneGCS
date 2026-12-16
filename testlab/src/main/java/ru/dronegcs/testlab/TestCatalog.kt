@@ -58,6 +58,24 @@ internal object TestCatalog {
             if (diagnostic.startsWith("READY | ")) TestOutcome(TestStatus.PASS, diagnostic)
             else TestOutcome(TestStatus.SKIP, diagnostic)
         },
+        LabTest("ahwb-litert-input", "GPU / HTP", "Query Qualcomm tensor requirements and run YOLO11n with an AHWB input buffer") { context, _ ->
+            if (!NativeYuvPreprocessor.available) return@LabTest TestOutcome(TestStatus.SKIP, "Native preprocessing library unavailable")
+            val modelFile = File(context.cacheDir, "yolo11n-960.tflite")
+            if (!modelFile.isFile || modelFile.length() == 0L) {
+                context.assets.open("yolo11n-960.tflite").use { input ->
+                    modelFile.outputStream().use { output -> input.copyTo(output) }
+                }
+            }
+            val diagnostic = VulkanYuvPreprocessor.ahwbLiteRtInputInfo(
+                modelFile.absolutePath,
+                context.applicationInfo.nativeLibraryDir,
+            )
+            when {
+                diagnostic.startsWith("READY | ") -> TestOutcome(TestStatus.PASS, diagnostic)
+                diagnostic.startsWith("UNSUPPORTED | ") -> TestOutcome(TestStatus.SKIP, diagnostic)
+                else -> TestOutcome(TestStatus.FAIL, diagnostic)
+            }
+        },
         LabTest("fastrpc-litert", "GPU / HTP", "Run YOLO11n HTP inference using the same FastRPC allocation written by Vulkan") { context, _ ->
             if (!NativeYuvPreprocessor.available) return@LabTest TestOutcome(TestStatus.SKIP, "Native preprocessing library unavailable")
             val modelFile = File(context.cacheDir, "yolo11n-960.tflite")
@@ -422,30 +440,36 @@ internal object TestCatalog {
             if (invalid != -1) TestOutcome(TestStatus.FAIL, "NaN threshold returned $invalid, expected -1")
             else TestOutcome(TestStatus.PASS, "100 repeated JNI calls + NaN threshold guard passed")
         },
-        LabTest("large-shape", "Performance", "YOLO11n [1,84,8400] reducer smoke test; bounded to 5 runs") { context, shouldStop ->
+        LabTest("large-shape", "Performance", "YOLO11n production output shapes 960/1280 reducer smoke test; bounded runs") { context, shouldStop ->
             if (!NativeYoloScoreReducer.available) return@LabTest TestOutcome(TestStatus.SKIP, "Native library unavailable")
             if (isThermalRestricted(context)) return@LabTest TestOutcome(TestStatus.SKIP, "Thermal status is SEVERE or higher; performance test not started")
-            val candidates = 8400
-            val classes = 80
-            val tensor = FloatArray((classes + 4) * candidates)
-            for (c in 0 until classes) {
-                val offset = (4 + c) * candidates
-                for (i in 0 until candidates) tensor[offset + i] = ((i + c) % 100) / 100f
-            }
-            val indices = IntArray(candidates)
-            val bestClasses = IntArray(candidates)
-            val confidences = FloatArray(candidates)
-            var lastCount = 0
-            val elapsed = measureNanoTime {
-                repeat(5) {
-                    if (shouldStop()) return@LabTest TestOutcome(TestStatus.SKIP, "Stopped by user")
-                    lastCount = NativeYoloScoreReducer.reduceChannelsFirst(
-                        tensor, candidates, classes, 0.25f, indices, bestClasses, confidences
-                    )
-                    if (lastCount < 0) return@LabTest TestOutcome(TestStatus.FAIL, "Native reducer returned $lastCount")
+            val timings = mutableListOf<String>()
+            for (candidates in listOf(8400, 18900, 33600)) {
+                if (shouldStop()) return@LabTest TestOutcome(TestStatus.SKIP, "Stopped before shape=$candidates")
+                val classes = 80
+                val tensor = FloatArray((classes + 4) * candidates)
+                for (c in 0 until classes) {
+                    val offset = (4 + c) * candidates
+                    for (i in 0 until candidates) tensor[offset + i] = ((i + c) % 100) / 100f
                 }
+                val indices = IntArray(candidates)
+                val bestClasses = IntArray(candidates)
+                val confidences = FloatArray(candidates)
+                var lastCount = 0
+                val runs = if (candidates == 8400) 3 else 2
+                val elapsed = measureNanoTime {
+                    repeat(runs) {
+                        if (shouldStop()) return@LabTest TestOutcome(TestStatus.SKIP, "Stopped during shape=$candidates")
+                        lastCount = NativeYoloScoreReducer.reduceChannelsFirst(
+                            tensor, candidates, classes, 0.25f, indices, bestClasses, confidences
+                        )
+                        if (lastCount < 0) return@LabTest TestOutcome(TestStatus.FAIL, "Native reducer returned $lastCount at shape=$candidates")
+                    }
+                }
+                val avgMs = elapsed / runs.toDouble() / 1_000_000.0
+                timings += "shape=[1,84,$candidates]; runs=$runs; avg=${"%.3f".format(avgMs)}ms; accepted=$lastCount"
             }
-            TestOutcome(TestStatus.PASS, "shape=[1,84,8400]; runs=5; avg=${"%.3f".format(elapsed / 5.0 / 1_000_000.0)} ms; accepted=$lastCount")
+            TestOutcome(TestStatus.PASS, timings.joinToString("; "))
         },
     )
 
