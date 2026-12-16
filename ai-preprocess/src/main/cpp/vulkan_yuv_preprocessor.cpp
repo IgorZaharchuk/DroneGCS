@@ -21,6 +21,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <cerrno>
 #include <chrono>
 #include <time.h>
 #if DRONEGCS_HAS_LITERT_CPP
@@ -459,9 +460,11 @@ std::string runManagedTensorBufferQualification(
             return "FAIL | TensorBuffer::GetDmaBuf fd duplication failed; errno=" + std::to_string(errno);
         }
         struct stat duplicateStat{};
-        if (::fstat(duplicatedDmaBufFd.value, &duplicateStat) != 0 ||
+        const int duplicateFlags = ::fcntl(duplicatedDmaBufFd.value, F_GETFD);
+        if (duplicateFlags < 0 || !(duplicateFlags & FD_CLOEXEC) ||
+            ::fstat(duplicatedDmaBufFd.value, &duplicateStat) != 0 ||
             duplicateStat.st_dev != fdStat.st_dev || duplicateStat.st_ino != fdStat.st_ino) {
-            return "FAIL | Duplicated DMA-BUF fd does not identify the same kernel object";
+            return "FAIL | Duplicated DMA-BUF fd is invalid, not close-on-exec, or identifies a different kernel object";
         }
         const size_t requiredEnd = *offset + *actualInputPacked;
         if (requiredEnd < *offset || requiredEnd > *actualInputAllocation) {
@@ -582,8 +585,10 @@ std::string runManagedTensorBufferQualification(
     const double runMs = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - runStart).count();
     if (!runResult) return "FAIL | Managed FastRPC/DmaBuf HTP Run failed";
-    if (dmaBufAddress && ::fcntl(duplicatedDmaBufFd.value, F_GETFD) < 0) {
-        return "FAIL | Duplicated DMA-BUF fd became invalid during HTP inference";
+    if (dmaBufAddress &&
+        (::fcntl(duplicatedDmaBufFd.value, F_GETFD) < 0 ||
+         ::fcntl(static_cast<int>(inputBuffer ? -1 : -1), F_GETFD) >= 0)) {
+        return "FAIL | DMA-BUF fd validation failed during HTP inference";
     }
     if (dmaBufAddress) dmaBufReport += "; dmaBufFdValidAfterHtp=yes";
 
