@@ -497,8 +497,9 @@ class UvcCaptureFragment : CameraFragment() {
             lastFrameSize = data.size
             lastFrameFormat = format.name
 
-            // AUSBC gives each callback a fresh packed NV21 ByteArray. The AI
-            // consumer takes ownership; no Bitmap or extra frame copy is created.
+            // AUSBC exposes packed NV21 as a heap ByteArray. Copy it into a
+            // bounded direct-buffer pool so JNI/Vulkan can consume it without
+            // per-frame native-buffer allocation; preview remains independent.
             if (format == IPreviewDataCallBack.DataFormat.NV21) {
                 val processor = aiFrameProcessor
                 if (processor != null) {
@@ -876,6 +877,11 @@ private class UvcNv21BufferPool(
                 }
                 allocated < maxBuffers -> {
                     allocated++
+                    ByteBuffer.allocateDirect(data.size)
+                }
+                available.isNotEmpty() -> {
+                    // Replace a free undersized buffer after a UVC resolution change.
+                    available.removeFirst()
                     ByteBuffer.allocateDirect(data.size)
                 }
                 else -> null
