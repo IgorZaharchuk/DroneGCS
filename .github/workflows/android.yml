@@ -56,7 +56,7 @@ jobs:
             ls -lh app/src/main/assets/yolo11n-{960,1280}.tflite
           fi
 
-      - name: Stage YOLO11n 960 model for Test Lab
+      - name: Stage YOLO11n profiles and virtual video assets for Test Lab
         run: |
           set -euo pipefail
           mkdir -p testlab/src/main/assets

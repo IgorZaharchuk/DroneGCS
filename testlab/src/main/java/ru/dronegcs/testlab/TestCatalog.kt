@@ -106,6 +106,34 @@ internal object TestCatalog {
         LabTest("virtual-video-htp", "Virtual video / HTP", "Run real-object virtual video through Vulkan and NEON preprocessing + YOLO11n HTP at 960/1280, YUV420/NV21") { context, shouldStop ->
             VirtualVideoPipelineTest.run(context, shouldStop)
         },
+        LabTest("managed-tensor-buffer", "GPU / HTP", "Qualify LiteRT managed FastRPC/DMA-BUF input and output buffers with Lock/Unlock + real HTP Run") { context, _ ->
+            if (!NativeYuvPreprocessor.available) return@LabTest TestOutcome(TestStatus.SKIP, "Native preprocessing library unavailable")
+            if (isThermalRestricted(context)) return@LabTest TestOutcome(TestStatus.SKIP, "Thermal status is SEVERE or higher")
+            val reports = mutableListOf<String>()
+            var unsupported = false
+            for (size in listOf(960, 1280)) {
+                val modelFile = File(context.cacheDir, "yolo11n-$size.tflite")
+                if (!modelFile.isFile || modelFile.length() == 0L) {
+                    try {
+                        context.assets.open("yolo11n-$size.tflite").use { input ->
+                            modelFile.outputStream().use { output -> input.copyTo(output) }
+                        }
+                    } catch (error: Throwable) {
+                        return@LabTest TestOutcome(TestStatus.SKIP, "YOLO11n $size model asset missing: ${error.message}")
+                    }
+                }
+                val report = VulkanYuvPreprocessor.managedTensorBufferQualificationInfo(
+                    modelFile.absolutePath,
+                    context.applicationInfo.nativeLibraryDir,
+                    size,
+                )
+                reports += "$size: $report"
+                if (report.startsWith("UNSUPPORTED | ")) unsupported = true
+                else if (!report.startsWith("PASS | ")) return@LabTest TestOutcome(TestStatus.FAIL, reports.joinToString("; "))
+            }
+            if (unsupported) TestOutcome(TestStatus.SKIP, reports.joinToString("; "))
+            else TestOutcome(TestStatus.PASS, reports.joinToString("; "))
+        },
         LabTest("jni-parity", "JNI / NEON", "Compare native reducer with Kotlin reference, including NaN/Inf and ties") { _, _ ->
             if (!NativeYoloScoreReducer.available) return@LabTest TestOutcome(TestStatus.SKIP, "Native library unavailable")
             val candidates = 7

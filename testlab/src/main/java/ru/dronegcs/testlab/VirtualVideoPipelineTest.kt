@@ -13,7 +13,7 @@ import kotlin.math.abs
 import kotlin.math.ceil
 
 internal object VirtualVideoPipelineTest {
-    private const val FRAMES_PER_CASE = 12
+    private const val FRAMES_PER_CASE = 24
 
     fun run(context: Context, shouldStop: () -> Boolean): TestOutcome {
         val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -51,8 +51,10 @@ internal object VirtualVideoPipelineTest {
                                 val cpuStart = Debug.threadCpuTimeNanos()
                                 val wallStart = SystemClock.elapsedRealtimeNanos()
                                 val prepared = try {
-                                    detector.preprocess(frame)
-                                        ?: return TestOutcome(TestStatus.FAIL, "No staging slot available at frame=$frameIndex")
+                                    detector.preprocess(frame) ?: run {
+                                        frame.close()
+                                        return TestOutcome(TestStatus.FAIL, "No staging slot available at frame=$frameIndex")
+                                    }
                                 } catch (error: Throwable) {
                                     frame.close()
                                     throw error

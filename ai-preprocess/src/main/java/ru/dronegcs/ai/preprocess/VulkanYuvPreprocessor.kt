@@ -22,6 +22,10 @@ object VulkanYuvPreprocessor {
         if (NativeYuvPreprocessor.available) nativeFastRpcLiteRtInferenceInfo(modelPath, nativeLibraryDir)
         else "Native preprocessing library unavailable"
 
+    fun managedTensorBufferQualificationInfo(modelPath: String, nativeLibraryDir: String, inputSize: Int): String =
+        if (NativeYuvPreprocessor.available) nativeManagedTensorBufferQualificationInfo(modelPath, nativeLibraryDir, inputSize)
+        else "Native preprocessing library unavailable"
+
     val available: Boolean
         get() = deviceInfo().startsWith("READY | ")
 
@@ -54,6 +58,7 @@ object VulkanYuvPreprocessor {
     private external fun nativeAhwbLiteRtInputInfo(modelPath: String, nativeLibraryDir: String): String
     private external fun nativeDmaBufHeapVulkanInfo(): String
     private external fun nativeFastRpcLiteRtInferenceInfo(modelPath: String, nativeLibraryDir: String): String
+    private external fun nativeManagedTensorBufferQualificationInfo(modelPath: String, nativeLibraryDir: String, inputSize: Int): String
     private external fun nativeProcessYuv420(
         yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
         uBuffer: ByteBuffer, uPosition: Int, uLimit: Int, uRowStride: Int, uPixelStride: Int,

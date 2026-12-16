@@ -26,13 +26,12 @@ internal class VirtualVideoSource(
 ) : AutoCloseable {
     private val bus = decode(context, "virtual-video/bus.jpg")
     private val people = decode(context, "virtual-video/zidane.jpg")
-    private val baseTimestampNs = SystemClock.elapsedRealtimeNanos()
-
+    
     fun frame(index: Int, format: PixelFormat): VideoFrame {
         require(index >= 0)
         val scene = if ((index / FRAMES_PER_SCENE) % 2 == 0) bus else people
         val rgb = render(scene, index)
-        val timestamp = baseTimestampNs + index * FRAME_PERIOD_NS
+        val timestamp = SystemClock.elapsedRealtimeNanos()
         return when (format) {
             PixelFormat.YUV_420_888 -> yuv420Frame(rgb, timestamp)
             PixelFormat.NV21 -> nv21Frame(rgb, timestamp)
@@ -151,6 +150,5 @@ internal class VirtualVideoSource(
 
     private companion object {
         const val FRAMES_PER_SCENE = 12
-        const val FRAME_PERIOD_NS = 33_333_333L
     }
 }

@@ -17,6 +17,7 @@
 #include <dlfcn.h>
 #include <unistd.h>
 #include <chrono>
+#include <time.h>
 #if DRONEGCS_HAS_LITERT_CPP
 #include "litert/cc/litert_compiled_model.h"
 #include "litert/cc/litert_environment.h"
@@ -821,6 +822,144 @@ std::string fastRpcVulkanImportProbe(const std::string& modelPath, const std::st
     return "UNSUPPORTED | LiteRT C++ SDK was not staged for this build";
 #endif
 }
+
+#if DRONEGCS_HAS_LITERT_CPP
+std::string managedBufferTypeName(TensorBufferType type) {
+    switch (type) {
+        case TensorBufferType::kFastRpc: return "FastRPC";
+        case TensorBufferType::kDmaBuf: return "DmaBuf";
+        case TensorBufferType::kAhwb: return "AHWB";
+        case TensorBufferType::kHostMemory: return "HostMemory";
+        case TensorBufferType::kIon: return "ION";
+        default: return "Other(" + std::to_string(static_cast<int>(type)) + ")";
+    }
+}
+uint64_t currentThreadCpuNs() {
+    timespec value{};
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &value) != 0) return 0;
+    return uint64_t(value.tv_sec) * 1000000000ull + uint64_t(value.tv_nsec);
+}
+std::string runManagedTensorBufferQualification(
+    const std::string& modelPath,
+    const std::string& nativeLibraryDir,
+    int inputSize) {
+    using namespace litert;
+    if (inputSize != 960 && inputSize != 1280) {
+        return "FAIL | Unsupported input size; expected 960 or 1280";
+    }
+    std::vector<EnvironmentOptions::Option> environmentOptions;
+    environmentOptions.emplace_back(EnvironmentOptions::Tag::kDispatchLibraryDir, nativeLibraryDir.c_str());
+    environmentOptions.emplace_back(EnvironmentOptions::Tag::kCompilerPluginLibraryDir, nativeLibraryDir.c_str());
+    EnvironmentOptions options(environmentOptions);
+    auto environment = Environment::Create(options);
+    if (!environment) return "FAIL | LiteRT Qualcomm environment creation failed";
+    auto model = CompiledModel::Create(*environment, modelPath, HwAccelerators::kNpu);
+    if (!model) return "FAIL | LiteRT YOLO11n NPU model compilation failed";
+    auto delegated = model->IsNonCpuFullyAccelerated();
+    if (!delegated || !*delegated) return "FAIL | YOLO11n is not verified as fully non-CPU accelerated";
+
+    auto inputReq = model->GetInputBufferRequirements(0);
+    auto outputReq = model->GetOutputBufferRequirements(0);
+    if (!inputReq || !outputReq) return "FAIL | Input/output buffer requirements query failed";
+    auto inputTypes = inputReq->SupportedTypes();
+    auto outputTypes = outputReq->SupportedTypes();
+    auto inputBytes = inputReq->BufferSize();
+    auto outputBytes = outputReq->BufferSize();
+    if (!inputTypes || !outputTypes || !inputBytes || !outputBytes) {
+        return "FAIL | Incomplete input/output buffer requirements";
+    }
+    const auto supportedShared = [](const std::vector<TensorBufferType>& types) {
+        return std::find(types.begin(), types.end(), TensorBufferType::kFastRpc) != types.end() ||
+               std::find(types.begin(), types.end(), TensorBufferType::kDmaBuf) != types.end();
+    };
+    if (!supportedShared(*inputTypes) || !supportedShared(*outputTypes)) {
+        return "UNSUPPORTED | Requirements do not advertise FastRPC/DmaBuf for both tensors";
+    }
+
+    const int candidates = (inputSize / 8) * (inputSize / 8) +
+                           (inputSize / 16) * (inputSize / 16) +
+                           (inputSize / 32) * (inputSize / 32);
+    const auto inputType = MakeRankedTensorType<float>({1, 3, inputSize, inputSize});
+    const auto outputType = MakeRankedTensorType<float>({1, 84, candidates});
+    auto inputBuffer = TensorBuffer::CreateManagedFromRequirements(*environment, inputType, *inputReq);
+    if (!inputBuffer) return "UNSUPPORTED | CreateManagedFromRequirements(input) failed";
+    auto outputBuffer = TensorBuffer::CreateManagedFromRequirements(*environment, outputType, *outputReq);
+    if (!outputBuffer) return "UNSUPPORTED | CreateManagedFromRequirements(output) failed";
+    auto actualInputType = inputBuffer->BufferType();
+    auto actualOutputType = outputBuffer->BufferType();
+    if (!actualInputType || !actualOutputType) return "FAIL | Managed TensorBuffer::BufferType query failed";
+    const std::string inputName = managedBufferTypeName(*actualInputType);
+    const std::string outputName = managedBufferTypeName(*actualOutputType);
+    const auto isShared = [](TensorBufferType type) {
+        return type == TensorBufferType::kFastRpc || type == TensorBufferType::kDmaBuf;
+    };
+    if (!isShared(*actualInputType) || !isShared(*actualOutputType)) {
+        return "UNSUPPORTED | Managed allocator selected a non-FastRPC/DmaBuf type; input=" +
+               inputName + "; output=" + outputName;
+    }
+
+    const size_t inputElements = size_t(3) * inputSize * inputSize;
+    const auto cpuStart = currentThreadCpuNs();
+    auto wallStart = std::chrono::steady_clock::now();
+    auto lockStart = std::chrono::steady_clock::now();
+    auto inputLock = inputBuffer->Lock(TensorBuffer::LockMode::kWrite);
+    const double inputLockMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - lockStart).count();
+    if (!inputLock || !*inputLock) return "FAIL | Managed input Lock(kWrite) failed";
+    auto* inputValues = static_cast<float*>(*inputLock);
+    for (size_t i = 0; i < inputElements; ++i) {
+        inputValues[i] = 0.114f + float(i % 31) * (0.5f / 31.0f);
+    }
+    lockStart = std::chrono::steady_clock::now();
+    auto inputUnlock = inputBuffer->Unlock();
+    const double inputUnlockMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - lockStart).count();
+    if (!inputUnlock) return "FAIL | Managed input Unlock failed";
+
+    std::vector<TensorBuffer> inputs;
+    inputs.emplace_back(std::move(*inputBuffer));
+    std::vector<TensorBuffer> outputs;
+    outputs.emplace_back(std::move(*outputBuffer));
+    const auto runStart = std::chrono::steady_clock::now();
+    auto runResult = model->Run(inputs, outputs);
+    const double runMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - runStart).count();
+    if (!runResult) return "FAIL | Managed FastRPC/DmaBuf HTP Run failed";
+
+    lockStart = std::chrono::steady_clock::now();
+    auto outputLock = outputs[0].Lock(TensorBuffer::LockMode::kRead);
+    const double outputLockMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - lockStart).count();
+    if (!outputLock || !*outputLock) return "FAIL | Managed output Lock(kRead) failed";
+    const auto* outputValues = static_cast<const float*>(*outputLock);
+    const size_t outputElements = size_t(84) * candidates;
+    size_t finiteValues = 0;
+    double checksum = 0.0;
+    for (size_t i = 0; i < outputElements; ++i) {
+        if (std::isfinite(outputValues[i])) ++finiteValues;
+        if ((i % 97u) == 0u && std::isfinite(outputValues[i])) checksum += outputValues[i];
+    }
+    auto outputUnlock = outputs[0].Unlock();
+    if (!outputUnlock) return "FAIL | Managed output Unlock failed";
+    if (finiteValues != outputElements) return "FAIL | Managed HTP output contains non-finite values";
+    const double wallMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - wallStart).count();
+    const uint64_t cpuNs = currentThreadCpuNs() - cpuStart;
+    return "PASS | model=YOLO11n-FP32-" + std::to_string(inputSize) +
+        "; nonCpuFullyAccelerated=yes; inputType=" + inputName + "; outputType=" + outputName +
+        "; inputRequirementsBytes=" + std::to_string(*inputBytes) +
+        "; outputRequirementsBytes=" + std::to_string(*outputBytes) +
+        "; lockWriteMs=" + std::to_string(inputLockMs) +
+        "; unlockWriteMs=" + std::to_string(inputUnlockMs) +
+        "; runMs=" + std::to_string(runMs) +
+        "; lockReadMs=" + std::to_string(outputLockMs) +
+        "; finite=" + std::to_string(finiteValues) + "/" + std::to_string(outputElements) +
+        "; checksum=" + std::to_string(checksum) +
+        "; wallMs=" + std::to_string(wallMs) +
+        "; threadCpuMs=" + std::to_string(double(cpuNs) / 1e6);
+}
+#endif
+
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -946,4 +1085,27 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInfo(JNIEnv* env,jobj
 extern "C" JNIEXPORT void JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeShutdown(JNIEnv*,jobject) {
     std::lock_guard<std::mutex> lock(gMutex);delete gRuntime;gRuntime=nullptr;
+}
+
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeManagedTensorBufferQualificationInfo(
+    JNIEnv* env, jobject, jstring modelPath, jstring nativeLibraryDir, jint inputSize) {
+    if (!modelPath || !nativeLibraryDir) return env->NewStringUTF("FAIL | Missing model or library path");
+    const char* modelChars = env->GetStringUTFChars(modelPath, nullptr);
+    const char* libraryChars = env->GetStringUTFChars(nativeLibraryDir, nullptr);
+    if (!modelChars || !libraryChars) {
+        if (modelChars) env->ReleaseStringUTFChars(modelPath, modelChars);
+        if (libraryChars) env->ReleaseStringUTFChars(nativeLibraryDir, libraryChars);
+        return env->NewStringUTF("FAIL | Unable to read model or library path");
+    }
+    std::string diagnostic;
+#if DRONEGCS_HAS_LITERT_CPP
+    diagnostic = runManagedTensorBufferQualification(modelChars, libraryChars, inputSize);
+#else
+    diagnostic = "UNSUPPORTED | LiteRT C++ SDK was not staged for this build";
+#endif
+    env->ReleaseStringUTFChars(modelPath, modelChars);
+    env->ReleaseStringUTFChars(nativeLibraryDir, libraryChars);
+    return env->NewStringUTF(diagnostic.c_str());
 }
