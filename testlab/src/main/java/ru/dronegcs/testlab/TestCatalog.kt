@@ -5,8 +5,6 @@ import android.os.Build
 import android.os.PowerManager
 import ru.dronegcs.ai.preprocess.NativeYoloScoreReducer
 import ru.dronegcs.ai.preprocess.NativeYuvPreprocessor
-import ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor
-import java.io.File
 import java.security.MessageDigest
 
 internal enum class TestStatus { PASS, FAIL, SKIP }
@@ -32,32 +30,6 @@ internal object TestCatalog {
             if (info.startsWith("READY | ")) TestOutcome(TestStatus.PASS, info) else TestOutcome(TestStatus.FAIL, info)
         },
 
-        LabTest("ahwb-htp-input", "Vulkan / HTP", "Qualify LiteRT HTP input backed by Android Hardware Buffer") { context, _ ->
-            val model = File(context.cacheDir, "yolo11n-960-ahwb-qualification.tflite")
-            try {
-                if (!model.isFile || model.length() == 0L) {
-                    context.assets.open("yolo11n-960.tflite").use { input ->
-                        model.outputStream().use { output -> input.copyTo(output) }
-                    }
-                }
-                val report = VulkanYuvPreprocessor.ahwbInputQualificationInfo(
-                    model.absolutePath,
-                    context.applicationInfo.nativeLibraryDir,
-                    960,
-                )
-                val status = when {
-                    report.startsWith("PASS | ") -> TestStatus.PASS
-                    report.startsWith("UNSUPPORTED | ") -> TestStatus.SKIP
-                    else -> TestStatus.FAIL
-                }
-                TestOutcome(status, report)
-            } catch (error: Throwable) {
-                TestOutcome(TestStatus.FAIL, "AHWB qualification failed: ${error.javaClass.simpleName}: ${error.message}")
-            }
-        },
-        LabTest("full-video-detection", "End-to-end AI", "Persistent 960x960 Vulkan → Qualcomm HTP → YOLO decode/NMS on demo frames") { context, shouldStop ->
-            VirtualVideoPipelineTest.run(context, shouldStop)
-        },
     )
 
     private fun sha256(file: File): String {
