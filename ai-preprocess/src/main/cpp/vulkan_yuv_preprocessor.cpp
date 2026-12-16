@@ -515,6 +515,11 @@ std::string runManagedTensorBufferQualification(
         const uintptr_t expectedAddress = reinterpret_cast<uintptr_t>(dmaBufAddress) + dmaBufOffsetBytes;
         const bool lockAddressMatch = reinterpret_cast<uintptr_t>(inputValues) == expectedAddress;
         dmaBufReport += std::string("; dmaBufLockAddressMatch=") + (lockAddressMatch ? "yes" : "no");
+        if (!lockAddressMatch) {
+            auto unlock = inputBuffer->Unlock();
+            if (!unlock) return "FAIL | DMA-BUF Lock address differs from GetDmaBuf address and Unlock failed";
+            return "FAIL | DMA-BUF Lock address differs from GetDmaBuf address plus TensorBuffer offset";
+        }
     }
     const auto copyStart = std::chrono::steady_clock::now();
     if (*inputBytes < inputElements * sizeof(float)) {
