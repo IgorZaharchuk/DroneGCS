@@ -135,11 +135,22 @@ internal object VirtualVideoPipelineTest {
     }
 
     private fun parseStages(diagnostics: String): DoubleArray? {
-        val match = Regex("Stages ms: prep=([0-9.]+) write=([0-9.]+) run=([0-9.]+) read=([0-9.]+) decode=([0-9.]+)").find(diagnostics) ?: return null
-        val values = (1..5).map { match.groupValues[it].toDoubleOrNull() ?: 0.0 }
-        val nms = Regex("Decode ms: scores=[0-9.]+ boxes=[0-9.]+ nms=([0-9.]+)").find(diagnostics)
-            ?.groupValues?.get(1)?.toDoubleOrNull() ?: 0.0
-        return doubleArrayOf(values[0], values[1], values[2], values[3], (values[4] - nms).coerceAtLeast(0.0), nms)
+        val stageMatch = Regex("Stages ms: prep=([0-9]+(?:\\.[0-9]+)?) write=([0-9]+(?:\\.[0-9]+)?) run=([0-9]+(?:\\.[0-9]+)?) read=([0-9]+(?:\\.[0-9]+)?) decode=([0-9]+(?:\\.[0-9]+)?)").find(diagnostics) ?: return null
+        val decodeMatch = Regex("Decode ms: scores=([0-9]+(?:\\.[0-9]+)?) boxes=([0-9]+(?:\\.[0-9]+)?) nms=([0-9]+(?:\\.[0-9]+)?) candidates=([0-9]+)/([0-9]+)").find(diagnostics) ?: return null
+        val stage = (1..5).map { stageMatch.groupValues[it].toDoubleOrNull() ?: return null }
+        val scores = decodeMatch.groupValues[1].toDoubleOrNull() ?: return null
+        val boxes = decodeMatch.groupValues[2].toDoubleOrNull() ?: return null
+        val nms = decodeMatch.groupValues[3].toDoubleOrNull() ?: return null
+        val above = decodeMatch.groupValues[4].toIntOrNull() ?: return null
+        val scanned = decodeMatch.groupValues[5].toIntOrNull() ?: return null
+        val all = stage + listOf(scores, boxes, nms)
+        if (all.any { !it.isFinite() || it < 0.0 } || stage[2] <= 0.0 ||
+            (scores + boxes + nms) <= 0.0 || scanned <= 0 || above !in 0..scanned) return null
+        // Kotlin decoder's decode stage includes score scan, box mapping and NMS.
+        val decodeTotal = stage[4]
+        val componentTotal = scores + boxes + nms
+        if (kotlin.math.abs(decodeTotal - componentTotal) > maxOf(0.25, decodeTotal * 0.20)) return null
+        return doubleArrayOf(stage[0], stage[1], stage[2], stage[3], scores + boxes, nms)
     }
 
     private fun percentile(values: List<Double>, quantile: Double): Double {
