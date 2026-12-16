@@ -364,6 +364,7 @@ uint64_t currentThreadCpuNs() {
     return uint64_t(value.tv_sec) * 1000000000ull + uint64_t(value.tv_nsec);
 }
 
+// F qualifies FastRPC host-pointer import; the current Test Lab path deliberately retains memcpy for inference parity.
 std::string probeFastRpcHostImport(Runtime* r,void* pointer,size_t bytes){
     if(!r||!r->externalHostMemorySupported||!r->getMemoryHostPointerProperties)
         return "UNSUPPORTED:VK_EXT_external_memory_host";
