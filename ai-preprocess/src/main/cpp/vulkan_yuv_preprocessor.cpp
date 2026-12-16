@@ -996,6 +996,61 @@ std::string runReducedCopyNv21Htp(
 
 }
 
+extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInitReducedCopyHtpSession(
+    JNIEnv* env, jobject, jstring modelPath, jstring nativeLibraryDir, jint inputSize) {
+    if (!modelPath || !nativeLibraryDir) return env->NewStringUTF("FAIL | Missing model or native library path");
+    const char* model = env->GetStringUTFChars(modelPath, nullptr);
+    const char* libs = env->GetStringUTFChars(nativeLibraryDir, nullptr);
+    if (!model || !libs) {
+        if (model) env->ReleaseStringUTFChars(modelPath, model);
+        if (libs) env->ReleaseStringUTFChars(nativeLibraryDir, libs);
+        return env->NewStringUTF("FAIL | Unable to read model or native library path");
+    }
+    std::string report;
+#if DRONEGCS_HAS_LITERT_CPP
+    const auto started = std::chrono::steady_clock::now();
+    {
+        std::lock_guard<std::mutex> lock(gMutex);
+        report = initializeReducedCopyHtpSession(model, libs, inputSize);
+    }
+    if (report.rfind("PASS | ", 0) == 0) {
+        report += "; initMs=" + std::to_string(std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - started).count());
+    }
+#else
+    report = "UNSUPPORTED | LiteRT C++ SDK was not staged for this build";
+#endif
+    env->ReleaseStringUTFChars(modelPath, model);
+    env->ReleaseStringUTFChars(nativeLibraryDir, libs);
+    return env->NewStringUTF(report.c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeRunReducedCopyNv21Htp(
+    JNIEnv* env, jobject, jobject inputBuffer, jint inputOffset, jint inputLimit,
+    jint rowStride, jint width, jint height, jint rotation, jint inputSize,
+    jfloat pad, jfloatArray outputArray) {
+    if (!inputBuffer || !outputArray) return env->NewStringUTF("FAIL | Missing direct NV21 buffer or output tensor");
+    auto* input = static_cast<const uint8_t*>(env->GetDirectBufferAddress(inputBuffer));
+    const jlong capacity = env->GetDirectBufferCapacity(inputBuffer);
+    if (!input || inputOffset < 0 || inputLimit < inputOffset || inputLimit > capacity) {
+        return env->NewStringUTF("FAIL | NV21 input must be a valid direct ByteBuffer range");
+    }
+    std::string report;
+#if DRONEGCS_HAS_LITERT_CPP
+    std::lock_guard<std::mutex> lock(gMutex);
+    Runtime* r = runtime();
+    if (!r) report = "FAIL | Vulkan runtime unavailable";
+    else report = runReducedCopyNv21Htp(
+        r, env, input + inputOffset, static_cast<size_t>(inputLimit - inputOffset),
+        width, height, rowStride, rotation, inputSize, pad, outputArray);
+#else
+    report = "UNSUPPORTED | LiteRT C++ SDK was not staged for this build";
+#endif
+    return env->NewStringUTF(report.c_str());
+}
+
 extern "C" JNIEXPORT jboolean JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeProcessYuv420(
 JNIEnv* env,jobject,jobject yb,jint yp,jint yl,jint yrs,jint yps,
@@ -1078,7 +1133,11 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInfo(JNIEnv* env,jobj
 }
 extern "C" JNIEXPORT void JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeShutdown(JNIEnv*,jobject) {
-    std::lock_guard<std::mutex> lock(gMutex);delete gRuntime;gRuntime=nullptr;
+    std::lock_guard<std::mutex> lock(gMutex);
+#if DRONEGCS_HAS_LITERT_CPP
+    gReducedCopySession.reset();
+#endif
+    delete gRuntime;gRuntime=nullptr;
 }
 
 
