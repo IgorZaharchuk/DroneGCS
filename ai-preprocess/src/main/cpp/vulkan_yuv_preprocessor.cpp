@@ -438,6 +438,11 @@ std::string runManagedTensorBufferQualification(
     void* dmaBufAddress = nullptr;
     int borrowedDmaBufFd = -1;
     size_t dmaBufOffsetBytes = 0;
+    auto actualInputPacked = inputBuffer->PackedSize();
+    auto actualInputAllocation = inputBuffer->Size();
+    if (!actualInputPacked || !actualInputAllocation) {
+        return "FAIL | Managed input PackedSize/Size query failed";
+    }
     if (*actualInputType == TensorBufferType::kDmaBuf) {
         auto dmaBuf = inputBuffer->GetDmaBuf();
         if (!dmaBuf) {
@@ -496,8 +501,6 @@ std::string runManagedTensorBufferQualification(
                inputName + "; output=" + outputName;
     }
     const size_t inputElements = size_t(3) * inputSize * inputSize;
-    auto actualInputPacked = inputBuffer->PackedSize();
-    auto actualInputAllocation = inputBuffer->Size();
     if (!actualInputPacked || !actualInputAllocation ||
         *actualInputPacked < inputElements * sizeof(float) ||
         *actualInputAllocation < inputAllocationBytes) {
