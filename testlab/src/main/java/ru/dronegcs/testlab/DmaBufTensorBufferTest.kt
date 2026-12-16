@@ -3,6 +3,7 @@ package ru.dronegcs.testlab
 import android.content.Context
 import android.os.PowerManager
 import ru.dronegcs.ai.core.PixelFormat
+import ru.dronegcs.ai.preprocess.NativeYuvPreprocessor
 import ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor
 import java.io.File
 
@@ -17,6 +18,9 @@ internal object DmaBufTensorBufferTest {
             return TestOutcome(TestStatus.SKIP, "Thermal status is SEVERE or higher")
         }
         if (shouldStop()) return TestOutcome(TestStatus.SKIP, "Stopped before DMA-BUF test")
+        if (!NativeYuvPreprocessor.available) {
+            return TestOutcome(TestStatus.SKIP, "Native preprocessing / LiteRT C++ integration library unavailable")
+        }
 
         val modelFile = modelFile(context)
             ?: return TestOutcome(TestStatus.SKIP, "YOLO11n 960 model asset unavailable")
@@ -37,16 +41,20 @@ internal object DmaBufTensorBufferTest {
                 val y = frame.planes[0]
                 val u = frame.planes[1]
                 val v = frame.planes[2]
-                val report = VulkanYuvPreprocessor.managedYuv420BufferInferenceInfo(
-                    modelFile.absolutePath,
-                    context.applicationInfo.nativeLibraryDir,
-                    960,
-                    "DmaBuf",
-                    y.buffer, y.buffer.position(), y.buffer.limit(), y.rowStride, y.pixelStride,
-                    u.buffer, u.buffer.position(), u.buffer.limit(), u.rowStride, u.pixelStride,
-                    v.buffer, v.buffer.position(), v.buffer.limit(), v.rowStride, v.pixelStride,
-                    frame.width, frame.height, frame.rotationDegrees, 114f / 255f,
-                )
+                val report = try {
+                    VulkanYuvPreprocessor.managedYuv420BufferInferenceInfo(
+                        modelFile.absolutePath,
+                        context.applicationInfo.nativeLibraryDir,
+                        960,
+                        "DmaBuf",
+                        y.buffer, y.buffer.position(), y.buffer.limit(), y.rowStride, y.pixelStride,
+                        u.buffer, u.buffer.position(), u.buffer.limit(), u.rowStride, u.pixelStride,
+                        v.buffer, v.buffer.position(), v.buffer.limit(), v.rowStride, v.pixelStride,
+                        frame.width, frame.height, frame.rotationDegrees, 114f / 255f,
+                    )
+                } catch (error: Throwable) {
+                    return TestOutcome(TestStatus.FAIL, "TensorBuffer::GetDmaBuf JNI call threw: ${error.message}")
+                }
 
                 if (report.startsWith("UNSUPPORTED |")) {
                     return TestOutcome(TestStatus.SKIP, report)
