@@ -426,8 +426,14 @@ std::string runManagedTensorBufferQualification(
         return "UNSUPPORTED | Managed allocator selected a non-FastRPC/DmaBuf type; input=" +
                inputName + "; output=" + outputName;
     }
-
     const size_t inputElements = size_t(3) * inputSize * inputSize;
+    auto actualInputPacked = inputBuffer->PackedSize();
+    auto actualInputAllocation = inputBuffer->Size();
+    if (!actualInputPacked || !actualInputAllocation ||
+        *actualInputPacked < inputElements * sizeof(float) ||
+        *actualInputAllocation < inputAllocationBytes) {
+        return "FAIL | Managed input allocation does not satisfy packed tensor size/alignment";
+    }
     const auto cpuStart = currentThreadCpuNs();
     auto wallStart = std::chrono::steady_clock::now();
     auto lockStart = std::chrono::steady_clock::now();
