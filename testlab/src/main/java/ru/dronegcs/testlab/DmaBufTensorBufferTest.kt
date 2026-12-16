@@ -30,7 +30,7 @@ internal object DmaBufTensorBufferTest {
             return TestOutcome(TestStatus.SKIP, "Virtual video assets unavailable: ${error.message}")
         }
 
-        source.use {
+        return source.use {
             val frame = try {
                 source.frame(0, PixelFormat.YUV_420_888)
             } catch (error: Throwable) {
