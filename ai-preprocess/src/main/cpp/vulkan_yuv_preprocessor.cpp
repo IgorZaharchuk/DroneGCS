@@ -20,7 +20,6 @@
 #endif
 #include <unistd.h>
 #include <chrono>
-#include <thread>
 #include <time.h>
 #if DRONEGCS_HAS_LITERT_CPP
 #include "litert/cc/litert_compiled_model.h"
