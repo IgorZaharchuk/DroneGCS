@@ -62,6 +62,7 @@ internal object DmaBufTensorBufferTest {
                     "dmaBufFdValid=yes",
                     "dmaBufFdDuplicate=PASS",
                     "dmaBufAddr=non-null",
+                    "dmaBufLockAddressMatch=yes",
                     "dmaBufOffset=",
                     "dmaBufSize=",
                     "dmaBufPackedSize=",
