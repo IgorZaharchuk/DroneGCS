@@ -58,6 +58,15 @@ internal object TestCatalog {
             if (diagnostic.startsWith("READY | ")) TestOutcome(TestStatus.PASS, diagnostic)
             else TestOutcome(TestStatus.SKIP, diagnostic)
         },
+        LabTest("dmabuf-heap-vulkan", "GPU / DMA-BUF", "Allocate Qualcomm-sized system-heap DMA-BUF and test Vulkan import + GPU write") { _, _ ->
+            if (!NativeYuvPreprocessor.available) return@LabTest TestOutcome(TestStatus.SKIP, "Native preprocessing library unavailable")
+            val diagnostic = VulkanYuvPreprocessor.dmaBufHeapVulkanInfo()
+            when {
+                diagnostic.startsWith("PASS | ") -> TestOutcome(TestStatus.PASS, diagnostic)
+                diagnostic.startsWith("UNSUPPORTED | ") -> TestOutcome(TestStatus.SKIP, diagnostic)
+                else -> TestOutcome(TestStatus.FAIL, diagnostic)
+            }
+        },
         LabTest("ahwb-litert-input", "GPU / HTP", "Query Qualcomm tensor requirements and run YOLO11n with an AHWB input buffer") { context, _ ->
             if (!NativeYuvPreprocessor.available) return@LabTest TestOutcome(TestStatus.SKIP, "Native preprocessing library unavailable")
             val modelFile = File(context.cacheDir, "yolo11n-960.tflite")

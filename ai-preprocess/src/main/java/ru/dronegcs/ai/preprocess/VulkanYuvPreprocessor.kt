@@ -14,6 +14,10 @@ object VulkanYuvPreprocessor {
         if (NativeYuvPreprocessor.available) nativeAhwbLiteRtInputInfo(modelPath, nativeLibraryDir)
         else "Native preprocessing library unavailable"
 
+    fun dmaBufHeapVulkanInfo(): String =
+        if (NativeYuvPreprocessor.available) nativeDmaBufHeapVulkanInfo()
+        else "Native preprocessing library unavailable"
+
     fun fastRpcLiteRtInferenceInfo(modelPath: String, nativeLibraryDir: String): String =
         if (NativeYuvPreprocessor.available) nativeFastRpcLiteRtInferenceInfo(modelPath, nativeLibraryDir)
         else "Native preprocessing library unavailable"
@@ -48,6 +52,7 @@ object VulkanYuvPreprocessor {
 
     private external fun nativeInfo(): String
     private external fun nativeAhwbLiteRtInputInfo(modelPath: String, nativeLibraryDir: String): String
+    private external fun nativeDmaBufHeapVulkanInfo(): String
     private external fun nativeFastRpcLiteRtInferenceInfo(modelPath: String, nativeLibraryDir: String): String
     private external fun nativeProcessYuv420(
         yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
