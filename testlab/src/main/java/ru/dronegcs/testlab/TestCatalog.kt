@@ -79,6 +79,9 @@ internal object TestCatalog {
                 )
             }
         },
+        LabTest("tensorbuffer-dmabuf", "LiteRT / DMA-BUF", "Exercise TensorBuffer::GetDmaBuf address, FD validation/lifetime and a real HTP inference") { context, shouldStop ->
+            DmaBufTensorBufferTest.run(context, shouldStop)
+        },
         LabTest("virtual-video-htp", "Virtual video / HTP", "Run real-object virtual video through Vulkan and NEON preprocessing + YOLO11n HTP at 960/1280, YUV420/NV21") { context, shouldStop ->
             VirtualVideoPipelineTest.run(context, shouldStop)
         },
