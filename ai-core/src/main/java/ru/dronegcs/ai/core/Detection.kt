@@ -33,4 +33,8 @@ data class InferenceResult(
     val sourceRotationDegrees: Int = 0,
     /** elapsedRealtimeNanos at source/analyzer delivery; 0 when unavailable. */
     val frameReceivedNs: Long = 0L,
+    /** Start of source-frame preprocessing; 0 when unavailable. */
+    val preprocessStartedNs: Long = 0L,
+    /** Completion of source-frame preprocessing; 0 when unavailable. */
+    val preprocessCompletedNs: Long = 0L,
 )
