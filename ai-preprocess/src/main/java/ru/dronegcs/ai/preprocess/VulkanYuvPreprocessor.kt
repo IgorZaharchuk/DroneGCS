@@ -75,6 +75,23 @@ object VulkanYuvPreprocessor {
     @Synchronized
     fun shutdown() = nativeShutdown()
 
+
+    fun vulkanDmaBufImportCapabilityInfo(
+        modelPath: String,
+        nativeLibraryDir: String,
+        inputSize: Int = 960,
+    ): String = if (NativeYuvPreprocessor.available) {
+        nativeVulkanDmaBufImportCapabilityInfo(modelPath, nativeLibraryDir, inputSize)
+    } else {
+        "UNSUPPORTED | Native preprocessing library unavailable"
+    }
+
+    private external fun nativeVulkanDmaBufImportCapabilityInfo(
+        modelPath: String,
+        nativeLibraryDir: String,
+        inputSize: Int,
+    ): String
+
     private external fun nativeInfo(): String
     private external fun nativeExternalDmaBufTensorBufferInferenceInfo(
         modelPath: String, nativeLibraryDir: String, inputSize: Int,
