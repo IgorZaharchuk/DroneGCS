@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
+#include <utility>
 #include <cerrno>
 
 #if DRONEGCS_HAS_LITERT_CPP
@@ -94,10 +95,11 @@ bool isSharedType(TensorBufferType type) {
            type == TensorBufferType::kDmaBuf;
 }
 
+template <typename Requirements>
 bool runInference(
     CompiledModel& model,
     const Environment& environment,
-    const TensorBufferRequirements& outputRequirements,
+    const Requirements& outputRequirements,
     TensorBuffer input,
     size_t outputElements,
     std::vector<float>* outputValues,
