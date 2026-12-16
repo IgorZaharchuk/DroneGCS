@@ -111,7 +111,9 @@ bool runInference(
     if (!output) return false;
 
     auto actualOutputType = output->BufferType();
-    if (!actualOutputType || !isSharedType(*actualOutputType)) return false;
+    auto outputPackedSize = output->PackedSize();
+    if (!actualOutputType || !isSharedType(*actualOutputType) ||
+        !outputPackedSize || *outputPackedSize < outputElements * sizeof(float)) return false;
     *outputTypeName = bufferTypeName(*actualOutputType);
 
     std::vector<TensorBuffer> inputs;
@@ -237,10 +239,11 @@ std::string runExternalDmaBufTest(
         return "FAIL | External DMA-BUF fd duplication failed";
     }
     struct stat duplicateStat{};
-    if (::fstat(duplicateFd.value, &duplicateStat) != 0 ||
+    const int duplicateFlags = ::fcntl(duplicateFd.value, F_GETFD);
+    if (duplicateFlags < 0 || !(duplicateFlags & FD_CLOEXEC) ||
+        ::fstat(duplicateFd.value, &duplicateStat) != 0 ||
         duplicateStat.st_dev != fdStat.st_dev ||
-        duplicateStat.st_ino != fdStat.st_ino ||
-        !(::fcntl(duplicateFd.value, F_GETFD) & FD_CLOEXEC)) {
+        duplicateStat.st_ino != fdStat.st_ino) {
         return "FAIL | Duplicated external DMA-BUF fd does not identify the same CLOEXEC object";
     }
 
