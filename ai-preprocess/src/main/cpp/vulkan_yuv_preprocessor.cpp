@@ -1,4 +1,5 @@
 #include <jni.h>
+#include <android/hardware_buffer.h>
 #include "yuv_preprocessor.h"
 #ifndef VK_USE_PLATFORM_ANDROID_KHR
 #define VK_USE_PLATFORM_ANDROID_KHR
@@ -857,6 +858,31 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeShutdown(JNIEnv*,jobj
     std::lock_guard<std::mutex> lock(gMutex);delete gRuntime;gRuntime=nullptr;
 }
 
+
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAhwbInputQualificationInfo(
+    JNIEnv* env, jobject, jstring modelPath, jstring nativeLibraryDir, jint inputSize) {
+    if (!modelPath || !nativeLibraryDir) {
+        return env->NewStringUTF("FAIL | Missing model or native library directory");
+    }
+    const char* model = env->GetStringUTFChars(modelPath, nullptr);
+    const char* libs = env->GetStringUTFChars(nativeLibraryDir, nullptr);
+    if (!model || !libs) {
+        if (model) env->ReleaseStringUTFChars(modelPath, model);
+        if (libs) env->ReleaseStringUTFChars(nativeLibraryDir, libs);
+        return env->NewStringUTF("FAIL | Unable to read model or library path");
+    }
+    std::string report;
+#if DRONEGCS_HAS_LITERT_CPP
+    report = runAhwbInputQualification(model, libs, inputSize);
+#else
+    report = "UNSUPPORTED | LiteRT C++ SDK was not staged for this build";
+#endif
+    env->ReleaseStringUTFChars(modelPath, model);
+    env->ReleaseStringUTFChars(nativeLibraryDir, libs);
+    return env->NewStringUTF(report.c_str());
+}
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeManagedTensorBufferInferenceInfo(
