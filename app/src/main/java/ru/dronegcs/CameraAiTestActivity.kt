@@ -50,6 +50,7 @@ import ru.dronegcs.ai.core.VideoFrame
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.Locale
+import java.util.TreeMap
 
 /**
  * Temporary phone-camera input for validating real YOLO inference independently
@@ -72,8 +73,19 @@ class CameraAiTestActivity : ComponentActivity() {
     private var lastCaptureCount = 0L
     private val captureFrameCount = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var cameraTimestampSource = "UNKNOWN"
-    @Volatile private var camera2SensorDiagnostics = "Camera2 sensor: waiting for capture results"
+    @Volatile private var camera2SensorDiagnostics = "Camera2 sensor: waiting for matched capture results"
+    private val captureMetadataLock = Any()
+    private val captureMetadataByTimestamp = TreeMap<Long, CaptureMetadata>()
+    @Volatile private var matchedCaptureResults = 0L
+    @Volatile private var unmatchedCaptureResults = 0L
     private val deviceDiagnostics by lazy { DeviceDiagnostics(this) }
+
+    private data class CaptureMetadata(
+        val exposureNs: Long?,
+        val frameDurationNs: Long?,
+        val rollingShutterSkewNs: Long?,
+        val pipelineDepth: Int?,
+    )
 
     private val permissionRequest =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -238,19 +250,20 @@ class CameraAiTestActivity : ComponentActivity() {
                             request: CaptureRequest,
                             result: TotalCaptureResult,
                         ) {
-                            val exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME)
-                            val frameDurationNs = result.get(CaptureResult.SENSOR_FRAME_DURATION)
-                            val rollingShutterSkewNs = result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW)
-                            val pipelineDepth = result.get(CaptureResult.REQUEST_PIPELINE_DEPTH)
-                            camera2SensorDiagnostics = buildString {
-                                append("Camera2 sensor: exposure=")
-                                append(exposureNs.toMillisOrNA())
-                                append(" | frameDuration=")
-                                append(frameDurationNs.toMillisOrNA())
-                                append(" | rollingShutterSkew=")
-                                append(rollingShutterSkewNs.toMillisOrNA())
-                                append(" | pipelineDepth=")
-                                append(pipelineDepth?.toString() ?: "n/a")
+                            val sensorTimestampNs = result.get(CaptureResult.SENSOR_TIMESTAMP)
+                            if (sensorTimestampNs != null) {
+                                val metadata = CaptureMetadata(
+                                    exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME),
+                                    frameDurationNs = result.get(CaptureResult.SENSOR_FRAME_DURATION),
+                                    rollingShutterSkewNs = result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW),
+                                    pipelineDepth = result.get(CaptureResult.REQUEST_PIPELINE_DEPTH),
+                                )
+                                synchronized(captureMetadataLock) {
+                                    captureMetadataByTimestamp[sensorTimestampNs] = metadata
+                                    while (captureMetadataByTimestamp.size > 180) {
+                                        captureMetadataByTimestamp.pollFirstEntry()
+                                    }
+                                }
                             }
                         }
                     }
@@ -286,15 +299,36 @@ class CameraAiTestActivity : ComponentActivity() {
                             val frameAgeMs = if (cameraTimestampSource == "REALTIME")
                                 (result.inferenceCompletedNs - result.frameTimestampNs).coerceAtLeast(0L) / 1_000_000.0
                             else Double.NaN
-                            val analyzerToAiStartMs = if (result.frameReceivedNs > 0L)
-                                (result.inferenceStartedNs - result.frameReceivedNs).coerceAtLeast(0L) / 1_000_000.0
-                            else Double.NaN
-                            val aiWorkMs = (result.inferenceCompletedNs - result.inferenceStartedNs)
-                                .coerceAtLeast(0L) / 1_000_000.0
                             val cameraToAnalyzerMs = if (
                                 cameraTimestampSource == "REALTIME" && result.frameReceivedNs > 0L
                             ) (result.frameReceivedNs - result.frameTimestampNs).coerceAtLeast(0L) / 1_000_000.0
                             else Double.NaN
+                            val analyzerToPreprocessMs = if (
+                                result.frameReceivedNs > 0L && result.preprocessStartedNs > 0L
+                            ) (result.preprocessStartedNs - result.frameReceivedNs).coerceAtLeast(0L) / 1_000_000.0
+                            else Double.NaN
+                            val preprocessMs = if (
+                                result.preprocessStartedNs > 0L && result.preprocessCompletedNs > 0L
+                            ) (result.preprocessCompletedNs - result.preprocessStartedNs).coerceAtLeast(0L) / 1_000_000.0
+                            else Double.NaN
+                            val preprocessToInferenceMs = if (
+                                result.preprocessCompletedNs > 0L
+                            ) (result.inferenceStartedNs - result.preprocessCompletedNs).coerceAtLeast(0L) / 1_000_000.0
+                            else Double.NaN
+                            val aiWorkMs = (result.inferenceCompletedNs - result.inferenceStartedNs)
+                                .coerceAtLeast(0L) / 1_000_000.0
+                            val matchedMetadata = synchronized(captureMetadataLock) {
+                                captureMetadataByTimestamp.remove(result.frameTimestampNs)
+                            }
+                            if (matchedMetadata != null) matchedCaptureResults++
+                            else unmatchedCaptureResults++
+                            camera2SensorDiagnostics = matchedMetadata?.let { metadata ->
+                                "Camera2 matched: exposure=${metadata.exposureNs.toMillisOrNA()} | " +
+                                    "frameDuration=${metadata.frameDurationNs.toMillisOrNA()} | " +
+                                    "rollingShutterSkew=${metadata.rollingShutterSkewNs.toMillisOrNA()} | " +
+                                    "pipelineDepth=${metadata.pipelineDepth ?: "n/a"} | " +
+                                    "matches=$matchedCaptureResults misses=$unmatchedCaptureResults"
+                            } ?: "Camera2 result timestamp not matched | matches=$matchedCaptureResults misses=$unmatchedCaptureResults"
                             val processorStats = frameProcessor
                             val dropped = processorStats?.replacedFrames ?: 0L
                             val submitted = processorStats?.submittedFrames ?: 0L
@@ -316,9 +350,13 @@ class CameraAiTestActivity : ComponentActivity() {
                                     "Capture: %.1f FPS | AI: %.1f FPS\n".format(captureFps, fps) +
                                     "AI submitted: $submitted | replaced: $dropped\n" +
                                     "Frame age: %.1f ms\n".format(frameAgeMs) +
-                                    "Age split ms: cam→analyzer=%s | queue=%s | AI=%s\n".format(
+                                    "Age split ms: sensor→analyzer=%s | analyzer→prep=%s | prep=%s\n".format(
                                         cameraToAnalyzerMs.formatOrNA(),
-                                        analyzerToAiStartMs.formatOrNA(),
+                                        analyzerToPreprocessMs.formatOrNA(),
+                                        preprocessMs.formatOrNA(),
+                                    ) +
+                                    "Pipeline ms: prep→inference=%s | inference=%s\n".format(
+                                        preprocessToInferenceMs.formatOrNA(),
                                         aiWorkMs.formatOrNA(),
                                     ) +
                                     "Camera timestamp source: $cameraTimestampSource\n" +
