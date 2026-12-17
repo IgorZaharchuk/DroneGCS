@@ -34,6 +34,10 @@ android {
             keepDebugSymbols += "**/*.so"
         }
     }
+
+    androidResources {
+        noCompress += "mp4"
+    }
 }
 
 if (qnnLibsDir != null) {
