@@ -675,6 +675,8 @@ class UvcCaptureFragment : CameraFragment() {
             setPadding(dp(8), 0, dp(8), 0)
             setOnClickListener { copyDiagnosticsReport() }
         }
+        lateinit var diagnosticsPanel: LinearLayout
+        lateinit var showDiagnosticsButton: Button
         val hideDiagnosticsButton = Button(context).apply {
             text = "×"
             textSize = 20f
@@ -702,7 +704,7 @@ class UvcCaptureFragment : CameraFragment() {
             isVerticalScrollBarEnabled = true
             addView(panelContent)
         }
-        val diagnosticsPanel = LinearLayout(context).apply {
+        diagnosticsPanel = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(8), dp(6), dp(8), dp(8))
             background = GradientDrawable().apply {
@@ -723,7 +725,7 @@ class UvcCaptureFragment : CameraFragment() {
         ).apply { setMargins(dp(8), dp(40), dp(8), 0) }
         root.addView(diagnosticsPanel, panelParams)
 
-        val showDiagnosticsButton = Button(context).apply {
+        showDiagnosticsButton = Button(context).apply {
             text = "DIAG"
             textSize = 10f
             minWidth = dp(52)
