@@ -89,9 +89,6 @@ internal object HtpTuningBenchmark {
             performance = CompiledModel.QualcommOptions.HtpPerformanceMode.SUSTAINED_HIGH_PERFORMANCE)),
         Profile("fp32-high", "FP32 · HIGH_PERFORMANCE", options = qnn(
             performance = CompiledModel.QualcommOptions.HtpPerformanceMode.HIGH_PERFORMANCE)),
-        Profile("fp32-o1-burst", "FP32 · O1 + BURST", options = qnn(
-            performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST,
-            optimization = CompiledModel.QualcommOptions.OptimizationLevel.HTP_OPTIMIZE_FOR_INFERENCE)),
         Profile("fp32-no-hmx", "FP32 · Conv HMX off + BURST", options = qnn(
             performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST, hmx = false)),
         Profile("fp32-no-fold-relu", "FP32 · Fold ReLU off + BURST", options = qnn(
