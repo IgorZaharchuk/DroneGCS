@@ -33,6 +33,8 @@
 #include "litert/cc/litert_ranked_tensor_type.h"
 #include "litert/cc/litert_tensor_buffer.h"
 #include "litert/cc/litert_tensor_buffer_types.h"
+#include "litert/cc/litert_options.h"
+#include "litert/cc/options/litert_qualcomm_options.h"
 #endif
 
 namespace {
@@ -811,7 +813,20 @@ std::string initializeReducedCopyHtpSession(
     if (!environment) return "FAIL | LiteRT Qualcomm Environment creation failed";
     session->environment = std::make_unique<Environment>(std::move(*environment));
 
-    auto model = CompiledModel::Create(*session->environment, modelPath, HwAccelerators::kNpu);
+    auto modelOptionsResult = Options::Create();
+    if (!modelOptionsResult) return "FAIL | LiteRT model options creation failed";
+    auto modelOptions = std::move(*modelOptionsResult);
+    auto acceleratorStatus = modelOptions.SetHardwareAccelerators(HwAccelerators::kNpu);
+    if (acceleratorStatus != kLiteRtStatusOk) {
+        return "FAIL | Unable to configure NPU-only HTP execution";
+    }
+    auto qualcommOptions = modelOptions.GetOptions<qualcomm::QualcommOptions>();
+    if (!qualcommOptions) return "FAIL | LiteRT Qualcomm options are unavailable";
+    auto burstStatus = qualcommOptions->SetHtpPerformanceMode(
+        qualcomm::QualcommOptions::HtpPerformanceMode::kBurst);
+    if (burstStatus != kLiteRtStatusOk) return "FAIL | Unable to enable Qualcomm HTP BURST mode";
+
+    auto model = CompiledModel::Create(*session->environment, modelPath, modelOptions);
     if (!model) return "FAIL | LiteRT YOLO11n HTP model compilation failed";
     session->model = std::make_unique<CompiledModel>(std::move(*model));
     auto delegated = session->model->IsNonCpuFullyAccelerated();
