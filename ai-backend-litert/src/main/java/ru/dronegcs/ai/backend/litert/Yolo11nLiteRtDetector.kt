@@ -201,6 +201,8 @@ class Yolo11nLiteRtDetector(
             frameTimestampNs = prepared.frameTimestampNs,
             inferenceStartedNs = startedNs,
             frameReceivedNs = prepared.frameReceivedNs,
+            preprocessStartedNs = prepared.preprocessStartedNs,
+            preprocessCompletedNs = prepared.preprocessCompletedNs,
             inferenceCompletedNs = completedNs,
             detections = detections,
             sourceWidth = prepared.sourceWidth,
