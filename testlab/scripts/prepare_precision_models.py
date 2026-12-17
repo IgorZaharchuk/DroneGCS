@@ -144,7 +144,7 @@ def verify_model(path: Path, size: int) -> None:
         raise RuntimeError(
             f"{path.name}: unexpected tensor shapes {input_shape} -> {output_shape}"
         )
-    if inputs[0]["dtype"] != "float32" or outputs[0]["dtype"] != "float32":
+    if str(inputs[0]["dtype"]) != "<class 'numpy.float32'>" or str(outputs[0]["dtype"]) != "<class 'numpy.float32'>":
         raise RuntimeError(
             f"{path.name}: LiteRT external IO must stay FP32, got "
             f"{inputs[0]['dtype']} -> {outputs[0]['dtype']}"
