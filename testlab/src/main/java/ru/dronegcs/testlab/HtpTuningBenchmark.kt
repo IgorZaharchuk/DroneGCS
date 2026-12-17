@@ -63,6 +63,7 @@ internal object HtpTuningBenchmark {
         val fileBytes: Long,
         val thermalStart: Int,
         val thermalEnd: Int,
+        val sourceTiming: String,
     )
 
     private val decoder = YoloDecoder(
@@ -305,6 +306,7 @@ internal object HtpTuningBenchmark {
             )
             for (index in 0 until WARMUP + MEASURED) {
                 if (shouldStop()) return null
+                if (index == WARMUP) activeSource.resetTimingStats()
                 val thermalNow = if (android.os.Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else -1
                 if (thermalNow >= 3) {
                     TestLabProgress.report(
@@ -375,7 +377,10 @@ internal object HtpTuningBenchmark {
                 }
             }
             val thermalEnd = if (android.os.Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else -1
-            return Summary(profile, compileMs, samples, modelFile.length(), thermalStart, thermalEnd)
+            return Summary(
+                profile, compileMs, samples, modelFile.length(), thermalStart, thermalEnd,
+                activeSource.timingSummary(),
+            )
         } finally {
             source?.close()
             inputBuffers.forEach { it.close() }
@@ -418,7 +423,7 @@ internal object HtpTuningBenchmark {
             "nativeRun[p50/p95]=${fmt(p({ it.nativeRunMs }, .50))}/${fmt(p({ it.nativeRunMs }, .95))}," +
             "htpCall[p50/p95]=${fmt(p({ it.runMs }, .50))}/${fmt(p({ it.runMs }, .95))}," +
             "preprocess[p50]=${fmt(p({ it.preprocessMs }, .50))},write[p50]=${fmt(p({ it.writeMs }, .50))}," +
-            "read[p50]=${fmt(p({ it.readMs }, .50))},decode[p50]=${fmt(p({ it.decodeMs }, .50))}," +
+            "read[p50]=${fmt(p({ it.readMs }, .50))},decode[p50]=${fmt(p({ it.decodeMs }, .50))},source=${summary.sourceTiming}," +
             "detections=${samples.sumOf { it.detections.size }}," +
             (quality?.let { "agreementPrecision=${fmt(it.precision * 100)}%,agreementRecall=${fmt(it.recall * 100)}%,meanConfidenceDelta=${fmt(it.meanConfidenceDelta)}" } ?: "quality=unavailable") + "}"
     }
