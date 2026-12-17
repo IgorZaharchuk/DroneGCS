@@ -397,7 +397,8 @@ class UvcCaptureActivity : FragmentActivity() {
         preferences.edit().putString(KEY_ACTIVE_FORMAT, nextFormat).apply()
         pendingFormatRetry?.let(mainHandler::removeCallbacks)
         val retryGeneration = reconnectGeneration
-        val retry = Runnable {            pendingFormatRetry = null
+        val retry = Runnable {
+            pendingFormatRetry = null
             if (retryGeneration != reconnectGeneration || isFinishing || isDestroyed) return@Runnable
             val usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
             val device = usbManager.deviceList.values.firstOrNull(::isUvcVideoDevice)
@@ -796,7 +797,8 @@ class UvcCaptureFragment : CameraFragment() {
                 val usbDevice = getCurrentCamera()?.device ?: getDefaultCamera()
                 val deviceName = usbDevice?.productName ?: usbDevice?.deviceName ?: "UVC capture device"
                 val vendor = usbDevice?.vendorId?.toString(16)?.padStart(4, '0')
-                val product = usbDevice?.productId?.toString(16)?.padStart(4, '0')                deviceInfoText.text = "Device: $deviceName  |  VID:PID ${vendor ?: "????"}:${product ?: "????"}"
+                val product = usbDevice?.productId?.toString(16)?.padStart(4, '0')
+                deviceInfoText.text = "Device: $deviceName  |  VID:PID ${vendor ?: "????"}:${product ?: "????"}"
                 updateStatus("Requesting 1920×1080 @ 60 FPS (${requestedFormat.removePrefix("FORMAT_")}); verifying UVC PROBE/COMMIT…")
                 refreshSupportedModes()
 
