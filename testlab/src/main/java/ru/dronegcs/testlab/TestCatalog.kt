@@ -38,6 +38,9 @@ internal object TestCatalog {
         LabTest("htp-tuning-matrix", "AI optimization", "Compare isolated Qualcomm HTP model-option profiles on the same video") { context, shouldStop ->
             HtpTuningBenchmark.run(context, shouldStop)
         },
+        LabTest("model-precision-matrix", "AI optimization", "Compare FP32, INT8 and W8A16 at 960 and 1280 on held-out video frames") { context, shouldStop ->
+            ModelPrecisionBenchmark.run(context, shouldStop)
+        },
 
     )
 
