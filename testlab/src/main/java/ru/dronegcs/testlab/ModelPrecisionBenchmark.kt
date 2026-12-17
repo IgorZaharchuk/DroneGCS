@@ -60,6 +60,10 @@ internal object ModelPrecisionBenchmark {
         val precision: Double,
         val recall: Double,
         val meanConfidenceDelta: Double,
+        val personPrecision: Double,
+        val personRecall: Double,
+        val carPrecision: Double,
+        val carRecall: Double,
     )
 
     private data class Summary(
@@ -131,7 +135,7 @@ internal object ModelPrecisionBenchmark {
             }
 
             val sameSizeQuality = if (profile.precision == "FP32") {
-                Quality(1.0, 1.0, 0.0)
+                Quality(1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0)
             } else {
                 qualityAgainstBaseline(baselineBySize[profile.size], detections)
             }
@@ -146,7 +150,7 @@ internal object ModelPrecisionBenchmark {
         val thermalAfter = thermalStatus(power)
         val eligible = summaries.filter { summary ->
             val sameSizeQuality = if (summary.profile.precision == "FP32") {
-                Quality(1.0, 1.0, 0.0)
+                Quality(1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0)
             } else {
                 // Recompute from the retained report's deterministic baseline relationship.
                 val baseline = baselineBySize[summary.profile.size]
@@ -155,6 +159,10 @@ internal object ModelPrecisionBenchmark {
             sameSizeQuality != null &&
                 sameSizeQuality.precision >= 0.99 &&
                 sameSizeQuality.recall >= 0.99 &&
+                sameSizeQuality.personPrecision >= 0.99 &&
+                sameSizeQuality.personRecall >= 0.99 &&
+                sameSizeQuality.carPrecision >= 0.99 &&
+                sameSizeQuality.carRecall >= 0.99 &&
                 summary.thermalStart in 0..2 &&
                 summary.thermalEnd in 0..2
         }
@@ -167,7 +175,7 @@ internal object ModelPrecisionBenchmark {
             append("calibration=Testvideo-0.5..18.0s-48frames; evaluation=Testvideo-20..30s-held-out; ")
             append("input=NV21-to-Vulkan-CHW-FP32; externalModelIO=FP32; ")
             append("backend=Qualcomm-HTP-NPU-only; cpuFallback=disabled; ")
-            append("qualityGate=same-resolution-vs-FP32-agreement-precision>=99%,recall>=99%,thermal<SEVERE; ")
+            append("qualityGate=same-resolution-vs-FP32-agreement-precision/recall>=99%-overall-and-person/car,thermal<SEVERE; ")
             append("thermalBefore=${thermalName(thermalBefore)}; thermalAfter=${thermalName(thermalAfter)}; ")
             append("bestEligibleByE2Ep95=${winner?.profile?.id ?: "none"}(${winner?.let { fmt(e2ePercentile(it.samples, 0.95)) } ?: "n/a"}ms); ")
             append("fp16=NOT_EXPORTED_BY_PINNED_LITERT_ULTRALYTICS_PATH; ")
@@ -336,12 +344,12 @@ internal object ModelPrecisionBenchmark {
             "htpCall[p50/p95]=${fmt(p({ it.runMs }, .50))}/${fmt(p({ it.runMs }, .95))}," +
             "preprocess[p50]=${fmt(p({ it.preprocessMs }, .50))},write[p50]=${fmt(p({ it.writeMs }, .50))}," +
             "read[p50]=${fmt(p({ it.readMs }, .50))},decode[p50]=${fmt(p({ it.decodeMs }, .50))}," +
-            "detections=${samples.sumOf { it.detections.size }}," +
+            "detections=${samples.sumOf { it.detections.size }},person=${samples.sumOf { sample -> sample.detections.count { it.classId == 0 } }},car=${samples.sumOf { sample -> sample.detections.count { it.classId == 2 } }}," +
             (sameSizeQuality?.let {
-                "sameSizeAgreementPrecision=${fmt(it.precision * 100)}%,sameSizeAgreementRecall=${fmt(it.recall * 100)}%,meanConfidenceDelta=${fmt(it.meanConfidenceDelta)},"
+                "sameSizeAgreementPrecision=${fmt(it.precision * 100)}%,sameSizeAgreementRecall=${fmt(it.recall * 100)}%,personP/R=${fmt(it.personPrecision * 100)}/${fmt(it.personRecall * 100)}%,carP/R=${fmt(it.carPrecision * 100)}/${fmt(it.carRecall * 100)}%,meanConfidenceDelta=${fmt(it.meanConfidenceDelta)},"
             } ?: "sameSizeAgreement=unavailable,") +
             (crossResolutionQuality?.let {
-                "agreementVsFP32_960_precision=${fmt(it.precision * 100)}%,agreementVsFP32_960_recall=${fmt(it.recall * 100)}%"
+                "agreementVsFP32_960_precision=${fmt(it.precision * 100)}%,agreementVsFP32_960_recall=${fmt(it.recall * 100)}%,personP/R=${fmt(it.personPrecision * 100)}/${fmt(it.personRecall * 100)}%,carP/R=${fmt(it.carPrecision * 100)}/${fmt(it.carRecall * 100)}%"
             } ?: "agreementVsFP32_960=unavailable") + "}"
     }
 
@@ -354,11 +362,16 @@ internal object ModelPrecisionBenchmark {
         var candidateCount = 0
         var matched = 0
         var confidenceDelta = 0.0
+        val expectedByClass = IntArray(CLASS_COUNT)
+        val candidateByClass = IntArray(CLASS_COUNT)
+        val matchedByClass = IntArray(CLASS_COUNT)
         for (frameIndex in baseline.indices) {
             val expected = baseline[frameIndex]
             val actual = candidate[frameIndex]
             baselineCount += expected.size
             candidateCount += actual.size
+            expected.forEach { if (it.classId in 0 until CLASS_COUNT) expectedByClass[it.classId]++ }
+            actual.forEach { if (it.classId in 0 until CLASS_COUNT) candidateByClass[it.classId]++ }
             val used = BooleanArray(actual.size)
             for (reference in expected) {
                 var bestIndex = -1
@@ -374,16 +387,24 @@ internal object ModelPrecisionBenchmark {
                 if (bestIndex >= 0) {
                     used[bestIndex] = true
                     matched++
+                    if (reference.classId in 0 until CLASS_COUNT) matchedByClass[reference.classId]++
                     confidenceDelta += kotlin.math.abs(
                         reference.confidence - actual[bestIndex].confidence
                     )
                 }
             }
         }
+        fun classPrecision(classId: Int) = if (candidateByClass[classId] == 0) 1.0
+            else matchedByClass[classId].toDouble() / candidateByClass[classId]
+        fun classRecall(classId: Int) = if (expectedByClass[classId] == 0) 1.0
+            else matchedByClass[classId].toDouble() / expectedByClass[classId]
         val recall = if (baselineCount == 0) 1.0 else matched.toDouble() / baselineCount
         val precision = if (candidateCount == 0) 1.0 else matched.toDouble() / candidateCount
         val confidence = if (matched == 0) 0.0 else confidenceDelta / matched
-        return Quality(precision, recall, confidence)
+        return Quality(
+            precision, recall, confidence,
+            classPrecision(0), classRecall(0), classPrecision(2), classRecall(2),
+        )
     }
 
     private fun iou(a: Detection, b: Detection): Double {
