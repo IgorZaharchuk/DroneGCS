@@ -119,13 +119,7 @@ internal object ReducedCopyE2eTest {
                 append("source=Testvideo-v1; sourceResolution=${activeSource.sourceWidth}x${activeSource.sourceHeight}; decodedFrame=$decodedFrameSize; ")
                 append("warmup=$WARMUP; measured=$completed; decodedFrames=${activeSource.decodedFrames}; ")
                 append("modelInitWallMs=${fmt(modelInitWallMs)}; modelInit={$modelInit}; ")
-                val sourceFrames = activeSource.timedFrameCount.coerceAtLeast(1L)
-                val sourceTotalMs = activeSource.nextFrameWallNs / 1_000_000.0
-                val conversionMs = activeSource.conversionWallNs / 1_000_000.0
-                append("sourceNextFrameMsAvg=${fmt(sourceTotalMs / sourceFrames)}; ")
-                append("yuvToNv21MsAvg=${fmt(conversionMs / sourceFrames)}; ")
-                append("sourceDecodeWaitMsAvg=${fmt(((sourceTotalMs - conversionMs).coerceAtLeast(0.0)) / sourceFrames)}; ")
-                append("sourceTimingFrames=${activeSource.timedFrameCount}; ")
+                append(activeSource.timingSummary()).append("; ")
                 append("e2eMs[p50/p95/max]=${fmt(p(e2e, .50))}/${fmt(p(e2e, .95))}/${fmt(e2e.maxOrNull() ?: 0.0)}; ")
                 append("vulkanPreprocessMs[p50/p95]=${fmt(p(nativeStages.map { it.prep }, .50))}/${fmt(p(nativeStages.map { it.prep }, .95))}; ")
                 append("htpInputTransferMs[p50/p95]=${fmt(p(nativeStages.map { it.write }, .50))}/${fmt(p(nativeStages.map { it.write }, .95))}; ")
