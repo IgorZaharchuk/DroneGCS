@@ -67,6 +67,7 @@ class TestLabActivity : Activity() {
     @Volatile private var lastProgressAtMs = 0L
     @Volatile private var stageStartedAtMs = 0L
     @Volatile private var currentStage = "Ожидание"
+    @Volatile private var currentProgressDetail = ""
     private val progressTicker = object : Runnable {
         override fun run() {
             if (statusView.text == "Выполняется…") {
@@ -74,9 +75,9 @@ class TestLabActivity : Activity() {
                 val stageSeconds = if (stageStartedAtMs == 0L) 0L else (now - stageStartedAtMs) / 1000L
                 val quietSeconds = if (lastProgressAtMs == 0L) 0L else (now - lastProgressAtMs) / 1000L
                 progressView.text = if (quietSeconds >= 90L) {
-                    "$currentStage · этап длится ${formatDuration(stageSeconds)}\nНет обновлений ${formatDuration(quietSeconds)} — возможна длительная компиляция или зависание"
+                    "$currentStage · $currentProgressDetail\nЭтап длится ${formatDuration(stageSeconds)}\nНет обновлений ${formatDuration(quietSeconds)} — возможна длительная компиляция или зависание"
                 } else {
-                    "$currentStage · этап длится ${formatDuration(stageSeconds)} · обновление ${quietSeconds} с назад"
+                    "$currentStage · $currentProgressDetail\nЭтап длится ${formatDuration(stageSeconds)} · обновление ${quietSeconds} с назад"
                 }
                 progressHandler.postDelayed(this, 1000L)
             }
@@ -242,6 +243,7 @@ class TestLabActivity : Activity() {
 
     private fun renderProgress(snapshot: TestLabProgress.Snapshot) {
         lastProgressAtMs = snapshot.updatedAtMs
+        currentProgressDetail = snapshot.detail
         if (currentStage != snapshot.stage) {
             currentStage = snapshot.stage
             stageStartedAtMs = snapshot.updatedAtMs
