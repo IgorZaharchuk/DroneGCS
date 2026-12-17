@@ -72,14 +72,35 @@ void main() {
     int outIndex=q.y*p.targetWidth+q.x;
     int plane=p.targetWidth*p.targetHeight;
     if (p.outputNv21 != 0) {
-        uint yValue = uint(byteAt(p.yOffset + q.y*p.yStride + q.x*p.yPixel));
-        writeByte(outIndex, yValue);
-        if ((q.x & 1) == 0 && (q.y & 1) == 0) {
-            int chroma = plane + (q.y / 2) * p.targetWidth + q.x;
-            uint uValue = uint(byteAt(p.uOffset + (q.y / 2)*p.uStride + (q.x / 2)*p.uPixel));
-            uint vValue = uint(byteAt(p.vOffset + (q.y / 2)*p.vStride + (q.x / 2)*p.vPixel));
-            writeByte(chroma, vValue);
-            writeByte(chroma + 1, uValue);
+        if ((p.width & 3) == 0) {
+            // One invocation writes one aligned 4-byte word for luma and, on
+            // even rows, one aligned word containing two VU chroma pairs.
+            if ((q.x & 3) != 0) return;
+            uint y0 = uint(byteAt(p.yOffset + q.y*p.yStride + q.x*p.yPixel));
+            uint y1 = uint(byteAt(p.yOffset + q.y*p.yStride + (q.x+1)*p.yPixel));
+            uint y2 = uint(byteAt(p.yOffset + q.y*p.yStride + (q.x+2)*p.yPixel));
+            uint y3 = uint(byteAt(p.yOffset + q.y*p.yStride + (q.x+3)*p.yPixel));
+            dst.words[(q.y*p.width+q.x)>>2] = y0 | (y1<<8) | (y2<<16) | (y3<<24);
+            if ((q.y & 1) == 0) {
+                int chroma = plane + (q.y / 2) * p.width + q.x;
+                int cx = q.x / 2;
+                int cy = q.y / 2;
+                uint v0 = uint(byteAt(p.vOffset + cy*p.vStride + cx*p.vPixel));
+                uint u0 = uint(byteAt(p.uOffset + cy*p.uStride + cx*p.uPixel));
+                uint v1 = uint(byteAt(p.vOffset + cy*p.vStride + (cx+1)*p.vPixel));
+                uint u1 = uint(byteAt(p.uOffset + cy*p.uStride + (cx+1)*p.uPixel));
+                dst.words[chroma>>2] = v0 | (u0<<8) | (v1<<16) | (u1<<24);
+            }
+        } else {
+            uint yValue = uint(byteAt(p.yOffset + q.y*p.yStride + q.x*p.yPixel));
+            writeByte(outIndex, yValue);
+            if ((q.x & 1) == 0 && (q.y & 1) == 0) {
+                int chroma = plane + (q.y / 2) * p.width + q.x;
+                uint uValue = uint(byteAt(p.uOffset + (q.y / 2)*p.uStride + (q.x / 2)*p.uPixel));
+                uint vValue = uint(byteAt(p.vOffset + (q.y / 2)*p.vStride + (q.x / 2)*p.vPixel));
+                writeByte(chroma, vValue);
+                writeByte(chroma + 1, uValue);
+            }
         }
         return;
     }
