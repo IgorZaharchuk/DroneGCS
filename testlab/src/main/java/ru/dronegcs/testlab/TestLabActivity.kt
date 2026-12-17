@@ -332,7 +332,10 @@ class TestLabActivity : Activity() {
         val body = if (outcomes.isNotEmpty()) outcomes.joinToString("\n") else previous
         return buildString {
             appendLine("DroneGCS Test Lab report")
-            appendLine("appVersion=0.1.0-testlab")
+            appendLine("reportSchemaVersion=2")
+            appendLine("appVersion=${BuildConfig.VERSION_NAME}")
+            appendLine("buildType=${BuildConfig.BUILD_TYPE}")
+            appendLine("gitCommit=${BuildConfig.GIT_SHA}")
             appendLine("device=${Build.MANUFACTURER} ${Build.MODEL}")
             appendLine("android=${Build.VERSION.RELEASE} API ${Build.VERSION.SDK_INT}")
             appendLine("abis=${Build.SUPPORTED_ABIS.joinToString()}")
