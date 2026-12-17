@@ -1,0 +1,407 @@
+package ru.dronegcs.testlab
+
+import android.content.Context
+import android.os.PowerManager
+import android.os.SystemClock
+import com.google.ai.edge.litert.Accelerator
+import com.google.ai.edge.litert.CompiledModel
+import com.google.ai.edge.litert.Environment
+import ru.dronegcs.ai.backend.litert.Yolo11CocoLabels
+import ru.dronegcs.ai.core.Detection
+import ru.dronegcs.ai.preprocess.LetterboxTransform
+import ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor
+import ru.dronegcs.ai.yolo.YoloBoxFormat
+import ru.dronegcs.ai.yolo.YoloCoordinateUnits
+import ru.dronegcs.ai.yolo.YoloDecoder
+import ru.dronegcs.ai.yolo.YoloDecoderConfig
+import ru.dronegcs.ai.yolo.YoloOutputLayout
+import ru.dronegcs.ai.yolo.YoloOutputTensor
+import ru.dronegcs.ai.yolo.YoloScoreActivation
+import ru.dronegcs.ai.yolo.YoloScoreFormat
+import java.io.File
+import java.util.Locale
+import kotlin.math.roundToInt
+
+/**
+ * HTP tuning experiments live entirely in Test Lab. Each profile gets a fresh
+ * LiteRT environment and CompiledModel; no production detector/session is reused.
+ *
+ * Inputs are preprocessed by the existing Vulkan YUV path to FP32 and then
+ * written through LiteRT TensorBuffer. This intentionally measures model/HTP
+ * options, not the production FastRPC one-copy contract.
+ */
+internal object HtpTuningBenchmark {
+    private const val INPUT_SIZE = 960
+    private const val WARMUP = 30
+    private const val MEASURED = 960
+    private const val CLASS_COUNT = 80
+    private const val PAD = 114f / 255f
+
+    private data class Profile(
+        val id: String,
+        val description: String,
+        val modelAsset: String = "yolo11n-960.tflite",
+        val options: CompiledModel.QualcommOptions? = null,
+    )
+
+    private data class Sample(
+        val preprocessMs: Double,
+        val writeMs: Double,
+        val runMs: Double,
+        val readMs: Double,
+        val decodeMs: Double,
+        val nativeRunMs: Double,
+        val detections: List<Detection>,
+    )
+
+    private data class Summary(
+        val profile: Profile,
+        val compileMs: Double,
+        val samples: List<Sample>,
+        val fileBytes: Long,
+    )
+
+    private val decoder = YoloDecoder(
+        YoloDecoderConfig(
+            classCount = CLASS_COUNT,
+            classNames = Yolo11CocoLabels.names,
+            outputLayout = YoloOutputLayout.CHANNELS_FIRST,
+            boxFormat = YoloBoxFormat.CENTER_XY_WIDTH_HEIGHT,
+            scoreFormat = YoloScoreFormat.CLASS_SCORES_ONLY,
+            scoreActivation = YoloScoreActivation.NONE,
+            coordinateUnits = YoloCoordinateUnits.NORMALIZED,
+            confidenceThreshold = 0.25f,
+            iouThreshold = 0.45f,
+            maxDetections = 100,
+            classAwareNms = true,
+        )
+    )
+
+    private val profiles = listOf(
+        Profile("fp32-default", "FP32 · HTP defaults"),
+        Profile("fp32-burst", "FP32 · BURST", options = qnn(
+            performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST)),
+        Profile("fp32-sustained", "FP32 · SUSTAINED_HIGH_PERFORMANCE", options = qnn(
+            performance = CompiledModel.QualcommOptions.HtpPerformanceMode.SUSTAINED_HIGH_PERFORMANCE)),
+        Profile("fp32-high", "FP32 · HIGH_PERFORMANCE", options = qnn(
+            performance = CompiledModel.QualcommOptions.HtpPerformanceMode.HIGH_PERFORMANCE)),
+        Profile("fp32-o1-burst", "FP32 · O1 + BURST", options = qnn(
+            performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST,
+            optimization = CompiledModel.QualcommOptions.OptimizationLevel.HTP_OPTIMIZE_FOR_INFERENCE)),
+        Profile("fp32-no-hmx", "FP32 · Conv HMX off + BURST", options = qnn(
+            performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST, hmx = false)),
+        Profile("fp32-no-fold-relu", "FP32 · Fold ReLU off + BURST", options = qnn(
+            performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST, foldRelu = false)),
+        Profile("fp32-dlbc", "FP32 · DLBC activations + BURST", options = qnn(
+            performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST, dlbc = true)),
+        Profile("fp32-dlbc-weights", "FP32 · DLBC weights + BURST", options = qnn(
+            performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST, dlbcWeights = true)),
+        Profile("fp32-dlbc-both", "FP32 · DLBC activations + weights + BURST", options = qnn(
+            performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST, dlbc = true, dlbcWeights = true)),
+        Profile("fp32-priority-high", "FP32 · graph priority high + BURST", options = qnn(
+            performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST,
+            priority = CompiledModel.QualcommOptions.GraphPriority.HIGH)),
+        Profile("fp32-vtcm-8", "FP32 · VTCM 8 MiB + BURST", options = qnn(
+            performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST, vtcm = 8)),
+        Profile("fp32-vulkan-o3", "FP32 · O3 + BURST", options = qnn(
+            performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST,
+            optimization = CompiledModel.QualcommOptions.OptimizationLevel.HTP_OPTIMIZE_FOR_INFERENCE_O3)),
+    )
+
+    fun run(context: Context, shouldStop: () -> Boolean): TestOutcome {
+        if (!VulkanYuvPreprocessor.deviceInfo().startsWith("READY | ")) {
+            return TestOutcome(TestStatus.SKIP, "Vulkan unavailable; HTP model-option benchmark requires the existing Vulkan YUV preprocessor")
+        }
+        val modelFile = File(context.cacheDir, "testlab-yolo11n-960.tflite")
+        if (!modelFile.isFile || modelFile.length() == 0L) {
+            context.assets.open("yolo11n-960.tflite").use { input ->
+                modelFile.outputStream().use { output -> input.copyTo(output) }
+            }
+        }
+
+        val summaries = mutableListOf<Summary>()
+        val lines = mutableListOf<String>()
+        var baselineDetections: List<List<Detection>>? = null
+        val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val thermalBefore = if (android.os.Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else -1
+
+        for (profile in profiles) {
+            if (shouldStop()) break
+            val summary = try {
+                runProfile(context, profile, modelFile, shouldStop, baselineDetections)
+            } catch (error: Throwable) {
+                lines += "${profile.id}=UNSUPPORTED(${error.javaClass.simpleName}: ${error.message})"
+                continue
+            }
+            if (summary == null) {
+                lines += "${profile.id}=STOPPED"
+                break
+            }
+            summaries += summary
+            if (profile.id == "fp32-default") {
+                baselineDetections = summary.samples.map { it.detections }
+            }
+            val quality = if (profile.id == "fp32-default") "baseline" else {
+                qualityAgainstBaseline(baselineDetections, summary.samples.map { it.detections })
+            }
+            lines += formatSummary(summary, quality)
+        }
+
+        val thermalAfter = if (android.os.Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else -1
+        val quantizedAssets = listOf(
+            "yolo11n-960-fp16.tflite",
+            "yolo11n-960-int8.tflite",
+            "yolo11n-960-w8a16.tflite",
+            "yolo11n-960-w8a8.tflite",
+        )
+        val missing = quantizedAssets.filterNot { assetExists(context, it) }
+        val report = buildString {
+            append("benchmark=TestLab-only-HtpTuning; device=${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}; ")
+            append("model=YOLO11n-FP32-960; warmup=$WARMUP; measured=$MEASURED; ")
+            append("input=Testvideo-v1; preprocessing=Vulkan-NV21-to-CHW-FP32; transport=LiteRT-TensorBuffer-writeFloat; ")
+            append("npuFallback=disabled; compilerCache=enabled; thermalBefore=${thermalName(thermalBefore)}; thermalAfter=${thermalName(thermalAfter)}; ")
+            append("profilesCompleted=${summaries.size}/${profiles.size}; ")
+            append(lines.joinToString(" || "))
+            append("; quantizedModelAssetsMissing=${missing.joinToString(",")}")
+            append("; qualityMetric=agreement-vs-FP32-proxy-not-ground-truth-mAP")
+        }
+        return when {
+            summaries.isEmpty() -> TestOutcome(TestStatus.FAIL, report)
+            shouldStop() -> TestOutcome(TestStatus.SKIP, report)
+            else -> TestOutcome(TestStatus.PASS, report)
+        }
+    }
+
+    private fun runProfile(
+        context: Context,
+        profile: Profile,
+        fp32ModelFile: File,
+        shouldStop: () -> Boolean,
+        baseline: List<List<Detection>>?,
+    ): Summary? {
+        val modelFile = if (profile.modelAsset == "yolo11n-960.tflite") {
+            fp32ModelFile
+        } else {
+            if (!assetExists(context, profile.modelAsset)) {
+                throw UnsupportedOperationException("model asset missing: ${profile.modelAsset}")
+            }
+            File(context.cacheDir, "testlab-${profile.modelAsset}").also { file ->
+                if (!file.isFile || file.length() == 0L) {
+                    context.assets.open(profile.modelAsset).use { input ->
+                        file.outputStream().use { output -> input.copyTo(output) }
+                    }
+                }
+            }
+        }
+
+        val environment = Environment.create(
+            context,
+            mapOf(
+                Environment.Option.DispatchLibraryDir to context.applicationInfo.nativeLibraryDir,
+                Environment.Option.CompilerPluginLibraryDir to context.applicationInfo.nativeLibraryDir,
+            ),
+            true,
+        )
+        var model: CompiledModel? = null
+        var source: VirtualVideoSource? = null
+        var inputBuffers: List<com.google.ai.edge.litert.TensorBuffer> = emptyList()
+        var outputBuffers: List<com.google.ai.edge.litert.TensorBuffer> = emptyList()
+        try {
+            val options = CompiledModel.Options(Accelerator.NPU).apply {
+                disableAutoFallbackToCpu()
+                qualcommOptions = profile.options
+            }
+            val compileStarted = SystemClock.elapsedRealtimeNanos()
+            model = CompiledModel.create(modelFile.absolutePath, options, environment)
+            val compileMs = elapsedMs(compileStarted)
+            inputBuffers = model.createInputBuffers()
+            outputBuffers = model.createOutputBuffers()
+            check(inputBuffers.size == 1 && outputBuffers.size == 1) {
+                "Expected one model input/output; got ${inputBuffers.size}/${outputBuffers.size}"
+            }
+            val activeSource = VirtualVideoSource(context)
+            source = activeSource
+            val tensor = FloatArray(3 * INPUT_SIZE * INPUT_SIZE)
+            val nv21 = ByteArray(activeSource.sourceWidth * activeSource.sourceHeight * 3 / 2)
+            val samples = ArrayList<Sample>(MEASURED)
+            for (index in 0 until WARMUP + MEASURED) {
+                if (shouldStop()) return null
+                val frame = activeSource.nextFrame()
+                try {
+                    require(frame.width * frame.height * 3 / 2 == nv21.size) {
+                        "Testvideo frame dimensions changed during playback"
+                    }
+                    val plane = frame.planes.single()
+                    val bytes = plane.buffer.duplicate()
+                    bytes.position(0)
+                    bytes.get(nv21)
+                    val preprocessStarted = SystemClock.elapsedRealtimeNanos()
+                    check(VulkanYuvPreprocessor.processNv21(
+                        nv21, 0, nv21.size, plane.rowStride, frame.width, frame.height,
+                        frame.rotationDegrees, tensor, INPUT_SIZE, INPUT_SIZE, PAD,
+                    )) { "Vulkan NV21 preprocessing failed" }
+                    val preprocessMs = elapsedMs(preprocessStarted)
+
+                    val writeStarted = SystemClock.elapsedRealtimeNanos()
+                    inputBuffers[0].writeFloat(tensor)
+                    val writeMs = elapsedMs(writeStarted)
+                    val runStarted = SystemClock.elapsedRealtimeNanos()
+                    model.run(inputBuffers, outputBuffers)
+                    val runMs = elapsedMs(runStarted)
+                    val nativeRunMs = model.lastNativeInferenceDurationNanoseconds / 1_000_000.0
+                    val readStarted = SystemClock.elapsedRealtimeNanos()
+                    val output = outputBuffers[0].readFloat()
+                    val readMs = elapsedMs(readStarted)
+                    check(output.size == (CLASS_COUNT + 4) * candidateCount(INPUT_SIZE)) {
+                        "Unexpected YOLO output size: ${output.size}"
+                    }
+                    val decodeStarted = SystemClock.elapsedRealtimeNanos()
+                    val decoded = decoder.decodeProfiled(
+                        YoloOutputTensor(intArrayOf(1, CLASS_COUNT + 4, candidateCount(INPUT_SIZE)), output),
+                        transform(frame.width, frame.height, frame.rotationDegrees),
+                    )
+                    val decodeMs = elapsedMs(decodeStarted)
+                    if (index >= WARMUP) {
+                        samples += Sample(
+                            preprocessMs, writeMs, runMs, readMs, decodeMs, nativeRunMs,
+                            decoded.detections,
+                        )
+                    }
+                } finally {
+                    frame.close()
+                }
+            }
+            return Summary(profile, compileMs, samples, modelFile.length())
+        } finally {
+            source?.close()
+            inputBuffers.forEach { it.close() }
+            outputBuffers.forEach { it.close() }
+            model?.close()
+            environment.close()
+        }
+    }
+
+    private fun qnn(
+        performance: CompiledModel.QualcommOptions.HtpPerformanceMode,
+        optimization: CompiledModel.QualcommOptions.OptimizationLevel? = null,
+        hmx: Boolean? = null,
+        foldRelu: Boolean? = null,
+        dlbc: Boolean? = null,
+        dlbcWeights: Boolean? = null,
+        priority: CompiledModel.QualcommOptions.GraphPriority? = null,
+        vtcm: Int? = null,
+    ) = CompiledModel.QualcommOptions(
+        htpPerformanceMode = performance,
+        optimizationLevel = optimization,
+        useConvHmx = hmx,
+        useFoldRelu = foldRelu,
+        htpDlbc = dlbc,
+        htpDlbcWeights = dlbcWeights,
+        graphPriority = priority,
+        vtcmSize = vtcm,
+    )
+
+    private fun formatSummary(summary: Summary, quality: String): String {
+        val samples = summary.samples
+        fun p(selector: (Sample) -> Double, fraction: Double) =
+            percentile(samples.map(selector), fraction)
+        return "${summary.profile.id}{compileMs=${fmt(summary.compileMs)},bytes=${summary.fileBytes}," +
+            "e2e[p50/p95/max]=${fmt(p({ it.preprocessMs + it.writeMs + it.runMs + it.readMs + it.decodeMs }, .50))}/" +
+            "${fmt(p({ it.preprocessMs + it.writeMs + it.runMs + it.readMs + it.decodeMs }, .95))}/" +
+            "${fmt(samples.maxOfOrNull { it.preprocessMs + it.writeMs + it.runMs + it.readMs + it.decodeMs } ?: 0.0)}," +
+            "nativeRun[p50/p95]=${fmt(p({ it.nativeRunMs }, .50))}/${fmt(p({ it.nativeRunMs }, .95))}," +
+            "htpCall[p50/p95]=${fmt(p({ it.runMs }, .50))}/${fmt(p({ it.runMs }, .95))}," +
+            "preprocess[p50]=${fmt(p({ it.preprocessMs }, .50))},write[p50]=${fmt(p({ it.writeMs }, .50))}," +
+            "read[p50]=${fmt(p({ it.readMs }, .50))},decode[p50]=${fmt(p({ it.decodeMs }, .50))}," +
+            "detections=${samples.sumOf { it.detections.size }},$quality}"
+    }
+
+    private fun qualityAgainstBaseline(
+        baseline: List<List<Detection>>?,
+        candidate: List<List<Detection>>,
+    ): String {
+        if (baseline == null || baseline.size != candidate.size) return "quality=unavailable"
+        var baselineCount = 0
+        var candidateCount = 0
+        var matched = 0
+        var confidenceDelta = 0.0
+        for (frameIndex in baseline.indices) {
+            val expected = baseline[frameIndex]
+            val actual = candidate[frameIndex]
+            baselineCount += expected.size
+            candidateCount += actual.size
+            val used = BooleanArray(actual.size)
+            for (reference in expected) {
+                var bestIndex = -1
+                var bestIou = 0.5
+                for (index in actual.indices) {
+                    if (used[index] || actual[index].classId != reference.classId) continue
+                    val iou = iou(reference, actual[index])
+                    if (iou >= bestIou) {
+                        bestIou = iou
+                        bestIndex = index
+                    }
+                }
+                if (bestIndex >= 0) {
+                    used[bestIndex] = true
+                    matched++
+                    confidenceDelta += kotlin.math.abs(reference.confidence - actual[bestIndex].confidence)
+                }
+            }
+        }
+        val recall = if (baselineCount == 0) 1.0 else matched.toDouble() / baselineCount
+        val precision = if (candidateCount == 0) 1.0 else matched.toDouble() / candidateCount
+        val meanConfidenceDelta = if (matched == 0) 0.0 else confidenceDelta / matched
+        return "agreementPrecision=${fmt(precision * 100)}%,agreementRecall=${fmt(recall * 100)}%,meanConfidenceDelta=${fmt(meanConfidenceDelta)}"
+    }
+
+    private fun iou(a: Detection, b: Detection): Double {
+        val left = maxOf(a.box.left, b.box.left)
+        val top = maxOf(a.box.top, b.box.top)
+        val right = minOf(a.box.right, b.box.right)
+        val bottom = minOf(a.box.bottom, b.box.bottom)
+        val intersection = maxOf(0f, right - left) * maxOf(0f, bottom - top)
+        val areaA = (a.box.right - a.box.left) * (a.box.bottom - a.box.top)
+        val areaB = (b.box.right - b.box.left) * (b.box.bottom - b.box.top)
+        val union = areaA + areaB - intersection
+        return if (union <= 0f) 0.0 else (intersection / union).toDouble()
+    }
+
+    private fun transform(width: Int, height: Int, rotationDegrees: Int): LetterboxTransform {
+        val rotation = ((rotationDegrees % 360) + 360) % 360
+        require(rotation == 0 || rotation == 90 || rotation == 180 || rotation == 270)
+        val sourceWidth = if (rotation == 90 || rotation == 270) height else width
+        val sourceHeight = if (rotation == 90 || rotation == 270) width else height
+        val scale = minOf(INPUT_SIZE.toFloat() / sourceWidth, INPUT_SIZE.toFloat() / sourceHeight)
+        val resizedWidth = (sourceWidth * scale).roundToInt().coerceIn(1, INPUT_SIZE)
+        val resizedHeight = (sourceHeight * scale).roundToInt().coerceIn(1, INPUT_SIZE)
+        return LetterboxTransform(
+            sourceWidth, sourceHeight, INPUT_SIZE, INPUT_SIZE, resizedWidth, resizedHeight,
+            resizedWidth.toFloat() / sourceWidth, resizedHeight.toFloat() / sourceHeight,
+            (INPUT_SIZE - resizedWidth) / 2, (INPUT_SIZE - resizedHeight) / 2,
+        )
+    }
+
+    private fun candidateCount(size: Int) = (size / 8) * (size / 8) +
+        (size / 16) * (size / 16) + (size / 32) * (size / 32)
+
+    private fun assetExists(context: Context, name: String): Boolean =
+        runCatching { context.assets.open(name).close(); true }.getOrDefault(false)
+
+    private fun percentile(values: List<Double>, fraction: Double): Double {
+        if (values.isEmpty()) return 0.0
+        val sorted = values.sorted()
+        return sorted[((sorted.size - 1) * fraction).roundToInt().coerceIn(0, sorted.lastIndex)]
+    }
+
+    private fun elapsedMs(startedNs: Long) =
+        (SystemClock.elapsedRealtimeNanos() - startedNs) / 1_000_000.0
+
+    private fun fmt(value: Double) = "%.2f".format(Locale.US, value)
+
+    private fun thermalName(status: Int) = when (status) {
+        0 -> "NONE"; 1 -> "LIGHT"; 2 -> "MODERATE"; 3 -> "SEVERE"
+        4 -> "CRITICAL"; 5 -> "EMERGENCY"; 6 -> "SHUTDOWN"
+        else -> "UNKNOWN($status)"
+    }
+}
