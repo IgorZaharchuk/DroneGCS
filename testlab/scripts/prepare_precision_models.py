@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build reproducible INT8 and W8A16 YOLO11n LiteRT assets for Test Lab.
+"""Build reproducible W8A16 YOLO11n LiteRT assets for Test Lab.
 
 Calibration uses the first 18 seconds of the pinned Testvideo release. The
 benchmark reserves the final 10 seconds as a held-out evaluation segment.
@@ -28,7 +28,7 @@ VIDEO_URL = (
 EXPECTED_SHA256 = "5fde84dc63832eb28099b0ed3b690896479feca7ce43d69e339b5fe7c1ea3f42"
 EXPECTED_BYTES = 20_549_518
 INPUT_SIZES = (960, 1280)
-QUANTIZATIONS = (("int8", 8), ("w8a16", "w8a16"))
+QUANTIZATIONS = (("w8a16", "w8a16"),)
 CALIBRATION_SECONDS = (0.5, 18.0)
 CALIBRATION_SAMPLES = 64
 COCO_NAMES = [
