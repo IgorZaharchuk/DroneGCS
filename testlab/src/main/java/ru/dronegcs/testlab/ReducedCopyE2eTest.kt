@@ -31,13 +31,14 @@ internal object ReducedCopyE2eTest {
         var decodedFrameSize = "not reported"
 
         try {
-            source = VirtualVideoSource(context)
+            val activeSource = VirtualVideoSource(context)
+            source = activeSource
             detector.initialize()
             for (index in 0 until WARMUP + MEASURED) {
                 if (shouldStop()) {
                     return TestOutcome(TestStatus.SKIP, "Stopped after $completed measured frames")
                 }
-                val frame = source.nextFrame()
+                val frame = activeSource.nextFrame()
                 try {
                     check(frame.pixelFormat == PixelFormat.NV21 && frame.planes.single().buffer.isDirect) {
                         "Test input must be a direct NV21 buffer"
@@ -92,8 +93,8 @@ internal object ReducedCopyE2eTest {
 
             val report = buildString {
                 append("path=release-MP4->MediaCodec->NV21-direct->VulkanCHWFP32->oneMemcpy->LiteRT-HTP->YOLO-decode+NMS; ")
-                append("source=Testvideo-v1; sourceResolution=${source.sourceWidth}x${source.sourceHeight}; decodedFrame=$decodedFrameSize; ")
-                append("warmup=$WARMUP; measured=$completed; decodedFrames=${source.decodedFrames}; ")
+                append("source=Testvideo-v1; sourceResolution=${activeSource.sourceWidth}x${activeSource.sourceHeight}; decodedFrame=$decodedFrameSize; ")
+                append("warmup=$WARMUP; measured=$completed; decodedFrames=${activeSource.decodedFrames}; ")
                 append("modelInit={$modelInit}; ")
                 append("e2eMs[p50/p95/max]=${fmt(p(e2e, .50))}/${fmt(p(e2e, .95))}/${fmt(e2e.maxOrNull() ?: 0.0)}; ")
                 append("vulkanPreprocessMs[p50/p95]=${fmt(p(nativeStages.map { it.prep }, .50))}/${fmt(p(nativeStages.map { it.prep }, .95))}; ")
