@@ -11,6 +11,7 @@ import kotlin.math.roundToInt
 internal object ReducedCopyE2eTest {
     private const val WARMUP = 30
     private const val MEASURED = 960 // Covers approximately the full 30 s, 33 FPS release clip
+    private const val PROGRESS_INTERVAL = 10
 
     private data class Stages(val prep: Double, val write: Double, val run: Double, val read: Double)
     private data class Decode(val scores: Double, val boxes: Double, val nms: Double, val wall: Double)
@@ -28,15 +29,35 @@ internal object ReducedCopyE2eTest {
         var detections = 0
         var completed = 0
         var modelInit = "not reported"
+        var modelInitWallMs = 0.0
         var decodedFrameSize = "not reported"
 
         try {
+            TestLabProgress.report("Подготовка видео", "Открытие Testvideo и декодера", 0, 1)
             val activeSource = VirtualVideoSource(context)
             source = activeSource
+
+            TestLabProgress.report("Инициализация HTP", "Загрузка модели и создание Qualcomm HTP-сессии; компиляция может занять время", 0, 1)
+            val initStart = SystemClock.elapsedRealtimeNanos()
             detector.initialize()
+            modelInitWallMs = elapsedMs(initStart)
+            TestLabProgress.report("Прогрев HTP", "Инициализация завершена за ${fmt(modelInitWallMs)} мс", 0, 1)
+
             for (index in 0 until WARMUP + MEASURED) {
                 if (shouldStop()) {
                     return TestOutcome(TestStatus.SKIP, "Stopped after $completed measured frames")
+                }
+                if (index % PROGRESS_INTERVAL == 0) {
+                    val phase = if (index < WARMUP) "Прогрев" else "Измерение"
+                    val measuredDone = (index - WARMUP).coerceIn(0, MEASURED)
+                    TestLabProgress.report(
+                        "Reduced-copy E2E",
+                        "$phase · кадр ${index + 1}/${WARMUP + MEASURED}",
+                        0,
+                        1,
+                        index,
+                        WARMUP + MEASURED,
+                    )
                 }
                 val frame = activeSource.nextFrame()
                 try {
@@ -88,6 +109,7 @@ internal object ReducedCopyE2eTest {
                 }
             }
 
+            TestLabProgress.report("Формирование отчёта", "Обработано $completed измерительных кадров", 0, 1, WARMUP + MEASURED, WARMUP + MEASURED)
             check(completed == MEASURED) { "Incomplete measured run: $completed/$MEASURED" }
             check(framesWithDetections > 0) { "YOLO produced no detections in measured clip frames" }
 
@@ -95,7 +117,7 @@ internal object ReducedCopyE2eTest {
                 append("path=release-MP4->MediaCodec->NV21-direct->VulkanCHWFP32->oneMemcpy->LiteRT-HTP->YOLO-decode+NMS; ")
                 append("source=Testvideo-v1; sourceResolution=${activeSource.sourceWidth}x${activeSource.sourceHeight}; decodedFrame=$decodedFrameSize; ")
                 append("warmup=$WARMUP; measured=$completed; decodedFrames=${activeSource.decodedFrames}; ")
-                append("modelInit={$modelInit}; ")
+                append("modelInitWallMs=${fmt(modelInitWallMs)}; modelInit={$modelInit}; ")
                 append("e2eMs[p50/p95/max]=${fmt(p(e2e, .50))}/${fmt(p(e2e, .95))}/${fmt(e2e.maxOrNull() ?: 0.0)}; ")
                 append("vulkanPreprocessMs[p50/p95]=${fmt(p(nativeStages.map { it.prep }, .50))}/${fmt(p(nativeStages.map { it.prep }, .95))}; ")
                 append("htpInputTransferMs[p50/p95]=${fmt(p(nativeStages.map { it.write }, .50))}/${fmt(p(nativeStages.map { it.write }, .95))}; ")
@@ -107,7 +129,18 @@ internal object ReducedCopyE2eTest {
             }
             return TestOutcome(TestStatus.PASS, report)
         } catch (error: Throwable) {
-            return TestOutcome(TestStatus.FAIL, "${error.javaClass.simpleName}: ${error.message}")
+            val stack = error.stackTraceToString().take(12_000)
+            return if (shouldStop()) {
+                TestOutcome(
+                    TestStatus.SKIP,
+                    "Stop requested; operation ended with ${error.javaClass.simpleName}: ${error.message}\n$stack",
+                )
+            } else {
+                TestOutcome(
+                    TestStatus.FAIL,
+                    "${error.javaClass.simpleName}: ${error.message}\n$stack",
+                )
+            }
         } finally {
             source?.close()
             detector.close()
