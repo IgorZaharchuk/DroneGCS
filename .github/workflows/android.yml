@@ -85,11 +85,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            testlab/src/main/assets/yolo11n-960-int8.tflite
-            testlab/src/main/assets/yolo11n-1280-int8.tflite
             testlab/src/main/assets/yolo11n-960-w8a16.tflite
             testlab/src/main/assets/yolo11n-1280-w8a16.tflite
-          key: yolo11n-litert-int8-w8a16-960-1280-v1-${{ hashFiles('testlab/scripts/prepare_precision_models.py') }}
+          key: yolo11n-litert-w8a16-960-1280-v2-${{ hashFiles('testlab/scripts/prepare_precision_models.py') }}
 
       - name: Export and verify calibrated precision models for Test Lab
         run: python testlab/scripts/prepare_precision_models.py
