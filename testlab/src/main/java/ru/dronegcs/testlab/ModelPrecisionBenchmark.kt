@@ -115,10 +115,17 @@ internal object ModelPrecisionBenchmark {
         val baselineBySize = mutableMapOf<Int, List<List<Detection>>>()
         var baseline960: List<List<Detection>>? = null
 
-        for (profile in profiles) {
+        TestLabProgress.report("Подготовка матрицы", "Профилей: ${profiles.size}", 0, profiles.size)
+        for ((profileIndex, profile) in profiles.withIndex()) {
             if (shouldStop()) break
+            TestLabProgress.report(
+                "Подготовка профиля",
+                "${profileIndex + 1}/${profiles.size} · ${profile.id}",
+                profileIndex,
+                profiles.size,
+            )
             val summary = try {
-                runProfile(context, profile, shouldStop)
+                runProfile(context, profile, profileIndex, profiles.size, shouldStop)
             } catch (error: Throwable) {
                 reportLines += "${profile.id}=UNSUPPORTED(${error.javaClass.simpleName}: ${error.message})"
                 continue
@@ -128,6 +135,12 @@ internal object ModelPrecisionBenchmark {
                 break
             }
             summaries += summary
+            TestLabProgress.report(
+                "Сравнение качества",
+                "${profileIndex + 1}/${profiles.size} · ${profile.id}",
+                profileIndex + 1,
+                profiles.size,
+            )
             val detections = summary.samples.map { it.detections }
             if (profile.precision == "FP32") {
                 baselineBySize[profile.size] = detections
@@ -145,8 +158,15 @@ internal object ModelPrecisionBenchmark {
                 qualityAgainstBaseline(baseline960, detections)
             }
             reportLines += formatSummary(summary, sameSizeQuality, crossResolutionQuality)
+            TestLabProgress.report(
+                "Профиль завершён",
+                "${profileIndex + 1}/${profiles.size} · ${profile.id}",
+                profileIndex + 1,
+                profiles.size,
+            )
         }
 
+        TestLabProgress.report("Формирование отчёта", "Расчёт итогового допуска и победителя", profiles.size, profiles.size)
         val thermalAfter = thermalStatus(power)
         val eligible = summaries.filter { summary ->
             val sameSizeQuality = if (summary.profile.precision == "FP32") {
@@ -172,7 +192,7 @@ internal object ModelPrecisionBenchmark {
             append("benchmark=TestLab-model-precision-matrix; device=${Build.MANUFACTURER} ${Build.MODEL}; ")
             append("model=YOLO11n-COCO; profiles=FP32,INT8,W8A16 x 960,1280; ")
             append("warmup=$WARMUP; measured=$MEASURED; ")
-            append("calibration=Testvideo-0.5..18.0s-48frames; evaluation=Testvideo-20..30s-held-out; ")
+            append("calibration=Testvideo-0.5..18.0s-64frames; evaluation=Testvideo-20..30s-held-out; ")
             append("input=NV21-to-Vulkan-CHW-FP32; externalModelIO=FP32; transport=LiteRT-TensorBuffer-writeFloat-not-production-FastRPC-one-copy; ")
             append("backend=Qualcomm-HTP-NPU-only; cpuFallback=disabled; ")
             append("qualityGate=same-resolution-vs-FP32-agreement-precision/recall>=99%-overall-and-person/car,thermal<SEVERE; ")
@@ -193,6 +213,8 @@ internal object ModelPrecisionBenchmark {
     private fun runProfile(
         context: Context,
         profile: Profile,
+        profileIndex: Int,
+        profileCount: Int,
         shouldStop: () -> Boolean,
     ): Summary? {
         val modelFile = File(context.cacheDir, "testlab-${profile.asset}")
@@ -220,9 +242,21 @@ internal object ModelPrecisionBenchmark {
             }
             val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
             val thermalStart = thermalStatus(power)
+            TestLabProgress.report(
+                "Компиляция HTP",
+                "${profileIndex + 1}/${profileCount} · ${profile.id} · ожидание CompiledModel.create",
+                profileIndex,
+                profileCount,
+            )
             val compileStarted = SystemClock.elapsedRealtimeNanos()
             model = CompiledModel.create(modelFile.absolutePath, options, environment)
             val compileMs = elapsedMs(compileStarted)
+            TestLabProgress.report(
+                "Создание буферов",
+                "${profileIndex + 1}/${profileCount} · ${profile.id} · compile=${fmt(compileMs)} ms",
+                profileIndex,
+                profileCount,
+            )
             inputBuffers = model.createInputBuffers()
             outputBuffers = model.createOutputBuffers()
             check(inputBuffers.size == 1 && outputBuffers.size == 1) {
@@ -236,6 +270,14 @@ internal object ModelPrecisionBenchmark {
             val nv21 = ByteArray(activeSource.sourceWidth * activeSource.sourceHeight * 3 / 2)
             val samples = ArrayList<Sample>(MEASURED)
 
+            TestLabProgress.report(
+                "Прогрев",
+                "${profileIndex + 1}/${profileCount} · ${profile.id} · 0/${WARMUP}",
+                profileIndex,
+                profileCount,
+                0,
+                WARMUP,
+            )
             for (index in 0 until WARMUP + MEASURED) {
                 if (shouldStop()) return null
                 val frame = activeSource.nextFrame()
@@ -303,6 +345,18 @@ internal object ModelPrecisionBenchmark {
                             decodeMs,
                             nativeRunMs,
                             decoded.detections,
+                        )
+                    }
+                    if (index == WARMUP - 1 || index >= WARMUP && ((index - WARMUP + 1) % 5 == 0 || index == WARMUP + MEASURED - 1)) {
+                        val isWarmup = index < WARMUP
+                        val completed = if (isWarmup) index + 1 else index - WARMUP + 1
+                        TestLabProgress.report(
+                            if (isWarmup) "Прогрев" else "Измерение",
+                            "${profileIndex + 1}/${profileCount} · ${profile.id} · ${completed}/${if (isWarmup) WARMUP else MEASURED}",
+                            profileIndex,
+                            profileCount,
+                            completed,
+                            if (isWarmup) WARMUP else MEASURED,
                         )
                     }
                 } finally {

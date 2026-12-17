@@ -7,11 +7,16 @@ import android.content.Context
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import java.text.SimpleDateFormat
@@ -20,12 +25,65 @@ import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
+internal object TestLabProgress {
+    data class Snapshot(
+        val stage: String,
+        val detail: String,
+        val profileIndex: Int,
+        val profileCount: Int,
+        val frameIndex: Int,
+        val frameCount: Int,
+        val updatedAtMs: Long,
+    )
+
+    @Volatile private var listener: ((Snapshot) -> Unit)? = null
+
+    fun attach(callback: ((Snapshot) -> Unit)?) {
+        listener = callback
+    }
+
+    fun report(
+        stage: String,
+        detail: String,
+        profileIndex: Int,
+        profileCount: Int,
+        frameIndex: Int = 0,
+        frameCount: Int = 0,
+    ) {
+        listener?.invoke(
+            Snapshot(stage, detail, profileIndex, profileCount, frameIndex, frameCount, SystemClock.elapsedRealtime()),
+        )
+    }
+}
+
 class TestLabActivity : Activity() {
     private val executor = Executors.newSingleThreadExecutor()
     private val stopRequested = AtomicBoolean(false)
     private lateinit var logView: TextView
     private lateinit var statusView: TextView
     private lateinit var runAllButton: Button
+    private lateinit var progressView: TextView
+    private lateinit var progressBar: ProgressBar
+    private val progressHandler = Handler(Looper.getMainLooper())
+    @Volatile private var lastProgressAtMs = 0L
+    @Volatile private var stageStartedAtMs = 0L
+    @Volatile private var currentStage = "Ожидание"
+    @Volatile private var currentProgressDetail = ""
+    private val progressTicker = object : Runnable {
+        override fun run() {
+            if (statusView.text == "Выполняется…") {
+                val now = SystemClock.elapsedRealtime()
+                val stageSeconds = if (stageStartedAtMs == 0L) 0L else (now - stageStartedAtMs) / 1000L
+                val quietSeconds = if (lastProgressAtMs == 0L) 0L else (now - lastProgressAtMs) / 1000L
+                progressView.text = if (quietSeconds >= 90L) {
+                    "$currentStage · $currentProgressDetail\nЭтап длится ${formatDuration(stageSeconds)}\nНет обновлений ${formatDuration(quietSeconds)} — возможна длительная компиляция или зависание"
+                } else {
+                    "$currentStage · $currentProgressDetail\nЭтап длится ${formatDuration(stageSeconds)} · обновление ${quietSeconds} с назад"
+                }
+                progressHandler.postDelayed(this, 1000L)
+            }
+        }
+    }
     private val prefs by lazy { getSharedPreferences("test_lab", Context.MODE_PRIVATE) }
     private val logBuffer = StringBuilder()
 
@@ -54,6 +112,20 @@ class TestLabActivity : Activity() {
         }
         root.addView(title)
         root.addView(statusView)
+
+        progressView = TextView(this).apply {
+            text = "Прогресс появится после запуска теста"
+            textSize = 12f
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 1000
+            progress = 0
+        }
+        root.addView(progressView)
+        root.addView(progressBar, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(8)
+        ))
 
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         runAllButton = button("Запустить все") { runTests(TestCatalog.tests) }
@@ -120,6 +192,17 @@ class TestLabActivity : Activity() {
         stopRequested.set(false)
         runAllButton.isEnabled = false
         statusView.text = "Выполняется…"
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        currentStage = "Запуск"
+        stageStartedAtMs = SystemClock.elapsedRealtime()
+        lastProgressAtMs = stageStartedAtMs
+        progressView.text = "Запуск теста…"
+        progressBar.progress = 0
+        TestLabProgress.attach { snapshot ->
+            runOnUiThread { renderProgress(snapshot) }
+        }
+        progressHandler.removeCallbacks(progressTicker)
+        progressHandler.post(progressTicker)
         executor.execute {
             val outcomes = mutableListOf<String>()
             tests.forEach { test ->
@@ -150,12 +233,40 @@ class TestLabActivity : Activity() {
             }
             val report = buildReport(outcomes)
             prefs.edit().putString("last_report", report).apply()
+            TestLabProgress.attach(null)
             runOnUiThread {
+                progressHandler.removeCallbacks(progressTicker)
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 statusView.text = if (stopRequested.get()) "Остановлено" else "Завершено: ${outcomes.size} проверок"
+                progressView.text = if (stopRequested.get()) "Выполнение остановлено" else "Все выбранные проверки завершены"
                 runAllButton.isEnabled = true
             }
         }
     }
+
+    private fun renderProgress(snapshot: TestLabProgress.Snapshot) {
+        lastProgressAtMs = snapshot.updatedAtMs
+        currentProgressDetail = snapshot.detail
+        if (currentStage != snapshot.stage) {
+            currentStage = snapshot.stage
+            stageStartedAtMs = snapshot.updatedAtMs
+        }
+        val profileProgress = if (snapshot.frameCount > 0) {
+            snapshot.frameIndex.toFloat() / snapshot.frameCount
+        } else 0f
+        val overall = ((snapshot.profileIndex + profileProgress) / snapshot.profileCount.coerceAtLeast(1))
+            .coerceIn(0f, 1f)
+        progressBar.progress = (overall * progressBar.max).toInt()
+        val frameText = if (snapshot.frameCount > 0) {
+            " · кадры ${snapshot.frameIndex}/${snapshot.frameCount}"
+        } else ""
+        progressView.text = "${snapshot.stage}\n${snapshot.detail}$frameText"
+    }
+
+    private fun formatDuration(seconds: Long): String =
+        if (seconds >= 3600) "${seconds / 3600}ч ${(seconds % 3600) / 60}м"
+        else if (seconds >= 60) "${seconds / 60}м ${seconds % 60}с"
+        else "${seconds}с"
 
     private fun currentThermalStatus(): Int {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return -1
@@ -225,6 +336,9 @@ class TestLabActivity : Activity() {
 
     override fun onDestroy() {
         stopRequested.set(true)
+        TestLabProgress.attach(null)
+        progressHandler.removeCallbacks(progressTicker)
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         executor.shutdownNow()
         super.onDestroy()
     }
