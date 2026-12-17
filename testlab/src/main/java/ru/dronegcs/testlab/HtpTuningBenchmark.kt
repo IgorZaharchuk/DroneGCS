@@ -526,7 +526,7 @@ internal object HtpTuningBenchmark {
                             decoded.detections,
                         )
                     }
-                    if (index == WARMUP - 1 || index >= WARMUP &&
+                    if (index < WARMUP || index >= WARMUP &&
                         ((index - WARMUP + 1) % 5 == 0 || index == WARMUP + MEASURED - 1)
                     ) {
                         val isWarmup = index < WARMUP
