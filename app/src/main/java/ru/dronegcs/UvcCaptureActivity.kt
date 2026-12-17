@@ -793,8 +793,9 @@ class UvcCaptureFragment : CameraFragment() {
     ) {
         when (code) {
             ICameraStateCallBack.State.OPENED -> {
-                // AUSBC attaches its TextureView during camera startup; keep detections above it.
-                detectionOverlay.bringToFront()
+                // AUSBC may rebuild/clear the preview container while attaching its TextureView.
+                // Reattach the overlay after camera startup instead of assuming it survived.
+                ensureDetectionOverlayAttached()
                 detectionOverlay.invalidate()
                 startUsbAiProcessor()
                 addPreviewDataCallBack(previewCallback)
@@ -837,6 +838,28 @@ class UvcCaptureFragment : CameraFragment() {
         super.clear()
     }
 
+    /**
+     * AUSBC owns and may rebuild previewContainer's child hierarchy when opening UVC.
+     * Keep the detection layer attached after those changes and above the TextureView.
+     */
+    private fun ensureDetectionOverlayAttached() {
+        if (!::previewContainer.isInitialized || !::detectionOverlay.isInitialized) return
+        val currentParent = detectionOverlay.parent as? ViewGroup
+        if (currentParent !== previewContainer) {
+            currentParent?.removeView(detectionOverlay)
+            previewContainer.addView(
+                detectionOverlay,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
+        detectionOverlay.elevation = 20f * resources.displayMetrics.density
+        detectionOverlay.bringToFront()
+        previewContainer.invalidate()
+    }
+
     private fun startUsbAiProcessor() {
         stopUsbAiProcessor()
         aiResultCount.set(0)
@@ -874,10 +897,12 @@ class UvcCaptureFragment : CameraFragment() {
                 }
                 mainHandler.post {
                     if (isAdded && ::aiStatsText.isInitialized) {
-                        latestAiReport = text
-                        aiStatsText.text = text
+                        ensureDetectionOverlayAttached()
                         detectionOverlay.setDetections(result.detections, result.sourceWidth, result.sourceHeight, result.sourceRotationDegrees)
-                        detectionOverlay.bringToFront()
+                        val overlayState = "Overlay: attached=${detectionOverlay.parent === previewContainer} " +
+                            "${detectionOverlay.width}×${detectionOverlay.height} px | boxes=${result.detections.size}"
+                        latestAiReport = "$text\n$overlayState"
+                        aiStatsText.text = latestAiReport
                     }
                 }
             },
