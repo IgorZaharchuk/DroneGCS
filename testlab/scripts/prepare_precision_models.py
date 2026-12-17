@@ -30,7 +30,7 @@ EXPECTED_BYTES = 20_549_518
 INPUT_SIZES = (960, 1280)
 QUANTIZATIONS = (("int8", 8), ("w8a16", "w8a16"))
 CALIBRATION_SECONDS = (0.5, 18.0)
-CALIBRATION_SAMPLES = 300
+CALIBRATION_SAMPLES = 64
 COCO_NAMES = [
     "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck",
     "boat", "traffic light", "fire hydrant", "stop sign", "parking meter", "bench",
