@@ -309,12 +309,19 @@ class TestLabActivity : Activity() {
                     },
                     line,
                 )
+                if (outcome.status != TestStatus.PASS) {
+                    // A failed/skipped test remains the resume point so it can be retried
+                    // after inspecting the report or allowing the device to cool down.
+                    saveCheckpoint(selected.map { it.id }, nextIndex, outcomes)
+                    break
+                }
                 nextIndex++
                 saveCheckpoint(selected.map { it.id }, nextIndex, outcomes)
                 if (pauseRequested.get()) break
             }
             val paused = pauseRequested.get() && !stopRequested.get()
             val stopped = stopRequested.get()
+            val incomplete = !stopped && nextIndex < selected.size
             val report = buildReport(outcomes)
             prefs.edit().putString("last_report", report).apply()
             TestLabProgress.attach(null)
@@ -332,6 +339,11 @@ class TestLabActivity : Activity() {
                         statusView.text = "Пауза сохранена"
                         progressView.text = "Можно закрыть Test Lab и продолжить позже с сохранённой точки"
                     }
+                    incomplete -> {
+                        saveCheckpoint(selected.map { it.id }, nextIndex, outcomes)
+                        statusView.text = "Остановка на незавершённом тесте"
+                        progressView.text = "Последний тест не прошёл или был пропущен; точка сохранена для повтора"
+                    }
                     else -> {
                         clearCheckpoint()
                         statusView.text = "Завершено: ${outcomes.size} результатов"
@@ -340,8 +352,7 @@ class TestLabActivity : Activity() {
                 }
                 runAllButton.isEnabled = true
                 pauseButton.isEnabled = false
-                resumeButton.isEnabled = !stopped && paused.not() && loadCheckpoint() != null ||
-                    (paused && loadCheckpoint() != null)
+                resumeButton.isEnabled = !stopped && loadCheckpoint() != null
             }
         }
     }
