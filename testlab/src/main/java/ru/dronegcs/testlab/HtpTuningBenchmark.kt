@@ -54,11 +54,15 @@ internal object HtpTuningBenchmark {
         val detections: List<Detection>,
     )
 
+    private data class Quality(val precision: Double, val recall: Double, val meanConfidenceDelta: Double)
+
     private data class Summary(
         val profile: Profile,
         val compileMs: Double,
         val samples: List<Sample>,
         val fileBytes: Long,
+        val thermalStart: Int,
+        val thermalEnd: Int,
     )
 
     private val decoder = YoloDecoder(
@@ -120,6 +124,7 @@ internal object HtpTuningBenchmark {
         }
 
         val summaries = mutableListOf<Summary>()
+        val qualities = mutableMapOf<String, Quality?>()
         val lines = mutableListOf<String>()
         var baselineDetections: List<List<Detection>>? = null
         val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
@@ -141,13 +146,21 @@ internal object HtpTuningBenchmark {
             if (profile.id == "fp32-default") {
                 baselineDetections = summary.samples.map { it.detections }
             }
-            val quality = if (profile.id == "fp32-default") "baseline" else {
+            val quality = if (profile.id == "fp32-default") Quality(1.0, 1.0, 0.0) else {
                 qualityAgainstBaseline(baselineDetections, summary.samples.map { it.detections })
             }
+            qualities[profile.id] = quality
             lines += formatSummary(summary, quality)
         }
 
         val thermalAfter = if (android.os.Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else -1
+        val eligible = summaries.filter { summary ->
+            val quality = qualities[summary.profile.id]
+            quality != null && quality.precision >= 0.99 && quality.recall >= 0.99 &&
+                summary.thermalStart < 3 && summary.thermalEnd < 3 &&
+                summary.profile.id != "fp32-default-repeat"
+        }
+        val winner = eligible.minByOrNull { p95E2e(it.samples) }
         val quantizedAssets = listOf(
             "yolo11n-960-fp16.tflite",
             "yolo11n-960-int8.tflite",
@@ -161,6 +174,8 @@ internal object HtpTuningBenchmark {
             append("input=Testvideo-v1; preprocessing=Vulkan-NV21-to-CHW-FP32; transport=LiteRT-TensorBuffer-writeFloat; ")
             append("npuFallback=disabled; compilerCache=enabled; thermalBefore=${thermalName(thermalBefore)}; thermalAfter=${thermalName(thermalAfter)}; ")
             append("profilesCompleted=${summaries.size}/${profiles.size}; ")
+            append("qualityGate=agreementPrecision>=99%,agreementRecall>=99%,thermal<SEVERE; ")
+            append("bestEligibleByE2Ep95=${winner?.profile?.id ?: "none"}(${winner?.let { fmt(p95E2e(it.samples)) } ?: "n/a"}ms); ")
             append(lines.joinToString(" || "))
             append("; quantizedModelAssetsMissing=${missing.joinToString(",")}")
             append("; qualityMetric=agreement-vs-FP32-proxy-not-ground-truth-mAP")
@@ -211,6 +226,8 @@ internal object HtpTuningBenchmark {
                 disableAutoFallbackToCpu()
                 qualcommOptions = profile.options
             }
+            val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+            val thermalStart = if (android.os.Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else -1
             val compileStarted = SystemClock.elapsedRealtimeNanos()
             model = CompiledModel.create(modelFile.absolutePath, options, environment)
             val compileMs = elapsedMs(compileStarted)
@@ -271,7 +288,8 @@ internal object HtpTuningBenchmark {
                     frame.close()
                 }
             }
-            return Summary(profile, compileMs, samples, modelFile.length())
+            val thermalEnd = if (android.os.Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else -1
+            return Summary(profile, compileMs, samples, modelFile.length(), thermalStart, thermalEnd)
         } finally {
             source?.close()
             inputBuffers.forEach { it.close() }
@@ -301,11 +319,11 @@ internal object HtpTuningBenchmark {
         vtcmSize = vtcm,
     )
 
-    private fun formatSummary(summary: Summary, quality: String): String {
+    private fun formatSummary(summary: Summary, quality: Quality?): String {
         val samples = summary.samples
         fun p(selector: (Sample) -> Double, fraction: Double) =
             percentile(samples.map(selector), fraction)
-        return "${summary.profile.id}{compileMs=${fmt(summary.compileMs)},bytes=${summary.fileBytes}," +
+        return "${summary.profile.id}{compileMs=${fmt(summary.compileMs)},bytes=${summary.fileBytes},thermal=${thermalName(summary.thermalStart)}->${thermalName(summary.thermalEnd)}," +
             "e2e[p50/p95/max]=${fmt(p({ it.preprocessMs + it.writeMs + it.runMs + it.readMs + it.decodeMs }, .50))}/" +
             "${fmt(p({ it.preprocessMs + it.writeMs + it.runMs + it.readMs + it.decodeMs }, .95))}/" +
             "${fmt(samples.maxOfOrNull { it.preprocessMs + it.writeMs + it.runMs + it.readMs + it.decodeMs } ?: 0.0)}," +
@@ -313,14 +331,15 @@ internal object HtpTuningBenchmark {
             "htpCall[p50/p95]=${fmt(p({ it.runMs }, .50))}/${fmt(p({ it.runMs }, .95))}," +
             "preprocess[p50]=${fmt(p({ it.preprocessMs }, .50))},write[p50]=${fmt(p({ it.writeMs }, .50))}," +
             "read[p50]=${fmt(p({ it.readMs }, .50))},decode[p50]=${fmt(p({ it.decodeMs }, .50))}," +
-            "detections=${samples.sumOf { it.detections.size }},$quality}"
+            "detections=${samples.sumOf { it.detections.size }}," +
+            (quality?.let { "agreementPrecision=${fmt(it.precision * 100)}%,agreementRecall=${fmt(it.recall * 100)}%,meanConfidenceDelta=${fmt(it.meanConfidenceDelta)}" } ?: "quality=unavailable") + "}"
     }
 
     private fun qualityAgainstBaseline(
         baseline: List<List<Detection>>?,
         candidate: List<List<Detection>>,
-    ): String {
-        if (baseline == null || baseline.size != candidate.size) return "quality=unavailable"
+    ): Quality? {
+        if (baseline == null || baseline.size != candidate.size) return null
         var baselineCount = 0
         var candidateCount = 0
         var matched = 0
@@ -352,7 +371,7 @@ internal object HtpTuningBenchmark {
         val recall = if (baselineCount == 0) 1.0 else matched.toDouble() / baselineCount
         val precision = if (candidateCount == 0) 1.0 else matched.toDouble() / candidateCount
         val meanConfidenceDelta = if (matched == 0) 0.0 else confidenceDelta / matched
-        return "agreementPrecision=${fmt(precision * 100)}%,agreementRecall=${fmt(recall * 100)}%,meanConfidenceDelta=${fmt(meanConfidenceDelta)}"
+        return Quality(precision, recall, meanConfidenceDelta)
     }
 
     private fun iou(a: Detection, b: Detection): Double {
@@ -381,6 +400,10 @@ internal object HtpTuningBenchmark {
             (INPUT_SIZE - resizedWidth) / 2, (INPUT_SIZE - resizedHeight) / 2,
         )
     }
+
+    private fun p95E2e(samples: List<Sample>): Double = percentile(
+        samples.map { it.preprocessMs + it.writeMs + it.runMs + it.readMs + it.decodeMs }, .95,
+    )
 
     private fun candidateCount(size: Int) = (size / 8) * (size / 8) +
         (size / 16) * (size / 16) + (size / 32) * (size / 32)
