@@ -35,6 +35,9 @@ internal object TestCatalog {
         LabTest("reduced-copy-e2e", "End-to-end AI", "NV21 → Vulkan → one-copy HTP → YOLO decode/NMS") { context, shouldStop ->
             ReducedCopyE2eTest.run(context, shouldStop)
         },
+        LabTest("htp-tuning-matrix", "AI optimization", "Compare isolated Qualcomm HTP model-option profiles on the same video") { context, shouldStop ->
+            HtpTuningBenchmark.run(context, shouldStop)
+        },
 
     )
 
