@@ -2,6 +2,8 @@ package ru.dronegcs
 
 import android.Manifest
 import android.content.Context
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.pm.PackageManager
 import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
@@ -22,6 +24,13 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.ScrollView
+import android.widget.Toast
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import androidx.fragment.app.FragmentActivity
 import com.jiangdg.ausbc.MultiCameraClient
 import com.jiangdg.ausbc.base.CameraFragment
@@ -33,6 +42,12 @@ import com.jiangdg.ausbc.widget.AspectRatioTextureView
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.ArrayDeque
+import ru.dronegcs.ai.backend.litert.Yolo11nReducedCopyDetector
+import ru.dronegcs.ai.core.FramePlane
+import ru.dronegcs.ai.core.LatestFrameProcessor
+import ru.dronegcs.ai.core.PixelFormat
+import ru.dronegcs.ai.core.VideoFrame
+import java.nio.ByteBuffer
 
 private const val USB_VIDEO_CLASS = 0x0E
 private const val USB_VIDEO_STREAMING_SUBCLASS = 0x02
@@ -436,10 +451,19 @@ class UvcCaptureFragment : CameraFragment() {
     private lateinit var frameStatsText: TextView
     private lateinit var deviceInfoText: TextView
     private lateinit var modesText: TextView
+    private lateinit var aiStatsText: TextView
+    private lateinit var detectionOverlay: UvcDetectionOverlayView
+    private lateinit var copyDiagnosticsButton: Button
+    private var latestAiReport = "USB AI: waiting for frames…"
+    @Volatile private var aiFrameProcessor: LatestFrameProcessor? = null
+    private val aiResultCount = AtomicLong(0)
+    @Volatile private var aiLastResultAtMs = 0L
+    @Volatile private var aiLastResultCount = 0L
     private lateinit var previewView: AspectRatioTextureView
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val frameCount = AtomicLong(0)
+    private val aiFrameBufferPool = UvcNv21BufferPool()
     private val lastUiUpdate = AtomicLong(0)
     private val fallbackStarted = AtomicBoolean(false)
     @Volatile private var lastFrameSize = 0
@@ -484,6 +508,16 @@ class UvcCaptureFragment : CameraFragment() {
             }
             lastFrameSize = data.size
             lastFrameFormat = format.name
+
+            // AUSBC exposes packed NV21 as a heap ByteArray. Copy it into a
+            // bounded direct-buffer pool so JNI/Vulkan can consume it without
+            // per-frame native-buffer allocation; preview remains independent.
+            if (format == IPreviewDataCallBack.DataFormat.NV21) {
+                val processor = aiFrameProcessor
+                if (processor != null) {
+                    aiFrameBufferPool.acquire(data, width, height, callbackStartedNanos)?.let(processor::submit)
+                }
+            }
 
             val frameNowNanos = SystemClock.elapsedRealtimeNanos()
             synchronized(frameTimingLock) {
@@ -570,13 +604,19 @@ class UvcCaptureFragment : CameraFragment() {
             setBackgroundColor(Color.BLACK)
         }
 
-        // The camera preview now occupies the complete available screen area.
-        previewContainer = FrameLayout(context).apply {
-            setBackgroundColor(Color.BLACK)
-        }
+        // Camera preview stays full-screen; detections are drawn in a separate overlay.
+        previewContainer = FrameLayout(context).apply { setBackgroundColor(Color.BLACK) }
         root.addView(previewContainer, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ))
+        detectionOverlay = UvcDetectionOverlayView(context).apply {
+            // Keep the overlay in the same container as AUSBC's TextureView.
+            // Re-raise it after the camera view is attached (AUSBC may add its view later).
+            elevation = dp(20).toFloat()
+            setWillNotDraw(false)
+        }
+        previewContainer.addView(detectionOverlay, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
         ))
 
         statusText = TextView(context).apply {
@@ -600,27 +640,92 @@ class UvcCaptureFragment : CameraFragment() {
             textSize = 10f
             text = "Negotiated UVC modes: reading…"
         }
+        aiStatsText = TextView(context).apply {
+            setTextColor(Color.WHITE)
+            textSize = 10f
+            text = "USB AI: waiting for frames…"
+            setPadding(0, dp(3), 0, 0)
+        }
 
-        val diagnosticsPanel = LinearLayout(context).apply {
+        fun sectionCard(view: TextView): LinearLayout = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-            setBackgroundColor(Color.argb(190, 0, 0, 0))
-            addView(statusText)
-            addView(deviceInfoText)
-            addView(frameStatsText)
-            addView(modesText)
+            setPadding(dp(9), dp(7), dp(9), dp(7))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(225, 12, 18, 26))
+                cornerRadius = dp(7).toFloat()
+                setStroke(dp(1), Color.argb(150, 110, 135, 155))
+            }
+            addView(view)
+        }
+        val panelHeader = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val panelTitle = TextView(context).apply {
+            text = "USB CAPTURE DIAGNOSTICS"
+            setTextColor(Color.WHITE)
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
+        }
+        copyDiagnosticsButton = Button(context).apply {
+            text = "Копировать"
+            textSize = 11f
+            minHeight = dp(40)
+            setPadding(dp(8), 0, dp(8), 0)
+            setOnClickListener { copyDiagnosticsReport() }
+        }
+        lateinit var diagnosticsPanel: LinearLayout
+        lateinit var showDiagnosticsButton: Button
+        val hideDiagnosticsButton = Button(context).apply {
+            text = "×"
+            textSize = 20f
+            minWidth = dp(40)
+            minHeight = dp(40)
+            setPadding(0, 0, 0, 0)
+            setOnClickListener {
+                diagnosticsPanel.visibility = View.GONE
+                showDiagnosticsButton.visibility = View.VISIBLE
+            }
+        }
+        panelHeader.addView(panelTitle)
+        panelHeader.addView(copyDiagnosticsButton)
+        panelHeader.addView(hideDiagnosticsButton)
+        val panelContent = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(5), 0, 0)
+            addView(sectionCard(statusText))
+            addView(sectionCard(deviceInfoText))
+            addView(sectionCard(frameStatsText))
+            addView(sectionCard(modesText))
+            addView(sectionCard(aiStatsText))
+        }
+        val diagnosticsScroll = ScrollView(context).apply {
+            isVerticalScrollBarEnabled = true
+            addView(panelContent)
+        }
+        diagnosticsPanel = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(6), dp(8), dp(8))
+            background = GradientDrawable().apply {
+                setColor(Color.argb(220, 0, 0, 0))
+                cornerRadius = dp(9).toFloat()
+                setStroke(dp(1), Color.argb(210, 150, 175, 195))
+            }
+            addView(panelHeader)
+            addView(diagnosticsScroll, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                (resources.displayMetrics.heightPixels * 0.62f).toInt()
+            ))
         }
         val panelParams = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.TOP
-        ).apply {
-            // Keep diagnostics clear of the very top edge in immersive mode.
-            setMargins(dp(8), dp(40), dp(8), 0)
-        }
+        ).apply { setMargins(dp(8), dp(40), dp(8), 0) }
         root.addView(diagnosticsPanel, panelParams)
 
-        val showDiagnosticsButton = Button(context).apply {
+        showDiagnosticsButton = Button(context).apply {
             text = "DIAG"
             textSize = 10f
             minWidth = dp(52)
@@ -632,23 +737,6 @@ class UvcCaptureFragment : CameraFragment() {
                 visibility = View.GONE
             }
         }
-        val hideDiagnosticsButton = Button(context).apply {
-            text = "×"
-            textSize = 20f
-            minWidth = dp(44)
-            minHeight = dp(40)
-            setPadding(0, 0, 0, 0)
-            setOnClickListener {
-                diagnosticsPanel.visibility = View.GONE
-                showDiagnosticsButton.visibility = View.VISIBLE
-            }
-        }
-        val hideParams = FrameLayout.LayoutParams(
-            dp(44), dp(40), Gravity.TOP or Gravity.END
-        ).apply {
-            setMargins(0, dp(40), dp(8), 0)
-        }
-        root.addView(hideDiagnosticsButton, hideParams)
         val showParams = FrameLayout.LayoutParams(
             dp(58), dp(44), Gravity.TOP or Gravity.END
         ).apply {
@@ -680,11 +768,12 @@ class UvcCaptureFragment : CameraFragment() {
             CameraRequest.PreviewFormat.FORMAT_MJPEG
         }
 
-        // AUSBC chooses the closest supported mode not exceeding this target.
-        // 1080p is a useful ceiling for the Walksnail HDMI capture path.
+        // Request strict Full HD at 60 FPS for the primary video path.
+        // CameraUVC rejects a different negotiated resolution instead of silently downscaling.
         return CameraRequest.Builder()
             .setPreviewWidth(1920)
             .setPreviewHeight(1080)
+            .setPreviewFpsRange(60, 60)
             .setRenderMode(CameraRequest.RenderMode.NORMAL)
             // Disable AUSBC's aspect-ratio measurement: keep TextureView full-screen.
             .setAspectRatioShow(false)
@@ -701,13 +790,18 @@ class UvcCaptureFragment : CameraFragment() {
     ) {
         when (code) {
             ICameraStateCallBack.State.OPENED -> {
+                // AUSBC may rebuild/clear the preview container while attaching its TextureView.
+                // Reattach the overlay after camera startup instead of assuming it survived.
+                ensureDetectionOverlayAttached()
+                detectionOverlay.invalidate()
+                startUsbAiProcessor()
                 addPreviewDataCallBack(previewCallback)
                 val usbDevice = getCurrentCamera()?.device ?: getDefaultCamera()
                 val deviceName = usbDevice?.productName ?: usbDevice?.deviceName ?: "UVC capture device"
                 val vendor = usbDevice?.vendorId?.toString(16)?.padStart(4, '0')
                 val product = usbDevice?.productId?.toString(16)?.padStart(4, '0')
                 deviceInfoText.text = "Device: $deviceName  |  VID:PID ${vendor ?: "????"}:${product ?: "????"}"
-                updateStatus("Camera opened; negotiating ${requestedFormat.removePrefix("FORMAT_")} stream…")
+                updateStatus("Requesting 1920×1080 @ 60 FPS (${requestedFormat.removePrefix("FORMAT_")}); verifying UVC PROBE/COMMIT…")
                 refreshSupportedModes()
 
                 mainHandler.postDelayed({
@@ -721,6 +815,7 @@ class UvcCaptureFragment : CameraFragment() {
             }
             ICameraStateCallBack.State.CLOSED -> {
                 removePreviewDataCallBack(previewCallback)
+                stopUsbAiProcessor()
                 updateStatus("UVC camera closed")
             }
             ICameraStateCallBack.State.ERROR -> {
@@ -736,7 +831,107 @@ class UvcCaptureFragment : CameraFragment() {
 
     override fun clear() {
         removePreviewDataCallBack(previewCallback)
+        stopUsbAiProcessor()
         super.clear()
+    }
+
+    /**
+     * AUSBC owns and may rebuild previewContainer's child hierarchy when opening UVC.
+     * Keep the detection layer attached after those changes and above the TextureView.
+     */
+    private fun ensureDetectionOverlayAttached() {
+        if (!::previewContainer.isInitialized || !::detectionOverlay.isInitialized) return
+        val currentParent = detectionOverlay.parent as? ViewGroup
+        if (currentParent !== previewContainer) {
+            currentParent?.removeView(detectionOverlay)
+            previewContainer.addView(
+                detectionOverlay,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
+        detectionOverlay.elevation = 20f * resources.displayMetrics.density
+        detectionOverlay.bringToFront()
+        previewContainer.invalidate()
+    }
+
+    private fun startUsbAiProcessor() {
+        stopUsbAiProcessor()
+        aiResultCount.set(0)
+        aiLastResultAtMs = SystemClock.elapsedRealtime()
+        aiLastResultCount = 0
+        aiStatsText.text = "USB AI: initializing Qualcomm HTP…"
+        aiFrameProcessor = LatestFrameProcessor(
+            detector = Yolo11nReducedCopyDetector(requireContext()),
+            onResult = { result ->
+                val count = aiResultCount.incrementAndGet()
+                val now = SystemClock.elapsedRealtime()
+                val elapsed = (now - aiLastResultAtMs).coerceAtLeast(1L)
+                val fps = if (elapsed >= 500L) {
+                    val value = (count - aiLastResultCount) * 1000.0 / elapsed
+                    aiLastResultCount = count
+                    aiLastResultAtMs = now
+                    value
+                } else null
+                val detections = result.detections.take(5).joinToString(", ") {
+                    "${it.label} ${(it.confidence * 100).toInt()}%"
+                }.ifEmpty { "none" }
+                val ageMs = (result.inferenceCompletedNs - result.frameTimestampNs)
+                    .coerceAtLeast(0L) / 1_000_000.0
+                val processor = aiFrameProcessor
+                val text = buildString {
+                    append("USB AI: ")
+                    append(if (fps == null) "warming up" else "%.1f FPS".format(fps))
+                    append(" | callback→AI result age %.1f ms".format(ageMs))
+                    append("\nTimestamp source: AUSBC callback arrival; UVC sensor timestamp unavailable")
+                    append("\nAI submitted: ${processor?.submittedFrames ?: 0} | replaced: ${processor?.replacedFrames ?: 0} | processed: ${processor?.processedFrames ?: 0} | failed: ${processor?.failedFrames ?: 0} | dropped: ${processor?.droppedFrames ?: 0}")
+                    append("\nObjects: ${result.detections.size} | $detections")
+                    append("\nFrame: ${result.sourceWidth}×${result.sourceHeight} | ${result.sourceWidth * result.sourceHeight * 3 / 2} bytes NV21")
+                    append("\n")
+                    append(result.diagnostics ?: "No backend diagnostics")
+                }
+                mainHandler.post {
+                    if (isAdded && ::aiStatsText.isInitialized) {
+                        ensureDetectionOverlayAttached()
+                        detectionOverlay.setDetections(result.detections, result.sourceWidth, result.sourceHeight, result.sourceRotationDegrees)
+                        val overlayState = "Overlay: attached=${detectionOverlay.parent === previewContainer} " +
+                            "${detectionOverlay.width}×${detectionOverlay.height} px | boxes=${result.detections.size}"
+                        latestAiReport = "$text\n$overlayState"
+                        aiStatsText.text = latestAiReport
+                    }
+                }
+            },
+            onError = { error ->
+                mainHandler.post {
+                    if (isAdded && ::aiStatsText.isInitialized) {
+                        aiStatsText.text = "USB AI error: ${error.message}"
+                    }
+                }
+            },
+        )
+    }
+
+    private fun copyDiagnosticsReport() {
+        if (!::statusText.isInitialized) return
+        val report = buildString {
+            appendLine("DroneGCS USB capture diagnostics")
+            appendLine("Status: ${statusText.text}")
+            appendLine(deviceInfoText.text)
+            appendLine(frameStatsText.text)
+            appendLine(modesText.text)
+            appendLine(latestAiReport)
+        }
+        val clipboard = requireContext().getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("DroneGCS USB diagnostics", report))
+        Toast.makeText(requireContext(), "USB-диагностика скопирована", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun stopUsbAiProcessor() {
+        val processor = aiFrameProcessor
+        aiFrameProcessor = null
+        processor?.close()
     }
 
     private fun refreshSupportedModes() {
@@ -767,5 +962,131 @@ class UvcCaptureFragment : CameraFragment() {
     companion object {
         private const val PREFERENCES_NAME = "uvc_camera_settings"
         private const val KEY_LAST_GOOD_FORMAT = "last_good_format"
+    }
+}
+
+
+
+/** Draws detector boxes over the live UVC preview using center-crop coordinates. */
+private class UvcDetectionOverlayView(context: Context) : View(context) {
+    private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.GREEN
+        style = Paint.Style.STROKE
+        strokeWidth = 3f * resources.displayMetrics.density
+    }
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textSize = 12f * resources.displayMetrics.density
+        typeface = Typeface.DEFAULT_BOLD
+    }
+    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xCC008000.toInt()
+        style = Paint.Style.FILL
+    }
+    @Volatile private var detections = emptyList<ru.dronegcs.ai.core.Detection>()
+    @Volatile private var sourceWidth = 0
+    @Volatile private var sourceHeight = 0
+    @Volatile private var rotationDegrees = 0
+
+    fun setDetections(detections: List<ru.dronegcs.ai.core.Detection>, width: Int, height: Int, rotation: Int) {
+        this.detections = detections
+        sourceWidth = width
+        sourceHeight = height
+        rotationDegrees = ((rotation % 360) + 360) % 360
+        visibility = View.VISIBLE
+        postInvalidateOnAnimation()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val sw = sourceWidth
+        val sh = sourceHeight
+        if (sw <= 0 || sh <= 0 || width <= 0 || height <= 0) return
+        // The UVC TextureView is MATCH_PARENT and aspect-ratio adjustment is disabled
+        // in CameraRequest. Android therefore maps the complete preview buffer to the
+        // complete view bounds; applying center-crop here shifts boxes horizontally.
+        // Detector boxes are already normalized back into source-frame coordinates.
+        detections.forEach { detection ->
+            val box = detection.box
+            val left = box.left * width
+            val top = box.top * height
+            val right = box.right * width
+            val bottom = box.bottom * height
+            if (right <= left || bottom <= top) return@forEach
+            canvas.drawRect(RectF(left, top, right, bottom), boxPaint)
+            val label = "${detection.label} ${(detection.confidence * 100).toInt()}%"
+            val labelTop = (top - textPaint.textSize - 8f).coerceAtLeast(0f)
+            canvas.drawRect(left, labelTop, left + textPaint.measureText(label) + 12f,
+                labelTop + textPaint.textSize + 8f, labelPaint)
+            canvas.drawText(label, left + 6f, labelTop + textPaint.textSize + 2f, textPaint)
+        }
+    }
+}
+
+/** Bounded direct-buffer pool for the AUSBC ByteArray callback. */
+private class UvcNv21BufferPool(
+    private val maxBuffers: Int = 3,
+) {
+    private val lock = Any()
+    private val available = ArrayDeque<ByteBuffer>()
+    private var allocated = 0
+
+    fun acquire(data: ByteArray, width: Int, height: Int, timestampNs: Long): VideoFrame? {
+        require(width > 0 && height > 0 && width % 2 == 0 && height % 2 == 0)
+        require(data.size == width * height * 3 / 2) {
+            "Invalid packed NV21 frame: ${data.size} bytes for ${width}x${height}"
+        }
+        val buffer = synchronized(lock) {
+            val reusable = available.firstOrNull { it.capacity() >= data.size }
+            when {
+                reusable != null -> {
+                    available.remove(reusable)
+                    reusable
+                }
+                allocated < maxBuffers -> {
+                    allocated++
+                    ByteBuffer.allocateDirect(data.size)
+                }
+                available.isNotEmpty() -> {
+                    // Replace a free undersized buffer after a UVC resolution change.
+                    available.removeFirst()
+                    ByteBuffer.allocateDirect(data.size)
+                }
+                else -> null
+            }
+        } ?: return null
+
+        buffer.clear()
+        buffer.limit(data.size)
+        buffer.put(data)
+        buffer.flip()
+        return UvcNv21VideoFrame(buffer, width, height, timestampNs) { release(buffer) }
+    }
+
+    private fun release(buffer: ByteBuffer) {
+        synchronized(lock) {
+            buffer.clear()
+            if (available.size < maxBuffers) available.addLast(buffer)
+        }
+    }
+}
+
+/** Direct NV21 frame retained until the inference worker finishes with it. */
+private class UvcNv21VideoFrame(
+    private val buffer: ByteBuffer,
+    override val width: Int,
+    override val height: Int,
+    override val timestampNs: Long,
+    private val releaseBuffer: (ByteBuffer) -> Unit,
+) : VideoFrame {
+    private val released = AtomicBoolean(false)
+    override val pixelFormat: PixelFormat = PixelFormat.NV21
+    override val receivedAtNs: Long = timestampNs
+    override val planes: List<FramePlane> = listOf(
+        FramePlane(buffer, rowStride = width, pixelStride = 1)
+    )
+
+    override fun close() {
+        if (released.compareAndSet(false, true)) releaseBuffer(buffer)
     }
 }

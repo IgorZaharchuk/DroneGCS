@@ -1,0 +1,93 @@
+#version 450
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std430) readonly buffer InputBytes { uint words[]; } src;
+layout(set = 0, binding = 1, std430) writeonly buffer OutputTensor { float values[]; } dst;
+
+layout(push_constant) uniform Params {
+    int width; int height;
+    int yStride; int yPixel;
+    int uStride; int uPixel;
+    int vStride; int vPixel;
+    int yOffset; int uOffset; int vOffset;
+    int targetWidth; int targetHeight;
+    int resizedWidth; int resizedHeight;
+    int left; int top;
+    int rotation; int nv21;
+    int nv21Stride; int nv21Offset;
+    float pad;
+} p;
+
+float byteAt(int index) {
+    uint word = src.words[index >> 2];
+    return float((word >> uint((index & 3) * 8)) & 255u);
+}
+float clampByte(float x) { return clamp(floor(x + 0.5), 0.0, 255.0); }
+
+ivec2 sourcePoint(int x, int y) {
+    if (p.rotation == 90) return ivec2(y, p.height - 1 - x);
+    if (p.rotation == 180) return ivec2(p.width - 1 - x, p.height - 1 - y);
+    if (p.rotation == 270) return ivec2(p.width - 1 - y, x);
+    return ivec2(x, y);
+}
+float bilerp(float a, float b, float c, float d, float x, float y) {
+    return mix(mix(a,b,x), mix(c,d,x), y);
+}
+vec3 readYuv(ivec2 a, ivec2 b, ivec2 c, ivec2 d, float wx, float wy) {
+    float y0=bilerp(
+        byteAt(p.yOffset+a.y*p.yStride+a.x*p.yPixel),
+        byteAt(p.yOffset+b.y*p.yStride+b.x*p.yPixel),
+        byteAt(p.yOffset+c.y*p.yStride+c.x*p.yPixel),
+        byteAt(p.yOffset+d.y*p.yStride+d.x*p.yPixel),wx,wy);
+    float u0,u1,u2,u3,v0,v1,v2,v3;
+    if (p.nv21 != 0) {
+        int base=p.nv21Offset+p.height*p.nv21Stride;
+        int ia=base+(a.y/2)*p.nv21Stride+(a.x & ~1);
+        int ib=base+(b.y/2)*p.nv21Stride+(b.x & ~1);
+        int ic=base+(c.y/2)*p.nv21Stride+(c.x & ~1);
+        int id=base+(d.y/2)*p.nv21Stride+(d.x & ~1);
+        v0=byteAt(ia); u0=byteAt(ia+1);
+        v1=byteAt(ib); u1=byteAt(ib+1);
+        v2=byteAt(ic); u2=byteAt(ic+1);
+        v3=byteAt(id); u3=byteAt(id+1);
+    } else {
+        u0=byteAt(p.uOffset+(a.y/2)*p.uStride+(a.x/2)*p.uPixel);
+        u1=byteAt(p.uOffset+(b.y/2)*p.uStride+(b.x/2)*p.uPixel);
+        u2=byteAt(p.uOffset+(c.y/2)*p.uStride+(c.x/2)*p.uPixel);
+        u3=byteAt(p.uOffset+(d.y/2)*p.uStride+(d.x/2)*p.uPixel);
+        v0=byteAt(p.vOffset+(a.y/2)*p.vStride+(a.x/2)*p.vPixel);
+        v1=byteAt(p.vOffset+(b.y/2)*p.vStride+(b.x/2)*p.vPixel);
+        v2=byteAt(p.vOffset+(c.y/2)*p.vStride+(c.x/2)*p.vPixel);
+        v3=byteAt(p.vOffset+(d.y/2)*p.vStride+(d.x/2)*p.vPixel);
+    }
+    return vec3(y0,bilerp(u0,u1,u2,u3,wx,wy),bilerp(v0,v1,v2,v3,wx,wy));
+}
+void main() {
+    ivec2 q=ivec2(gl_GlobalInvocationID.xy);
+    if(q.x>=p.targetWidth || q.y>=p.targetHeight) return;
+    int outIndex=q.y*p.targetWidth+q.x;
+    int plane=p.targetWidth*p.targetHeight;
+    if(q.x<p.left || q.x>=p.left+p.resizedWidth || q.y<p.top || q.y>=p.top+p.resizedHeight) {
+        dst.values[outIndex]=p.pad;
+        dst.values[plane+outIndex]=p.pad;
+        dst.values[2*plane+outIndex]=p.pad;
+        return;
+    }
+    int ox=q.x-p.left, oy=q.y-p.top;
+    int orientedW=(p.rotation==90 || p.rotation==270)?p.height:p.width;
+    int orientedH=(p.rotation==90 || p.rotation==270)?p.width:p.height;
+    float sx=clamp((float(ox)+0.5)*float(orientedW)/float(p.resizedWidth)-0.5,0.0,float(orientedW-1));
+    float sy=clamp((float(oy)+0.5)*float(orientedH)/float(p.resizedHeight)-0.5,0.0,float(orientedH-1));
+    int x0=int(floor(sx)), x1=min(x0+1,orientedW-1);
+    int y0=int(floor(sy)), y1=min(y0+1,orientedH-1);
+    ivec2 a=sourcePoint(x0,y0), b=sourcePoint(x1,y0);
+    ivec2 c=sourcePoint(x0,y1), d=sourcePoint(x1,y1);
+    vec3 yuv=readYuv(a,b,c,d,fract(sx),fract(sy));
+    float yy=max(0.0,yuv.x-16.0), du=yuv.y-128.0, dv=yuv.z-128.0;
+    float r=clampByte((298.0*yy+409.0*dv)/256.0)/255.0;
+    float g=clampByte((298.0*yy-100.0*du-208.0*dv)/256.0)/255.0;
+    float bgr=clampByte((298.0*yy+516.0*du)/256.0)/255.0;
+    dst.values[outIndex]=r;
+    dst.values[plane+outIndex]=g;
+    dst.values[2*plane+outIndex]=bgr;
+}

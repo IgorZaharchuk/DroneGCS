@@ -1,0 +1,360 @@
+package ru.dronegcs.ai.core
+
+import android.os.Process
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+/**
+ * Bounded latest-frame consumer.
+ *
+ * Classic detectors use one serial worker. PipelinedDetector instances use a
+ * source/preprocess worker and a separate serial inference worker. At most one
+ * source frame and one prepared frame wait; newer frames replace stale work.
+ */
+class LatestFrameProcessor(
+    private val detector: Detector,
+    private val onResult: (InferenceResult) -> Unit,
+    private val onError: (Throwable) -> Unit = {},
+    private val executor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "dronegcs-ai-inference").apply { isDaemon = true }
+    },
+    private val preprocessExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "dronegcs-ai-preprocess").apply { isDaemon = true }
+    },
+) : AutoCloseable {
+    private val lock = Any()
+    private val pipelinedDetector = detector as? PipelinedDetector
+    private var pendingFrame: VideoFrame? = null
+    private var pendingPrepared: PreparedAiFrame? = null
+    private var workerScheduled = pipelinedDetector == null
+    private var preprocessScheduled = false
+    private var inferenceScheduled = false
+    private var initialized = false
+    private var closed = false
+
+    @Volatile var submittedFrames: Long = 0
+        private set
+    @Volatile var replacedFrames: Long = 0
+        private set
+    @Volatile var processedFrames: Long = 0
+        private set
+    @Volatile var failedFrames: Long = 0
+        private set
+    @Volatile var droppedFrames: Long = 0
+        private set
+
+    init {
+        executor.execute {
+            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_MORE_FAVORABLE) }
+            try {
+                detector.initialize()
+                val schedulePreprocess = synchronized(lock) {
+                    initialized = true
+                    shouldSchedulePreprocessLocked()
+                }
+                if (pipelinedDetector == null) {
+                    drainFrames()
+                } else if (schedulePreprocess) {
+                    schedulePreprocessDrain()
+                }
+            } catch (error: Throwable) {
+                failInitialization(error)
+            }
+        }
+    }
+
+    /** Transfers ownership of every submitted frame to this processor. */
+    fun submit(frame: VideoFrame) {
+        var toClose: VideoFrame? = null
+        var scheduleClassic = false
+        var schedulePreprocess = false
+        synchronized(lock) {
+            if (closed) {
+                toClose = frame
+            } else {
+                submittedFrames++
+                toClose = pendingFrame
+                if (toClose != null) replacedFrames++
+                pendingFrame = frame
+                if (pipelinedDetector == null) {
+                    if (initialized && !workerScheduled) {
+                        workerScheduled = true
+                        scheduleClassic = true
+                    }
+                } else {
+                    schedulePreprocess = shouldSchedulePreprocessLocked()
+                }
+            }
+        }
+        toClose?.close()
+        if (scheduleClassic) {
+            try {
+                executor.execute { drainFrames() }
+            } catch (error: java.util.concurrent.RejectedExecutionException) {
+                rejectClassicSchedule(error)
+            }
+        }
+        if (schedulePreprocess) schedulePreprocessDrain()
+    }
+
+    private fun shouldSchedulePreprocessLocked(): Boolean {
+        if (closed || !initialized || pipelinedDetector == null ||
+            preprocessScheduled || pendingFrame == null
+        ) return false
+        preprocessScheduled = true
+        return true
+    }
+
+    private fun schedulePreprocessDrain() {
+        try {
+            preprocessExecutor.execute { drainPreprocessFrames() }
+        } catch (error: java.util.concurrent.RejectedExecutionException) {
+            rejectPreprocessSchedule(error)
+        }
+    }
+
+    private fun rejectClassicSchedule(error: java.util.concurrent.RejectedExecutionException) {
+        val abandoned = synchronized(lock) {
+            workerScheduled = false
+            pendingFrame.also { pendingFrame = null }
+        }
+        closeFrameSafely(abandoned)
+        onErrorSafely(error)
+    }
+
+    private fun rejectPreprocessSchedule(error: java.util.concurrent.RejectedExecutionException) {
+        val abandoned = synchronized(lock) {
+            preprocessScheduled = false
+            pendingFrame.also { pendingFrame = null }
+        }
+        closeFrameSafely(abandoned)
+        onErrorSafely(error)
+    }
+
+    private fun rejectInferenceSchedule(error: java.util.concurrent.RejectedExecutionException) {
+        val abandoned = synchronized(lock) {
+            inferenceScheduled = false
+            pendingPrepared.also { pendingPrepared = null }
+        }
+        closePreparedSafely(abandoned)
+        onErrorSafely(error)
+    }
+
+    private fun closeFrameSafely(frame: VideoFrame?) {
+        try {
+            frame?.close()
+        } catch (error: Throwable) {
+            onErrorSafely(error)
+        }
+    }
+
+    private fun closePreparedSafely(frame: PreparedAiFrame?) {
+        try {
+            frame?.close()
+        } catch (error: Throwable) {
+            onErrorSafely(error)
+        }
+    }
+
+    private fun drainFrames() {
+        while (true) {
+            val frame = synchronized(lock) {
+                val next = pendingFrame
+                pendingFrame = null
+                if (next == null) workerScheduled = false
+                next
+            } ?: return
+
+            try {
+                val result = detector.detect(frame)
+                processedFrames++
+                try {
+                    onResult(result)
+                } catch (callbackError: Throwable) {
+                    onErrorSafely(callbackError)
+                }
+            } catch (error: Throwable) {
+                failedFrames++
+                onErrorSafely(error)
+            } finally {
+                try {
+                    frame.close()
+                } catch (closeError: Throwable) {
+                    onErrorSafely(closeError)
+                }
+            }
+        }
+    }
+
+    private fun drainPreprocessFrames() {
+        val pipeline = pipelinedDetector ?: return
+        while (true) {
+            val frame = synchronized(lock) {
+                val next = pendingFrame
+                pendingFrame = null
+                if (next == null) preprocessScheduled = false
+                next
+            } ?: return
+
+            var prepared: PreparedAiFrame? = null
+            try {
+                prepared = pipeline.preprocess(frame)
+                if (prepared == null) droppedFrames++
+            } catch (error: Throwable) {
+                failedFrames++
+                onErrorSafely(error)
+            } finally {
+                try {
+                    frame.close()
+                } catch (closeError: Throwable) {
+                    onErrorSafely(closeError)
+                }
+            }
+
+            if (prepared != null) {
+                var stale: PreparedAiFrame? = null
+                var closeNew = false
+                var scheduleInference = false
+                synchronized(lock) {
+                    if (closed) {
+                        closeNew = true
+                    } else {
+                        stale = pendingPrepared
+                        if (stale != null) replacedFrames++
+                        pendingPrepared = prepared
+                        if (!inferenceScheduled) {
+                            inferenceScheduled = true
+                            scheduleInference = true
+                        }
+                    }
+                }
+                stale?.close()
+                if (closeNew) prepared.close()
+                if (scheduleInference) {
+                    try {
+                        executor.execute { drainPreparedFrames() }
+                    } catch (error: java.util.concurrent.RejectedExecutionException) {
+                        rejectInferenceSchedule(error)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun drainPreparedFrames() {
+        val pipeline = pipelinedDetector ?: return
+        while (true) {
+            val prepared = synchronized(lock) {
+                val next = pendingPrepared
+                pendingPrepared = null
+                if (next == null) inferenceScheduled = false
+                next
+            } ?: return
+
+            try {
+                val result = pipeline.detectPrepared(prepared)
+                processedFrames++
+                try {
+                    onResult(result)
+                } catch (callbackError: Throwable) {
+                    onErrorSafely(callbackError)
+                }
+            } catch (error: Throwable) {
+                failedFrames++
+                onErrorSafely(error)
+            } finally {
+                try {
+                    prepared.close()
+                } catch (closeError: Throwable) {
+                    onErrorSafely(closeError)
+                }
+            }
+        }
+    }
+
+    private fun failInitialization(error: Throwable) {
+        val abandoned = synchronized(lock) {
+            closed = true
+            workerScheduled = false
+            preprocessScheduled = false
+            inferenceScheduled = false
+            val frame = pendingFrame
+            val prepared = pendingPrepared
+            pendingFrame = null
+            pendingPrepared = null
+            frame to prepared
+        }
+        abandoned.first?.close()
+        abandoned.second?.close()
+        onErrorSafely(error)
+        preprocessExecutor.shutdownNow()
+        try {
+            detector.close()
+        } catch (closeError: Throwable) {
+            onErrorSafely(closeError)
+        }
+        executor.shutdown()
+    }
+
+    private fun onErrorSafely(error: Throwable) {
+        try {
+            onError(error)
+        } catch (_: Throwable) {
+            // Consumer callbacks must not terminate worker threads.
+        }
+    }
+
+    override fun close() {
+        val abandoned = synchronized(lock) {
+            if (closed) return
+            closed = true
+            val frame = pendingFrame
+            val prepared = pendingPrepared
+            pendingFrame = null
+            pendingPrepared = null
+            frame to prepared
+        }
+        abandoned.first?.close()
+        abandoned.second?.close()
+
+        if (pipelinedDetector == null) {
+            try {
+                executor.execute {
+                    try {
+                        detector.close()
+                    } catch (error: Throwable) {
+                        onErrorSafely(error)
+                    }
+                }
+            } catch (error: Throwable) {
+                onErrorSafely(error)
+            } finally {
+                executor.shutdown()
+            }
+            preprocessExecutor.shutdown()
+            return
+        }
+
+        // Do not close detector resources while preprocessing or HTP inference
+        // is still using them. The inference executor serializes close after run().
+        preprocessExecutor.shutdown()
+        Thread({
+            try {
+                preprocessExecutor.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS)
+                executor.execute {
+                    try {
+                        detector.close()
+                    } catch (error: Throwable) {
+                        onErrorSafely(error)
+                    } finally {
+                        executor.shutdown()
+                    }
+                }
+            } catch (error: Throwable) {
+                onErrorSafely(error)
+                executor.shutdown()
+            }
+        }, "dronegcs-ai-pipeline-close").apply { isDaemon = true }.start()
+    }
+}

@@ -3,7 +3,13 @@ name: Android CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
   pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
   workflow_dispatch:
 
 permissions:
@@ -11,15 +17,18 @@ permissions:
 
 concurrency:
   group: android-ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
-    name: Build debug APK
+    name: Build debug and Test Lab APKs
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      - name: Install Vulkan shader compiler
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y glslc
 
       - name: Set up JDK 17
         uses: actions/setup-java@v6
@@ -27,29 +36,176 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Set up Python for model export and QAIRT staging
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: .github/workflows/android.yml
+
+      - name: Cache verified YOLO11n LiteRT model
+        uses: actions/cache@v4
+        with:
+          path: |
+            app/src/main/assets/yolo11n-960.tflite
+            app/src/main/assets/yolo11n-1280.tflite
+          key: yolo11n-litert-fp32-960-1280-v3-${{ hashFiles('scripts/prepare_yolo11n.py', '.github/workflows/android.yml') }}
+
+      - name: Export and verify YOLO11n COCO LiteRT model
+        run: |
+          if [[ ! -s app/src/main/assets/yolo11n-960.tflite || ! -s app/src/main/assets/yolo11n-1280.tflite ]]; then
+            python -m pip install --upgrade pip
+            python -m pip install "ultralytics[export-litert]==8.4.83" remotezip==0.12.3
+            python scripts/prepare_yolo11n.py
+          else
+            echo "Using cached YOLO11n profiles:"
+            ls -lh app/src/main/assets/yolo11n-{960,1280}.tflite
+          fi
+
+      - name: Stage YOLO11n profiles and virtual video assets for Test Lab
+        run: |
+          set -euo pipefail
+          mkdir -p testlab/src/main/assets
+          cp app/src/main/assets/yolo11n-960.tflite testlab/src/main/assets/yolo11n-960.tflite
+          cp app/src/main/assets/yolo11n-1280.tflite testlab/src/main/assets/yolo11n-1280.tflite
+          mkdir -p testlab/src/main/assets/virtual-video
+          ASSET_REV=191fd8f1acb04d7e752b690dc67994d70abb2fde
+          curl -fL --retry 3 "https://raw.githubusercontent.com/ultralytics/assets/${ASSET_REV}/im/bus.jpg" -o testlab/src/main/assets/virtual-video/bus.jpg
+          curl -fL --retry 3 "https://raw.githubusercontent.com/ultralytics/assets/${ASSET_REV}/im/zidane.jpg" -o testlab/src/main/assets/virtual-video/zidane.jpg
+          test "$(git hash-object testlab/src/main/assets/virtual-video/bus.jpg)" = "40eaaf5c330d0c498fbe1dcacf9bb8bf566797fe"
+          test "$(git hash-object testlab/src/main/assets/virtual-video/zidane.jpg)" = "eeab1cdcb282b0e026a57c5bf85df36024b4e1f6"
+
+      - name: Cache Qualcomm QAIRT 2.52.0 libraries
+        uses: actions/cache@v4
+        with:
+          path: build/qairt-2.52.0/arm64-v8a
+          key: qairt-2.52.0.261104-arm64-v1-${{ hashFiles('scripts/prepare_qairt.py') }}
+
+      - name: Download and stage Qualcomm QAIRT 2.52.0 libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+          QAIRT_DIR="build/qairt-2.52.0/arm64-v8a"
+          REQUIRED=(libQnnSystem.so libQnnHtp.so libQnnHtpPrepare.so libQnnHtpV79Stub.so libQnnHtpV79Skel.so)
+          CACHE_VALID=true
+          for library in "${REQUIRED[@]}"; do
+            if [[ ! -s "$QAIRT_DIR/$library" ]]; then CACHE_VALID=false; break; fi
+          done
+          if [[ "$CACHE_VALID" == true ]]; then
+            echo "Using cached Qualcomm QAIRT libraries"
+          else
+            python -m pip install remotezip==0.12.3
+            python scripts/prepare_qairt.py --output "$GITHUB_WORKSPACE/build/qairt-2.52.0"
+          fi
+
+      - name: Download LiteRT 2.4.1 C++ SDK and matching Android runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$GITHUB_WORKSPACE/build/litert-2.4.1"
+          mkdir -p "$ROOT"
+          curl -fL --retry 3 "https://github.com/google-ai-edge/LiteRT/releases/download/v2.4.1/litert_cc_sdk.zip" -o "$ROOT/litert_cc_sdk.zip"
+          unzip -q "$ROOT/litert_cc_sdk.zip" -d "$ROOT"
+          SDK_DIR="$(find "$ROOT" -type f -path '*/litert_cc_sdk/CMakeLists.txt' -printf '%h\n' | head -n 1)"
+          if [[ -z "$SDK_DIR" ]]; then
+            echo "ERROR: litert_cc_sdk/CMakeLists.txt not found in SDK archive"
+            exit 1
+          fi
+          curl -fL --retry 3 "https://dl.google.com/dl/android/maven2/com/google/ai/edge/litert/litert/2.4.1/litert-2.4.1.aar" -o "$ROOT/litert-2.4.1.aar"
+          unzip -p "$ROOT/litert-2.4.1.aar" jni/arm64-v8a/libLiteRt.so > "$SDK_DIR/libLiteRt.so"
+          test -s "$SDK_DIR/libLiteRt.so"
+          echo "LITERT_CC_SDK_DIR=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "Staged LiteRT C++ SDK at $SDK_DIR"
+
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
           packages: "platform-tools"
 
+      - name: Cache Android SDK packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.ANDROID_HOME }}/platforms/android-37.2
+            ${{ env.ANDROID_HOME }}/build-tools/37.0.0
+            ${{ env.ANDROID_HOME }}/ndk/28.1.13356709
+            ${{ env.ANDROID_HOME }}/cmake/3.31.6
+          key: android-sdk-api37-build37-ndk28-cmake3316-v1
+
       - name: Install Android SDK packages
-        run: sdkmanager "platforms;android-37.2" "build-tools;37.0.0" "ndk;28.1.13356709" "cmake;3.22.1"
+        run: sdkmanager "platforms;android-37.2" "build-tools;37.0.0" "ndk;28.1.13356709" "cmake;3.31.6"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: "9.6.0"
 
+      - name: Cache prepared customized AUSBC modules
+        uses: actions/cache@v4
+        with:
+          path:
+            uvc/libausbc
+            uvc/libuvc
+            uvc/libnative
+          key: ausbc-3.6.0-09df386a-v1-${{ hashFiles('scripts/prepare_uvc.sh', 'scripts/patch_uvc_probe.py') }}
+
       - name: Prepare customized AUSBC modules
-        run: bash scripts/prepare_uvc.sh
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -s uvc/libausbc/build.gradle && -s uvc/libuvc/build.gradle && -d uvc/libnative ]]; then
+            echo "Using cached prepared AUSBC modules"
+          else
+            bash scripts/prepare_uvc.sh
+          fi
 
-      - name: Build APK
-        run: gradle --no-daemon assembleDebug
+      - name: Run AI core, preprocessing and YOLO unit tests
+        run: gradle --no-daemon :ai-core:testDebugUnitTest :ai-preprocess:testDebugUnitTest :ai-yolo:testDebugUnitTest
 
-      - name: Upload debug APK
+      - name: Build DroneGCS and Test Lab debug APKs
+        run: gradle --no-daemon :app:assembleDebug :testlab:assembleDebug -Pnpu.libs="$GITHUB_WORKSPACE/build/qairt-2.52.0" -Plitert.cc.sdk="$LITERT_CC_SDK_DIR"
+
+      - name: Verify Qualcomm HTP libraries are packaged exactly once
+        shell: bash
+        run: |
+          set -euo pipefail
+          for APK in app/build/outputs/apk/debug/*.apk testlab/build/outputs/apk/debug/*.apk; do
+            test -f "$APK"
+            APK_LIBS="$(mktemp)"
+            trap 'rm -f "$APK_LIBS"' EXIT
+            unzip -Z1 "$APK" > "$APK_LIBS"
+            for library in \
+              libQnnSystem.so \
+              libQnnHtp.so \
+              libQnnHtpPrepare.so \
+              libQnnHtpV79Stub.so \
+              libQnnHtpV79Skel.so \
+              libLiteRt.so \
+              libLiteRtDispatch_Qualcomm.so \
+              libLiteRtCompilerPlugin_Qualcomm.so; do
+              count="$(awk -F/ -v lib="$library" '$1 == "lib" && $2 == "arm64-v8a" && $3 == lib { count++ } END { print count + 0 }' "$APK_LIBS")"
+              if [[ "$count" -ne 1 ]]; then
+                echo "ERROR: expected exactly one arm64-v8a/$library in $APK, found $count"
+                exit 1
+              fi
+            done
+            rm -f "$APK_LIBS"
+            trap - EXIT
+          done
+
+      - name: Upload DroneGCS debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: DroneGCS-debug
+          name: DroneGCS-LiteRT-QNN-debug
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Upload DroneGCS Test Lab APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: DroneGCS-Test-Lab-debug
+          path: testlab/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
+

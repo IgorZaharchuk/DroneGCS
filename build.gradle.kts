@@ -5,6 +5,15 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose") version "2.4.10" apply false
 }
 
+allprojects {
+    configurations.configureEach {
+        // Kotlin 1.8+ folds the JDK 7/8 extension classes into kotlin-stdlib.
+        // Exclude legacy split artifacts pulled by older UVC test dependencies.
+        exclude(group = "org.jetbrains.kotlin", module = "kotlin-stdlib-jdk7")
+        exclude(group = "org.jetbrains.kotlin", module = "kotlin-stdlib-jdk8")
+    }
+}
+
 extra["versionNameString"] = "3.6.0"
 extra["versionCode"] = 129
 extra["versionCompiler"] = 37

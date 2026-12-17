@@ -1,0 +1,191 @@
+package ru.dronegcs.ai.core
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.nio.ByteBuffer
+import java.util.Collections
+import java.util.concurrent.AbstractExecutorService
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
+class LatestFrameProcessorTest {
+    @Test
+    fun replacesStalePendingFrameAndClosesEveryFrame() {
+        val firstStarted = CountDownLatch(1)
+        val releaseFirst = CountDownLatch(1)
+        val allClosed = CountDownLatch(3)
+        val processed = Collections.synchronizedList(mutableListOf<Long>())
+        val frames = (1L..3L).map { FakeFrame(it, allClosed) }
+        val detector = object : Detector {
+            override val backendName = "test"
+            override fun initialize() = Unit
+            override fun detect(frame: VideoFrame): InferenceResult {
+                if (frame.timestampNs == 1L) {
+                    firstStarted.countDown()
+                    check(releaseFirst.await(2, TimeUnit.SECONDS))
+                }
+                processed += frame.timestampNs
+                return InferenceResult(frame.timestampNs, 10L, 20L, emptyList())
+            }
+            override fun close() = Unit
+        }
+        val completed = CountDownLatch(2)
+        val processor = LatestFrameProcessor(detector, { completed.countDown() })
+
+        processor.submit(frames[0])
+        assertTrue(firstStarted.await(2, TimeUnit.SECONDS))
+        processor.submit(frames[1])
+        processor.submit(frames[2])
+        releaseFirst.countDown()
+
+        assertTrue(completed.await(2, TimeUnit.SECONDS))
+        assertTrue(allClosed.await(2, TimeUnit.SECONDS))
+        processor.close()
+        assertEquals(listOf(1L, 3L), processed.toList())
+        assertEquals(1L, processor.replacedFrames)
+        assertTrue(frames.all { it.closed })
+    }
+
+    @Test
+    fun closesFrameSubmittedAfterProcessorClosed() {
+        val detector = object : Detector {
+            override val backendName = "test"
+            override fun initialize() = Unit
+            override fun detect(frame: VideoFrame) =
+                InferenceResult(frame.timestampNs, 1L, 2L, emptyList())
+            override fun close() = Unit
+        }
+        val processor = LatestFrameProcessor(detector, {})
+        processor.close()
+        val frame = FakeFrame(9L)
+        processor.submit(frame)
+        assertTrue(frame.closed)
+    }
+
+    @Test
+    fun closesPendingSourceFrameWhenPreprocessExecutorRejects() {
+        val initialized = CountDownLatch(1)
+        val errorReported = CountDownLatch(1)
+        val detector = object : PipelinedDetector {
+            override val backendName = "test-pipeline"
+            override fun initialize() { initialized.countDown() }
+            override fun preprocess(frame: VideoFrame): PreparedAiFrame? =
+                throw AssertionError("Rejected preprocess task must not run")
+            override fun detectPrepared(frame: PreparedAiFrame) =
+                InferenceResult(frame.frameTimestampNs, 1L, 2L, emptyList())
+            override fun close() = Unit
+        }
+        val processor = LatestFrameProcessor(
+            detector = detector,
+            onResult = {},
+            onError = { errorReported.countDown() },
+            preprocessExecutor = RejectingExecutor(),
+        )
+        assertTrue(initialized.await(2, TimeUnit.SECONDS))
+
+        val frame = FakeFrame(10L)
+        processor.submit(frame)
+
+        assertTrue(errorReported.await(2, TimeUnit.SECONDS))
+        assertTrue(frame.closed)
+        processor.close()
+    }
+
+    @Test
+    fun closesPreparedFrameAndResetsInferenceScheduleWhenExecutorRejects() {
+        val initialized = CountDownLatch(1)
+        val errorReported = CountDownLatch(1)
+        val preparedRef = AtomicReference<FakePreparedFrame?>()
+        val detector = object : PipelinedDetector {
+            override val backendName = "test-pipeline"
+            override fun initialize() { initialized.countDown() }
+            override fun preprocess(frame: VideoFrame): PreparedAiFrame =
+                FakePreparedFrame(frame.timestampNs).also(preparedRef::set)
+            override fun detectPrepared(frame: PreparedAiFrame) =
+                InferenceResult(frame.frameTimestampNs, 1L, 2L, emptyList())
+            override fun close() = Unit
+        }
+        val inferenceExecutor = ToggleExecutor()
+        val processor = LatestFrameProcessor(
+            detector = detector,
+            onResult = {},
+            onError = { errorReported.countDown() },
+            executor = inferenceExecutor,
+        )
+        assertTrue(initialized.await(2, TimeUnit.SECONDS))
+        inferenceExecutor.reject = true
+
+        val frame = FakeFrame(11L)
+        processor.submit(frame)
+
+        assertTrue(errorReported.await(2, TimeUnit.SECONDS))
+        assertTrue(frame.closed)
+        assertTrue(preparedRef.get()?.closed == true)
+        processor.close()
+    }
+
+    private class FakePreparedFrame(
+        override val frameTimestampNs: Long,
+    ) : PreparedAiFrame {
+        override val frameReceivedNs = 0L
+        override val sourceWidth = 2
+        override val sourceHeight = 2
+        override val sourceRotationDegrees = 0
+        @Volatile var closed = false
+            private set
+        override fun close() { closed = true }
+    }
+
+    private class RejectingExecutor : AbstractExecutorService() {
+        @Volatile private var stopped = false
+        override fun execute(command: Runnable) {
+            throw RejectedExecutionException("test rejection")
+        }
+        override fun shutdown() { stopped = true }
+        override fun shutdownNow(): MutableList<Runnable> {
+            stopped = true
+            return mutableListOf()
+        }
+        override fun isShutdown() = stopped
+        override fun isTerminated() = stopped
+        override fun awaitTermination(timeout: Long, unit: TimeUnit) = stopped
+    }
+
+    private class ToggleExecutor : AbstractExecutorService() {
+        private val delegate: ExecutorService = Executors.newSingleThreadExecutor()
+        @Volatile var reject = false
+        override fun execute(command: Runnable) {
+            if (reject) throw RejectedExecutionException("test rejection")
+            delegate.execute(command)
+        }
+        override fun shutdown() = delegate.shutdown()
+        override fun shutdownNow(): MutableList<Runnable> = delegate.shutdownNow()
+        override fun isShutdown() = delegate.isShutdown
+        override fun isTerminated() = delegate.isTerminated
+        override fun awaitTermination(timeout: Long, unit: TimeUnit) =
+            delegate.awaitTermination(timeout, unit)
+    }
+
+    private class FakeFrame(
+        override val timestampNs: Long,
+        private val closeLatch: CountDownLatch? = null,
+    ) : VideoFrame {
+        override val width = 2
+        override val height = 2
+        override val pixelFormat = PixelFormat.NV21
+        override val planes = listOf(FramePlane(ByteBuffer.allocate(6), 2, 1))
+        @Volatile var closed = false
+            private set
+        override fun close() {
+            if (!closed) {
+                closed = true
+                closeLatch?.countDown()
+            }
+        }
+    }
+}
