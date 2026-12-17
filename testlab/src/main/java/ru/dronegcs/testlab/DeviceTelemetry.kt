@@ -66,7 +66,7 @@ internal class DeviceTelemetry(private val context: Context) {
             ?: return null
         val values = line.trim().split(Regex("\\s+")).drop(1).mapNotNull { it.toLongOrNull() }
         if (values.size < 5) return null
-        val total = values.sum()
+        val total = values.take(8).sum()
         val idle = values[3] + values[4]
         val current = CpuCounters(total, idle)
         val previous = previousCpu
