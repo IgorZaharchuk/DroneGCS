@@ -8,11 +8,6 @@ import android.os.SystemClock
 import ru.dronegcs.ai.core.FramePlane
 import ru.dronegcs.ai.core.PixelFormat
 import ru.dronegcs.ai.core.VideoFrame
-import java.io.File
-import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
-import java.security.MessageDigest
 import java.nio.ByteBuffer
 
 /**
@@ -23,8 +18,15 @@ internal class VirtualVideoSource(
     context: Context,
     private val startPositionUs: Long = 0L,
 ) : AutoCloseable {
-    private val videoFile = obtainVideo(context.applicationContext)
-    private val extractor = MediaExtractor()
+    private val extractor = MediaExtractor().apply {
+        context.assets.openFd(TEST_VIDEO_ASSET).use { descriptor ->
+            setDataSource(
+                descriptor.fileDescriptor,
+                descriptor.startOffset,
+                descriptor.length,
+            )
+        }
+    }
     private val trackIndex: Int
     private val format: MediaFormat
     private var decoder: MediaCodec
@@ -165,115 +167,6 @@ internal class VirtualVideoSource(
     }
 
     companion object {
-        private const val VIDEO_URL =
-            "https://github.com/IgorZaharchuk/DroneGCS/releases/download/Testvideo/Screen_Recording_20261217_111637_YouTube.mp4"
-        private const val EXPECTED_SHA256 =
-            "5fde84dc63832eb28099b0ed3b690896479feca7ce43d69e339b5fe7c1ea3f42"
-        private const val EXPECTED_BYTES = 20_549_518L
-        private const val DOWNLOAD_ATTEMPTS = 3
-        private const val CONNECT_TIMEOUT_MS = 30_000
-        private const val READ_TIMEOUT_MS = 90_000
-
-        private fun obtainVideo(context: Context): File {
-            val file = File(context.cacheDir, "testvideo-v1.mp4")
-            if (isValidVideo(file)) return file
-
-            val partial = File(context.cacheDir, "testvideo-v1.mp4.part")
-            if (partial.length() > EXPECTED_BYTES) partial.delete()
-
-            var lastError: Throwable? = null
-            for (attempt in 1..DOWNLOAD_ATTEMPTS) {
-                try {
-                    downloadAttempt(partial)
-                    check(isValidVideo(partial)) {
-                        "Testvideo size/checksum validation failed: ${partial.length()} bytes"
-                    }
-                    if (file.exists() && !file.delete()) {
-                        error("Unable to replace invalid cached Testvideo")
-                    }
-                    check(partial.renameTo(file)) { "Unable to finalize downloaded Testvideo cache" }
-                    return file
-                } catch (error: Exception) {
-                    lastError = error
-                    // A complete but corrupt partial cannot be resumed; fetch it again from byte zero.
-                    if (partial.length() == EXPECTED_BYTES) partial.delete()
-                    if (attempt < DOWNLOAD_ATTEMPTS) {
-                        SystemClock.sleep(1_500L * attempt)
-                    }
-                }
-            }
-            throw IOException(
-                "Testvideo download failed after $DOWNLOAD_ATTEMPTS attempts; " +
-                    "partial=${partial.length()}/$EXPECTED_BYTES bytes",
-                lastError,
-            )
-        }
-
-        private fun downloadAttempt(partial: File) {
-            val offset = partial.length()
-            if (offset == EXPECTED_BYTES) return
-            val connection = (URL(VIDEO_URL).openConnection() as HttpURLConnection).apply {
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                instanceFollowRedirects = true
-                requestMethod = "GET"
-                setRequestProperty("User-Agent", "DroneGCS-TestLab/1.0")
-                setRequestProperty("Accept", "application/octet-stream")
-                if (offset > 0L) setRequestProperty("Range", "bytes=$offset-")
-            }
-            try {
-                connection.connect()
-                val response = connection.responseCode
-                val append = when (response) {
-                    HttpURLConnection.HTTP_PARTIAL -> {
-                        val contentRange = connection.getHeaderField("Content-Range").orEmpty()
-                        check(contentRange.startsWith("bytes $offset-")) {
-                            "Invalid Testvideo Content-Range for resume: $contentRange"
-                        }
-                        true
-                    }
-                    HttpURLConnection.HTTP_OK -> false // Server ignored Range; restart cleanly.
-                    else -> throw IOException("Testvideo download failed: HTTP $response")
-                }
-                val expectedRemaining = EXPECTED_BYTES - if (append) offset else 0L
-                val contentLength = connection.contentLengthLong
-                if (contentLength >= 0L) {
-                    check(contentLength == expectedRemaining) {
-                        "Unexpected Testvideo response length: $contentLength; expected $expectedRemaining"
-                    }
-                }
-                connection.inputStream.buffered().use { input ->
-                    partial.outputStream(append).buffered().use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        while (true) {
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            output.write(buffer, 0, count)
-                        }
-                    }
-                }
-                check(partial.length() == EXPECTED_BYTES) {
-                    "Incomplete Testvideo download: ${partial.length()}/$EXPECTED_BYTES bytes"
-                }
-            } finally {
-                connection.disconnect()
-            }
-        }
-
-        private fun isValidVideo(file: File): Boolean =
-            file.isFile && file.length() == EXPECTED_BYTES && sha256(file) == EXPECTED_SHA256
-
-        private fun sha256(file: File): String {
-            val digest = MessageDigest.getInstance("SHA-256")
-            file.inputStream().buffered().use { input ->
-                val buffer = ByteArray(64 * 1024)
-                while (true) {
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    digest.update(buffer, 0, count)
-                }
-            }
-            return digest.digest().joinToString("") { "%02x".format(it) }
-        }
+        private const val TEST_VIDEO_ASSET = "virtual-video/testvideo-v1.mp4"
     }
 }
