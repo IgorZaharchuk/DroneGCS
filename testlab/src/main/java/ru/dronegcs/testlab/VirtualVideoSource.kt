@@ -193,8 +193,10 @@ internal class VirtualVideoSource(
                     }
                     check(partial.renameTo(file)) { "Unable to finalize downloaded Testvideo cache" }
                     return file
-                } catch (error: Throwable) {
+                } catch (error: Exception) {
                     lastError = error
+                    // A complete but corrupt partial cannot be resumed; fetch it again from byte zero.
+                    if (partial.length() == EXPECTED_BYTES) partial.delete()
                     if (attempt < DOWNLOAD_ATTEMPTS) {
                         SystemClock.sleep(1_500L * attempt)
                     }
