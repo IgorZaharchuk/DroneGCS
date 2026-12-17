@@ -1,29 +1,40 @@
 package ru.dronegcs.testlab
 
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.os.BatteryManager
 import android.os.Build
+import android.os.Debug
 import android.os.PowerManager
+import android.os.Process
+import android.os.SystemClock
 import java.io.File
 import java.util.Locale
 import kotlin.math.abs
 
 /**
- * Best-effort, read-only device telemetry for Test Lab.
+ * Best-effort read-only telemetry.
  *
- * CPU utilization is calculated from /proc/stat deltas. GPU/NPU utilization is
- * shown only when the kernel exposes readable counters; missing counters stay N/A.
+ * App CPU comes from Android's Process API. Whole-device CPU comes from Linux
+ * /proc/stat when readable. GPU/NPU utilization is driver-dependent and is
+ * never fabricated when counters are unavailable.
  */
 internal class DeviceTelemetry(private val context: Context) {
     private data class CpuCounters(val total: Long, val idle: Long)
+    private data class CpuSample(val appCorePercent: Double?, val systemPercent: Double?)
     private data class DevfreqCounter(val name: String, val busy: File, val total: File)
     private data class CounterSample(val busy: Long, val total: Long)
 
+    private val coreCount = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+    private var previousWallMs = 0L
+    private var previousAppCpuMs = 0L
     private var previousCpu: CpuCounters? = null
     private val devfreqCounters: List<DevfreqCounter> = discoverDevfreqCounters()
     private val previousDevfreq = mutableMapOf<String, CounterSample>()
 
+    @Synchronized
     fun render(): String {
         val cpu = cpuUsage()
         val gpu = gpuUsage()
@@ -39,43 +50,137 @@ internal class DeviceTelemetry(private val context: Context) {
             runCatching { power.getThermalHeadroom(0) }
                 .getOrNull()
                 ?.takeIf { it.isFinite() && it >= 0f }
-                ?.let { String.format(Locale.US, "%.2f", it) }
+                ?.let { fmt(it) }
                 ?: "N/A"
         } else {
             "N/A"
         }
+        val memory = memoryUsage()
+        val battery = batteryInfo()
 
         return buildString {
             append("ТЕПЛОВОЙ РЕЖИМ  ").append(thermal)
                 .append(" · headroom ").append(headroom).append('\n')
-            append("CPU  ").append(cpu?.let { percent(it) } ?: "N/A")
-            append("     GPU  ").append(gpu?.let { percent(it) } ?: "N/A").append('\n')
-            append("NPU/HTP  ").append(npu?.let { percent(it) } ?: "N/A")
-            if (npu == null) append(" (счётчик драйвера недоступен)")
-            append('\n')
+            append("CPU app  ")
+                .append(cpu.appCorePercent?.let { "${fmt(it)}% одного ядра" } ?: "N/A (ожидание второго замера)")
+                .append(" · system  ").append(cpu.systemPercent?.let(::percent) ?: "N/A (/proc/stat недоступен)")
+                .append(" · cores ").append(coreCount).append('\n')
+            append("GPU  ").append(gpu?.let(::percent) ?: "N/A (счётчик драйвера недоступен)")
+                .append(" · NPU/HTP  ").append(npu?.let(::percent) ?: "N/A (счётчик драйвера недоступен)").append('\n')
+            append("RAM app PSS  ").append(memory.appPssMb?.let { "${fmt(it)} MB" } ?: "N/A")
+                .append(" · native ").append(memory.nativePssMb?.let { "${fmt(it)} MB" } ?: "N/A")
+                .append(" · Java heap ").append(memory.javaHeapMb?.let { "${fmt(it)} MB" } ?: "N/A").append('\n')
+            append("RAM system available  ").append(memory.availableSystemMb?.let { "${fmt(it)} MB" } ?: "N/A")
+                .append(" / ").append(memory.totalSystemMb?.let { "${fmt(it)} MB" } ?: "N/A").append('\n')
             append("Температуры  ")
             append("CPU ").append(temperatures["cpu"]?.let(::celsius) ?: "N/A")
             append(" · GPU ").append(temperatures["gpu"]?.let(::celsius) ?: "N/A")
             append(" · SoC ").append(temperatures["soc"]?.let(::celsius) ?: "N/A")
-            append(" · батарея ").append(batteryTemperature()?.let(::celsius) ?: "N/A")
+            append(" · батарея ").append(battery.temperatureC?.let(::celsius) ?: "N/A").append('\n')
+            append("Батарея  ").append(battery.status)
+                .append(" · ").append(battery.currentMa?.let { "${fmt(it)} mA" } ?: "ток N/A")
+                .append(" · ").append(battery.voltageV?.let { "${fmt(it)} V" } ?: "напряжение N/A")
+                .append(" · ").append(battery.levelPercent?.let { "${it}%" } ?: "заряд N/A")
         }
     }
 
-    private fun cpuUsage(): Double? {
-        val line = runCatching { File("/proc/stat").useLines { lines -> lines.firstOrNull() } }.getOrNull()
-            ?: return null
+    private fun cpuUsage(): CpuSample {
+        val wallMs = SystemClock.elapsedRealtime()
+        val appCpuMs = Process.getElapsedCpuTime()
+        val appPercent = if (previousWallMs == 0L || wallMs <= previousWallMs) {
+            null
+        } else {
+            val deltaWall = wallMs - previousWallMs
+            val deltaCpu = (appCpuMs - previousAppCpuMs).coerceAtLeast(0L)
+            deltaCpu * 100.0 / deltaWall
+        }
+        previousWallMs = wallMs
+        previousAppCpuMs = appCpuMs
+
+        val system = readSystemCpuCounters()
+        val systemPercent = if (system != null && previousCpu != null) {
+            val totalDelta = system.total - previousCpu!!.total
+            val idleDelta = system.idle - previousCpu!!.idle
+            if (totalDelta > 0L && idleDelta >= 0L) {
+                ((totalDelta - idleDelta).toDouble() / totalDelta * 100.0).coerceIn(0.0, 100.0)
+            } else null
+        } else null
+        previousCpu = system
+        return CpuSample(appPercent, systemPercent)
+    }
+
+    private fun readSystemCpuCounters(): CpuCounters? {
+        val line = runCatching {
+            File("/proc/stat").useLines { lines -> lines.firstOrNull() }
+        }.getOrNull() ?: return null
         val values = line.trim().split(Regex("\\s+")).drop(1).mapNotNull { it.toLongOrNull() }
         if (values.size < 5) return null
-        val total = values.take(8).sum()
-        val idle = values[3] + values[4]
-        val current = CpuCounters(total, idle)
-        val previous = previousCpu
-        previousCpu = current
-        if (previous == null) return null
-        val totalDelta = current.total - previous.total
-        val idleDelta = current.idle - previous.idle
-        if (totalDelta <= 0L || idleDelta < 0L) return null
-        return ((totalDelta - idleDelta).toDouble() / totalDelta * 100.0).coerceIn(0.0, 100.0)
+        return CpuCounters(values.take(8).sum(), values[3] + values[4])
+    }
+
+    private data class MemorySample(
+        val appPssMb: Double?,
+        val nativePssMb: Double?,
+        val javaHeapMb: Double?,
+        val availableSystemMb: Double?,
+        val totalSystemMb: Double?,
+    )
+
+    private fun memoryUsage(): MemorySample {
+        val debug = runCatching {
+            Debug.MemoryInfo().also { Debug.getMemoryInfo(it) }
+        }.getOrNull()
+        val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val system = ActivityManager.MemoryInfo()
+        val systemRead = runCatching { activityManager.getMemoryInfo(system) }.isSuccess
+        val runtime = Runtime.getRuntime()
+        return MemorySample(
+            appPssMb = debug?.totalPss?.toDouble()?.div(1024.0),
+            nativePssMb = debug?.nativePss?.toDouble()?.div(1024.0),
+            javaHeapMb = (runtime.totalMemory() - runtime.freeMemory()).toDouble() / 1_048_576.0,
+            availableSystemMb = if (systemRead) system.availMem.toDouble() / 1_048_576.0 else null,
+            totalSystemMb = if (systemRead) system.totalMem.toDouble() / 1_048_576.0 else null,
+        )
+    }
+
+    private data class BatterySample(
+        val status: String,
+        val temperatureC: Double?,
+        val currentMa: Double?,
+        val voltageV: Double?,
+        val levelPercent: Int?,
+    )
+
+    private fun batteryInfo(): BatterySample {
+        val intent = runCatching {
+            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull()
+        val statusCode = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN)
+            ?: BatteryManager.BATTERY_STATUS_UNKNOWN
+        val status = when (statusCode) {
+            BatteryManager.BATTERY_STATUS_CHARGING -> "заряжается"
+            BatteryManager.BATTERY_STATUS_FULL -> "полная"
+            BatteryManager.BATTERY_STATUS_DISCHARGING -> "разряжается"
+            BatteryManager.BATTERY_STATUS_NOT_CHARGING -> "не заряжается"
+            else -> "неизвестно"
+        }
+        val batteryManager = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+        val currentUa = runCatching {
+            batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+        }.getOrNull()?.takeUnless { it == Int.MIN_VALUE }
+        val temperature = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
+            ?.takeIf { it != Int.MIN_VALUE && it > 0 }?.div(10.0)
+        val voltage = intent?.getIntExtra(BatteryManager.EXTRA_VOLTAGE, Int.MIN_VALUE)
+            ?.takeIf { it != Int.MIN_VALUE && it > 0 }?.div(1000.0)
+        val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+        return BatterySample(
+            status = status,
+            temperatureC = temperature,
+            currentMa = currentUa?.div(1000.0),
+            voltageV = voltage,
+            levelPercent = if (level >= 0 && scale > 0) (level * 100 / scale) else null,
+        )
     }
 
     private fun gpuUsage(): Double? {
@@ -162,19 +267,12 @@ internal class DeviceTelemetry(private val context: Context) {
         return result
     }
 
-    private fun batteryTemperature(): Double? {
-        val intent = runCatching {
-            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        }.getOrNull() ?: return null
-        val deciCelsius = intent.getIntExtra("temperature", Int.MIN_VALUE)
-        return if (deciCelsius == Int.MIN_VALUE || deciCelsius <= 0) null else deciCelsius / 10.0
-    }
-
     private fun readLong(file: File): Long? =
         runCatching { file.readText().trim().toLongOrNull() }.getOrNull()
 
-    private fun percent(value: Double) = String.format(Locale.US, "%.0f%%", value)
-    private fun celsius(value: Double) = String.format(Locale.US, "%.1f°C", value)
+    private fun percent(value: Double) = "${fmt(value)}%"
+    private fun fmt(value: Double) = String.format(Locale.US, "%.1f", value)
+    private fun celsius(value: Double) = "${fmt(value)}°C"
 
     private fun thermalName(status: Int) = when (status) {
         0 -> "NONE"
