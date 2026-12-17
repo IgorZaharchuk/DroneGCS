@@ -109,6 +109,9 @@ internal object HtpTuningBenchmark {
         Profile("fp32-vulkan-o3", "FP32 · O3 + BURST", options = qnn(
             performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST,
             optimization = CompiledModel.QualcommOptions.OptimizationLevel.HTP_OPTIMIZE_FOR_INFERENCE_O3)),
+        Profile("fp32-o1-burst", "FP32 · O1 + BURST", options = qnn(
+            performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST,
+            optimization = CompiledModel.QualcommOptions.OptimizationLevel.HTP_OPTIMIZE_FOR_INFERENCE)),
     )
 
     fun run(context: Context, shouldStop: () -> Boolean): TestOutcome {
