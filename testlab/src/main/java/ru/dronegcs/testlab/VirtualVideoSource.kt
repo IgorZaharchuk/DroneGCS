@@ -182,10 +182,11 @@ internal class VirtualVideoSource(
         val uPlane = image.planes[1]
         val vPlane = image.planes[2]
         val y = yPlane.buffer.duplicate()
+        val yBasePosition = y.position()
         if (yPlane.pixelStride == 1) {
             val rowBytes = ByteArray(frameWidth)
             for (row in 0 until frameHeight) {
-                val sourceRow = y.position() + (crop.top + row) * yPlane.rowStride + crop.left
+                val sourceRow = yBasePosition + (crop.top + row) * yPlane.rowStride + crop.left
                 y.position(sourceRow)
                 y.get(rowBytes, 0, frameWidth)
                 output.position(row * frameWidth)
@@ -193,7 +194,7 @@ internal class VirtualVideoSource(
             }
         } else {
             for (row in 0 until frameHeight) {
-                val sourceRow = y.position() + (crop.top + row) * yPlane.rowStride + crop.left * yPlane.pixelStride
+                val sourceRow = yBasePosition + (crop.top + row) * yPlane.rowStride + crop.left * yPlane.pixelStride
                 for (column in 0 until frameWidth) {
                     output.put(row * frameWidth + column, y.get(sourceRow + column * yPlane.pixelStride))
                 }
