@@ -39,7 +39,6 @@ internal class VirtualVideoSource(
     val sourceHeight: Int
 
     init {
-        extractor.setDataSource(videoFile.absolutePath)
         trackIndex = (0 until extractor.trackCount).firstOrNull {
             extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
         } ?: error("Testvideo contains no video track")
