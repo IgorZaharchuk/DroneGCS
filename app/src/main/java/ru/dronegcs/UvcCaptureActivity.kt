@@ -675,8 +675,20 @@ class UvcCaptureFragment : CameraFragment() {
             setPadding(dp(8), 0, dp(8), 0)
             setOnClickListener { copyDiagnosticsReport() }
         }
+        val hideDiagnosticsButton = Button(context).apply {
+            text = "×"
+            textSize = 20f
+            minWidth = dp(40)
+            minHeight = dp(40)
+            setPadding(0, 0, 0, 0)
+            setOnClickListener {
+                diagnosticsPanel.visibility = View.GONE
+                showDiagnosticsButton.visibility = View.VISIBLE
+            }
+        }
         panelHeader.addView(panelTitle)
         panelHeader.addView(copyDiagnosticsButton)
+        panelHeader.addView(hideDiagnosticsButton)
         val panelContent = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, dp(5), 0, 0)
@@ -723,23 +735,6 @@ class UvcCaptureFragment : CameraFragment() {
                 visibility = View.GONE
             }
         }
-        val hideDiagnosticsButton = Button(context).apply {
-            text = "×"
-            textSize = 20f
-            minWidth = dp(44)
-            minHeight = dp(40)
-            setPadding(0, 0, 0, 0)
-            setOnClickListener {
-                diagnosticsPanel.visibility = View.GONE
-                showDiagnosticsButton.visibility = View.VISIBLE
-            }
-        }
-        val hideParams = FrameLayout.LayoutParams(
-            dp(44), dp(40), Gravity.TOP or Gravity.END
-        ).apply {
-            setMargins(0, dp(40), dp(8), 0)
-        }
-        root.addView(hideDiagnosticsButton, hideParams)
         val showParams = FrameLayout.LayoutParams(
             dp(58), dp(44), Gravity.TOP or Gravity.END
         ).apply {
