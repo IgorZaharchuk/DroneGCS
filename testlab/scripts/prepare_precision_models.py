@@ -30,7 +30,7 @@ EXPECTED_BYTES = 20_549_518
 INPUT_SIZES = (960, 1280)
 QUANTIZATIONS = (("int8", 8), ("w8a16", "w8a16"))
 CALIBRATION_SECONDS = (0.5, 18.0)
-CALIBRATION_SAMPLES = 48
+CALIBRATION_SAMPLES = 300
 COCO_NAMES = [
     "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck",
     "boat", "traffic light", "fire hydrant", "stop sign", "parking meter", "bench",
@@ -89,11 +89,27 @@ def prepare_calibration_data() -> Path:
         + i * (CALIBRATION_SECONDS[1] - CALIBRATION_SECONDS[0]) / (CALIBRATION_SAMPLES - 1)
         for i in range(CALIBRATION_SAMPLES)
     ]
-    for index, timestamp in enumerate(timestamps):
-        capture.set(cv2.CAP_PROP_POS_MSEC, timestamp * 1000)
+    target_index = 0
+    frame_index = 0
+    while target_index < len(timestamps):
         ok, frame = capture.read()
         if not ok or frame is None:
             capture.release()
+            raise RuntimeError(
+                f"Testvideo ended after {frame_index} decoded frames; "
+                f"only {target_index}/{CALIBRATION_SAMPLES} calibration frames collected"
+            )
+        frame_time = frame_index / fps
+        while target_index < len(timestamps) and frame_time >= timestamps[target_index]:
+            image_path = images / f"calibration-{target_index:03d}.jpg"
+            if not cv2.imwrite(str(image_path), frame, [cv2.IMWRITE_JPEG_QUALITY, 95]):
+                capture.release()
+                raise RuntimeError(f"Could not write {image_path}")
+            # Empty labels are intentional: this is activation calibration, not scoring.
+            (labels / f"calibration-{target_index:03d}.txt").write_text("", encoding="utf-8")
+            target_index += 1
+        frame_index += 1
+    capture.release()
             raise RuntimeError(f"Could not decode calibration frame at {timestamp:.2f}s")
         image_path = images / f"calibration-{index:03d}.jpg"
         if not cv2.imwrite(str(image_path), frame, [cv2.IMWRITE_JPEG_QUALITY, 95]):
