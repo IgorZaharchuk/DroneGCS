@@ -71,8 +71,10 @@ def obtain_video() -> None:
 def prepare_calibration_data() -> Path:
     images = WORK_DIR / "images"
     labels = WORK_DIR / "labels"
-    images.mkdir(parents=True, exist_ok=True)
-    labels.mkdir(parents=True, exist_ok=True)
+    for directory in (images, labels):
+        if directory.exists():
+            shutil.rmtree(directory)
+        directory.mkdir(parents=True)
 
     capture = cv2.VideoCapture(str(VIDEO))
     if not capture.isOpened():
