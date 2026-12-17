@@ -129,19 +129,40 @@ internal object HtpTuningBenchmark {
         val qualities = mutableMapOf<String, Quality?>()
         val lines = mutableListOf<String>()
         var baselineDetections: List<List<Detection>>? = null
+        var thermalAbort = false
         val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         val thermalBefore = if (android.os.Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else -1
 
-        for (profile in profiles) {
+        TestLabProgress.report("Подготовка HTP tuning", "Профилей: ${profiles.size}; 30 прогрев + 960 измерений на профиль", 0, profiles.size)
+        for ((profileIndex, profile) in profiles.withIndex()) {
             if (shouldStop()) break
+            val thermalNow = if (android.os.Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else -1
+            if (thermalNow >= 3) {
+                thermalAbort = true
+                lines += "THERMAL_STOP before ${profile.id}: ${thermalName(thermalNow)}"
+                TestLabProgress.report("Остановка по температуре", "Thermal status ${thermalName(thermalNow)}; новые профили не запускаются", profileIndex, profiles.size)
+                break
+            }
+            TestLabProgress.report(
+                "Подготовка HTP профиля",
+                "${profileIndex + 1}/${profiles.size} · ${profile.id}",
+                profileIndex,
+                profiles.size,
+            )
             val summary = try {
-                runProfile(context, profile, modelFile, shouldStop, baselineDetections)
+                runProfile(context, profile, profileIndex, profiles.size, modelFile, shouldStop, baselineDetections)
             } catch (error: Throwable) {
                 lines += "${profile.id}=UNSUPPORTED(${error.javaClass.simpleName}: ${error.message})"
                 continue
             }
             if (summary == null) {
-                lines += "${profile.id}=STOPPED"
+                val thermalNow = if (android.os.Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else -1
+                thermalAbort = thermalNow >= 3
+                lines += if (thermalAbort) {
+                    "${profile.id}=THERMAL_STOP(${thermalName(thermalNow)})"
+                } else {
+                    "${profile.id}=STOPPED"
+                }
                 break
             }
             summaries += summary
@@ -153,8 +174,15 @@ internal object HtpTuningBenchmark {
             }
             qualities[profile.id] = quality
             lines += formatSummary(summary, quality)
+            TestLabProgress.report(
+                "HTP профиль завершён",
+                "${profileIndex + 1}/${profiles.size} · ${profile.id}",
+                profileIndex + 1,
+                profiles.size,
+            )
         }
 
+        TestLabProgress.report("Анализ HTP tuning", "Сравнение качества и выбор профиля", profiles.size, profiles.size)
         val thermalAfter = if (android.os.Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else -1
         val eligible = summaries.filter { summary ->
             val quality = qualities[summary.profile.id]
@@ -183,8 +211,8 @@ internal object HtpTuningBenchmark {
             append("; qualityMetric=agreement-vs-FP32-proxy-not-ground-truth-mAP")
         }
         return when {
-            summaries.isEmpty() -> TestOutcome(TestStatus.FAIL, report)
-            shouldStop() -> TestOutcome(TestStatus.SKIP, report)
+            summaries.isEmpty() && !thermalAbort -> TestOutcome(TestStatus.FAIL, report)
+            shouldStop() || thermalAbort -> TestOutcome(TestStatus.SKIP, report)
             else -> TestOutcome(TestStatus.PASS, report)
         }
     }
@@ -192,6 +220,8 @@ internal object HtpTuningBenchmark {
     private fun runProfile(
         context: Context,
         profile: Profile,
+        profileIndex: Int,
+        profileCount: Int,
         fp32ModelFile: File,
         shouldStop: () -> Boolean,
         baseline: List<List<Detection>>?,
@@ -230,9 +260,31 @@ internal object HtpTuningBenchmark {
             }
             val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
             val thermalStart = if (android.os.Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else -1
+            TestLabProgress.report(
+                "Компиляция HTP",
+                "${profileIndex + 1}/${profileCount} · ${profile.id} · ожидание CompiledModel.create",
+                profileIndex,
+                profileCount,
+            )
             val compileStarted = SystemClock.elapsedRealtimeNanos()
             model = CompiledModel.create(modelFile.absolutePath, options, environment)
             val compileMs = elapsedMs(compileStarted)
+            val thermalAfterCompile = if (android.os.Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else -1
+            if (thermalAfterCompile >= 3) {
+                TestLabProgress.report(
+                    "Остановка по температуре",
+                    "${profile.id} · после компиляции thermal=${thermalName(thermalAfterCompile)}",
+                    profileIndex,
+                    profileCount,
+                )
+                return null
+            }
+            TestLabProgress.report(
+                "Создание HTP буферов",
+                "${profileIndex + 1}/${profileCount} · ${profile.id} · compile=${fmt(compileMs)} ms",
+                profileIndex,
+                profileCount,
+            )
             inputBuffers = model.createInputBuffers()
             outputBuffers = model.createOutputBuffers()
             check(inputBuffers.size == 1 && outputBuffers.size == 1) {
@@ -243,8 +295,26 @@ internal object HtpTuningBenchmark {
             val tensor = FloatArray(3 * INPUT_SIZE * INPUT_SIZE)
             val nv21 = ByteArray(activeSource.sourceWidth * activeSource.sourceHeight * 3 / 2)
             val samples = ArrayList<Sample>(MEASURED)
+            TestLabProgress.report(
+                "Прогрев HTP",
+                "${profileIndex + 1}/${profileCount} · ${profile.id} · 0/${WARMUP}",
+                profileIndex,
+                profileCount,
+                0,
+                WARMUP,
+            )
             for (index in 0 until WARMUP + MEASURED) {
                 if (shouldStop()) return null
+                val thermalNow = if (android.os.Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else -1
+                if (thermalNow >= 3) {
+                    TestLabProgress.report(
+                        "Остановка по температуре",
+                        "${profile.id} · кадр ${index} · thermal=${thermalName(thermalNow)}",
+                        profileIndex,
+                        profileCount,
+                    )
+                    return null
+                }
                 val frame = activeSource.nextFrame()
                 try {
                     require(frame.width * frame.height * 3 / 2 == nv21.size) {
@@ -284,6 +354,20 @@ internal object HtpTuningBenchmark {
                         samples += Sample(
                             preprocessMs, writeMs, runMs, readMs, decodeMs, nativeRunMs,
                             decoded.detections,
+                        )
+                    }
+                    if (index == WARMUP - 1 || index >= WARMUP &&
+                        ((index - WARMUP + 1) % 5 == 0 || index == WARMUP + MEASURED - 1)
+                    ) {
+                        val isWarmup = index < WARMUP
+                        val completed = if (isWarmup) index + 1 else index - WARMUP + 1
+                        TestLabProgress.report(
+                            if (isWarmup) "Прогрев HTP" else "Измерение HTP",
+                            "${profileIndex + 1}/${profileCount} · ${profile.id} · ${completed}/${if (isWarmup) WARMUP else MEASURED}",
+                            profileIndex,
+                            profileCount,
+                            completed,
+                            if (isWarmup) WARMUP else MEASURED,
                         )
                     }
                 } finally {
