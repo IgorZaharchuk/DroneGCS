@@ -73,6 +73,7 @@ internal object ModelPrecisionBenchmark {
         val thermalStart: Int,
         val thermalEnd: Int,
         val samples: List<Sample>,
+        val sourceTiming: String,
     )
 
     private val profiles = listOf(
@@ -280,6 +281,7 @@ internal object ModelPrecisionBenchmark {
             )
             for (index in 0 until WARMUP + MEASURED) {
                 if (shouldStop()) return null
+                if (index == WARMUP) activeSource.resetTimingStats()
                 val frame = activeSource.nextFrame()
                 try {
                     require(frame.width * frame.height * 3 / 2 == nv21.size) {
@@ -371,6 +373,7 @@ internal object ModelPrecisionBenchmark {
                 thermalStart = thermalStart,
                 thermalEnd = thermalStatus(power),
                 samples = samples,
+                sourceTiming = activeSource.timingSummary(),
             )
         } finally {
             source?.close()
@@ -397,7 +400,7 @@ internal object ModelPrecisionBenchmark {
             "nativeRun[p50/p95]=${fmt(p({ it.nativeRunMs }, .50))}/${fmt(p({ it.nativeRunMs }, .95))}," +
             "htpCall[p50/p95]=${fmt(p({ it.runMs }, .50))}/${fmt(p({ it.runMs }, .95))}," +
             "preprocess[p50]=${fmt(p({ it.preprocessMs }, .50))},write[p50]=${fmt(p({ it.writeMs }, .50))}," +
-            "read[p50]=${fmt(p({ it.readMs }, .50))},decode[p50]=${fmt(p({ it.decodeMs }, .50))}," +
+            "read[p50]=${fmt(p({ it.readMs }, .50))},decode[p50]=${fmt(p({ it.decodeMs }, .50))},source=${summary.sourceTiming}," +
             "detections=${samples.sumOf { it.detections.size }},person=${samples.sumOf { sample -> sample.detections.count { it.classId == 0 } }},car=${samples.sumOf { sample -> sample.detections.count { it.classId == 2 } }}," +
             (sameSizeQuality?.let {
                 "sameSizeAgreementPrecision=${fmt(it.precision * 100)}%,sameSizeAgreementRecall=${fmt(it.recall * 100)}%,personP/R=${fmt(it.personPrecision * 100)}/${fmt(it.personRecall * 100)}%,carP/R=${fmt(it.carPrecision * 100)}/${fmt(it.carRecall * 100)}%,meanConfidenceDelta=${fmt(it.meanConfidenceDelta)},"
