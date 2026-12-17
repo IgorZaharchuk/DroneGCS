@@ -173,7 +173,7 @@ internal object ModelPrecisionBenchmark {
             append("model=YOLO11n-COCO; profiles=FP32,INT8,W8A16 x 960,1280; ")
             append("warmup=$WARMUP; measured=$MEASURED; ")
             append("calibration=Testvideo-0.5..18.0s-48frames; evaluation=Testvideo-20..30s-held-out; ")
-            append("input=NV21-to-Vulkan-CHW-FP32; externalModelIO=FP32; ")
+            append("input=NV21-to-Vulkan-CHW-FP32; externalModelIO=FP32; transport=LiteRT-TensorBuffer-writeFloat-not-production-FastRPC-one-copy; ")
             append("backend=Qualcomm-HTP-NPU-only; cpuFallback=disabled; ")
             append("qualityGate=same-resolution-vs-FP32-agreement-precision/recall>=99%-overall-and-person/car,thermal<SEVERE; ")
             append("thermalBefore=${thermalName(thermalBefore)}; thermalAfter=${thermalName(thermalAfter)}; ")
