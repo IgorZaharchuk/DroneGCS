@@ -6,6 +6,10 @@
         android:label="DroneGCS Test Lab"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:usesCleartextTraffic="false">
+        <service
+            android:name=".HtpTuningWorkerService"
+            android:exported="false"
+            android:process=":htpworker" />
         <activity
             android:name=".TestLabActivity"
             android:configChanges="keyboardHidden|orientation|screenSize"
