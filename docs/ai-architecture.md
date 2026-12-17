@@ -45,12 +45,13 @@ resolution or frame rate.
 
 ## Models and export
 
-The CI workflow exports the pinned Ultralytics YOLO11n COCO checkpoint to a
-640x640 FP32 LiteRT model and places the generated `yolo11n.tflite` in the
-app assets directory before Android compilation. The export script verifies
-the exact model contract expected by the Kotlin adapter: NCHW RGB float32
-input `[1,3,640,640]` and raw detection output `[1,84,8400]`.
-The binary model is generated in CI and is not committed to the repository.
+The CI workflow exports the pinned Ultralytics YOLO11n COCO checkpoint to
+FP32 LiteRT profiles at 960x960 and 1280x1280. The production diagnostic
+defaults to 960x960; its expected raw output is `[1,84,18900]` (84 x 18,900
+values). The 1280 profile is a separate benchmark candidate, not an automatic
+fallback. The binary model is generated in CI and is not committed to the
+repository. Keep model input/output dimensions synchronized with the export
+workflow and Kotlin adapter; do not rely on stale 640x640 assumptions.
 
 YOLO11 is distributed by Ultralytics under AGPL-3.0 by default, including
 pretrained checkpoints. Review the model license before redistributing builds
@@ -135,9 +136,12 @@ pixels, 80 class scores, and no additional objectness channel.
 6. Verify Qualcomm QNN/HTP partitioning on Galaxy Z Fold 7 from runtime logs
    (`DispatchDelegate` versus CPU/XNNPACK), then benchmark actual NPU
    latency and any fallback partitions.
-7. Benchmark detection quality, confidence, frame age, inference FPS, power and
-   thermal behavior. Select AI input dimensions (including 640, 960 and 1280)
-   and inference-rate defaults from those measurements.
+7. Use the fixed Testvideo replay for repeatable detector throughput and
+   stage-latency comparisons; separately validate detection quality and
+   confidence on representative people/vehicle frames. The replay is not a
+   tracking benchmark. Select AI input dimensions (960 and 1280 profiles) and
+   inference-rate defaults from on-device measurements of latency, power and
+   thermal behavior.
 
 ## Native YOLO score reduction
 
