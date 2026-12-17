@@ -397,8 +397,7 @@ class UvcCaptureActivity : FragmentActivity() {
         preferences.edit().putString(KEY_ACTIVE_FORMAT, nextFormat).apply()
         pendingFormatRetry?.let(mainHandler::removeCallbacks)
         val retryGeneration = reconnectGeneration
-        val retry = Runnable {
-            pendingFormatRetry = null
+        val retry = Runnable {            pendingFormatRetry = null
             if (retryGeneration != reconnectGeneration || isFinishing || isDestroyed) return@Runnable
             val usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
             val device = usbManager.deviceList.values.firstOrNull(::isUvcVideoDevice)
@@ -797,8 +796,7 @@ class UvcCaptureFragment : CameraFragment() {
                 val usbDevice = getCurrentCamera()?.device ?: getDefaultCamera()
                 val deviceName = usbDevice?.productName ?: usbDevice?.deviceName ?: "UVC capture device"
                 val vendor = usbDevice?.vendorId?.toString(16)?.padStart(4, '0')
-                val product = usbDevice?.productId?.toString(16)?.padStart(4, '0')
-                deviceInfoText.text = "Device: $deviceName  |  VID:PID ${vendor ?: "????"}:${product ?: "????"}"
+                val product = usbDevice?.productId?.toString(16)?.padStart(4, '0')                deviceInfoText.text = "Device: $deviceName  |  VID:PID ${vendor ?: "????"}:${product ?: "????"}"
                 updateStatus("Requesting 1920×1080 @ 60 FPS (${requestedFormat.removePrefix("FORMAT_")}); verifying UVC PROBE/COMMIT…")
                 refreshSupportedModes()
 
@@ -1000,18 +998,16 @@ private class UvcDetectionOverlayView(context: Context) : View(context) {
         val sw = sourceWidth
         val sh = sourceHeight
         if (sw <= 0 || sh <= 0 || width <= 0 || height <= 0) return
-        val rotated = rotationDegrees == 90 || rotationDegrees == 270
-        val frameWidth = if (rotated) sh.toFloat() else sw.toFloat()
-        val frameHeight = if (rotated) sw.toFloat() else sh.toFloat()
-        val scale = maxOf(width / frameWidth, height / frameHeight)
-        val offsetX = (width - frameWidth * scale) / 2f
-        val offsetY = (height - frameHeight * scale) / 2f
+        // The UVC TextureView is MATCH_PARENT and aspect-ratio adjustment is disabled
+        // in CameraRequest. Android therefore maps the complete preview buffer to the
+        // complete view bounds; applying center-crop here shifts boxes horizontally.
+        // Detector boxes are already normalized back into source-frame coordinates.
         detections.forEach { detection ->
             val box = detection.box
-            val left = offsetX + box.left * frameWidth * scale
-            val top = offsetY + box.top * frameHeight * scale
-            val right = offsetX + box.right * frameWidth * scale
-            val bottom = offsetY + box.bottom * frameHeight * scale
+            val left = box.left * width
+            val top = box.top * height
+            val right = box.right * width
+            val bottom = box.bottom * height
             if (right <= left || bottom <= top) return@forEach
             canvas.drawRect(RectF(left, top, right, bottom), boxPaint)
             val label = "${detection.label} ${(detection.confidence * 100).toInt()}%"
