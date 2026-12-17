@@ -8,6 +8,7 @@ import android.os.SystemClock
 import ru.dronegcs.ai.core.FramePlane
 import ru.dronegcs.ai.core.PixelFormat
 import ru.dronegcs.ai.core.VideoFrame
+import ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor
 import java.nio.ByteBuffer
 
 /**
@@ -41,6 +42,8 @@ internal class VirtualVideoSource(
         private set
     var timedFrameCount: Long = 0
         private set
+    private var vulkanParityChecks = 0
+    private var vulkanParityPassed = 0
     val sourceWidth: Int
     val sourceHeight: Int
 
@@ -123,47 +126,40 @@ internal class VirtualVideoSource(
             frameWidth % 2 == 0 && frameHeight % 2 == 0) {
             "Decoder returned unsupported crop ${frameWidth}x${frameHeight}"
         }
-        val output = ByteBuffer.allocateDirect(frameWidth * frameHeight * 3 / 2)
         val yPlane = image.planes[0]
         val uPlane = image.planes[1]
         val vPlane = image.planes[2]
-        val y = yPlane.buffer
-        if (yPlane.pixelStride == 1) {
-            // Bulk-copy the common YUV_420_888 luma layout instead of doing two
-            // absolute ByteBuffer operations for every pixel.
-            val source = y.duplicate()
-            val rowBytes = ByteArray(frameWidth)
-            for (row in 0 until frameHeight) {
-                val sourceRow = (crop.top + row) * yPlane.rowStride + crop.left
-                source.position(sourceRow)
-                source.get(rowBytes, 0, frameWidth)
-                output.position(row * frameWidth)
-                output.put(rowBytes)
+        val y = yPlane.buffer.duplicate()
+        val u = uPlane.buffer.duplicate()
+        val v = vPlane.buffer.duplicate()
+        val output = ByteBuffer.allocateDirect(frameWidth * frameHeight * 3 / 2)
+        val converted = VulkanYuvPreprocessor.convertYuv420ToNv21(
+            y, y.position() + crop.top * yPlane.rowStride + crop.left * yPlane.pixelStride,
+            y.limit(), yPlane.rowStride, yPlane.pixelStride,
+            u, u.position() + (crop.top / 2) * uPlane.rowStride + (crop.left / 2) * uPlane.pixelStride,
+            u.limit(), uPlane.rowStride, uPlane.pixelStride,
+            v, v.position() + (crop.top / 2) * vPlane.rowStride + (crop.left / 2) * vPlane.pixelStride,
+            v.limit(), vPlane.rowStride, vPlane.pixelStride,
+            frameWidth, frameHeight, output,
+        )
+        check(converted) { "Vulkan YUV_420_888 to NV21 conversion failed" }
+
+        // Verify exact byte-for-byte layout against the CPU reference on the first frames.
+        if (vulkanParityChecks < PARITY_FRAME_COUNT) {
+            val expected = cpuConvertToNv21(image)
+            val actualBytes = ByteArray(output.capacity())
+            val expectedBytes = ByteArray(expected.capacity())
+            output.duplicate().apply { position(0); get(actualBytes) }
+            expected.duplicate().apply { position(0); get(expectedBytes) }
+            check(actualBytes.contentEquals(expectedBytes)) {
+                "Vulkan NV21 parity mismatch on frame ${vulkanParityChecks + 1}"
             }
-        } else {
-            for (row in 0 until frameHeight) {
-                val sourceRow = (crop.top + row) * yPlane.rowStride + crop.left * yPlane.pixelStride
-                for (column in 0 until frameWidth) {
-                    output.put(row * frameWidth + column, y.get(sourceRow + column * yPlane.pixelStride))
-                }
-            }
+            vulkanParityChecks++
+            vulkanParityPassed++
         }
-        val chromaOffset = frameWidth * frameHeight
-        val u = uPlane.buffer
-        val v = vPlane.buffer
-        for (row in 0 until frameHeight / 2) {
-            val sourceRow = crop.top / 2 + row
-            for (column in 0 until frameWidth / 2) {
-                val sourceColumn = crop.left / 2 + column
-                val uValue = u.get(sourceRow * uPlane.rowStride + sourceColumn * uPlane.pixelStride)
-                val vValue = v.get(sourceRow * vPlane.rowStride + sourceColumn * vPlane.pixelStride)
-                val target = chromaOffset + row * frameWidth + column * 2
-                output.put(target, vValue)
-                output.put(target + 1, uValue)
-            }
-        }
+
         output.position(0)
-        output.limit(frameWidth * frameHeight * 3 / 2)
+        output.limit(output.capacity())
         conversionWallNs += SystemClock.elapsedRealtimeNanos() - conversionStartNs
         val timestamp = SystemClock.elapsedRealtimeNanos()
         return object : VideoFrame {
@@ -175,6 +171,51 @@ internal class VirtualVideoSource(
             override val planes = listOf(FramePlane(output, frameWidth, 1))
             override fun close() = Unit
         }
+    }
+
+    private fun cpuConvertToNv21(image: android.media.Image): ByteBuffer {
+        val crop = image.cropRect
+        val frameWidth = crop.width()
+        val frameHeight = crop.height()
+        val output = ByteBuffer.allocateDirect(frameWidth * frameHeight * 3 / 2)
+        val yPlane = image.planes[0]
+        val uPlane = image.planes[1]
+        val vPlane = image.planes[2]
+        val y = yPlane.buffer.duplicate()
+        if (yPlane.pixelStride == 1) {
+            val rowBytes = ByteArray(frameWidth)
+            for (row in 0 until frameHeight) {
+                val sourceRow = y.position() + (crop.top + row) * yPlane.rowStride + crop.left
+                y.position(sourceRow)
+                y.get(rowBytes, 0, frameWidth)
+                output.position(row * frameWidth)
+                output.put(rowBytes)
+            }
+        } else {
+            for (row in 0 until frameHeight) {
+                val sourceRow = y.position() + (crop.top + row) * yPlane.rowStride + crop.left * yPlane.pixelStride
+                for (column in 0 until frameWidth) {
+                    output.put(row * frameWidth + column, y.get(sourceRow + column * yPlane.pixelStride))
+                }
+            }
+        }
+        val u = uPlane.buffer.duplicate()
+        val v = vPlane.buffer.duplicate()
+        val chromaOffset = frameWidth * frameHeight
+        for (row in 0 until frameHeight / 2) {
+            val sourceRow = crop.top / 2 + row
+            for (column in 0 until frameWidth / 2) {
+                val sourceColumn = crop.left / 2 + column
+                val uValue = u.get(u.position() + sourceRow * uPlane.rowStride + sourceColumn * uPlane.pixelStride)
+                val vValue = v.get(v.position() + sourceRow * vPlane.rowStride + sourceColumn * vPlane.pixelStride)
+                val target = chromaOffset + row * frameWidth + column * 2
+                output.put(target, vValue)
+                output.put(target + 1, uValue)
+            }
+        }
+        output.position(0)
+        output.limit(output.capacity())
+        return output
     }
 
     fun resetTimingStats() {
@@ -190,7 +231,7 @@ internal class VirtualVideoSource(
         val decodeWaitMs = (nextFrameMs - conversionMs).coerceAtLeast(0.0)
         fun fmt(value: Double) = "%.2f".format(java.util.Locale.US, value)
         return "sourceNextFrameMsAvg=${fmt(nextFrameMs)};" +
-            "yuvToNv21MsAvg=${fmt(conversionMs)};" +
+            "yuvToNv21MsAvg=${fmt(conversionMs)};converter=Vulkan;vulkanParity=${vulkanParityPassed}/${vulkanParityChecks};" +
             "sourceDecodeWaitMsAvg=${fmt(decodeWaitMs)};" +
             "sourceTimingFrames=$timedFrameCount"
     }
@@ -212,5 +253,6 @@ internal class VirtualVideoSource(
 
     companion object {
         private const val TEST_VIDEO_ASSET = "virtual-video/testvideo-v1.mp4"
+        private const val PARITY_FRAME_COUNT = 3
     }
 }
