@@ -36,13 +36,17 @@ See [video input detection and negotiation](video-input.md) for current behavior
 - [ ] Add a replaceable frame-processing interface.
 - [ ] Integrate OpenCV only where useful.
 - [ ] Benchmark inference runtimes and acceleration options on Exynos 2100.
-- [ ] Add recorded-video test cases and repeatable performance reports.
+- [x] Add a fixed MP4 release-video source and repeatable production HTP detector benchmark in Test Lab.
+- [ ] Run the recorded-video benchmark on Galaxy Z Fold 7 and review detection quality for people and vehicles.
+- [ ] Add a separate tracking evaluation for target ID continuity, temporary occlusion and reacquisition; detector-only results do not satisfy this criterion.
 
 ## Milestone 5 — integrated ground station
 - [ ] Flight display and status presentation.
 - [ ] Map and mission functionality.
 - [ ] Configuration and diagnostics.
 - [ ] Define and test safety behavior before considering any command or guidance features.
+
+The current fixed replay asset is the [Testvideo GitHub release](https://github.com/IgorZaharchuk/DroneGCS/releases/tag/Testvideo). Test Lab downloads and verifies the pinned MP4, decodes it with Android MediaCodec, and feeds NV21 frames to the production 960x960 Vulkan-to-HTP detector. The benchmark measures detector throughput and stage latency; it does not pace frames at the clip's nominal frame rate and does not measure live capture latency or tracking quality. See [AI engine architecture](ai-architecture.md) for the exact path and limitations.
 
 ## Out of scope for the first prototype
 
