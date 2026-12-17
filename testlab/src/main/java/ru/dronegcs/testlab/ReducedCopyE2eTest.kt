@@ -7,33 +7,18 @@ import ru.dronegcs.ai.core.PixelFormat
 import java.util.Locale
 import kotlin.math.roundToInt
 
-/**
- * Runs the exact production reduced-copy detector against deterministic NV21 frames.
- * This keeps the Lab and UVC application on the same detector/session/decoder code.
- */
+/** Runs the production reduced-copy detector on the same recorded people/vehicles clip. */
 internal object ReducedCopyE2eTest {
     private const val WARMUP = 30
     private const val MEASURED = 60
 
-    private data class Stages(
-        val prep: Double,
-        val write: Double,
-        val run: Double,
-        val read: Double,
-    )
-
-    private data class Decode(
-        val scores: Double,
-        val boxes: Double,
-        val nms: Double,
-        val wall: Double,
-    )
+    private data class Stages(val prep: Double, val write: Double, val run: Double, val read: Double)
+    private data class Decode(val scores: Double, val boxes: Double, val nms: Double, val wall: Double)
 
     fun run(context: Context, shouldStop: () -> Boolean): TestOutcome {
         val detector = Yolo11nReducedCopyDetector(context, inputSize = 960)
-        val source = VirtualVideoSource(context)
+        var source: VirtualVideoSource? = null
         val e2e = ArrayList<Double>(MEASURED)
-        val sourceMs = ArrayList<Double>(MEASURED)
         val nativeStages = ArrayList<Stages>(MEASURED)
         var decodeScores = 0.0
         var decodeBoxes = 0.0
@@ -43,23 +28,23 @@ internal object ReducedCopyE2eTest {
         var detections = 0
         var completed = 0
         var modelInit = "not reported"
+        var decodedFrameSize = "not reported"
 
         try {
+            source = VirtualVideoSource(context)
             detector.initialize()
             for (index in 0 until WARMUP + MEASURED) {
                 if (shouldStop()) {
                     return TestOutcome(TestStatus.SKIP, "Stopped after $completed measured frames")
                 }
-
-                val sourceStart = SystemClock.elapsedRealtimeNanos()
-                val frame = source.frame(index, PixelFormat.NV21)
-                val sourceDuration = elapsedMs(sourceStart)
+                val frame = source.nextFrame()
                 try {
-                    val plane = frame.planes.single()
-                    check(frame.pixelFormat == PixelFormat.NV21 && plane.buffer.isDirect) {
+                    check(frame.pixelFormat == PixelFormat.NV21 && frame.planes.single().buffer.isDirect) {
                         "Test input must be a direct NV21 buffer"
                     }
-
+                    if (decodedFrameSize == "not reported") {
+                        decodedFrameSize = "${frame.width}x${frame.height}"
+                    }
                     val inferenceStart = SystemClock.elapsedRealtimeNanos()
                     val result = detector.detect(frame)
                     val inferenceDuration = elapsedMs(inferenceStart)
@@ -70,7 +55,7 @@ internal object ReducedCopyE2eTest {
                         diagnostics.contains("copiesToHtpInput=1") &&
                         diagnostics.contains("inputPathFloatArray=false") &&
                         diagnostics.contains("cpuFallback=false")
-                    ) { "Production detector did not prove the reduced-copy HTP contract: $diagnostics" }
+                    ) { "Reduced-copy HTP contract not proven: $diagnostics" }
 
                     if (modelInit == "not reported") {
                         modelInit = diagnostics.lineSequence()
@@ -81,7 +66,6 @@ internal object ReducedCopyE2eTest {
                             "Unexpected YOLO11n output contract: $modelInit"
                         }
                     }
-
                     val stages = parseStages(diagnostics)
                         ?: error("Missing native stage timings: $diagnostics")
                     val decode = parseDecode(diagnostics)
@@ -89,7 +73,6 @@ internal object ReducedCopyE2eTest {
 
                     if (index >= WARMUP) {
                         e2e += inferenceDuration
-                        sourceMs += sourceDuration
                         nativeStages += stages
                         completed++
                         if (result.detections.isNotEmpty()) framesWithDetections++
@@ -105,14 +88,14 @@ internal object ReducedCopyE2eTest {
             }
 
             check(completed == MEASURED) { "Incomplete measured run: $completed/$MEASURED" }
-            check(framesWithDetections > 0) { "YOLO produced no detections in measured frames" }
+            check(framesWithDetections > 0) { "YOLO produced no detections in measured clip frames" }
 
             val report = buildString {
-                append("path=NV21->VulkanCHWFP32->oneMemcpy->LiteRT-FastRPC/DmaBuf->QualcommHTP->production-YOLO-decode+NMS; ")
-                append("input=960x960; source=1920x1080 NV21 synthetic; warmup=$WARMUP; measured=$completed; ")
+                append("path=release-MP4->MediaCodec->NV21-direct->VulkanCHWFP32->oneMemcpy->LiteRT-HTP->YOLO-decode+NMS; ")
+                append("source=Testvideo-v1; sourceResolution=${source.sourceWidth}x${source.sourceHeight}; decodedFrame=$decodedFrameSize; ")
+                append("warmup=$WARMUP; measured=$completed; decodedFrames=${source.decodedFrames}; ")
                 append("modelInit={$modelInit}; ")
                 append("e2eMs[p50/p95/max]=${fmt(p(e2e, .50))}/${fmt(p(e2e, .95))}/${fmt(e2e.maxOrNull() ?: 0.0)}; ")
-                append("sourceGenerationMs[p50/p95]=${fmt(p(sourceMs, .50))}/${fmt(p(sourceMs, .95))}; ")
                 append("vulkanPreprocessMs[p50/p95]=${fmt(p(nativeStages.map { it.prep }, .50))}/${fmt(p(nativeStages.map { it.prep }, .95))}; ")
                 append("htpInputTransferMs[p50/p95]=${fmt(p(nativeStages.map { it.write }, .50))}/${fmt(p(nativeStages.map { it.write }, .95))}; ")
                 append("htpRunMs[p50/p95]=${fmt(p(nativeStages.map { it.run }, .50))}/${fmt(p(nativeStages.map { it.run }, .95))}; ")
@@ -125,7 +108,7 @@ internal object ReducedCopyE2eTest {
         } catch (error: Throwable) {
             return TestOutcome(TestStatus.FAIL, "${error.javaClass.simpleName}: ${error.message}")
         } finally {
-            source.close()
+            source?.close()
             detector.close()
         }
     }
