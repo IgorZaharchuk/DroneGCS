@@ -2,7 +2,10 @@
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
 layout(set = 0, binding = 0, std430) readonly buffer InputBytes { uint words[]; } src;
-layout(set = 0, binding = 1, std430) writeonly buffer OutputTensor { float values[]; } dst;
+layout(set = 0, binding = 1, std430) buffer OutputTensor { uint words[]; } dst;
+void writeByte(int index, uint value) {
+    atomicOr(dst.words[index >> 2], (value & 255u) << uint((index & 3) * 8));
+}
 
 layout(push_constant) uniform Params {
     int width; int height;
@@ -16,6 +19,7 @@ layout(push_constant) uniform Params {
     int rotation; int nv21;
     int nv21Stride; int nv21Offset;
     float pad;
+    int outputNv21;
 } p;
 
 float byteAt(int index) {
@@ -67,10 +71,22 @@ void main() {
     if(q.x>=p.targetWidth || q.y>=p.targetHeight) return;
     int outIndex=q.y*p.targetWidth+q.x;
     int plane=p.targetWidth*p.targetHeight;
+    if (p.outputNv21 != 0) {
+        uint yValue = uint(byteAt(p.yOffset + q.y*p.yStride + q.x*p.yPixel));
+        writeByte(outIndex, yValue);
+        if ((q.x & 1) == 0 && (q.y & 1) == 0) {
+            int chroma = plane + (q.y / 2) * p.targetWidth + q.x;
+            uint uValue = uint(byteAt(p.uOffset + (q.y / 2)*p.uStride + (q.x / 2)*p.uPixel));
+            uint vValue = uint(byteAt(p.vOffset + (q.y / 2)*p.vStride + (q.x / 2)*p.vPixel));
+            writeByte(chroma, vValue);
+            writeByte(chroma + 1, uValue);
+        }
+        return;
+    }
     if(q.x<p.left || q.x>=p.left+p.resizedWidth || q.y<p.top || q.y>=p.top+p.resizedHeight) {
-        dst.values[outIndex]=p.pad;
-        dst.values[plane+outIndex]=p.pad;
-        dst.values[2*plane+outIndex]=p.pad;
+        dst.words[outIndex]=floatBitsToUint(p.pad);
+        dst.words[plane+outIndex]=floatBitsToUint(p.pad);
+        dst.words[2*plane+outIndex]=floatBitsToUint(p.pad);
         return;
     }
     int ox=q.x-p.left, oy=q.y-p.top;
