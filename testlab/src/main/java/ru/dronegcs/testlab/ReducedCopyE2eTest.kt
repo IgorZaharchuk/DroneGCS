@@ -115,7 +115,7 @@ internal object ReducedCopyE2eTest {
             check(framesWithDetections > 0) { "YOLO produced no detections in measured clip frames" }
 
             val report = buildString {
-                append("path=release-MP4->MediaCodec->NV21-direct->VulkanCHWFP32->oneMemcpy->LiteRT-HTP->YOLO-decode+NMS; ")
+                append("path=release-MP4->MediaCodec-YUV420_888->Vulkan-NV21->VulkanCHWFP32->oneMemcpy->LiteRT-HTP->YOLO-decode+NMS; ")
                 append("source=Testvideo-v1; sourceResolution=${activeSource.sourceWidth}x${activeSource.sourceHeight}; decodedFrame=$decodedFrameSize; ")
                 append("warmup=$WARMUP; measured=$completed; decodedFrames=${activeSource.decodedFrames}; ")
                 append("modelInitWallMs=${fmt(modelInitWallMs)}; modelInit={$modelInit}; ")
