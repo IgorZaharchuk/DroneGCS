@@ -183,6 +183,18 @@ internal class VirtualVideoSource(
         timedFrameCount = 0
     }
 
+    fun timingSummary(): String {
+        val frames = timedFrameCount.coerceAtLeast(1L)
+        val nextFrameMs = nextFrameWallNs / 1_000_000.0 / frames
+        val conversionMs = conversionWallNs / 1_000_000.0 / frames
+        val decodeWaitMs = (nextFrameMs - conversionMs).coerceAtLeast(0.0)
+        fun fmt(value: Double) = "%.2f".format(java.util.Locale.US, value)
+        return "sourceNextFrameMsAvg=${fmt(nextFrameMs)};" +
+            "yuvToNv21MsAvg=${fmt(conversionMs)};" +
+            "sourceDecodeWaitMsAvg=${fmt(decodeWaitMs)};" +
+            "sourceTimingFrames=$timedFrameCount"
+    }
+
     private fun restartAtBeginning() {
         decoder.stop()
         decoder.release()
