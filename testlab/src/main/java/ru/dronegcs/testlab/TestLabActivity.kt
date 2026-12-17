@@ -24,6 +24,8 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import org.json.JSONArray
+import org.json.JSONObject
 
 internal object TestLabProgress {
     data class Snapshot(
@@ -59,9 +61,12 @@ internal object TestLabProgress {
 class TestLabActivity : Activity() {
     private val executor = Executors.newSingleThreadExecutor()
     private val stopRequested = AtomicBoolean(false)
+    private val pauseRequested = AtomicBoolean(false)
     private lateinit var logView: TextView
     private lateinit var statusView: TextView
     private lateinit var runAllButton: Button
+    private lateinit var pauseButton: Button
+    private lateinit var resumeButton: Button
     private lateinit var progressView: TextView
     private lateinit var progressBar: ProgressBar
     private lateinit var telemetryView: TextView
@@ -106,6 +111,7 @@ class TestLabActivity : Activity() {
         telemetryHandler.post(telemetryTicker)
         appendLog("INFO", "DroneGCS Test Lab started; appVersion=0.1.0-testlab; device=${Build.MODEL}")
         appendLog("INFO", "Tests available: ${TestCatalog.tests.size}")
+        resumeButton.isEnabled = loadCheckpoint() != null
     }
 
     private fun buildUi() {
@@ -157,9 +163,29 @@ class TestLabActivity : Activity() {
 
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         runAllButton = button("Запустить все") { runTests(TestCatalog.tests) }
+        pauseButton = button("Пауза") {
+            if (statusView.text == "Выполняется…") {
+                pauseRequested.set(true)
+                appendLog("WARN", "Pause requested; current native operation will finish before checkpoint")
+                pauseButton.isEnabled = false
+            }
+        }
         actions.addView(runAllButton, weightedParams())
-        actions.addView(button("Стоп") { stopRequested.set(true); appendLog("WARN", "Stop requested") }, weightedParams())
+        actions.addView(pauseButton, weightedParams())
+        actions.addView(button("Стоп") {
+            stopRequested.set(true)
+            clearCheckpoint()
+            appendLog("WARN", "Stop requested; saved resume point cleared")
+        }, weightedParams())
         root.addView(actions)
+
+        resumeButton = button("Возобновить сохранённые тесты") {
+            val checkpoint = loadCheckpoint()
+            if (checkpoint != null) runTests(emptyList(), checkpoint)
+        }.apply { isEnabled = false }
+        root.addView(resumeButton, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
 
         val copyActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         copyActions.addView(button("Копировать лог") { copyToClipboard("DroneGCS Test Lab log", logBuffer.toString()) }, weightedParams())
@@ -215,16 +241,29 @@ class TestLabActivity : Activity() {
         setContentView(root)
     }
 
-    private fun runTests(tests: List<LabTest>) {
+    private data class RunCheckpoint(
+        val testIds: List<String>,
+        val nextIndex: Int,
+        val completedOutcomes: List<String>,
+    )
+
+    private fun runTests(tests: List<LabTest>, resume: RunCheckpoint? = null) {
         if (statusView.text == "Выполняется…") return
+        val selected = if (resume != null) {
+            resume.testIds.mapNotNull { id -> TestCatalog.tests.firstOrNull { it.id == id } }
+        } else tests
+        if (selected.isEmpty()) return
         stopRequested.set(false)
+        pauseRequested.set(false)
         runAllButton.isEnabled = false
+        pauseButton.isEnabled = true
+        resumeButton.isEnabled = false
         statusView.text = "Выполняется…"
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        currentStage = "Запуск"
+        currentStage = if (resume == null) "Запуск" else "Возобновление"
         stageStartedAtMs = SystemClock.elapsedRealtime()
         lastProgressAtMs = stageStartedAtMs
-        progressView.text = "Запуск теста…"
+        progressView.text = if (resume == null) "Запуск тестов…" else "Восстановление с теста ${resume.nextIndex + 1}"
         progressBar.progress = 0
         TestLabProgress.attach { snapshot ->
             runOnUiThread { renderProgress(snapshot) }
@@ -232,21 +271,33 @@ class TestLabActivity : Activity() {
         progressHandler.removeCallbacks(progressTicker)
         progressHandler.post(progressTicker)
         executor.execute {
-            val outcomes = mutableListOf<String>()
-            tests.forEach { test ->
-                if (stopRequested.get()) return@forEach
+            val outcomes = resume?.completedOutcomes?.toMutableList() ?: mutableListOf()
+            var nextIndex = (resume?.nextIndex ?: 0).coerceIn(0, selected.size)
+            saveCheckpoint(selected.map { it.id }, nextIndex, outcomes)
+            while (nextIndex < selected.size) {
+                if (stopRequested.get() || pauseRequested.get()) break
+                val test = selected[nextIndex]
                 val thermal = currentThermalStatus()
                 if (thermal >= 3 && test.id in setOf("jni-repeat", "large-shape")) {
                     val message = "${test.id}: SKIP — thermal status ${thermalName(thermal)}"
                     outcomes += message
                     appendLog("WARN", message)
-                    return@forEach
+                    nextIndex++
+                    saveCheckpoint(selected.map { it.id }, nextIndex, outcomes)
+                    continue
                 }
+                saveCheckpoint(selected.map { it.id }, nextIndex, outcomes)
                 appendLog("INFO", "START ${test.id} — ${test.description}")
                 val outcome = try {
-                    test.run(this) { stopRequested.get() }
+                    test.run(this) { stopRequested.get() || pauseRequested.get() }
                 } catch (error: Throwable) {
                     TestOutcome(TestStatus.FAIL, "${error.javaClass.simpleName}: ${error.message}")
+                }
+                if (stopRequested.get()) break
+                if (pauseRequested.get() && outcome.status == TestStatus.SKIP) {
+                    appendLog("WARN", "PAUSED at ${test.id}; current test will resume from its safe restart point")
+                    saveCheckpoint(selected.map { it.id }, nextIndex, outcomes)
+                    break
                 }
                 val line = "${test.id}: ${outcome.status} — ${outcome.details}"
                 outcomes += line
@@ -258,18 +309,82 @@ class TestLabActivity : Activity() {
                     },
                     line,
                 )
+                nextIndex++
+                saveCheckpoint(selected.map { it.id }, nextIndex, outcomes)
+                if (pauseRequested.get()) break
             }
+            val paused = pauseRequested.get() && !stopRequested.get()
+            val stopped = stopRequested.get()
             val report = buildReport(outcomes)
             prefs.edit().putString("last_report", report).apply()
             TestLabProgress.attach(null)
             runOnUiThread {
                 progressHandler.removeCallbacks(progressTicker)
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                statusView.text = if (stopRequested.get()) "Остановлено" else "Завершено: ${outcomes.size} проверок"
-                progressView.text = if (stopRequested.get()) "Выполнение остановлено" else "Все выбранные проверки завершены"
+                when {
+                    stopped -> {
+                        clearCheckpoint()
+                        statusView.text = "Остановлено"
+                        progressView.text = "Выполнение остановлено; точка возобновления удалена"
+                    }
+                    paused -> {
+                        saveCheckpoint(selected.map { it.id }, nextIndex, outcomes)
+                        statusView.text = "Пауза сохранена"
+                        progressView.text = "Можно закрыть Test Lab и продолжить позже с сохранённой точки"
+                    }
+                    else -> {
+                        clearCheckpoint()
+                        statusView.text = "Завершено: ${outcomes.size} результатов"
+                        progressView.text = "Все выбранные проверки завершены"
+                    }
+                }
                 runAllButton.isEnabled = true
+                pauseButton.isEnabled = false
+                resumeButton.isEnabled = !stopped && paused.not() && loadCheckpoint() != null ||
+                    (paused && loadCheckpoint() != null)
             }
         }
+    }
+
+    private fun saveCheckpoint(testIds: List<String>, nextIndex: Int, outcomes: List<String>) {
+        val json = JSONObject().apply {
+            put("schema", 1)
+            put("appVersion", BuildConfig.VERSION_NAME)
+            put("gitSha", BuildConfig.GIT_SHA)
+            put("device", Build.MODEL)
+            put("testIds", JSONArray(testIds))
+            put("nextIndex", nextIndex)
+            put("completedOutcomes", JSONArray(outcomes))
+            put("updatedAt", System.currentTimeMillis())
+        }
+        prefs.edit().putString("run_checkpoint", json.toString()).commit()
+    }
+
+    private fun loadCheckpoint(): RunCheckpoint? = runCatching {
+        val raw = prefs.getString("run_checkpoint", null) ?: return null
+        val json = JSONObject(raw)
+        if (json.optInt("schema") != 1 ||
+            json.optString("appVersion") != BuildConfig.VERSION_NAME ||
+            json.optString("gitSha") != BuildConfig.GIT_SHA ||
+            json.optString("device") != Build.MODEL
+        ) {
+            clearCheckpoint()
+            return null
+        }
+        val idsJson = json.getJSONArray("testIds")
+        val ids = (0 until idsJson.length()).map { idsJson.getString(it) }
+        val outcomesJson = json.optJSONArray("completedOutcomes") ?: JSONArray()
+        val outcomes = (0 until outcomesJson.length()).map { outcomesJson.getString(it) }
+        val index = json.optInt("nextIndex", -1)
+        if (ids.isEmpty() || index !in 0..ids.size || ids.any { id -> TestCatalog.tests.none { it.id == id } }) {
+            clearCheckpoint()
+            return null
+        }
+        RunCheckpoint(ids, index, outcomes)
+    }.getOrNull()
+
+    private fun clearCheckpoint() {
+        prefs.edit().remove("run_checkpoint").commit()
     }
 
     private fun renderProgress(snapshot: TestLabProgress.Snapshot) {
