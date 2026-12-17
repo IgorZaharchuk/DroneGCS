@@ -15,7 +15,6 @@ import java.util.concurrent.Executors
 /** Disposable process boundary around native HTP compilation and inference. */
 internal object HtpTuningIsolatedRunner {
     internal const val EXTRA_RUN_ID = "ru.dronegcs.testlab.extra.HTP_RUN_ID"
-    private const val STALE_PROGRESS_TIMEOUT_MS = 4 * 60 * 1000L
     private const val POLL_INTERVAL_MS = 500L
 
     fun run(context: Context, shouldStop: () -> Boolean): TestOutcome {
@@ -70,7 +69,12 @@ internal object HtpTuningIsolatedRunner {
             }
 
             val now = SystemClock.elapsedRealtime()
-            if (now - lastProgressAt >= STALE_PROGRESS_TIMEOUT_MS) {
+            val stageTimeoutMs = when {
+                lastStage.contains("Компиляция HTP") -> 12 * 60 * 1000L
+                lastStage.contains("Прогрев HTP") || lastStage.contains("Измерение HTP") -> 90 * 1000L
+                else -> 3 * 60 * 1000L
+            }
+            if (now - lastProgressAt >= stageTimeoutMs) {
                 val stalledFor = (now - lastProgressAt) / 1000L
                 terminateWorker(context, runDir)
                 runDir.deleteRecursively()
