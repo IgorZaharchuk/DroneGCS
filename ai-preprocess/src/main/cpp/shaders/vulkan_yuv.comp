@@ -103,7 +103,7 @@ void main() {
     float r=clampByte((298.0*yy+409.0*dv)/256.0)/255.0;
     float g=clampByte((298.0*yy-100.0*du-208.0*dv)/256.0)/255.0;
     float bgr=clampByte((298.0*yy+516.0*du)/256.0)/255.0;
-    dst.values[outIndex]=r;
-    dst.values[plane+outIndex]=g;
-    dst.values[2*plane+outIndex]=bgr;
+    dst.words[outIndex]=floatBitsToUint(r);
+    dst.words[plane+outIndex]=floatBitsToUint(g);
+    dst.words[2*plane+outIndex]=floatBitsToUint(bgr);
 }
