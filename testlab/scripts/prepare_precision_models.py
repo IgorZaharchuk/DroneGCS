@@ -110,15 +110,6 @@ def prepare_calibration_data() -> Path:
             target_index += 1
         frame_index += 1
     capture.release()
-            raise RuntimeError(f"Could not decode calibration frame at {timestamp:.2f}s")
-        image_path = images / f"calibration-{index:03d}.jpg"
-        if not cv2.imwrite(str(image_path), frame, [cv2.IMWRITE_JPEG_QUALITY, 95]):
-            capture.release()
-            raise RuntimeError(f"Could not write {image_path}")
-        # Empty labels are intentional: this is activation calibration, not scoring.
-        (labels / f"calibration-{index:03d}.txt").write_text("", encoding="utf-8")
-    capture.release()
-
     dataset_yaml = WORK_DIR / "calibration.yaml"
     dataset_yaml.write_text(
         yaml.safe_dump(
