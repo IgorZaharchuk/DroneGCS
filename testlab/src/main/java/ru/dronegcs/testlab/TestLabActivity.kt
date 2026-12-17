@@ -242,8 +242,10 @@ class TestLabActivity : Activity() {
 
     private fun renderProgress(snapshot: TestLabProgress.Snapshot) {
         lastProgressAtMs = snapshot.updatedAtMs
-        stageStartedAtMs = snapshot.updatedAtMs
-        currentStage = snapshot.stage
+        if (currentStage != snapshot.stage) {
+            currentStage = snapshot.stage
+            stageStartedAtMs = snapshot.updatedAtMs
+        }
         val profileProgress = if (snapshot.frameCount > 0) {
             snapshot.frameIndex.toFloat() / snapshot.frameCount
         } else 0f
