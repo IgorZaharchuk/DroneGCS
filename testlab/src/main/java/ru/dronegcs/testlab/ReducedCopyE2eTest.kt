@@ -10,7 +10,7 @@ import kotlin.math.roundToInt
 /** Runs the production reduced-copy detector on the same recorded people/vehicles clip. */
 internal object ReducedCopyE2eTest {
     private const val WARMUP = 30
-    private const val MEASURED = 60
+    private const val MEASURED = 960 // Covers approximately the full 30 s, 33 FPS release clip
 
     private data class Stages(val prep: Double, val write: Double, val run: Double, val read: Double)
     private data class Decode(val scores: Double, val boxes: Double, val nms: Double, val wall: Double)
