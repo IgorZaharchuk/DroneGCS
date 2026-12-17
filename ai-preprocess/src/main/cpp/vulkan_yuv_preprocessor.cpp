@@ -817,14 +817,14 @@ std::string initializeReducedCopyHtpSession(
     if (!modelOptionsResult) return "FAIL | LiteRT model options creation failed";
     auto modelOptions = std::move(*modelOptionsResult);
     auto acceleratorStatus = modelOptions.SetHardwareAccelerators(HwAccelerators::kNpu);
-    if (acceleratorStatus != kLiteRtStatusOk) {
+    if (!acceleratorStatus) {
         return "FAIL | Unable to configure NPU-only HTP execution";
     }
-    auto qualcommOptions = modelOptions.GetOptions<qualcomm::QualcommOptions>();
-    if (!qualcommOptions) return "FAIL | LiteRT Qualcomm options are unavailable";
-    auto burstStatus = qualcommOptions->SetHtpPerformanceMode(
+    auto qualcommOptionsResult = modelOptions.GetOptions<qualcomm::QualcommOptions>();
+    if (!qualcommOptionsResult) return "FAIL | LiteRT Qualcomm options are unavailable";
+    auto& qualcommOptions = *qualcommOptionsResult;
+    qualcommOptions.SetHtpPerformanceMode(
         qualcomm::QualcommOptions::HtpPerformanceMode::kBurst);
-    if (burstStatus != kLiteRtStatusOk) return "FAIL | Unable to enable Qualcomm HTP BURST mode";
 
     auto model = CompiledModel::Create(*session->environment, modelPath, modelOptions);
     if (!model) return "FAIL | LiteRT YOLO11n HTP model compilation failed";
