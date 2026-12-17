@@ -270,7 +270,7 @@ bool dispatch(Runtime* r,const Params& p,uint32_t inputBytes,jfloatArray outputA
     outputInitBarrier.dstAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
     outputInitBarrier.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
     outputInitBarrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
-    outputInitBarrier.buffer=r->output.handle; outputInitBarrier.offset=0; outputInitBarrier.size=outputBytes;
+    outputInitBarrier.buffer=r->output.handle; outputInitBarrier.offset=0; outputInitBarrier.size=r->output.size;
     VkBufferMemoryBarrier hostBarriers[2]={inputBarrier,outputInitBarrier};
     vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,2,hostBarriers,0,nullptr);
     vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->pipeline);
@@ -280,7 +280,7 @@ bool dispatch(Runtime* r,const Params& p,uint32_t inputBytes,jfloatArray outputA
     VkBufferMemoryBarrier barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
     barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT; barrier.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
     barrier.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
-    barrier.buffer=r->output.handle; barrier.offset=0; barrier.size=outputBytes;
+    barrier.buffer=r->output.handle; barrier.offset=0; barrier.size=r->output.size;
     vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,1,&barrier,0,nullptr);
     vr=vkEndCommandBuffer(r->command);
     if(vr!=VK_SUCCESS){r->error=vkError("vkEndCommandBuffer",vr);return false;}
