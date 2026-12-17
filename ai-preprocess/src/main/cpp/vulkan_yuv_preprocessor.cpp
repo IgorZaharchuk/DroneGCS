@@ -244,14 +244,14 @@ bool dispatch(Runtime* r,const Params& p,uint32_t inputBytes,jfloatArray outputA
     if(inputBytes==0) { r->error="Empty Vulkan input"; return false; }
     if(outputBytes>std::numeric_limits<uint32_t>::max() || inputBytes>std::numeric_limits<uint32_t>::max()) {r->error="Vulkan buffer size overflow";return false;}
     if(!ensureBuffer(r,&r->input,inputBytes)||!ensureBuffer(r,&r->output,outputBytes)) return false;
+    VkResult vr=vkWaitForFences(r->device,1,&r->fence,VK_TRUE,UINT64_MAX);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkWaitForFences",vr);return false;}
     if(p.outputNv21) {
         std::memset(r->output.mapped, 0, static_cast<size_t>(outputBytes));
         if(!flush(r,r->output)) return false;
     }
     updateDescriptors(r);
     if(!flush(r,r->input)) return false;
-    VkResult vr=vkWaitForFences(r->device,1,&r->fence,VK_TRUE,UINT64_MAX);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkWaitForFences",vr);return false;}
     vr=vkResetFences(r->device,1,&r->fence);
     if(vr!=VK_SUCCESS){r->error=vkError("vkResetFences",vr);return false;}
     vr=vkResetCommandBuffer(r->command,0);
