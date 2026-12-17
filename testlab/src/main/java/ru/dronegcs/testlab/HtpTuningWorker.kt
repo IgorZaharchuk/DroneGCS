@@ -72,7 +72,7 @@ internal object HtpTuningIsolatedRunner {
             val now = SystemClock.elapsedRealtime()
             if (now - lastProgressAt >= STALE_PROGRESS_TIMEOUT_MS) {
                 val stalledFor = (now - lastProgressAt) / 1000L
-                terminateWorker(context)
+                terminateWorker(context, runDir)
                 runDir.deleteRecursively()
                 return TestOutcome(
                     TestStatus.SKIP,
