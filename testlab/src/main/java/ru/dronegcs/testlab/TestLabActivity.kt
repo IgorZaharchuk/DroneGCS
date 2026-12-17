@@ -64,6 +64,17 @@ class TestLabActivity : Activity() {
     private lateinit var runAllButton: Button
     private lateinit var progressView: TextView
     private lateinit var progressBar: ProgressBar
+    private lateinit var telemetryView: TextView
+    private lateinit var deviceTelemetry: DeviceTelemetry
+    private val telemetryHandler = Handler(Looper.getMainLooper())
+    private val telemetryTicker = object : Runnable {
+        override fun run() {
+            if (::telemetryView.isInitialized && ::deviceTelemetry.isInitialized) {
+                telemetryView.text = deviceTelemetry.render()
+                telemetryHandler.postDelayed(this, 1000L)
+            }
+        }
+    }
     private val progressHandler = Handler(Looper.getMainLooper())
     @Volatile private var lastProgressAtMs = 0L
     @Volatile private var stageStartedAtMs = 0L
@@ -90,7 +101,9 @@ class TestLabActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         restoreLog()
+        deviceTelemetry = DeviceTelemetry(this)
         buildUi()
+        telemetryHandler.post(telemetryTicker)
         appendLog("INFO", "DroneGCS Test Lab started; appVersion=0.1.0-testlab; device=${Build.MODEL}")
         appendLog("INFO", "Tests available: ${TestCatalog.tests.size}")
     }
@@ -126,6 +139,21 @@ class TestLabActivity : Activity() {
         root.addView(progressBar, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(8)
         ))
+
+        val telemetryHeader = TextView(this).apply {
+            text = "Состояние устройства"
+            textSize = 15f
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, dp(10), 0, dp(3))
+        }
+        telemetryView = TextView(this).apply {
+            text = "Считывание датчиков…"
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+        }
+        root.addView(telemetryHeader)
+        root.addView(telemetryView)
 
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         runAllButton = button("Запустить все") { runTests(TestCatalog.tests) }
@@ -310,6 +338,8 @@ class TestLabActivity : Activity() {
             appendLine("abis=${Build.SUPPORTED_ABIS.joinToString()}")
             appendLine("cpuCores=${Runtime.getRuntime().availableProcessors()}")
             appendLine("thermal=${thermalName(currentThermalStatus())}")
+            appendLine("deviceTelemetry:")
+            appendLine(deviceTelemetry.render())
             appendLine("timestamp=${Date()}")
             appendLine()
             appendLine(body.ifBlank { "No test results yet" })
@@ -338,6 +368,7 @@ class TestLabActivity : Activity() {
         stopRequested.set(true)
         TestLabProgress.attach(null)
         progressHandler.removeCallbacks(progressTicker)
+        telemetryHandler.removeCallbacks(telemetryTicker)
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         executor.shutdownNow()
         super.onDestroy()
