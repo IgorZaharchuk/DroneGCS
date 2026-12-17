@@ -609,8 +609,13 @@ class UvcCaptureFragment : CameraFragment() {
         root.addView(previewContainer, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
         ))
-        detectionOverlay = UvcDetectionOverlayView(context)
-        root.addView(detectionOverlay, FrameLayout.LayoutParams(
+        detectionOverlay = UvcDetectionOverlayView(context).apply {
+            // Keep the overlay in the same container as AUSBC's TextureView.
+            // Re-raise it after the camera view is attached (AUSBC may add its view later).
+            elevation = dp(20).toFloat()
+            setWillNotDraw(false)
+        }
+        previewContainer.addView(detectionOverlay, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
         ))
 
@@ -788,6 +793,9 @@ class UvcCaptureFragment : CameraFragment() {
     ) {
         when (code) {
             ICameraStateCallBack.State.OPENED -> {
+                // AUSBC attaches its TextureView during camera startup; keep detections above it.
+                detectionOverlay.bringToFront()
+                detectionOverlay.invalidate()
                 startUsbAiProcessor()
                 addPreviewDataCallBack(previewCallback)
                 val usbDevice = getCurrentCamera()?.device ?: getDefaultCamera()
@@ -869,6 +877,7 @@ class UvcCaptureFragment : CameraFragment() {
                         latestAiReport = text
                         aiStatsText.text = text
                         detectionOverlay.setDetections(result.detections, result.sourceWidth, result.sourceHeight, result.sourceRotationDegrees)
+                        detectionOverlay.bringToFront()
                     }
                 }
             },
@@ -962,7 +971,8 @@ private class UvcDetectionOverlayView(context: Context) : View(context) {
         sourceWidth = width
         sourceHeight = height
         rotationDegrees = ((rotation % 360) + 360) % 360
-        postInvalidate()
+        visibility = View.VISIBLE
+        postInvalidateOnAnimation()
     }
 
     override fun onDraw(canvas: Canvas) {
