@@ -36,6 +36,29 @@ object VulkanYuvPreprocessor {
     val available: Boolean
         get() = deviceInfo().startsWith("READY | ")
 
+    /**
+     * Converts a YUV_420_888 frame to tightly packed NV21 using the persistent Vulkan compute path.
+     * Plane positions/limits and row/pixel strides are honored; output must be a direct buffer.
+     */
+    fun convertYuv420ToNv21(
+        yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
+        uBuffer: ByteBuffer, uPosition: Int, uLimit: Int, uRowStride: Int, uPixelStride: Int,
+        vBuffer: ByteBuffer, vPosition: Int, vLimit: Int, vRowStride: Int, vPixelStride: Int,
+        width: Int, height: Int, output: ByteBuffer,
+    ): Boolean = NativeYuvPreprocessor.available && nativeConvertYuv420ToNv21(
+        yBuffer, yPosition, yLimit, yRowStride, yPixelStride,
+        uBuffer, uPosition, uLimit, uRowStride, uPixelStride,
+        vBuffer, vPosition, vLimit, vRowStride, vPixelStride,
+        width, height, output,
+    )
+
+    private external fun nativeConvertYuv420ToNv21(
+        yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
+        uBuffer: ByteBuffer, uPosition: Int, uLimit: Int, uRowStride: Int, uPixelStride: Int,
+        vBuffer: ByteBuffer, vPosition: Int, vLimit: Int, vRowStride: Int, vPixelStride: Int,
+        width: Int, height: Int, output: ByteBuffer,
+    ): Boolean
+
     fun processYuv420(
         yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
         uBuffer: ByteBuffer, uPosition: Int, uLimit: Int, uRowStride: Int, uPixelStride: Int,
