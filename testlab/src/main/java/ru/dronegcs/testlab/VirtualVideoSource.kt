@@ -18,7 +18,10 @@ import java.nio.ByteBuffer
  * Reproducible virtual video source backed by the published Testvideo release.
  * MediaCodec decodes the clip and frames are copied directly from YUV planes to NV21.
  */
-internal class VirtualVideoSource(context: Context) : AutoCloseable {
+internal class VirtualVideoSource(
+    context: Context,
+    private val startPositionUs: Long = 0L,
+) : AutoCloseable {
     private val videoFile = obtainVideo(context.applicationContext)
     private val extractor = MediaExtractor()
     private val trackIndex: Int
@@ -38,6 +41,9 @@ internal class VirtualVideoSource(context: Context) : AutoCloseable {
             extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
         } ?: error("Testvideo contains no video track")
         extractor.selectTrack(trackIndex)
+        if (startPositionUs > 0L) {
+            extractor.seekTo(startPositionUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+        }
         format = extractor.getTrackFormat(trackIndex)
         sourceWidth = format.getInteger(MediaFormat.KEY_WIDTH)
         sourceHeight = format.getInteger(MediaFormat.KEY_HEIGHT)
@@ -63,7 +69,7 @@ internal class VirtualVideoSource(context: Context) : AutoCloseable {
                 outputIndex >= 0 -> {
                     var frame: VideoFrame? = null
                     try {
-                        if (info.size > 0) {
+                        if (info.size > 0 && info.presentationTimeUs >= startPositionUs) {
                             val image = decoder.getOutputImage(outputIndex)
                                 ?: error("MediaCodec decoder did not expose a YUV output image")
                             frame = image.use { imageToNv21(it) }
@@ -145,7 +151,7 @@ internal class VirtualVideoSource(context: Context) : AutoCloseable {
     private fun restartAtBeginning() {
         decoder.stop()
         decoder.release()
-        extractor.seekTo(0L, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+        extractor.seekTo(startPositionUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
         inputEos = false
         outputEos = false
         decoder = createDecoder()
