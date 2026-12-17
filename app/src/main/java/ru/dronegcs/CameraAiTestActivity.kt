@@ -256,7 +256,7 @@ class CameraAiTestActivity : ComponentActivity() {
                                     exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME),
                                     frameDurationNs = result.get(CaptureResult.SENSOR_FRAME_DURATION),
                                     rollingShutterSkewNs = result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW),
-                                    pipelineDepth = result.get(CaptureResult.REQUEST_PIPELINE_DEPTH),
+                                    pipelineDepth = result.get(CaptureResult.REQUEST_PIPELINE_DEPTH)?.toInt(),
                                 )
                                 synchronized(captureMetadataLock) {
                                     captureMetadataByTimestamp[sensorTimestampNs] = metadata
