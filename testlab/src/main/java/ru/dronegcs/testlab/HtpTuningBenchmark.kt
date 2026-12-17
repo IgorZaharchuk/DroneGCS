@@ -107,6 +107,8 @@ internal object HtpTuningBenchmark {
             priority = CompiledModel.QualcommOptions.GraphPriority.HIGH)),
         Profile("fp32-vtcm-8", "FP32 · VTCM 8 MiB + BURST", options = qnn(
             performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST, vtcm = 8)),
+        Profile("fp32-hvx-4", "FP32 · 4 HVX threads + BURST", options = qnn(
+            performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST, hvxThreads = 4)),
         Profile("fp32-vulkan-o3", "FP32 · O3 + BURST", options = qnn(
             performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST,
             optimization = CompiledModel.QualcommOptions.OptimizationLevel.HTP_OPTIMIZE_FOR_INFERENCE_O3)),
@@ -308,6 +310,7 @@ internal object HtpTuningBenchmark {
         dlbcWeights: Boolean? = null,
         priority: CompiledModel.QualcommOptions.GraphPriority? = null,
         vtcm: Int? = null,
+        hvxThreads: Int? = null,
     ) = CompiledModel.QualcommOptions(
         htpPerformanceMode = performance,
         optimizationLevel = optimization,
@@ -317,6 +320,7 @@ internal object HtpTuningBenchmark {
         htpDlbcWeights = dlbcWeights,
         graphPriority = priority,
         vtcmSize = vtcm,
+        numHvxThreads = hvxThreads,
     )
 
     private fun formatSummary(summary: Summary, quality: Quality?): String {
