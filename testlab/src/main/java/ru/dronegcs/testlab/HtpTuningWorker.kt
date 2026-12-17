@@ -41,7 +41,7 @@ internal object HtpTuningIsolatedRunner {
 
         while (true) {
             if (shouldStop()) {
-                terminateWorker(context)
+                terminateWorker(context, runDir)
                 runDir.deleteRecursively()
                 return TestOutcome(TestStatus.SKIP, "Остановлено пользователем; HTP worker принудительно завершён")
             }
@@ -79,7 +79,7 @@ internal object HtpTuningIsolatedRunner {
                     "Watchdog завершил HTP worker: нет обновлений прогресса ${stalledFor}с; последний этап=${lastStage}; ${lastDetail}",
                 )
             }
-            if (now - startedAt > 30_000L && now - lastProgressAt > 10_000L && !isWorkerRunning(context)) {
+            if (now - startedAt > 30_000L && now - lastProgressAt > 10_000L && isWorkerDefinitelyGone(context)) {
                 runDir.deleteRecursively()
                 return TestOutcome(TestStatus.FAIL, "HTP worker process exited unexpectedly; lastStage=$lastStage; $lastDetail")
             }
@@ -91,19 +91,26 @@ internal object HtpTuningIsolatedRunner {
         if (file.isFile) JSONObject(file.readText()) else null
     }.getOrNull()
 
-    private fun isWorkerRunning(context: Context): Boolean {
+    private fun isWorkerDefinitelyGone(context: Context): Boolean {
         val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-        return manager.runningAppProcesses?.any {
-            it.processName == "${context.packageName}:htpworker"
-        } == true
+        val processes = manager.runningAppProcesses ?: return false
+        return processes.none { it.processName == "${context.packageName}:htpworker" }
     }
 
-    private fun terminateWorker(context: Context) {
+    private fun terminateWorker(context: Context, runDir: File) {
         runCatching { context.stopService(Intent(context, HtpTuningWorkerService::class.java)) }
         val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-        manager.runningAppProcesses
+        val matchingPids = manager.runningAppProcesses
             ?.filter { it.processName == "${context.packageName}:htpworker" }
-            ?.forEach { Process.killProcess(it.pid) }
+            ?.map { it.pid }
+            .orEmpty()
+        if (matchingPids.isNotEmpty()) {
+            matchingPids.forEach { Process.killProcess(it) }
+            return
+        }
+        val pid = runCatching { File(runDir, "worker.pid").readText().trim().toInt() }.getOrNull() ?: return
+        val processName = runCatching { File("/proc/$pid/cmdline").readText().substringBefore('\u0000') }.getOrNull()
+        if (processName == "${context.packageName}:htpworker") Process.killProcess(pid)
     }
 
     internal fun runDirectory(context: Context, runId: String) =
@@ -125,6 +132,7 @@ internal class HtpTuningWorkerService : Service() {
             val runDir = HtpTuningIsolatedRunner.runDirectory(this, runId).apply { mkdirs() }
             val progressFile = File(runDir, "progress.json")
             val resultFile = File(runDir, "result.json")
+            File(runDir, "worker.pid").writeText(Process.myPid().toString())
             TestLabProgress.attach { snapshot ->
                 writeJson(progressFile, JSONObject().apply {
                     put("stage", snapshot.stage)
