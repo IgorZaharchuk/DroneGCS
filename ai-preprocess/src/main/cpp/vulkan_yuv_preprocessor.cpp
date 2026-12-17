@@ -52,8 +52,9 @@ struct Params {
     int32_t resizedWidth,resizedHeight,left,top,rotation,nv21;
     int32_t nv21Stride,nv21Offset;
     float pad;
+    int32_t outputNv21;
 };
-static_assert(sizeof(Params)==88, "Vulkan push constant layout mismatch");
+static_assert(sizeof(Params)==92, "Vulkan push constant layout mismatch");
 
 struct Runtime {
     VkInstance instance=VK_NULL_HANDLE;
@@ -239,10 +240,14 @@ bool invalidate(Runtime* r,Buffer& b) {
 }
 bool dispatch(Runtime* r,const Params& p,uint32_t inputBytes,jfloatArray outputArray,JNIEnv* env) {
     const uint64_t pixels=uint64_t(p.targetWidth)*p.targetHeight;
-    const uint64_t outputBytes=pixels*3*sizeof(float);
+    const uint64_t outputBytes=p.outputNv21 ? pixels*3/2 : pixels*3*sizeof(float);
     if(inputBytes==0) { r->error="Empty Vulkan input"; return false; }
     if(outputBytes>std::numeric_limits<uint32_t>::max() || inputBytes>std::numeric_limits<uint32_t>::max()) {r->error="Vulkan buffer size overflow";return false;}
     if(!ensureBuffer(r,&r->input,inputBytes)||!ensureBuffer(r,&r->output,outputBytes)) return false;
+    if(p.outputNv21) {
+        std::memset(r->output.mapped, 0, static_cast<size_t>(outputBytes));
+        if(!flush(r,r->output)) return false;
+    }
     updateDescriptors(r);
     if(!flush(r,r->input)) return false;
     VkResult vr=vkWaitForFences(r->device,1,&r->fence,VK_TRUE,UINT64_MAX);
@@ -260,7 +265,14 @@ bool dispatch(Runtime* r,const Params& p,uint32_t inputBytes,jfloatArray outputA
     inputBarrier.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
     inputBarrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
     inputBarrier.buffer=r->input.handle; inputBarrier.offset=0; inputBarrier.size=inputBytes;
-    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&inputBarrier,0,nullptr);
+    VkBufferMemoryBarrier outputInitBarrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+    outputInitBarrier.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT;
+    outputInitBarrier.dstAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
+    outputInitBarrier.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+    outputInitBarrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+    outputInitBarrier.buffer=r->output.handle; outputInitBarrier.offset=0; outputInitBarrier.size=outputBytes;
+    VkBufferMemoryBarrier hostBarriers[2]={inputBarrier,outputInitBarrier};
+    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,2,hostBarriers,0,nullptr);
     vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->pipeline);
     vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->pipelineLayout,0,1,&r->descriptorSet,0,nullptr);
     vkCmdPushConstants(r->command,r->pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(Params),&p);
@@ -1070,6 +1082,45 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeRunReducedCopyNv21Htp
     report = "UNSUPPORTED | LiteRT C++ SDK was not staged for this build";
 #endif
     return env->NewStringUTF(report.c_str());
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeConvertYuv420ToNv21(
+JNIEnv* env,jobject,jobject yb,jint yp,jint yl,jint yrs,jint yps,
+jobject ub,jint up,jint ul,jint urs,jint ups,jobject vb,jint vp,jint vl,jint vrs,jint vps,
+jint w,jint h,jobject output) {
+    if(!yb||!ub||!vb||!output||w<=0||h<=0||(w&1)||(h&1)) return JNI_FALSE;
+    auto* y=static_cast<const uint8_t*>(env->GetDirectBufferAddress(yb));
+    auto* u=static_cast<const uint8_t*>(env->GetDirectBufferAddress(ub));
+    auto* v=static_cast<const uint8_t*>(env->GetDirectBufferAddress(vb));
+    auto* out=static_cast<uint8_t*>(env->GetDirectBufferAddress(output));
+    const jlong yc=env->GetDirectBufferCapacity(yb),uc=env->GetDirectBufferCapacity(ub),
+        vc=env->GetDirectBufferCapacity(vb),oc=env->GetDirectBufferCapacity(output);
+    auto fits=[](jint pos,jint lim,jlong cap,jint width,jint height,jint rs,jint ps){
+        if(pos<0||lim<pos||lim>cap||width<=0||height<=0||rs<=0||ps<=0)return false;
+        jlong extent=jlong(width-1)*ps+1;
+        return extent<=rs && jlong(pos)+jlong(height-1)*rs+extent<=lim;
+    };
+    const int cw=(w+1)/2,ch=(h+1)/2;
+    const uint64_t outputBytes=uint64_t(w)*h*3/2;
+    if(!y||!u||!v||!out||outputBytes>static_cast<uint64_t>(oc)||
+       !fits(yp,yl,yc,w,h,yrs,yps)||!fits(up,ul,uc,cw,ch,urs,ups)||
+       !fits(vp,vl,vc,cw,ch,vrs,vps)) return JNI_FALSE;
+    const uint64_t ys=uint64_t(yl-yp),us=uint64_t(ul-up),vs=uint64_t(vl-vp),total=ys+us+vs;
+    if(total==0||total>UINT32_MAX||ys+us>INT32_MAX)return JNI_FALSE;
+    std::lock_guard<std::mutex> lock(gMutex);
+    Runtime* r=runtime();
+    if(!r)return JNI_FALSE;
+    Params p{};
+    p.width=w;p.height=h;p.yStride=yrs;p.yPixel=yps;p.uStride=urs;p.uPixel=ups;
+    p.vStride=vrs;p.vPixel=vps;p.yOffset=0;p.uOffset=static_cast<int32_t>(ys);
+    p.vOffset=static_cast<int32_t>(ys+us);p.targetWidth=w;p.targetHeight=h;p.outputNv21=1;
+    if(!ensureBuffer(r,&r->input,total))return JNI_FALSE;
+    auto* dst=static_cast<uint8_t*>(r->input.mapped);
+    std::memcpy(dst,y+yp,ys);std::memcpy(dst+p.uOffset,u+up,us);std::memcpy(dst+p.vOffset,v+vp,vs);
+    if(!dispatch(r,p,static_cast<uint32_t>(total),nullptr,nullptr))return JNI_FALSE;
+    std::memcpy(out,r->output.mapped,static_cast<size_t>(outputBytes));
+    return JNI_TRUE;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
