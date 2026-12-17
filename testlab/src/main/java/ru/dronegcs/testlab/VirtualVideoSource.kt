@@ -35,6 +35,12 @@ internal class VirtualVideoSource(
     private val info = MediaCodec.BufferInfo()
     var decodedFrames: Long = 0
         private set
+    var nextFrameWallNs: Long = 0
+        private set
+    var conversionWallNs: Long = 0
+        private set
+    var timedFrameCount: Long = 0
+        private set
     val sourceWidth: Int
     val sourceHeight: Int
 
@@ -61,6 +67,7 @@ internal class VirtualVideoSource(
     }
 
     fun nextFrame(): VideoFrame {
+        val nextFrameStartNs = SystemClock.elapsedRealtimeNanos()
         while (true) {
             if (outputEos) restartAtBeginning()
             if (!inputEos) feedDecoder()
@@ -83,7 +90,11 @@ internal class VirtualVideoSource(
                     } finally {
                         decoder.releaseOutputBuffer(outputIndex, false)
                     }
-                    if (frame != null) return frame
+                    if (frame != null) {
+                        nextFrameWallNs += SystemClock.elapsedRealtimeNanos() - nextFrameStartNs
+                        timedFrameCount++
+                        return frame
+                    }
                 }
             }
         }
@@ -104,6 +115,7 @@ internal class VirtualVideoSource(
     }
 
     private fun imageToNv21(image: android.media.Image): VideoFrame {
+        val conversionStartNs = SystemClock.elapsedRealtimeNanos()
         val crop = image.cropRect
         val frameWidth = crop.width()
         val frameHeight = crop.height()
@@ -116,10 +128,24 @@ internal class VirtualVideoSource(
         val uPlane = image.planes[1]
         val vPlane = image.planes[2]
         val y = yPlane.buffer
-        for (row in 0 until frameHeight) {
-            val sourceRow = (crop.top + row) * yPlane.rowStride + crop.left * yPlane.pixelStride
-            for (column in 0 until frameWidth) {
-                output.put(row * frameWidth + column, y.get(sourceRow + column * yPlane.pixelStride))
+        if (yPlane.pixelStride == 1) {
+            // Bulk-copy the common YUV_420_888 luma layout instead of doing two
+            // absolute ByteBuffer operations for every pixel.
+            val source = y.duplicate()
+            val rowBytes = ByteArray(frameWidth)
+            for (row in 0 until frameHeight) {
+                val sourceRow = (crop.top + row) * yPlane.rowStride + crop.left
+                source.position(sourceRow)
+                source.get(rowBytes, 0, frameWidth)
+                output.position(row * frameWidth)
+                output.put(rowBytes)
+            }
+        } else {
+            for (row in 0 until frameHeight) {
+                val sourceRow = (crop.top + row) * yPlane.rowStride + crop.left * yPlane.pixelStride
+                for (column in 0 until frameWidth) {
+                    output.put(row * frameWidth + column, y.get(sourceRow + column * yPlane.pixelStride))
+                }
             }
         }
         val chromaOffset = frameWidth * frameHeight
@@ -138,6 +164,7 @@ internal class VirtualVideoSource(
         }
         output.position(0)
         output.limit(frameWidth * frameHeight * 3 / 2)
+        conversionWallNs += SystemClock.elapsedRealtimeNanos() - conversionStartNs
         val timestamp = SystemClock.elapsedRealtimeNanos()
         return object : VideoFrame {
             override val width = frameWidth
@@ -148,6 +175,12 @@ internal class VirtualVideoSource(
             override val planes = listOf(FramePlane(output, frameWidth, 1))
             override fun close() = Unit
         }
+    }
+
+    fun resetTimingStats() {
+        nextFrameWallNs = 0
+        conversionWallNs = 0
+        timedFrameCount = 0
     }
 
     private fun restartAtBeginning() {
