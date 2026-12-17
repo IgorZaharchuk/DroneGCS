@@ -53,4 +53,7 @@ dependencies {
     implementation(project(":ai-preprocess"))
     implementation(project(":ai-yolo"))
     implementation(project(":ai-backend-litert"))
+    // Test Lab uses the LiteRT Kotlin API directly to create isolated per-profile HTP sessions.
+    implementation("com.google.ai.edge.litert:litert:2.4.1")
+    implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.1")
 }
