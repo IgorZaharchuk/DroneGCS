@@ -14,7 +14,10 @@ remain the only UVC capture implementation. AI modules must not depend on them.
 ## Heterogeneous compute and source strategy
 
 Camera2 and USB/UVC are equal first-class video sources behind the same
-source-independent `VideoFrame` contract. Camera2 on the Galaxy Z Fold 7
+source-independent `VideoFrame` contract. The Galaxy Z Fold 7 (SM-F966B, Snapdragon 8 Elite, Adreno 830) is the
+primary development and qualification device. The Galaxy S21+ (Exynos 2100)
+is secondary compatibility hardware only; it must not constrain architecture
+or performance targets. Camera2 on the Fold 7
 is the primary live test source while the VRX is unavailable; the UVC adapter,
 NV21 intake, lifecycle and preprocessing path continue to be developed in
 parallel. A Camera2-only optimization is not considered proof of equivalent
@@ -51,7 +54,7 @@ defaults to 960x960; its expected raw output is `[1,84,18900]` (84 x 18,900
 values). The 1280 profile is a separate benchmark candidate, not an automatic
 fallback. The binary model is generated in CI and is not committed to the
 repository. Keep model input/output dimensions synchronized with the export
-workflow and Kotlin adapter; do not rely on stale 640x640 assumptions.
+workflow and Kotlin adapter; do not reintroduce the retired 640x640 profile without a new measured reason.
 
 YOLO11 is distributed by Ultralytics under AGPL-3.0 by default, including
 pretrained checkpoints. Review the model license before redistributing builds
@@ -72,8 +75,7 @@ input dimensions, tensor format, and inference rate according to detection
 quality and device load. If inference cannot keep up, drop stale AI frames and
 process the newest available frame; never queue an unbounded backlog and never
 block UVC capture, decoding, or display. Prefer reducing inference frequency
-before changing its input dimensions. Model input sizing (including 640, 960,
-or 1280 square inputs) remains an empirical benchmark decision and must not be
+before changing its input dimensions. Model input sizing (including the current 960 and 1280 square profiles) remains an empirical benchmark decision and must not be
 hardcoded as a video-preview setting.
 
 Each inference result retains the source frame timestamp, in addition to
@@ -105,7 +107,7 @@ to normalized source-frame coordinates before NMS. NMS can be class-aware
 (default) or class-agnostic.
 
 The YOLO11n adapter explicitly matches the exported model's verified
-`[1,84,8400]` output: channels-first, center/width/height boxes in model
+`[1,84,18900]` output: channels-first, center/width/height boxes in model
 pixels, 80 class scores, and no additional objectness channel.
 
 ## Current prototype status
@@ -122,7 +124,7 @@ pixels, 80 class scores, and no additional objectness channel.
 
 1. Keep the frame ownership/lifecycle contract stable and cover scheduling,
    rejection and close races with tests.
-2. Use Camera2 on Galaxy Z Fold 7 as the primary live test source. Verify the
+2. Use Camera2 on Galaxy Z Fold 7 as the primary live test source; keep S21+ as secondary compatibility hardware only. Verify the
    actual 1920x1080@60 capture/analysis profile and measure the complete
    preprocessing-to-inference path.
 3. Add a GPU/Vulkan preprocessing candidate to the shared engine and compare
@@ -142,6 +144,60 @@ pixels, 80 class scores, and no additional objectness channel.
    tracking benchmark. Select AI input dimensions (960 and 1280 profiles) and
    inference-rate defaults from on-device measurements of latency, power and
    thermal behavior.
+
+
+## On-device benchmark snapshot (17 December 2026)
+
+Primary qualification device: Samsung Galaxy Z Fold 7 (SM-F966B), Snapdragon
+8 Elite / Adreno 830, Android 17. These are observed measurements, not guaranteed
+performance targets. The Galaxy S21+ with Exynos 2100 is not the reference
+platform for AI performance qualification.
+
+### USB/UVC + Qualcomm HTP
+
+A 1920x1080 NV21 UVC stream was negotiated through the HDMI capture adapter.
+The adapter reported a 60 FPS Probe/Commit interval, while the observed frame
+arrival rate in this run was 36.1 FPS. The test scene was a static street image
+shown on a laptop display; it validates the detector path, not object tracking.
+
+- Capture: 36.1 FPS; median frame interval 27.4 ms; no reported long gaps.
+- AI: 21.8 completed inferences/s; 1,343 processed and 1,639 replaced frames.
+- Callback-to-result age: 59.9 ms.
+- HTP run: 39.56 ms; Vulkan preprocessing: 1.48 ms; input write: 1.19 ms;
+  output read: 0.69 ms; decode wall time: 3.73 ms.
+- Detector E2E: 46.86 ms. Reduced-copy contract: one copy to HTP input,
+  no FloatArray input path, no CPU fallback reported.
+
+The 60 FPS negotiated interval is not evidence of 60 FPS delivered frames.
+The measured 36.1 FPS is the observed rate for this adapter/source setup.
+
+### Camera2 + Qualcomm HTP
+
+A separate phone-camera run measured 61.3 capture FPS and 45.5 AI FPS.
+Reported frame age was 105.1 ms, including 75.3 ms from sensor to analyzer;
+HTP inference was 19.2 ms. Stage instrumentation reported prep 10.0 ms,
+write 0.8 ms, run 13.0 ms, read 4.0 ms, and decode 1.4 ms. These stage
+measurements and the backend-reported inference interval use different timing
+boundaries and must not be summed as if they were the same metric.
+
+This result demonstrates throughput, not low end-to-end latency: frame age
+was about 105 ms, with sensor-to-analyzer delay dominating. Thermal status was
+reported as SEVERE during the run, but throttling was not independently proven.
+
+### Interpretation and next optimization
+
+The UVC run shows HTP execution dominates the detector cycle; preprocessing,
+input transfer, output read and decode are comparatively small. Therefore the
+next optimization stage targets the model and HTP execution (including reduced
+precision such as W8A16, subject to detection-quality validation), not a second
+Vulkan preprocessing pipeline. The camera result also shows that capture FPS,
+AI FPS and frame age must always be reported separately.
+
+The repeatable Testvideo MP4 benchmark is a separate offline/replay workload.
+Its CI build must pass and the benchmark must run on the Fold 7 before its
+results are added here. Detector throughput alone does not establish people /
+vehicle detection quality, temporal tracking, target-ID persistence or
+obstacle avoidance.
 
 ## Native YOLO score reduction
 
