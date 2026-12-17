@@ -23,7 +23,8 @@ internal object HtpTuningIsolatedRunner {
         val runDir = File(context.cacheDir, "htp-worker-$runId").apply { mkdirs() }
         val progressFile = File(runDir, "progress.json")
         val resultFile = File(runDir, "result.json")
-        var lastProgressAt = SystemClock.elapsedRealtime()
+        val startedAt = SystemClock.elapsedRealtime()
+        var lastProgressAt = startedAt
         var lastProgressStamp = -1L
         var lastStage = "Запуск HTP worker"
         var lastDetail = "Запуск изолированного процесса"
@@ -78,7 +79,7 @@ internal object HtpTuningIsolatedRunner {
                     "Watchdog завершил HTP worker: нет обновлений прогресса ${stalledFor}с; последний этап=${lastStage}; ${lastDetail}",
                 )
             }
-            if (now - lastProgressAt > 10_000L && !isWorkerRunning(context)) {
+            if (now - startedAt > 30_000L && now - lastProgressAt > 10_000L && !isWorkerRunning(context)) {
                 runDir.deleteRecursively()
                 return TestOutcome(TestStatus.FAIL, "HTP worker process exited unexpectedly; lastStage=$lastStage; $lastDetail")
             }
