@@ -50,7 +50,7 @@ internal class DeviceTelemetry(private val context: Context) {
             runCatching { power.getThermalHeadroom(0) }
                 .getOrNull()
                 ?.takeIf { it.isFinite() && it >= 0f }
-                ?.let { fmt(it) }
+                ?.let { fmt(it.toDouble()) }
                 ?: "N/A"
         } else {
             "N/A"
