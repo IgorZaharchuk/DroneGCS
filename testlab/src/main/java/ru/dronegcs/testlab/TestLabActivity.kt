@@ -13,6 +13,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -191,6 +192,7 @@ class TestLabActivity : Activity() {
         stopRequested.set(false)
         runAllButton.isEnabled = false
         statusView.text = "Выполняется…"
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         currentStage = "Запуск"
         stageStartedAtMs = SystemClock.elapsedRealtime()
         lastProgressAtMs = stageStartedAtMs
@@ -234,6 +236,7 @@ class TestLabActivity : Activity() {
             TestLabProgress.attach(null)
             runOnUiThread {
                 progressHandler.removeCallbacks(progressTicker)
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 statusView.text = if (stopRequested.get()) "Остановлено" else "Завершено: ${outcomes.size} проверок"
                 progressView.text = if (stopRequested.get()) "Выполнение остановлено" else "Все выбранные проверки завершены"
                 runAllButton.isEnabled = true
@@ -335,6 +338,7 @@ class TestLabActivity : Activity() {
         stopRequested.set(true)
         TestLabProgress.attach(null)
         progressHandler.removeCallbacks(progressTicker)
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         executor.shutdownNow()
         super.onDestroy()
     }
