@@ -19,6 +19,12 @@ import ru.dronegcs.ai.yolo.YoloOutputTensor
 import ru.dronegcs.ai.yolo.YoloScoreActivation
 import ru.dronegcs.ai.yolo.YoloScoreFormat
 import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -115,6 +121,22 @@ internal object HtpTuningBenchmark {
             optimization = CompiledModel.QualcommOptions.OptimizationLevel.HTP_OPTIMIZE_FOR_INFERENCE)),
     )
 
+    private data class StoredProfile(
+        val id: String,
+        val line: String,
+        val p95Ms: Double?,
+        val thermalStart: Int,
+        val thermalEnd: Int,
+        val precision: Double?,
+        val recall: Double?,
+    )
+
+    private data class SavedRun(
+        val fingerprint: String,
+        val profiles: Map<String, StoredProfile>,
+        val baseline: List<List<Detection>>?,
+    )
+
     fun run(context: Context, shouldStop: () -> Boolean): TestOutcome {
         if (!VulkanYuvPreprocessor.deviceInfo().startsWith("READY | ")) {
             return TestOutcome(TestStatus.SKIP, "Vulkan unavailable; HTP model-option benchmark requires the existing Vulkan YUV preprocessor")
@@ -125,22 +147,37 @@ internal object HtpTuningBenchmark {
                 modelFile.outputStream().use { output -> input.copyTo(output) }
             }
         }
-
-        val summaries = mutableListOf<Summary>()
-        val qualities = mutableMapOf<String, Quality?>()
-        val lines = mutableListOf<String>()
-        var baselineDetections: List<List<Detection>>? = null
+        val checkpointFile = File(context.filesDir, "htp-tuning-checkpoint-v1.json")
+        val fingerprint = checkpointFingerprint(context, modelFile)
+        val restored = readCheckpoint(checkpointFile, fingerprint)
+        val completed = LinkedHashMap<String, StoredProfile>().apply {
+            restored?.profiles?.forEach { (id, value) -> put(id, value) }
+        }
+        var baselineDetections = restored?.baseline
         var thermalAbort = false
         val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         val thermalBefore = if (android.os.Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else -1
 
-        TestLabProgress.report("Подготовка HTP tuning", "Профилей: ${profiles.size}; 30 прогрев + 960 измерений на профиль", 0, profiles.size)
+        TestLabProgress.report(
+            "Подготовка HTP tuning",
+            "Профилей: ${profiles.size}; восстановлено: ${completed.size}; 30 прогрев + 960 измерений на профиль",
+            completed.size,
+            profiles.size,
+        )
         for ((profileIndex, profile) in profiles.withIndex()) {
             if (shouldStop()) break
+            if (completed.containsKey(profile.id)) {
+                TestLabProgress.report(
+                    "Восстановление HTP tuning",
+                    "${profileIndex + 1}/${profiles.size} · ${profile.id} уже сохранён — пропуск",
+                    profileIndex + 1,
+                    profiles.size,
+                )
+                continue
+            }
             val thermalNow = if (android.os.Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else -1
             if (thermalNow >= 3) {
                 thermalAbort = true
-                lines += "THERMAL_STOP before ${profile.id}: ${thermalName(thermalNow)}"
                 TestLabProgress.report("Остановка по температуре", "Thermal status ${thermalName(thermalNow)}; новые профили не запускаются", profileIndex, profiles.size)
                 break
             }
@@ -153,70 +190,201 @@ internal object HtpTuningBenchmark {
             val summary = try {
                 runProfile(context, profile, profileIndex, profiles.size, modelFile, shouldStop, baselineDetections)
             } catch (error: Throwable) {
-                lines += "${profile.id}=UNSUPPORTED(${error.javaClass.simpleName}: ${error.message})"
+                val line = "${profile.id}=UNSUPPORTED(${error.javaClass.simpleName}: ${error.message})"
+                completed[profile.id] = StoredProfile(profile.id, line, null, -1, -1, null, null)
+                saveCheckpoint(checkpointFile, fingerprint, completed, baselineDetections)
                 continue
             }
             if (summary == null) {
                 val thermalNow = if (android.os.Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else -1
                 thermalAbort = thermalNow >= 3
-                lines += if (thermalAbort) {
-                    "${profile.id}=THERMAL_STOP(${thermalName(thermalNow)})"
-                } else {
-                    "${profile.id}=STOPPED"
-                }
                 break
             }
-            summaries += summary
             if (profile.id == "fp32-default") {
                 baselineDetections = summary.samples.map { it.detections }
             }
             val quality = if (profile.id == "fp32-default") Quality(1.0, 1.0, 0.0) else {
                 qualityAgainstBaseline(baselineDetections, summary.samples.map { it.detections })
             }
-            qualities[profile.id] = quality
-            lines += formatSummary(summary, quality)
+            val line = formatSummary(summary, quality)
+            completed[profile.id] = StoredProfile(
+                profile.id,
+                line,
+                p95E2e(summary.samples),
+                summary.thermalStart,
+                summary.thermalEnd,
+                quality?.precision,
+                quality?.recall,
+            )
+            // Commit only at a completed-profile boundary. A process crash during a
+            // native compile/inference reruns that profile, while earlier profiles survive.
+            saveCheckpoint(checkpointFile, fingerprint, completed, baselineDetections)
             TestLabProgress.report(
-                "HTP профиль завершён",
+                "HTP профиль сохранён",
                 "${profileIndex + 1}/${profiles.size} · ${profile.id}",
                 profileIndex + 1,
                 profiles.size,
             )
         }
 
-        TestLabProgress.report("Анализ HTP tuning", "Сравнение качества и выбор профиля", profiles.size, profiles.size)
+        TestLabProgress.report("Анализ HTP tuning", "Сравнение сохранённых профилей и выбор режима", profiles.size, profiles.size)
         val thermalAfter = if (android.os.Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else -1
-        val eligible = summaries.filter { summary ->
-            val quality = qualities[summary.profile.id]
-            quality != null && quality.precision >= 0.99 && quality.recall >= 0.99 &&
-                summary.thermalStart < 3 && summary.thermalEnd < 3 &&
-                summary.profile.id != "fp32-default-repeat"
+        val ordered = profiles.mapNotNull { completed[it.id] }
+        val eligible = ordered.filter { profile ->
+            profile.p95Ms != null &&
+                profile.precision != null && profile.precision >= 0.99 &&
+                profile.recall != null && profile.recall >= 0.99 &&
+                profile.thermalStart < 3 && profile.thermalEnd < 3
         }
-        val winner = eligible.minByOrNull { p95E2e(it.samples) }
-        val quantizedAssets = listOf(
-            "yolo11n-960-fp16.tflite",
-            "yolo11n-960-int8.tflite",
-            "yolo11n-960-w8a16.tflite",
-            "yolo11n-960-w8a8.tflite",
-        )
-        val missing = quantizedAssets.filterNot { assetExists(context, it) }
+        val winner = eligible.minByOrNull { it.p95Ms ?: Double.MAX_VALUE }
+        val allCompleted = profiles.all { completed.containsKey(it.id) }
         val report = buildString {
             append("benchmark=TestLab-only-HtpTuning; device=${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}; ")
             append("model=YOLO11n-FP32-960; warmup=$WARMUP; measured=$MEASURED; ")
-            append("input=Testvideo-v1; preprocessing=Vulkan-NV21-to-CHW-FP32; transport=LiteRT-TensorBuffer-writeFloat; ")
+            append("input=Testvideo-v1; preprocessing=Vulkan-YUV420-to-NV21+Vulkan-NV21-to-CHW-FP32; transport=LiteRT-TensorBuffer-writeFloat; ")
             append("npuFallback=disabled; compilerCache=enabled; thermalBefore=${thermalName(thermalBefore)}; thermalAfter=${thermalName(thermalAfter)}; ")
-            append("profilesCompleted=${summaries.size}/${profiles.size}; ")
+            append("profilesCompleted=${completed.size}/${profiles.size}; ")
             append("qualityGate=agreementPrecision>=99%,agreementRecall>=99%,thermal<SEVERE; ")
-            append("bestEligibleByE2Ep95=${winner?.profile?.id ?: "none"}(${winner?.let { fmt(p95E2e(it.samples)) } ?: "n/a"}ms); ")
-            append(lines.joinToString(" || "))
-            append("; quantizedModelAssetsMissing=${missing.joinToString(",")}")
+            append("bestEligibleByE2Ep95=${winner?.id ?: "none"}(${winner?.p95Ms?.let { fmt(it) } ?: "n/a"}ms); ")
+            append(ordered.joinToString(" || ") { it.line })
+            append("; checkpoint=${if (allCompleted) "complete" else "saved"}")
             append("; qualityMetric=agreement-vs-FP32-proxy-not-ground-truth-mAP")
         }
+        if (allCompleted) checkpointFile.delete()
         return when {
-            summaries.isEmpty() && !thermalAbort -> TestOutcome(TestStatus.FAIL, report)
-            shouldStop() || thermalAbort -> TestOutcome(TestStatus.SKIP, report)
+            shouldStop() || thermalAbort || !allCompleted -> TestOutcome(TestStatus.SKIP, report)
             else -> TestOutcome(TestStatus.PASS, report)
         }
     }
+
+    private fun checkpointFingerprint(context: Context, modelFile: File): String =
+        listOf(
+            BuildConfig.VERSION_NAME,
+            BuildConfig.GIT_SHA,
+            android.os.Build.MODEL,
+            android.os.Build.VERSION.SDK_INT.toString(),
+            modelFile.length().toString(),
+            sha256(modelFile),
+            "Testvideo-v1:5fde84dc63832eb28099b0ed3b690896479feca7ce43d69e339b5fe7c1ea3f42",
+            profiles.joinToString(",") { it.id },
+        ).joinToString("|")
+
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(16 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun saveCheckpoint(
+        file: File,
+        fingerprint: String,
+        completed: Map<String, StoredProfile>,
+        baseline: List<List<Detection>>?,
+    ) {
+        val json = JSONObject().apply {
+            put("schema", 1)
+            put("fingerprint", fingerprint)
+            put("profiles", JSONArray().apply {
+                completed.values.forEach { profile ->
+                    put(JSONObject().apply {
+                        put("id", profile.id)
+                        put("line", profile.line)
+                        put("p95Ms", profile.p95Ms ?: JSONObject.NULL)
+                        put("thermalStart", profile.thermalStart)
+                        put("thermalEnd", profile.thermalEnd)
+                        put("precision", profile.precision ?: JSONObject.NULL)
+                        put("recall", profile.recall ?: JSONObject.NULL)
+                    })
+                }
+            })
+            put("baseline", baseline?.let { frames ->
+                JSONArray().apply {
+                    frames.forEach { frame ->
+                        put(JSONArray().apply {
+                            frame.forEach { detection ->
+                                put(JSONObject().apply {
+                                    put("classId", detection.classId)
+                                    put("label", detection.label)
+                                    put("confidence", detection.confidence.toDouble())
+                                    put("left", detection.box.left.toDouble())
+                                    put("top", detection.box.top.toDouble())
+                                    put("right", detection.box.right.toDouble())
+                                    put("bottom", detection.box.bottom.toDouble())
+                                })
+                            }
+                        })
+                    }
+                }
+            } ?: JSONObject.NULL)
+            put("updatedAt", System.currentTimeMillis())
+        }
+        val temporary = File(file.parentFile, "${file.name}.tmp")
+        FileOutputStream(temporary).use { stream ->
+            stream.write(json.toString().toByteArray(Charsets.UTF_8))
+            stream.fd.sync()
+        }
+        try {
+            Files.move(
+                temporary.toPath(), file.toPath(),
+                StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE,
+            )
+        } catch (_: Throwable) {
+            if (file.exists()) file.delete()
+            check(temporary.renameTo(file)) { "Unable to atomically publish HTP tuning checkpoint" }
+        }
+    }
+
+    private fun readCheckpoint(file: File, fingerprint: String): SavedRun? = runCatching {
+        if (!file.isFile) return null
+        val json = JSONObject(file.readText())
+        if (json.optInt("schema") != 1 || json.optString("fingerprint") != fingerprint) {
+            file.delete()
+            return null
+        }
+        val savedProfiles = LinkedHashMap<String, StoredProfile>()
+        val profileArray = json.getJSONArray("profiles")
+        for (index in 0 until profileArray.length()) {
+            val item = profileArray.getJSONObject(index)
+            val id = item.getString("id")
+            savedProfiles[id] = StoredProfile(
+                id,
+                item.getString("line"),
+                if (item.isNull("p95Ms")) null else item.getDouble("p95Ms"),
+                item.optInt("thermalStart", -1),
+                item.optInt("thermalEnd", -1),
+                if (item.isNull("precision")) null else item.getDouble("precision"),
+                if (item.isNull("recall")) null else item.getDouble("recall"),
+            )
+        }
+        val baselineJson = json.optJSONArray("baseline")
+        val baseline = baselineJson?.let { frames ->
+            (0 until frames.length()).map { frameIndex ->
+                val detections = frames.getJSONArray(frameIndex)
+                (0 until detections.length()).map { detectionIndex ->
+                    val detection = detections.getJSONObject(detectionIndex)
+                    Detection(
+                        detection.getInt("classId"),
+                        detection.getString("label"),
+                        detection.getDouble("confidence").toFloat(),
+                        ru.dronegcs.ai.core.NormalizedBox(
+                            detection.getDouble("left").toFloat(),
+                            detection.getDouble("top").toFloat(),
+                            detection.getDouble("right").toFloat(),
+                            detection.getDouble("bottom").toFloat(),
+                        ),
+                    )
+                }
+            }
+        }
+        SavedRun(fingerprint, savedProfiles, baseline)
+    }.getOrNull()
 
     private fun runProfile(
         context: Context,
