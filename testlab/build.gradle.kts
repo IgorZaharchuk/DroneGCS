@@ -4,6 +4,9 @@ plugins {
 }
 
 val qnnLibsDir = providers.gradleProperty("npu.libs").orNull?.takeIf { it.isNotBlank() }
+val droneGcsGitSha = providers.gradleProperty("dronegcs.gitSha")
+    .orElse(providers.environmentVariable("GITHUB_SHA"))
+    .getOrElse("unknown")
 val qnnStage = layout.buildDirectory.dir("qnnJniLibs")
 
 android {
@@ -11,8 +14,13 @@ android {
     compileSdk = 37
     compileSdkMinor = 2
 
+    buildFeatures {
+        buildConfig = true
+    }
+
     defaultConfig {
         applicationId = "ru.dronegcs.testlab"
+        buildConfigField("String", "GIT_SHA", "\"$droneGcsGitSha\"")
         minSdk = 29
         targetSdk = 35
         versionCode = 1
