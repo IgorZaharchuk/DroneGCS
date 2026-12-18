@@ -3,6 +3,12 @@ package ru.dronegcs.testlab
 import android.content.Context
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
+import ru.dronegcs.ai.backend.litert.Yolo11nReducedCopyDetector
+import ru.dronegcs.ai.core.Detection
+import ru.dronegcs.ai.core.PixelFormat
+import java.util.Locale
+import kotlin.math.roundToInt
 import java.io.File
 import java.security.MessageDigest
 
@@ -24,6 +30,9 @@ internal object TestCatalog {
         LabTest("rootcore-capability-audit", "RootCore", "Read-only inventory of CPU, GPU, HTP, DMA-BUF, thermal and scheduler interfaces") { context, shouldStop ->
             if (shouldStop()) TestOutcome(TestStatus.SKIP, "Cancelled before RootCore audit")
             else RootCoreCapabilityAudit.run(context)
+        },
+        LabTest("video-htp-ab", "Production AI", "Compare production FastRPC one-copy BURST with and without VTCM-8 on the same recorded video") { context, shouldStop ->
+            ProductionVideoHtpAbTest.run(context, shouldStop)
         },
         LabTest("htp-tuning-matrix", "AI optimization", "Compare FP32 BURST, VTCM-8 and BURST+VTCM-8 on identical frames") { context, shouldStop ->
             HtpTuningIsolatedRunner.run(context, shouldStop)
@@ -48,4 +57,260 @@ internal object TestCatalog {
         4 -> "CRITICAL"; 5 -> "EMERGENCY"; 6 -> "SHUTDOWN"
         else -> "UNKNOWN($status)"
     }
+}
+
+
+/** Production FastRPC one-copy A/B on identical frames from testvideo-v1.mp4.
+ * Both profiles use YOLO11n FP32 960, Vulkan preprocessing and HTP BURST.
+ * A uses default VTCM; B uses VTCM 8 MiB. */
+internal object ProductionVideoHtpAbTest {
+    private const val INPUT_SIZE = 960
+    private const val WARMUP = 30
+    private const val MEASURED = 960
+    private const val QUALITY_IOU = 0.95
+    private const val QUALITY_MIN_PERCENT = 99.5
+
+    private data class Stages(val prep: Double, val write: Double, val run: Double, val read: Double)
+    private data class Decode(val scores: Double, val boxes: Double, val nms: Double, val wall: Double)
+    private data class Sample(
+        val sourceMs: Double, val detectorMs: Double, val totalMs: Double,
+        val stages: Stages, val decode: Decode, val detections: List<Detection>,
+    )
+    private data class ProfileRun(
+        val id: String, val vtcm: Int, val samples: List<Sample>, val init: String,
+        val initMs: Double, val sourceTiming: String, val frameSize: String,
+        val thermalStart: Int, val thermalEnd: Int,
+    )
+    private data class Agreement(
+        val precision: Double, val recall: Double, val confidenceDelta: Double,
+        val matched: Int, val referenceCount: Int, val candidateCount: Int,
+    )
+
+    fun run(context: Context, shouldStop: () -> Boolean): TestOutcome {
+        if (!ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor.deviceInfo().startsWith("READY | ")) {
+            return TestOutcome(TestStatus.SKIP, "Vulkan unavailable; production FastRPC A/B requires Vulkan YUV preprocessing")
+        }
+        return try {
+            TestLabProgress.report("Production HTP A/B", "A: BURST + default VTCM; B: BURST + VTCM 8 MiB; same MP4 segment", 0, 2)
+            val a = runProfile(context, "A-burst-default-vtcm", 0, 0, shouldStop)
+                ?: return TestOutcome(TestStatus.SKIP, "Profile A stopped or thermally aborted")
+            if (shouldStop()) return TestOutcome(TestStatus.SKIP, "Stopped after profile A")
+            val b = runProfile(context, "B-burst-vtcm-8", 8, 1, shouldStop)
+                ?: return TestOutcome(TestStatus.SKIP, "Profile B stopped or thermally aborted")
+            val agreement = compare(a.samples.map { it.detections }, b.samples.map { it.detections })
+            val qualityPass = agreement.precision * 100.0 >= QUALITY_MIN_PERCENT &&
+                agreement.recall * 100.0 >= QUALITY_MIN_PERCENT
+            val thermalPass = a.thermalEnd < 3 && b.thermalEnd < 3
+            val report = buildString {
+                append("source=testvideo-v1.mp4; sourcePath=MediaCodec->YUV_420_888->NV21-direct; ")
+                append("model=YOLO11n-COCO-FP32; input=960; preprocess=Vulkan; ")
+                append("productionPath=NV21->VulkanCHWFP32->oneMemcpy->FastRPC/HTP->YOLO-decode+NMS; ")
+                append("warmup=").append(WARMUP).append("; measured=").append(MEASURED).append("; ")
+                append(formatProfile(a)).append("; ").append(formatProfile(b)).append("; ")
+                append("qualityAgreement[IoU>=").append(fmt(QUALITY_IOU)).append("]=")
+                append("precision=").append(fmt(agreement.precision * 100.0)).append("%,")
+                append("recall=").append(fmt(agreement.recall * 100.0)).append("%,")
+                append("meanConfidenceDelta=").append(fmt(agreement.confidenceDelta)).append(",")
+                append("matched=").append(agreement.matched).append("/")
+                    .append(agreement.referenceCount).append("/").append(agreement.candidateCount).append("; ")
+                append("qualityGate=").append(if (qualityPass) "PASS" else "FAIL")
+                    .append("(").append(QUALITY_MIN_PERCENT).append("%); ")
+                append("thermalGate=").append(if (thermalPass) "PASS" else "FAIL").append("; ")
+                append("note=offline file benchmark, not live-stream FPS or ground-truth mAP")
+            }
+            if (qualityPass && thermalPass) TestOutcome(TestStatus.PASS, report)
+            else TestOutcome(TestStatus.FAIL, report)
+        } catch (error: Throwable) {
+            val stack = error.stackTraceToString().take(12_000)
+            if (shouldStop()) TestOutcome(TestStatus.SKIP, "Stop requested: " + error.javaClass.simpleName + ": " + error.message + "\n" + stack)
+            else TestOutcome(TestStatus.FAIL, error.javaClass.simpleName + ": " + error.message + "\n" + stack)
+        }
+    }
+
+    private fun runProfile(
+        context: Context, id: String, vtcm: Int, profileIndex: Int, shouldStop: () -> Boolean,
+    ): ProfileRun? {
+        val detector = Yolo11nReducedCopyDetector(context, inputSize = INPUT_SIZE, htpVtcmSizeMb = vtcm)
+        var source: VirtualVideoSource? = null
+        val samples = ArrayList<Sample>(MEASURED)
+        var init = "not reported"
+        var initMs = 0.0
+        var frameSize = "not reported"
+        val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val thermalStart = if (android.os.Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else -1
+        try {
+            TestLabProgress.report("Подготовка видео", id + " · testvideo-v1.mp4 · MediaCodec", profileIndex, 2)
+            val activeSource = VirtualVideoSource(context)
+            source = activeSource
+            TestLabProgress.report("Инициализация HTP", id + " · FP32 960 · BURST · VTCM=" + vtcm + " MiB · FastRPC", profileIndex, 2)
+            val initStarted = SystemClock.elapsedRealtimeNanos()
+            detector.initialize()
+            initMs = elapsedMs(initStarted)
+
+            for (index in 0 until WARMUP + MEASURED) {
+                if (shouldStop()) return null
+                val thermalNow = if (android.os.Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else -1
+                if (thermalNow >= 3) {
+                    TestLabProgress.report("Остановка по температуре", id + " · thermal=" + thermalNow, profileIndex, 2, index, WARMUP + MEASURED)
+                    return null
+                }
+                if (index == WARMUP) activeSource.resetTimingStats()
+                if (index % 10 == 0) {
+                    val phase = if (index < WARMUP) "Прогрев" else "Измерение"
+                    TestLabProgress.report("Production HTP A/B", id + " · " + phase + " · кадр " + (index + 1) + "/" + (WARMUP + MEASURED), profileIndex, 2, index, WARMUP + MEASURED)
+                }
+
+                val sourceStarted = SystemClock.elapsedRealtimeNanos()
+                val frame = activeSource.nextFrame()
+                val sourceMs = elapsedMs(sourceStarted)
+                try {
+                    check(frame.pixelFormat == PixelFormat.NV21 && frame.planes.single().buffer.isDirect) {
+                        "Test input must be a direct NV21 buffer"
+                    }
+                    if (frameSize == "not reported") frameSize = frame.width.toString() + "x" + frame.height
+                    val detectorStarted = SystemClock.elapsedRealtimeNanos()
+                    val result = detector.detect(frame)
+                    val detectorMs = elapsedMs(detectorStarted)
+                    val diagnostics = result.diagnostics.orEmpty()
+                    check(
+                        diagnostics.contains("nonCpuFullyAccelerated=yes") &&
+                            diagnostics.contains("sharedInputAddressMatch=yes") &&
+                            diagnostics.contains("sharedInputFdValid=yes") &&
+                            diagnostics.contains("inputType=FastRPC") &&
+                            diagnostics.contains("copiesToHtpInput=1") &&
+                            diagnostics.contains("inputPathFloatArray=false") &&
+                            diagnostics.contains("cpuFallback=false")
+                    ) { "Production FastRPC one-copy contract not proven: " + diagnostics }
+
+                    if (init == "not reported") {
+                        init = diagnostics.lineSequence().firstOrNull { it.startsWith("HTP session: ") }
+                            ?.removePrefix("HTP session: ") ?: error("Missing HTP session diagnostics")
+                        check(init.contains("htpPerformanceMode=BURST")) { "Expected HTP BURST: " + init }
+                        check(init.contains("vtcmSizeMb=" + vtcm)) { "Expected VTCM=" + vtcm + " MiB: " + init }
+                        check(init.contains("inputType=FastRPC")) { "Expected FastRPC: " + init }
+                        check(init.contains("outputElements=1587600")) { "Unexpected YOLO11n 960 output contract: " + init }
+                    }
+                    val stages = parseStages(diagnostics) ?: error("Missing native stage timings: " + diagnostics)
+                    val decode = parseDecode(diagnostics) ?: error("Missing production decoder timings: " + diagnostics)
+                    if (index >= WARMUP) {
+                        samples += Sample(sourceMs, detectorMs, sourceMs + detectorMs, stages, decode, result.detections)
+                    }
+                } finally {
+                    frame.close()
+                }
+            }
+
+            val thermalEnd = if (android.os.Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else -1
+            check(samples.size == MEASURED) { "Incomplete " + id + " run: " + samples.size + "/" + MEASURED }
+            check(samples.sumOf { it.detections.size } > 0) { "YOLO produced no detections for " + id }
+            return ProfileRun(id, vtcm, samples, init, initMs, activeSource.timingSummary(), frameSize, thermalStart, thermalEnd)
+        } finally {
+            source?.close()
+            detector.close()
+        }
+    }
+
+    private fun formatProfile(profile: ProfileRun): String {
+        val s = profile.samples
+        fun p(selector: (Sample) -> Double, fraction: Double) = percentile(s.map(selector), fraction)
+        val detector = s.map { it.detectorMs }
+        val total = s.map { it.totalMs }
+        return buildString {
+            append(profile.id).append("{htpPerformanceMode=BURST,vtcmSizeMb=").append(profile.vtcm)
+            append(",modelInitMs=").append(fmt(profile.initMs)).append(",modelInit={").append(profile.init).append("}")
+            append(",decodedFrame=").append(profile.frameSize)
+            append(",thermal=").append(profile.thermalStart).append("->").append(profile.thermalEnd)
+            append(",sourceToDetectionMs[p50/p95/max]=").append(fmt(percentile(total, .50))).append("/")
+                .append(fmt(percentile(total, .95))).append("/").append(fmt(total.maxOrNull() ?: 0.0))
+            append(",detectorE2eMs[p50/p95/max]=").append(fmt(percentile(detector, .50))).append("/")
+                .append(fmt(percentile(detector, .95))).append("/").append(fmt(detector.maxOrNull() ?: 0.0))
+            append(",sourceNextFrameMsAvg=").append(fmt(s.map { it.sourceMs }.average()))
+            append(",vulkanPreprocessMs[p50/p95]=").append(fmt(p({ it.stages.prep }, .50))).append("/").append(fmt(p({ it.stages.prep }, .95)))
+            append(",htpInputTransferMs[p50/p95]=").append(fmt(p({ it.stages.write }, .50))).append("/").append(fmt(p({ it.stages.write }, .95)))
+            append(",htpRunMs[p50/p95]=").append(fmt(p({ it.stages.run }, .50))).append("/").append(fmt(p({ it.stages.run }, .95)))
+            append(",htpOutputReadMs[p50/p95]=").append(fmt(p({ it.stages.read }, .50))).append("/").append(fmt(p({ it.stages.read }, .95)))
+            append(",decodeMsAvg[score/boxes/nms]=").append(fmt(s.map { it.decode.scores }.average())).append("/")
+                .append(fmt(s.map { it.decode.boxes }.average())).append("/").append(fmt(s.map { it.decode.nms }.average()))
+            append(",decodeWallMs[p50/p95]=").append(fmt(p({ it.decode.wall }, .50))).append("/").append(fmt(p({ it.decode.wall }, .95)))
+            append(",framesWithDetections=").append(s.count { it.detections.isNotEmpty() }).append("/").append(MEASURED)
+            append(",detections=").append(s.sumOf { it.detections.size })
+            append(",source={").append(profile.sourceTiming).append("}")
+            append(",inputType=FastRPC,copiesToHtpInput=1,inputPathFloatArray=false,cpuFallback=false}")
+        }
+    }
+
+    private fun parseStages(diagnostics: String): Stages? {
+        val match = Regex("""Stages ms: prep=([0-9]+(?:\.[0-9]+)?) write=([0-9]+(?:\.[0-9]+)?) run=([0-9]+(?:\.[0-9]+)?) read=([0-9]+(?:\.[0-9]+)?)""").find(diagnostics) ?: return null
+        val values = match.groupValues.drop(1).map { it.toDoubleOrNull() ?: return null }
+        if (values.size != 4 || values.any { !it.isFinite() || it < 0.0 }) return null
+        return Stages(values[0], values[1], values[2], values[3])
+    }
+
+    private fun parseDecode(diagnostics: String): Decode? {
+        val match = Regex("""Decode ms: scores=([0-9]+(?:\.[0-9]+)?) boxes=([0-9]+(?:\.[0-9]+)?) nms=([0-9]+(?:\.[0-9]+)?) wall=([0-9]+(?:\.[0-9]+)?)""").find(diagnostics) ?: return null
+        val values = match.groupValues.drop(1).map { it.toDoubleOrNull() ?: return null }
+        if (values.size != 4 || values.any { !it.isFinite() || it < 0.0 }) return null
+        return Decode(values[0], values[1], values[2], values[3])
+    }
+
+    private fun compare(reference: List<List<Detection>>, candidate: List<List<Detection>>): Agreement {
+        require(reference.size == candidate.size) { "A/B frame count mismatch: " + reference.size + " vs " + candidate.size }
+        var referenceCount = 0
+        var candidateCount = 0
+        var matched = 0
+        var confidenceDelta = 0.0
+        for (frameIndex in reference.indices) {
+            val expected = reference[frameIndex]
+            val actual = candidate[frameIndex]
+            referenceCount += expected.size
+            candidateCount += actual.size
+            val used = BooleanArray(actual.size)
+            for (detection in expected) {
+                var bestIndex = -1
+                var bestIou = QUALITY_IOU
+                for (index in actual.indices) {
+                    if (used[index] || actual[index].classId != detection.classId) continue
+                    val overlap = iou(detection, actual[index])
+                    if (overlap >= bestIou) {
+                        bestIou = overlap
+                        bestIndex = index
+                    }
+                }
+                if (bestIndex >= 0) {
+                    used[bestIndex] = true
+                    matched++
+                    confidenceDelta += kotlin.math.abs(detection.confidence - actual[bestIndex].confidence)
+                }
+            }
+        }
+        return Agreement(
+            if (candidateCount == 0) 1.0 else matched.toDouble() / candidateCount,
+            if (referenceCount == 0) 1.0 else matched.toDouble() / referenceCount,
+            if (matched == 0) 0.0 else confidenceDelta / matched,
+            matched, referenceCount, candidateCount,
+        )
+    }
+
+    private fun iou(a: Detection, b: Detection): Double {
+        val left = maxOf(a.box.left, b.box.left)
+        val top = maxOf(a.box.top, b.box.top)
+        val right = minOf(a.box.right, b.box.right)
+        val bottom = minOf(a.box.bottom, b.box.bottom)
+        val intersection = maxOf(0f, right - left) * maxOf(0f, bottom - top)
+        val areaA = (a.box.right - a.box.left) * (a.box.bottom - a.box.top)
+        val areaB = (b.box.right - b.box.left) * (b.box.bottom - b.box.top)
+        val union = areaA + areaB - intersection
+        return if (union <= 0f) 0.0 else (intersection / union).toDouble()
+    }
+
+    private fun percentile(values: List<Double>, fraction: Double): Double {
+        if (values.isEmpty()) return 0.0
+        val sorted = values.sorted()
+        return sorted[((sorted.size - 1) * fraction).roundToInt().coerceIn(0, sorted.lastIndex)]
+    }
+
+    private fun elapsedMs(startedNs: Long) =
+        (SystemClock.elapsedRealtimeNanos() - startedNs) / 1_000_000.0
+
+    private fun fmt(value: Double) = "%.2f".format(Locale.US, value)
 }
