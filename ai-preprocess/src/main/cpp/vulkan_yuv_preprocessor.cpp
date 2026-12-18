@@ -1185,6 +1185,26 @@ jfloatArray output,jint tw,jint th,jfloat pad) {
     if(!dispatch(r,p,bytes,output,env))return JNI_FALSE;
     return JNI_TRUE;
 }
+extern "C" JNIEXPORT jboolean JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeProcessNv21Direct(
+JNIEnv* env,jobject,jobject input,jint offset,jint limit,jint stride,jint w,jint h,jint rotation,
+jfloatArray output,jint tw,jint th,jfloat pad) {
+    if(!input||!output||w<=0||h<=0||(w&1)||(h&1)||stride<w||tw<=0||th<=0||
+       (rotation!=0&&rotation!=90&&rotation!=180&&rotation!=270)||!std::isfinite(pad)||pad<0||pad>1)return JNI_FALSE;
+    auto* source=static_cast<uint8_t*>(env->GetDirectBufferAddress(input));
+    const jlong capacity=env->GetDirectBufferCapacity(input);
+    const jlong required=jlong(offset)+jlong(h)*stride+jlong(h/2-1)*stride+w;
+    if(!source||capacity<0||offset<0||limit<offset||limit>capacity||required>limit||
+       env->GetArrayLength(output)!=int64_t(tw)*th*3)return JNI_FALSE;
+    const uint32_t bytes=static_cast<uint32_t>(limit-offset);
+    std::lock_guard<std::mutex> lock(gMutex);Runtime* r=runtime();if(!r)return JNI_FALSE;
+    Params p{};p.width=w;p.height=h;p.yStride=stride;p.yPixel=1;p.targetWidth=tw;p.targetHeight=th;
+    p.rotation=rotation;p.nv21=1;p.nv21Stride=stride;p.nv21Offset=0;p.pad=pad;letterbox(&p);
+    if(!ensureBuffer(r,&r->input,bytes))return JNI_FALSE;
+    std::memcpy(r->input.mapped,source+offset,bytes);
+    if(!dispatch(r,p,bytes,output,env))return JNI_FALSE;
+    return JNI_TRUE;
+}
 extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInfo(JNIEnv* env,jobject) {
     std::lock_guard<std::mutex> lock(gMutex);Runtime* r=runtime();
