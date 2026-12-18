@@ -12,6 +12,8 @@ import android.os.Process
 import android.os.SystemClock
 import java.io.File
 import java.util.Locale
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.math.abs
 
 /**
@@ -23,7 +25,7 @@ import kotlin.math.abs
  */
 internal class DeviceTelemetry(private val context: Context) {
     private data class CpuCounters(val total: Long, val idle: Long)
-    private data class CpuSample(val appCorePercent: Double?, val systemPercent: Double?)
+    private data class CpuSample(val appCorePercent: Double?, val systemPercent: Double?, val systemFromRoot: Boolean)
     private data class DevfreqCounter(val name: String, val busy: File, val total: File)
     private data class CounterSample(val busy: Long, val total: Long)
 
@@ -33,58 +35,56 @@ internal class DeviceTelemetry(private val context: Context) {
     private var previousCpu: CpuCounters? = null
     private val devfreqCounters: List<DevfreqCounter> = discoverDevfreqCounters()
     private val previousDevfreq = mutableMapOf<String, CounterSample>()
+    private val previousRootDevfreq = mutableMapOf<String, CounterSample>()
 
     @Synchronized
-    fun render(): String {
-        val cpu = cpuUsage()
-        val gpu = gpuUsage()
-        val npu = npuUsage()
-        val temperatures = temperatures()
+    fun render(rootSnapshot: String? = null): String {
+        val root = rootSnapshot?.let { runCatching { JSONObject(it) }.getOrNull() }
+            ?.takeIf { it.optInt("uid", -1) == 0 }
+        val cpu = cpuUsage(root)
+        val gpuDirect = gpuUsage()
+        val gpu = gpuDirect ?: rootGpuUsage(root)
+        val npuDirect = npuUsage()
+        val npu = npuDirect ?: rootNpuUsage(root)
+        val temperaturesDirect = temperatures()
+        val temperatures = mergeTemperatures(temperaturesDirect, rootTemperatures(root))
         val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         val thermal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             thermalName(runCatching { power.currentThermalStatus }.getOrDefault(-1))
-        } else {
-            "API недоступен"
-        }
+        } else "API недоступен"
         val headroom = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            runCatching { power.getThermalHeadroom(0) }
-                .getOrNull()
-                ?.takeIf { it.isFinite() && it >= 0f }
-                ?.let { fmt(it.toDouble()) }
-                ?: "N/A"
-        } else {
-            "N/A"
-        }
+            runCatching { power.getThermalHeadroom(0) }.getOrNull()
+                ?.takeIf { it.isFinite() && it >= 0f }?.let { fmt(it.toDouble()) } ?: "N/A"
+        } else "N/A"
         val memory = memoryUsage()
         val battery = batteryInfo()
-
         return buildString {
-            append("ТЕПЛОВОЙ РЕЖИМ  ").append(thermal)
-                .append(" · headroom ").append(headroom).append('\n')
-            append("CPU app  ")
-                .append(cpu.appCorePercent?.let { "${fmt(it)}% одного ядра" } ?: "N/A (ожидание второго замера)")
-                .append(" · system  ").append(cpu.systemPercent?.let(::percent) ?: "N/A (/proc/stat недоступен)")
-                .append(" · cores ").append(coreCount).append('\n')
-            append("GPU  ").append(gpu?.let(::percent) ?: "N/A (счётчик драйвера недоступен)")
-                .append(" · NPU/HTP  ").append(npu?.let(::percent) ?: "N/A (счётчик драйвера недоступен)").append('\n')
+            append("ТЕПЛОВОЙ РЕЖИМ  ").append(thermal).append(" · headroom ").append(headroom).append('\n')
+            append("CPU app  ").append(cpu.appCorePercent?.let { "${fmt(it)}% одного ядра" } ?: "N/A (ожидание второго замера)")
+            append(" · system  ").append(cpu.systemPercent?.let { percent(it) + if (cpu.systemFromRoot) " [RootCore]" else "" } ?: "N/A (/proc/stat недоступен)")
+            append(" · cores ").append(coreCount).append('\n')
+            append("GPU  ").append(gpu?.let { percent(it) + if (gpuDirect == null) " [RootCore]" else "" } ?: "N/A (счётчик драйвера недоступен)")
+            append(" · NPU/HTP  ").append(npu?.let { percent(it) + if (npuDirect == null) " [RootCore]" else "" } ?: "N/A (счётчик драйвера недоступен)").append('\n')
             append("RAM app PSS  ").append(memory.appPssMb?.let { "${fmt(it)} MB" } ?: "N/A")
-                .append(" · native ").append(memory.nativePssMb?.let { "${fmt(it)} MB" } ?: "N/A")
-                .append(" · Java heap ").append(memory.javaHeapMb?.let { "${fmt(it)} MB" } ?: "N/A").append('\n')
+            append(" · native ").append(memory.nativePssMb?.let { "${fmt(it)} MB" } ?: "N/A")
+            append(" · Java heap ").append(memory.javaHeapMb?.let { "${fmt(it)} MB" } ?: "N/A").append('\n')
             append("RAM system available  ").append(memory.availableSystemMb?.let { "${fmt(it)} MB" } ?: "N/A")
-                .append(" / ").append(memory.totalSystemMb?.let { "${fmt(it)} MB" } ?: "N/A").append('\n')
-            append("Температуры  ")
-            append("CPU ").append(temperatures["cpu"]?.let(::celsius) ?: "N/A")
+            append(" / ").append(memory.totalSystemMb?.let { "${fmt(it)} MB" } ?: "N/A").append('\n')
+            append("Температуры  CPU ").append(temperatures["cpu"]?.let(::celsius) ?: "N/A")
+            append(if ("cpu" in temperaturesDirect) "" else if ("cpu" in temperatures) " [RootCore]" else "")
             append(" · GPU ").append(temperatures["gpu"]?.let(::celsius) ?: "N/A")
+            append(if ("gpu" in temperaturesDirect) "" else if ("gpu" in temperatures) " [RootCore]" else "")
             append(" · SoC ").append(temperatures["soc"]?.let(::celsius) ?: "N/A")
+            append(if ("soc" in temperaturesDirect) "" else if ("soc" in temperatures) " [RootCore]" else "")
             append(" · батарея ").append(battery.temperatureC?.let(::celsius) ?: "N/A").append('\n')
-            append("Батарея  ").append(battery.status)
-                .append(" · ").append(battery.currentMa?.let { "${fmt(it)} mA" } ?: "ток N/A")
-                .append(" · ").append(battery.voltageV?.let { "${fmt(it)} V" } ?: "напряжение N/A")
-                .append(" · ").append(battery.levelPercent?.let { "${it}%" } ?: "заряд N/A")
+            append("Батарея  ").append(battery.status).append(" · ")
+            append(battery.currentMa?.let { "${fmt(it)} mA" } ?: "ток N/A").append(" · ")
+            append(battery.voltageV?.let { "${fmt(it)} V" } ?: "напряжение N/A").append(" · ")
+            append(battery.levelPercent?.let { "${it}%" } ?: "заряд N/A")
         }
     }
 
-    private fun cpuUsage(): CpuSample {
+    private fun cpuUsage(root: JSONObject?): CpuSample {
         val wallMs = SystemClock.elapsedRealtime()
         val appCpuMs = Process.getElapsedCpuTime()
         val appPercent = if (previousWallMs == 0L || wallMs <= previousWallMs) {
@@ -97,7 +97,8 @@ internal class DeviceTelemetry(private val context: Context) {
         previousWallMs = wallMs
         previousAppCpuMs = appCpuMs
 
-        val system = readSystemCpuCounters()
+        val directSystem = readSystemCpuCounters()
+        val system = directSystem ?: parseCpuCounters(root?.optString("procStat"))
         val systemPercent = if (system != null && previousCpu != null) {
             val totalDelta = system.total - previousCpu!!.total
             val idleDelta = system.idle - previousCpu!!.idle
@@ -106,7 +107,7 @@ internal class DeviceTelemetry(private val context: Context) {
             } else null
         } else null
         previousCpu = system
-        return CpuSample(appPercent, systemPercent)
+        return CpuSample(appPercent, systemPercent, directSystem == null && system != null)
     }
 
     private fun readSystemCpuCounters(): CpuCounters? {
@@ -117,6 +118,61 @@ internal class DeviceTelemetry(private val context: Context) {
         if (values.size < 5) return null
         return CpuCounters(values.take(8).sum(), values[3] + values[4])
     }
+
+    private fun parseCpuCounters(raw: String?): CpuCounters? {
+        val line = raw?.lineSequence()?.firstOrNull()?.takeIf { it.startsWith("cpu ") } ?: return null
+        val values = line.trim().split(Regex("\\s+")).drop(1).mapNotNull { it.toLongOrNull() }
+        if (values.size < 5) return null
+        return CpuCounters(values.take(8).sum(), values[3] + values[4])
+    }
+
+    private fun rootGpuUsage(root: JSONObject?): Double? {
+        val kgsl = root?.optJSONObject("kgsl") ?: return null
+        return kgsl.optString("gpu_busy_percentage").toDoubleOrNull()?.takeIf { it in 0.0..100.0 }
+    }
+
+    private fun rootNpuUsage(root: JSONObject?): Double? {
+        val devices = root?.optJSONArray("devfreq") ?: return null
+        for (i in 0 until devices.length()) {
+            val item = devices.optJSONObject(i) ?: continue
+            val name = item.optString("name").lowercase(Locale.US)
+            if (!(name.contains("cdsp") || name.contains("npu") || name.contains("compute") || name.contains("dsp"))) continue
+            val busy = item.optString("busyTime").toLongOrNull() ?: continue
+            val total = item.optString("totalTime").toLongOrNull() ?: continue
+            val previous = previousRootDevfreq.put(name, CounterSample(busy, total)) ?: continue
+            val busyDelta = busy - previous.busy
+            val totalDelta = total - previous.total
+            if (busyDelta >= 0 && totalDelta > 0) return (busyDelta.toDouble() / totalDelta * 100.0).coerceIn(0.0, 100.0)
+        }
+        return null
+    }
+
+    private fun rootTemperatures(root: JSONObject?): Map<String, Double> {
+        val result = mutableMapOf<String, Double>()
+        val zones = root?.optJSONArray("thermalZones") ?: return result
+        for (i in 0 until zones.length()) {
+            val item = zones.optJSONObject(i) ?: continue
+            val type = item.optString("type").lowercase(Locale.US)
+            val raw = item.optString("temp").toLongOrNull() ?: continue
+            val celsius = when {
+                abs(raw) >= 1000L -> raw / 1000.0
+                abs(raw) >= 100L -> raw / 10.0
+                else -> raw.toDouble()
+            }
+            if (celsius !in -10.0..125.0) continue
+            val key = when {
+                type.contains("gpu") || type.contains("g3d") -> "gpu"
+                type.contains("cpu") || type.contains("apss") || type.contains("cluster") -> "cpu"
+                type.contains("soc") || type.contains("ap-therm") -> "soc"
+                else -> null
+            } ?: continue
+            result[key] = maxOf(result[key] ?: Double.NEGATIVE_INFINITY, celsius)
+        }
+        return result
+    }
+
+    private fun mergeTemperatures(direct: Map<String, Double>, root: Map<String, Double>): Map<String, Double> =
+        direct + root.filterKeys { it !in direct }
 
     private data class MemorySample(
         val appPssMb: Double?,
