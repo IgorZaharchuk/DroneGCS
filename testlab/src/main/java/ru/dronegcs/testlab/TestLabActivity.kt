@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
@@ -11,6 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -19,6 +21,7 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -75,7 +78,9 @@ class TestLabActivity : Activity() {
     private val telemetryTicker = object : Runnable {
         override fun run() {
             if (::telemetryView.isInitialized && ::deviceTelemetry.isInitialized) {
-                telemetryView.text = deviceTelemetry.render()
+                val snapshot = deviceTelemetry.render()
+                telemetryView.text = snapshot
+                appendTelemetrySample(snapshot)
                 telemetryHandler.postDelayed(this, 1000L)
             }
         }
@@ -102,6 +107,10 @@ class TestLabActivity : Activity() {
     }
     private val prefs by lazy { getSharedPreferences("test_lab", Context.MODE_PRIVATE) }
     private val logBuffer = StringBuilder()
+    private val archiveBusy = AtomicBoolean(false)
+    private val archiveExecutor = Executors.newSingleThreadExecutor()
+    private val sessionLogFile by lazy { File(filesDir, "testlab-session.log") }
+    private val telemetryFile by lazy { File(filesDir, "testlab-telemetry.jsonl") }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -191,6 +200,10 @@ class TestLabActivity : Activity() {
         copyActions.addView(button("Копировать лог") { copyToClipboard("DroneGCS Test Lab log", logBuffer.toString()) }, weightedParams())
         copyActions.addView(button("Копировать отчёт") { copyToClipboard("DroneGCS Test Lab report", buildReport()) }, weightedParams())
         root.addView(copyActions)
+        val archiveActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        archiveActions.addView(button("Сохранить ZIP в Downloads") { exportArchive(shareAfterSave = false) }, weightedParams())
+        archiveActions.addView(button("Отправить ZIP") { exportArchive(shareAfterSave = true) }, weightedParams())
+        root.addView(archiveActions)
 
         val testsHeader = TextView(this).apply {
             text = "Проверки"
@@ -442,8 +455,10 @@ class TestLabActivity : Activity() {
     private fun appendLog(level: String, message: String) {
         val stamp = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
         synchronized(logBuffer) {
-            logBuffer.append(stamp).append(' ').append(level).append("  ").append(message).append('\n')
+            val line = stamp + " " + level + "  " + message + "\n"
+            logBuffer.append(line)
             if (logBuffer.length > 100_000) logBuffer.delete(0, logBuffer.length - 100_000)
+            runCatching { sessionLogFile.appendText(line, Charsets.UTF_8) }
             prefs.edit().putString("log", logBuffer.toString()).apply()
         }
         if (::logView.isInitialized) runOnUiThread { logView.text = logBuffer.toString() }
@@ -451,6 +466,45 @@ class TestLabActivity : Activity() {
 
     private fun restoreLog() {
         logBuffer.append(prefs.getString("log", "").orEmpty())
+    }
+
+    private fun appendTelemetrySample(rendered: String) {
+        val sample = JSONObject().apply {
+            put("timestampEpochMs", System.currentTimeMillis())
+            put("elapsedRealtimeMs", SystemClock.elapsedRealtime())
+            put("deviceTelemetry", rendered)
+        }
+        runCatching { telemetryFile.appendText(sample.toString() + "\\n", Charsets.UTF_8) }
+    }
+
+    private fun exportArchive(shareAfterSave: Boolean) {
+        if (!archiveBusy.compareAndSet(false, true)) return
+        appendLog("INFO", if (shareAfterSave) "Preparing diagnostic archive for sharing" else "Preparing diagnostic archive for Downloads")
+        archiveExecutor.execute {
+            try {
+                val uri = TestLabArchiveExporter.export(
+                    context = this,
+                    report = buildReport(),
+                    logFile = sessionLogFile,
+                    telemetryFile = telemetryFile,
+                )
+                runOnUiThread {
+                    appendLog("INFO", "Diagnostic archive saved: $uri")
+                    if (shareAfterSave) {
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "application/zip"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        startActivity(Intent.createChooser(intent, "Отправить отчёт DroneGCS Test Lab"))
+                    }
+                }
+            } catch (error: Throwable) {
+                runOnUiThread { appendLog("ERROR", "Archive export failed: ${error.javaClass.simpleName}: ${error.message}") }
+            } finally {
+                archiveBusy.set(false)
+            }
+        }
     }
 
     private fun buildReport(outcomes: List<String> = emptyList()): String {
