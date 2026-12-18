@@ -182,10 +182,10 @@ internal object ModelPrecisionBenchmark {
         TestLabProgress.report("Формирование отчёта", "Расчёт итогового допуска и победителя", profiles.size, profiles.size)
         val thermalAfter = thermalStatus(power)
         val eligible = summaries.filter { summary ->
-            summary.thermalStart in 0..2 &&
+            summary.profile.precision != "FP32" &&
+                summary.thermalStart in 0..2 &&
                 summary.thermalEnd in 0..2 &&
-                (summary.profile.precision == "FP32" ||
-                    qualityByProfile[summary.profile.id]?.meetsGate(QUALITY_GATE) == true)
+                qualityByProfile[summary.profile.id]?.meetsGate(QUALITY_GATE) == true
         }
         val winner = eligible.minByOrNull { e2ePercentile(it.samples, 0.95) }
 
