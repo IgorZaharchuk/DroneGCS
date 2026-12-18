@@ -166,7 +166,7 @@ internal object ModelPrecisionBenchmark {
             qualityByProfile[profile.id] = sameSizeQuality
             val qualityPass = profile.precision == "FP32" ||
                 sameSizeQuality?.meetsGate(QUALITY_GATE) == true
-            reportLines += formatSummary(summary, sameSizeQuality, null) +
+            reportLines += formatSummary(summary, sameSizeQuality) +
                 ";qualityGate=${if (qualityPass) "PASS" else "FAIL_OR_UNAVAILABLE"}"
             TestLabProgress.report(
                 "Профиль завершён",
@@ -400,7 +400,6 @@ internal object ModelPrecisionBenchmark {
     private fun formatSummary(
         summary: Summary,
         sameSizeQuality: Quality?,
-        crossResolutionQuality: Quality?,
     ): String {
         val samples = summary.samples
         fun p(selector: (Sample) -> Double, fraction: Double) =
@@ -417,10 +416,7 @@ internal object ModelPrecisionBenchmark {
             "detections=${samples.sumOf { it.detections.size }},person=${samples.sumOf { sample -> sample.detections.count { it.classId == 0 } }},car=${samples.sumOf { sample -> sample.detections.count { it.classId == 2 } }}," +
             (sameSizeQuality?.let {
                 "sameSizeAgreementPrecision=${fmt(it.precision * 100)}%,sameSizeAgreementRecall=${fmt(it.recall * 100)}%,personP/R=${fmt(it.personPrecision * 100)}/${fmt(it.personRecall * 100)}%,carP/R=${fmt(it.carPrecision * 100)}/${fmt(it.carRecall * 100)}%,meanConfidenceDelta=${fmt(it.meanConfidenceDelta)},"
-            } ?: "sameSizeAgreement=unavailable,") +
-            (crossResolutionQuality?.let {
-                "agreementVsFP32_960_precision=${fmt(it.precision * 100)}%,agreementVsFP32_960_recall=${fmt(it.recall * 100)}%,personP/R=${fmt(it.personPrecision * 100)}/${fmt(it.personRecall * 100)}%,carP/R=${fmt(it.carPrecision * 100)}/${fmt(it.carRecall * 100)}%"
-            } ?: "agreementVsFP32_960=unavailable") + "}"
+            } ?: "sameSizeAgreement=unavailable,") + "}"
     }
 
     private fun qualityAgainstBaseline(
