@@ -15,6 +15,7 @@ android {
         externalNativeBuild {
             cmake {
                 arguments += "-DNCNN_ROOT=$ncnnRoot"
+                arguments += "-DANDROID_STL=c++_shared"
                 cppFlags += listOf("-std=c++17")
             }
         }
