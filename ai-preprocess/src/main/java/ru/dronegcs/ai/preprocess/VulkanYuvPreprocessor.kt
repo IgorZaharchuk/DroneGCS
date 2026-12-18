@@ -144,7 +144,7 @@ object VulkanYuvPreprocessor {
         inputSize: Int = 960,
         vtcmSizeMb: Int = 0,
     ): String {
-        require(vtcmSizeMb == 0 || vtcmSizeMb == 8) { "Supported VTCM profiles are default or 8 MiB" }
+        require(vtcmSizeMb == -1 || vtcmSizeMb == 0 || vtcmSizeMb == 8) { "Supported VTCM profiles are MAX, default or 8 MiB" }
         return if (NativeYuvPreprocessor.available) {
             nativeInitReducedCopyHtpSession(modelPath, nativeLibraryDir, inputSize, vtcmSizeMb)
         } else {
