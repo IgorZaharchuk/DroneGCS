@@ -40,16 +40,10 @@ internal object TestCatalog {
         LabTest("reduced-copy-e2e", "End-to-end AI", "NV21 → Vulkan → one-copy HTP → YOLO decode/NMS") { context, shouldStop ->
             ReducedCopyE2eTest.run(context, shouldStop)
         },
-        LabTest("ncnn-adreno-vulkan", "AI optimization", "Full YOLO11n FP32 inference on Adreno Vulkan versus production HTP BURST; strict no-CPU-fallback gate") { context, shouldStop ->
-            NcnnVulkanBenchmark.run(context, shouldStop)
-        },
-        LabTest("htp-production-burst-vtcm", "AI optimization", "Compare BURST and VTCM-8 through production FastRPC one-copy with CPU/GPU/HTP and thermal telemetry") { context, shouldStop ->
-            HtpTuningIsolatedRunner.run(context, shouldStop, mode = "production-fast-rpc")
-        },
-        LabTest("htp-tuning-matrix", "AI optimization", "Compare a compact HTP performance-mode matrix on identical video frames (FloatArray diagnostic path)") { context, shouldStop ->
+        LabTest("htp-tuning-matrix", "AI optimization", "Compare FP32 BURST, VTCM-8 and BURST+VTCM-8 on identical frames") { context, shouldStop ->
             HtpTuningIsolatedRunner.run(context, shouldStop)
         },
-        LabTest("model-resolution-matrix", "AI optimization", "Compare FP32/W8A16/W8A32 YOLO11n at 960/1280; 640 excluded by accuracy gate") { context, shouldStop ->
+        LabTest("model-resolution-matrix", "AI optimization", "Diagnose W8A16/W8A32 HTP compilation and compare W16A32; W16A16 export capability is recorded; 640 excluded") { context, shouldStop ->
             ModelPrecisionBenchmark.run(context, shouldStop)
         },
 

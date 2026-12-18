@@ -90,9 +90,11 @@ internal object ModelPrecisionBenchmark {
         Profile("fp32-960", 960, "FP32", "yolo11n-960.tflite"),
         Profile("w8a16-960", 960, "W8A16", "yolo11n-960-w8a16.tflite"),
         Profile("w8a32-960", 960, "W8A32", "yolo11n-960-w8a32.tflite"),
+        Profile("w16a32-960", 960, "W16A32", "yolo11n-960-w16a32.tflite"),
         Profile("fp32-1280", 1280, "FP32", "yolo11n-1280.tflite"),
         Profile("w8a16-1280", 1280, "W8A16", "yolo11n-1280-w8a16.tflite"),
         Profile("w8a32-1280", 1280, "W8A32", "yolo11n-1280-w8a32.tflite"),
+        Profile("w16a32-1280", 1280, "W16A32", "yolo11n-1280-w16a32.tflite"),
     )
 
     private val decoder = YoloDecoder(
@@ -192,7 +194,7 @@ internal object ModelPrecisionBenchmark {
 
         val report = buildString {
             append("benchmark=TestLab-model-resolution-matrix; device=${Build.MANUFACTURER} ${Build.MODEL}; ")
-            append("model=YOLO11n-COCO; precision=FP32,W8A16,W8A32; profiles=960,1280; ")
+            append("model=YOLO11n-COCO; precision=FP32,W8A16,W8A32,W16A32; profiles=960,1280; ")
             append("warmup=$WARMUP; measured=$MEASURED; ")
             append("calibration=Testvideo-0.5..18.0s-64frames; evaluation=Testvideo-20..30s-held-out; ")
             append("input=NV21-to-Vulkan-CHW-FP32; externalModelIO=FP32; transport=LiteRT-TensorBuffer-writeFloat-not-production-FastRPC-one-copy; ")
@@ -200,7 +202,7 @@ internal object ModelPrecisionBenchmark {
             append("qualityGate=overall+person+car precision/recall>=99% vs same-resolution FP32; cross-resolution-comparison=excluded; thermal<SEVERE; ")
             append("thermalBefore=${thermalName(thermalBefore)}; thermalAfter=${thermalName(thermalAfter)}; ")
             append("bestEligibleByE2Ep95=${winner?.profile?.id ?: "none"}(${winner?.let { fmt(e2ePercentile(it.samples, 0.95)) } ?: "n/a"}ms); ")
-            append("fp16=NOT_EXPORTED_BY_PINNED_LITERT_ULTRALYTICS_PATH; ")
+            append("w16a16=NOT_EXPORTED_BY_ULTRALYTICS_LITERT_PATH; w16a32=FP16-weight-only/FP32-activation; ")
             val precisionManifest = runCatching {
                 context.assets.open("model_precision_manifest.json").bufferedReader().use { it.readText() }
                     .replace("\n", "").replace("\r", "")
@@ -271,7 +273,16 @@ internal object ModelPrecisionBenchmark {
                 profileCount,
             )
             val compileStarted = SystemClock.elapsedRealtimeNanos()
-            model = CompiledModel.create(modelFile.absolutePath, options, environment)
+            model = try {
+                CompiledModel.create(modelFile.absolutePath, options, environment)
+            } catch (error: Throwable) {
+                throw IllegalStateException(
+                    "QNN_COMPILE_FAILED; stage=CompiledModel.create; asset=${profile.asset}; " +
+                        "precision=${profile.precision}; input=${profile.size}x${profile.size}; " +
+                        "modelBytes=${modelFile.length()}; qnnIrDir=${qnnIrDir?.absolutePath ?: "disabled"}",
+                    error,
+                )
+            }
             val compileMs = elapsedMs(compileStarted)
             TestLabProgress.report(
                 "Создание буферов",

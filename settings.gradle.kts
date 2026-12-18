@@ -25,7 +25,6 @@ include(
     ":ai-core",
     ":ai-preprocess",
     ":ai-yolo",
-    ":ai-backend-ncnn",
     ":ai-backend-litert",
     ":root-core",
     ":root-core-bootstrap",

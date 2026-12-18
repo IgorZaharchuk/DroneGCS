@@ -14,6 +14,7 @@ import urllib.request
 from pathlib import Path
 
 MODEL_MANIFEST: dict[str, dict] = {}
+MODEL_EXPERIMENTS: dict[str, dict] = {}
 
 import cv2
 import yaml
@@ -226,9 +227,39 @@ def main() -> None:
             shutil.copy2(exported_path, destination)
             MODEL_MANIFEST[destination.name] = verify_model(destination, size)
 
+    # W16A32: FP16 weight constants with FP32 activations/computation.
+    # FLOAT_CASTING is LiteRT Quantizer's supported FP16 weight-only path.
+    from litert_quantizer import algorithm_manager, quantizer
+
+    for size in INPUT_SIZES:
+        source = ROOT / "app" / "src" / "main" / "assets" / f"yolo11n-{size}.tflite"
+        destination = ASSET_DIR / f"yolo11n-{size}-w16a32.tflite"
+        if not source.is_file():
+            raise FileNotFoundError(f"FP32 source model missing for W16A32: {source}")
+        if not destination.is_file() or destination.stat().st_size == 0:
+            print(f"Creating W16A32 FP16-weight-only model at {size}x{size}...")
+            qt = quantizer.Quantizer(str(source))
+            qt.add_weight_only_config(
+                regex=".*",
+                operation_name="*",
+                num_bits=16,
+                algorithm_key=algorithm_manager.AlgorithmName.FLOAT_CASTING,
+            )
+            qt.quantize().export_model(str(destination))
+        metadata = verify_model(destination, size)
+        if metadata["tensorDtypes"].get("float16", 0) <= 0:
+            raise RuntimeError(f"{destination.name}: expected FP16 weight tensors were not produced")
+        metadata["scheme"] = "FP16-weight-only/FP32-activations"
+        MODEL_MANIFEST[destination.name] = metadata
+
+    MODEL_EXPERIMENTS["W16A16"] = {
+        "status": "NOT_EXPORTED",
+        "reason": "Pinned Ultralytics LiteRT exporter does not emit a separate FP16-activation model; quantize=16 is not a supported LiteRT export precision.",
+        "nextStep": "A dedicated FP16-operator graph conversion is required before an HTP W16A16 benchmark can be valid.",
+    }
     manifest_path = ASSET_DIR / "model_precision_manifest.json"
     manifest_path.write_text(
-        json.dumps({"schema": 1, "models": MODEL_MANIFEST}, indent=2, sort_keys=True) + "\n",
+        json.dumps({"schema": 2, "models": MODEL_MANIFEST, "experiments": MODEL_EXPERIMENTS}, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
     )
     print(f"Precision tensor manifest: {manifest_path}")

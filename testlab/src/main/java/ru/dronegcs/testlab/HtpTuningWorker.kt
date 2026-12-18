@@ -153,11 +153,8 @@ internal class HtpTuningWorkerService : Service() {
                 })
             }
             val outcome = try {
-                when (mode) {
-                    "production-fast-rpc" -> HtpProductionProfileBenchmark.run(this) { false }
-                    "tuning" -> HtpTuningBenchmark.run(this) { false }
-                    else -> TestOutcome(TestStatus.FAIL, "Unknown HTP worker mode: $mode")
-                }
+                if (mode == "tuning") HtpTuningBenchmark.run(this) { false }
+                else TestOutcome(TestStatus.FAIL, "Unknown HTP worker mode: $mode")
             } catch (error: Throwable) {
                 TestOutcome(TestStatus.FAIL, "${error.javaClass.simpleName}: ${error.message}")
             } finally {

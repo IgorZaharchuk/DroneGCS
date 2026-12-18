@@ -47,7 +47,7 @@ internal object TestLabArchiveExporter {
                         "report.txt: summary and test outcomes\n" +
                         "full-session.log: complete persistent application log\n" +
                         "telemetry.jsonl: timestamped one-second device telemetry samples\n" +
-                        "qnn-ir-diagnostics/: LiteRT Qualcomm compiler IR JSON files from W8A16/W8A32 diagnostics, when generated\n")
+                        "qnn-ir-diagnostics/: LiteRT Qualcomm compiler IR JSON files from W8A16/W8A32/W16A32 diagnostics, when generated\n")
                         .toByteArray(Charsets.UTF_8))
                     zip.closeEntry()
                 }

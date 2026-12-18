@@ -89,17 +89,11 @@ internal object HtpTuningBenchmark {
     )
 
     private val profiles = listOf(
-        Profile("fp32-default", "FP32 · HTP defaults"),
         Profile("fp32-burst", "FP32 · BURST", options = qnn(
             performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST)),
-        Profile("fp32-sustained", "FP32 · SUSTAINED_HIGH_PERFORMANCE", options = qnn(
-            performance = CompiledModel.QualcommOptions.HtpPerformanceMode.SUSTAINED_HIGH_PERFORMANCE)),
-        Profile("fp32-high", "FP32 · HIGH_PERFORMANCE", options = qnn(
-            performance = CompiledModel.QualcommOptions.HtpPerformanceMode.HIGH_PERFORMANCE)),
-        Profile("fp32-vtcm-8", "FP32 · VTCM 8 MiB + BURST", options = qnn(
+        Profile("fp32-vtcm-8", "FP32 · default performance + VTCM 8 MiB", options = qnn(vtcm = 8)),
+        Profile("fp32-burst-vtcm-8", "FP32 · BURST + VTCM 8 MiB", options = qnn(
             performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST, vtcm = 8)),
-        Profile("fp32-hvx-4", "FP32 · 4 HVX threads + BURST", options = qnn(
-            performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST, hvxThreads = 4)),
     )
 
     private data class StoredProfile(
@@ -128,7 +122,7 @@ internal object HtpTuningBenchmark {
                 modelFile.outputStream().use { output -> input.copyTo(output) }
             }
         }
-        val checkpointFile = File(context.filesDir, "htp-tuning-checkpoint-v2.json")
+        val checkpointFile = File(context.filesDir, "htp-tuning-checkpoint-v3.json")
         val fingerprint = checkpointFingerprint(context, modelFile)
         val restored = readCheckpoint(checkpointFile, fingerprint)
         val completed = LinkedHashMap<String, StoredProfile>().apply {
@@ -181,10 +175,10 @@ internal object HtpTuningBenchmark {
                 thermalAbort = thermalNow >= 3
                 break
             }
-            if (profile.id == "fp32-default") {
+            if (profile.id == "fp32-burst") {
                 baselineDetections = summary.samples.map { it.detections }
             }
-            val quality = if (profile.id == "fp32-default") Quality(1.0, 1.0, 0.0) else {
+            val quality = if (profile.id == "fp32-burst") Quality(1.0, 1.0, 0.0) else {
                 qualityAgainstBaseline(baselineDetections, summary.samples.map { it.detections })
             }
             val line = formatSummary(summary, quality)
@@ -540,7 +534,7 @@ internal object HtpTuningBenchmark {
     }
 
     private fun qnn(
-        performance: CompiledModel.QualcommOptions.HtpPerformanceMode,
+        performance: CompiledModel.QualcommOptions.HtpPerformanceMode? = null,
         optimization: CompiledModel.QualcommOptions.OptimizationLevel? = null,
         hmx: Boolean? = null,
         foldRelu: Boolean? = null,
