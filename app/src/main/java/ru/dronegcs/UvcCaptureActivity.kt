@@ -867,7 +867,7 @@ class UvcCaptureFragment : CameraFragment() {
             detector = Yolo11nReducedCopyDetector(
                 context = requireContext(),
                 inputSize = 960,
-                htpVtcmSizeMb = 0,
+                htpVtcmSizeMb = -1,
                 modelAsset = "yolo11n-960.tflite",
             ),
             onResult = { result ->
