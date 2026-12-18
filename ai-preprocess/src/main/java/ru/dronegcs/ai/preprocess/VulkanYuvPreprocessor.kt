@@ -198,7 +198,7 @@ object VulkanYuvPreprocessor {
 
     private external fun nativeInitFastRpcReducedCopyHtpSession(
         modelPath: String, nativeLibraryDir: String, inputSize: Int, vtcmSizeMb: Int,
-    )
+    ): String
 
     private external fun nativeRunReducedCopyNv21Htp(
         input: ByteBuffer, inputOffset: Int, inputLimit: Int, rowStride: Int,
