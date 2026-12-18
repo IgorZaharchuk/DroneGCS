@@ -126,10 +126,14 @@ object VulkanYuvPreprocessor {
         modelPath: String,
         nativeLibraryDir: String,
         inputSize: Int = 960,
-    ): String = if (NativeYuvPreprocessor.available) {
-        nativeInitReducedCopyHtpSession(modelPath, nativeLibraryDir, inputSize)
-    } else {
-        "UNSUPPORTED | Native preprocessing library unavailable"
+        vtcmSizeMb: Int = 0,
+    ): String {
+        require(vtcmSizeMb == 0 || vtcmSizeMb == 8) { "Supported VTCM profiles are default or 8 MiB" }
+        return if (NativeYuvPreprocessor.available) {
+            nativeInitReducedCopyHtpSession(modelPath, nativeLibraryDir, inputSize, vtcmSizeMb)
+        } else {
+            "UNSUPPORTED | Native preprocessing library unavailable"
+        }
     }
 
     /**
@@ -153,7 +157,7 @@ object VulkanYuvPreprocessor {
     )
 
     private external fun nativeInitReducedCopyHtpSession(
-        modelPath: String, nativeLibraryDir: String, inputSize: Int,
+        modelPath: String, nativeLibraryDir: String, inputSize: Int, vtcmSizeMb: Int,
     ): String
 
     private external fun nativeRunReducedCopyNv21Htp(
