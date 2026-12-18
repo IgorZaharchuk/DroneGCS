@@ -95,16 +95,20 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
+            testlab/src/main/assets/yolo26n-960-w16a32.tflite
             testlab/src/main/assets/yolo26n-960-w8a32.tflite
             testlab/src/main/assets/yolo26n-960-w8a16.tflite
             testlab/src/main/assets/yolo26n-960-int8.tflite
-          key: yolo26n-litert-quantized-960-intersection-v1-${{ hashFiles('testlab/scripts/prepare_yolo26_quantized.py', 'testlab/scripts/prepare_yolo26.py', '.github/workflows/android.yml') }}
+          key: yolo26n-litert-quantized-960-intersection-v2-${{ hashFiles('testlab/scripts/prepare_yolo26_quantized.py', 'testlab/scripts/prepare_yolo26.py', '.github/workflows/android.yml') }}
 
       - name: Export and verify YOLO26n quantization profiles on intersection video
         shell: bash
         run: |
           set -euo pipefail
-          python testlab/scripts/prepare_yolo26_quantized.py \
+          python -m venv --system-site-packages build/litert-quantizer-venv
+          build/litert-quantizer-venv/bin/python -m pip install --upgrade pip
+          build/litert-quantizer-venv/bin/python -m pip install "litert-quantizer==0.12.0"
+          build/litert-quantizer-venv/bin/python testlab/scripts/prepare_yolo26_quantized.py \
             --video testlab/src/main/assets/virtual-video/testvideo-v1.mp4 \
             --output testlab/src/main/assets
 
