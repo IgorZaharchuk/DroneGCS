@@ -153,6 +153,26 @@ object VulkanYuvPreprocessor {
     }
 
     /**
+     * Initializes a persistent NPU-only HTP session with an explicitly allocated FastRPC input.
+     * Unlike the production-compatible initializer, this path never accepts DMA-BUF as a fallback.
+     */
+    fun initializeFastRpcReducedCopyHtpSession(
+        modelPath: String,
+        nativeLibraryDir: String,
+        inputSize: Int = 960,
+        vtcmSizeMb: Int = -1,
+    ): String {
+        require(vtcmSizeMb == -1 || vtcmSizeMb == 0 || vtcmSizeMb == 8) {
+            "Supported VTCM profiles are MAX, default or 8 MiB"
+        }
+        return if (NativeYuvPreprocessor.available) {
+            nativeInitFastRpcReducedCopyHtpSession(modelPath, nativeLibraryDir, inputSize, vtcmSizeMb)
+        } else {
+            "UNSUPPORTED | Native preprocessing library unavailable"
+        }
+    }
+
+    /**
      * NV21 direct buffer -> Vulkan CHW FP32 -> one memcpy into persistent HTP shared input
      * -> HTP inference -> output tensor. The returned string contains native stage timings.
      */
@@ -175,6 +195,10 @@ object VulkanYuvPreprocessor {
     private external fun nativeInitReducedCopyHtpSession(
         modelPath: String, nativeLibraryDir: String, inputSize: Int, vtcmSizeMb: Int,
     ): String
+
+    private external fun nativeInitFastRpcReducedCopyHtpSession(
+        modelPath: String, nativeLibraryDir: String, inputSize: Int, vtcmSizeMb: Int,
+    )
 
     private external fun nativeRunReducedCopyNv21Htp(
         input: ByteBuffer, inputOffset: Int, inputLimit: Int, rowStride: Int,
