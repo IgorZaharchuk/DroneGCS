@@ -38,7 +38,6 @@ def main() -> None:
             format="litert",
             imgsz=INPUT_SIZE,
             batch=1,
-            nms=False,
             device="cpu",
         )
         exported_path = Path(exported)
