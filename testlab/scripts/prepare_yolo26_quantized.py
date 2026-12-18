@@ -58,20 +58,24 @@ def extract_calibration_frames(video: Path, destination: Path) -> None:
             raise RuntimeError("Calibration and evaluation intervals overlap")
         indices = [round(i * (calibration_end * fps - 1) / (CALIBRATION_IMAGES - 1))
                    for i in range(CALIBRATION_IMAGES)]
+        selected = {frame_index: number for number, frame_index in enumerate(indices)}
         image_dir = destination / "images"
         label_dir = destination / "labels"
         image_dir.mkdir(parents=True)
         label_dir.mkdir(parents=True)
-        for number, frame_index in enumerate(indices):
-            capture.set(cv2.CAP_PROP_POS_FRAMES, frame_index)
+        frame_index = 0
+        while frame_index <= indices[-1]:
             ok, frame = capture.read()
             if not ok or frame is None:
                 raise RuntimeError(f"Cannot decode calibration frame {frame_index}")
-            image_path = image_dir / f"intersection_{number:04d}.jpg"
-            if not cv2.imwrite(str(image_path), frame, [cv2.IMWRITE_JPEG_QUALITY, 95]):
-                raise RuntimeError(f"Cannot write {image_path}")
-            # Empty labels are intentional: LiteRT calibration observes activations only.
-            (label_dir / f"intersection_{number:04d}.txt").write_text("", encoding="utf-8")
+            number = selected.get(frame_index)
+            if number is not None:
+                image_path = image_dir / f"intersection_{number:04d}.jpg"
+                if not cv2.imwrite(str(image_path), frame, [cv2.IMWRITE_JPEG_QUALITY, 95]):
+                    raise RuntimeError(f"Cannot write {image_path}")
+                # Empty labels are intentional: LiteRT calibration observes activations only.
+                (label_dir / f"intersection_{number:04d}.txt").write_text("", encoding="utf-8")
+            frame_index += 1
         print(
             f"Calibration frames={CALIBRATION_IMAGES}; fps={fps:.3f}; duration={duration:.2f}s; "
             f"calibration=0..{calibration_end:.2f}s; evaluation starts={EVALUATION_START_SECONDS:.2f}s"
