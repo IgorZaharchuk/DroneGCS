@@ -81,6 +81,7 @@ internal object ModelPrecisionBenchmark {
 
     private val profiles = listOf(
         Profile("fp32-960", 960, "FP32", "yolo11n-960.tflite"),
+        Profile("fp32-640", 640, "FP32", "yolo11n-640.tflite"),
         Profile("fp32-1280", 1280, "FP32", "yolo11n-1280.tflite"),
         Profile("w8a16-960", 960, "W8A16", "yolo11n-960-w8a16.tflite"),
         Profile("w8a16-1280", 1280, "W8A16", "yolo11n-1280-w8a16.tflite"),
@@ -175,9 +176,13 @@ internal object ModelPrecisionBenchmark {
             val sameSizeQuality = if (summary.profile.precision == "FP32") {
                 Quality(1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0)
             } else {
-                // Recompute from the retained report's deterministic baseline relationship.
                 val baseline = baselineBySize[summary.profile.size]
                 qualityAgainstBaseline(baseline, summary.samples.map { it.detections })
+            }
+            val crossResolutionQuality = if (summary.profile.size == 960) {
+                sameSizeQuality
+            } else {
+                qualityAgainstBaseline(baseline960, summary.samples.map { it.detections })
             }
             sameSizeQuality != null &&
                 sameSizeQuality.precision >= 0.99 &&
@@ -186,6 +191,13 @@ internal object ModelPrecisionBenchmark {
                 sameSizeQuality.personRecall >= 0.99 &&
                 sameSizeQuality.carPrecision >= 0.99 &&
                 sameSizeQuality.carRecall >= 0.99 &&
+                crossResolutionQuality != null &&
+                crossResolutionQuality.precision >= 0.99 &&
+                crossResolutionQuality.recall >= 0.99 &&
+                crossResolutionQuality.personPrecision >= 0.99 &&
+                crossResolutionQuality.personRecall >= 0.99 &&
+                crossResolutionQuality.carPrecision >= 0.99 &&
+                crossResolutionQuality.carRecall >= 0.99 &&
                 summary.thermalStart in 0..2 &&
                 summary.thermalEnd in 0..2
         }
@@ -193,7 +205,7 @@ internal object ModelPrecisionBenchmark {
 
         val report = buildString {
             append("benchmark=TestLab-model-precision-matrix; device=${Build.MANUFACTURER} ${Build.MODEL}; ")
-            append("model=YOLO11n-COCO; profiles=FP32,W8A16 x 960,1280; ")
+            append("model=YOLO11n-COCO; profiles=FP32 x 640,960,1280; W8A16 x 960,1280; ")
             append("warmup=$WARMUP; measured=$MEASURED; ")
             append("calibration=Testvideo-0.5..18.0s-64frames; evaluation=Testvideo-20..30s-held-out; ")
             append("input=NV21-to-Vulkan-CHW-FP32; externalModelIO=FP32; transport=LiteRT-TensorBuffer-writeFloat-not-production-FastRPC-one-copy; ")
