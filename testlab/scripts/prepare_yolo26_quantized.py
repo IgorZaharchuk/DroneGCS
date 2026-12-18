@@ -138,6 +138,7 @@ def main() -> None:
                 format="litert",
                 imgsz=INPUT_SIZE,
                 batch=1,
+                end2end=False,
                 quantize=quantize,
                 data=str(data_yaml) if profile != "w8a32" else None,
                 fraction=1.0,
