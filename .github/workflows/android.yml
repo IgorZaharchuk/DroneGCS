@@ -65,13 +65,30 @@ jobs:
             ls -lh app/src/main/assets/yolo11n-{640,960,1280}.tflite
           fi
 
-      - name: Stage YOLO11n profiles and virtual video assets for Test Lab
+      - name: Cache YOLO26n FP32 LiteRT model for Test Lab
+        uses: actions/cache@v4
+        with:
+          path: testlab/src/main/assets/yolo26n-960.tflite
+          key: yolo26n-litert-fp32-960-v1-${{ hashFiles('testlab/scripts/prepare_yolo26.py', '.github/workflows/android.yml') }}
+
+      - name: Export and verify YOLO26n COCO LiteRT model
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -s testlab/src/main/assets/yolo26n-960.tflite ]]; then
+            if ! python -c "import ultralytics" >/dev/null 2>&1; then
+              python -m pip install --upgrade pip
+              python -m pip install "ultralytics[export-litert]==8.4.83" remotezip==0.12.3
+            fi
+          fi
+          python testlab/scripts/prepare_yolo26.py
+
+      - name: Stage YOLO11n and YOLO26n models plus virtual video for Test Lab
         run: |
           set -euo pipefail
           mkdir -p testlab/src/main/assets
-          cp app/src/main/assets/yolo11n-640.tflite testlab/src/main/assets/yolo11n-640.tflite
           cp app/src/main/assets/yolo11n-960.tflite testlab/src/main/assets/yolo11n-960.tflite
-          cp app/src/main/assets/yolo11n-1280.tflite testlab/src/main/assets/yolo11n-1280.tflite
+          test -s testlab/src/main/assets/yolo26n-960.tflite
           mkdir -p testlab/src/main/assets/virtual-video
           ASSET_REV=191fd8f1acb04d7e752b690dc67994d70abb2fde
           curl -fL --retry 3 "https://raw.githubusercontent.com/ultralytics/assets/${ASSET_REV}/im/bus.jpg" -o testlab/src/main/assets/virtual-video/bus.jpg
@@ -81,46 +98,6 @@ jobs:
           curl -fL --retry 3 "https://github.com/IgorZaharchuk/DroneGCS/releases/download/Testvideo/Screen_Recording_20261217_111637_YouTube.mp4" -o testlab/src/main/assets/virtual-video/testvideo-v1.mp4
           test "$(stat -c%s testlab/src/main/assets/virtual-video/testvideo-v1.mp4)" = "20549518"
           echo "5fde84dc63832eb28099b0ed3b690896479feca7ce43d69e339b5fe7c1ea3f42  testlab/src/main/assets/virtual-video/testvideo-v1.mp4" | sha256sum --check
-
-      - name: Install isolated LiteRT weight quantizer
-        run: |
-          set -euo pipefail
-          python -m venv --system-site-packages build/litert-quantizer-venv
-          build/litert-quantizer-venv/bin/python -m pip install --upgrade pip
-          build/litert-quantizer-venv/bin/python -m pip install "litert-quantizer==0.12.0"
-          # The isolated precision-model environment needs OpenCV for calibration-frame extraction and PyYAML for profile configuration.
-          build/litert-quantizer-venv/bin/python -m pip install --no-deps "opencv-python-headless==4.11.0.86" "PyYAML==6.0.3"
-
-      - name: Cache calibrated YOLO11n precision models for Test Lab
-        uses: actions/cache@v4
-        with:
-          path: |
-            testlab/src/main/assets/yolo11n-960-w8a16.tflite
-            testlab/src/main/assets/yolo11n-1280-w8a16.tflite
-            testlab/src/main/assets/yolo11n-960-w8a32.tflite
-            testlab/src/main/assets/yolo11n-1280-w8a32.tflite
-            testlab/src/main/assets/yolo11n-960-w16a32.tflite
-            testlab/src/main/assets/yolo11n-1280-w16a32.tflite
-          key: yolo11n-litert-w8-w16-960-1280-v4-${{ hashFiles('testlab/scripts/prepare_precision_models.py') }}
-
-      - name: Install Ultralytics only when W8 models need export
-        shell: bash
-        run: |
-          set -euo pipefail
-          PRECISION_DIR=testlab/src/main/assets
-          if [[ ! -s "$PRECISION_DIR/yolo11n-960-w8a16.tflite" || \
-                ! -s "$PRECISION_DIR/yolo11n-1280-w8a16.tflite" || \
-                ! -s "$PRECISION_DIR/yolo11n-960-w8a32.tflite" || \
-                ! -s "$PRECISION_DIR/yolo11n-1280-w8a32.tflite" ]]; then
-            if ! python -c "import ultralytics" >/dev/null 2>&1; then
-              python -m pip install "ultralytics[export-litert]==8.4.83" remotezip==0.12.3
-            fi
-          else
-            echo "Cached W8 precision models are complete; Ultralytics export dependency is not needed"
-          fi
-
-      - name: Export and verify calibrated precision models for Test Lab
-        run: build/litert-quantizer-venv/bin/python testlab/scripts/prepare_precision_models.py
 
       - name: Cache Qualcomm QAIRT 2.52.0 libraries
         uses: actions/cache@v4
@@ -176,11 +153,12 @@ jobs:
             ${{ env.ANDROID_HOME }}/platforms/android-37.2
             ${{ env.ANDROID_HOME }}/build-tools/37.0.0
             ${{ env.ANDROID_HOME }}/ndk/28.1.13356709
+            ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
             ${{ env.ANDROID_HOME }}/cmake/3.31.6
           key: android-sdk-api37-build37-ndk28-cmake3316-v1
 
       - name: Install Android SDK packages
-        run: sdkmanager "platforms;android-37.2" "build-tools;37.0.0" "ndk;28.1.13356709" "cmake;3.31.6"
+        run: sdkmanager "platforms;android-37.2" "build-tools;37.0.0" "ndk;28.1.13356709" "ndk;28.2.13676358" "cmake;3.31.6"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
