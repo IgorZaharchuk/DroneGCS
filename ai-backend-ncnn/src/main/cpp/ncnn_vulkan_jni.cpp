@@ -167,7 +167,7 @@ Java_ru_dronegcs_ai_backend_ncnn_NcnnVulkanRuntime_nativeRun(
     env->ReleaseFloatArrayElements(input, input_data, JNI_ABORT);
     const long long inference_us = elapsedUs(run_start);
 
-    if (output_status != 0 || output.empty() || output.total() != static_cast<size_t>(g_output_elements)) {
+    if (output_status != 0 || output.empty() || output.total() != static_cast<size_t>(g_output_elements) || output.elemsize != sizeof(float)) {
         g_last_run = "FAIL | Vulkan inference/output extraction failed; status=" +
             std::to_string(output_status) + "; dims=" + std::to_string(output.dims) +
             "; w=" + std::to_string(output.w) + "; h=" + std::to_string(output.h) +
