@@ -19,7 +19,6 @@ MODEL_EXPERIMENTS: dict[str, dict] = {}
 import cv2
 import yaml
 from ai_edge_litert.interpreter import Interpreter
-from ultralytics import YOLO
 
 ROOT = Path(__file__).resolve().parents[2]
 ASSET_DIR = ROOT / "testlab" / "src" / "main" / "assets"
@@ -196,7 +195,7 @@ def main() -> None:
     ASSET_DIR.mkdir(parents=True, exist_ok=True)
     obtain_video()
     calibration_yaml = prepare_calibration_data()
-    model = YOLO("yolo11n.pt")
+    model = None
 
     for size in INPUT_SIZES:
         for suffix, quantize in QUANTIZATIONS:
@@ -208,6 +207,10 @@ def main() -> None:
                 except Exception:
                     destination.unlink(missing_ok=True)
 
+            if model is None:
+                from ultralytics import YOLO
+
+                model = YOLO("yolo11n.pt")
             print(f"Exporting YOLO11n LiteRT {suffix} at {size}x{size}...")
             export_args = {
                 "format": "litert",
