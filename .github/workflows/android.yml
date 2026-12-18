@@ -88,8 +88,8 @@ jobs:
           python -m venv --system-site-packages build/litert-quantizer-venv
           build/litert-quantizer-venv/bin/python -m pip install --upgrade pip
           build/litert-quantizer-venv/bin/python -m pip install "litert-quantizer==0.12.0"
-          # The isolated quantizer environment needs OpenCV for Testvideo calibration-frame extraction.
-          build/litert-quantizer-venv/bin/python -m pip install --no-deps "opencv-python-headless==4.11.0.86"
+          # The isolated precision-model environment needs OpenCV for calibration-frame extraction and PyYAML for profile configuration.
+          build/litert-quantizer-venv/bin/python -m pip install --no-deps "opencv-python-headless==4.11.0.86" "PyYAML==6.0.3"
 
       - name: Cache calibrated YOLO11n precision models for Test Lab
         uses: actions/cache@v4
