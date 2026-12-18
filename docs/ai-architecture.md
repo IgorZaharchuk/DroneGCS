@@ -199,6 +199,38 @@ results are added here. Detector throughput alone does not establish people /
 vehicle detection quality, temporal tracking, target-ID persistence or
 obstacle avoidance.
 
+
+## Production HTP profile and next stage (18 December 2026)
+
+The production UVC detector is configured for **YOLO11n FP32, 960x960,
+HTP BURST, VTCM MAX**, using the qualified Vulkan CHW FP32 preprocessing
+and FastRPC one-copy input path. In the detector constructor,
+`htpVtcmSizeMb = -1` selects explicit MAX; `0` means the backend default
+(skip the VTCM setter), not an explicit zero-sized VTCM allocation.
+The production model remains `yolo11n-960.tflite`; W16A32 and 1280x1280
+remain non-production benchmark candidates.
+
+The 18 December Test Lab replay completed all eight 960/1280 FP32/W16A32
+and VTCM DEFAULT/MAX profiles on the Galaxy Z Fold 7, with 960 measured
+frames per profile after 30 warmup frames. Every profile passed the
+same-size FP32 agreement gate at IoU >= 0.95 (100% precision/recall and
+0.00 confidence delta in this replay); this is a consistency comparison,
+not ground-truth mAP. The report confirmed the intended non-CPU HTP path,
+FastRPC input/output, one HTP input copy, Vulkan parity and no CPU fallback.
+Because the phone was charging and thermally heated during the sequence,
+the measurements are not a controlled cool-start A/B comparison. FP32
+960 VTCM MAX is adopted as the production profile by engineering decision;
+the observed latency differences are small and should not be attributed
+solely to VTCM without a thermally controlled repeat.
+
+**Next implementation stage: Target Lock MVP**, not another round of
+preprocessing or model-size tuning. Add source-independent target state and
+tracking contracts in `:ai-core`, then connect detector results to
+operator-selected target initialization, temporal tracking, LOST /
+REACQUIRED state transitions and timestamp-matched overlay. Keep detector
+re-detection available after track loss. Do not send flight commands in
+this stage: guidance and MAVLink remain later, separately gated work.
+
 ## Native YOLO score reduction
 
 For the YOLO11n channels-first output, the ARM NEON score reducer scans each class plane sequentially across candidates. It maintains per-candidate best scores and class indices in reusable output arrays, then compacts only candidates meeting the confidence threshold. Geometry mapping and NMS remain in Kotlin. The native path is used only for class-only, non-activated channels-first scores; all other model contracts retain the generic Kotlin decoder. The scalar native tail/fallback preserves first-class tie behavior and ignores non-finite scores. Performance claims require on-device profiling against the Kotlin baseline.
