@@ -21,7 +21,7 @@ import java.util.Locale
 import java.util.zip.CRC32
 import kotlin.math.roundToInt
 
-/** Sequential YOLO26n FP32/W8A32/W8A16/INT8 comparison on one held-out video interval. */
+/** Sequential YOLO26n FP32/W16A32/W8A32/W8A16/INT8 comparison on one held-out video interval. */
 internal object Yolo26QuantizationBenchmark {
     private const val INPUT_SIZE = 960
     private const val CLASS_COUNT = 80
@@ -42,6 +42,7 @@ internal object Yolo26QuantizationBenchmark {
 
     private val profiles = listOf(
         Profile("FP32", "yolo26n-960.tflite"),
+        Profile("W16A32", "yolo26n-960-w16a32.tflite"),
         Profile("W8A32", "yolo26n-960-w8a32.tflite"),
         Profile("W8A16", "yolo26n-960-w8a16.tflite"),
         Profile("W8A8", "yolo26n-960-int8.tflite"),
