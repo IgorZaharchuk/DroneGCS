@@ -83,8 +83,8 @@ class TestLabActivity : Activity() {
     private val telemetryTicker = object : Runnable {
         override fun run() {
             if (::telemetryView.isInitialized && ::deviceTelemetry.isInitialized) {
-                val snapshot = deviceTelemetry.render()
-                telemetryView.text = snapshot + "\n" + rootTelemetryStatus
+                val snapshot = deviceTelemetry.render(rootTelemetrySnapshot)
+                telemetryView.text = snapshot
                 appendTelemetrySample(snapshot)
                 telemetryHandler.postDelayed(this, 1000L)
             }
@@ -137,7 +137,7 @@ class TestLabActivity : Activity() {
     }
 
     private fun buildUi() {
-        val root = LinearLayout(this).apply {
+        val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(12), dp(16), dp(12))
         }
@@ -151,8 +151,8 @@ class TestLabActivity : Activity() {
             textSize = 13f
             setPadding(0, dp(6), 0, dp(10))
         }
-        root.addView(title)
-        root.addView(statusView)
+        content.addView(title)
+        content.addView(statusView)
 
         progressView = TextView(this).apply {
             text = "Прогресс появится после запуска теста"
@@ -163,8 +163,8 @@ class TestLabActivity : Activity() {
             max = 1000
             progress = 0
         }
-        root.addView(progressView)
-        root.addView(progressBar, LinearLayout.LayoutParams(
+        content.addView(progressView)
+        content.addView(progressBar, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(8)
         ))
 
@@ -180,8 +180,8 @@ class TestLabActivity : Activity() {
             typeface = Typeface.MONOSPACE
             setPadding(dp(8), dp(6), dp(8), dp(6))
         }
-        root.addView(telemetryHeader)
-        root.addView(telemetryView)
+        content.addView(telemetryHeader)
+        content.addView(telemetryView)
 
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         runAllButton = button("Запустить все") { runTests(TestCatalog.tests) }
@@ -199,7 +199,7 @@ class TestLabActivity : Activity() {
             clearCheckpoint()
             appendLog("WARN", "Stop requested; saved resume point cleared")
         }, weightedParams())
-        root.addView(actions)
+        content.addView(actions)
 
         skipButton = button("Продолжить со следующего теста") {
             if (statusView.text == "Выполняется…") {
@@ -208,7 +208,7 @@ class TestLabActivity : Activity() {
                 appendLog("WARN", "Skip requested; current test will be cancelled and next test started")
             }
         }.apply { isEnabled = false }
-        root.addView(skipButton, LinearLayout.LayoutParams(
+        content.addView(skipButton, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ))
 
@@ -216,18 +216,18 @@ class TestLabActivity : Activity() {
             val checkpoint = loadCheckpoint()
             if (checkpoint != null) runTests(emptyList(), checkpoint)
         }.apply { isEnabled = false }
-        root.addView(resumeButton, LinearLayout.LayoutParams(
+        content.addView(resumeButton, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ))
 
         val copyActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         copyActions.addView(button("Копировать лог") { copyToClipboard("DroneGCS Test Lab log", logBuffer.toString()) }, weightedParams())
         copyActions.addView(button("Копировать отчёт") { copyToClipboard("DroneGCS Test Lab report", buildReport()) }, weightedParams())
-        root.addView(copyActions)
+        content.addView(copyActions)
         val archiveActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         archiveActions.addView(button("Сохранить ZIP в Downloads") { exportArchive(shareAfterSave = false) }, weightedParams())
         archiveActions.addView(button("Отправить ZIP") { exportArchive(shareAfterSave = true) }, weightedParams())
-        root.addView(archiveActions)
+        content.addView(archiveActions)
 
         val testsHeader = TextView(this).apply {
             text = "Проверки"
@@ -235,7 +235,7 @@ class TestLabActivity : Activity() {
             setTypeface(typeface, Typeface.BOLD)
             setPadding(0, dp(12), 0, dp(6))
         }
-        root.addView(testsHeader)
+        content.addView(testsHeader)
 
         val testList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         TestCatalog.tests.forEach { test ->
@@ -249,12 +249,14 @@ class TestLabActivity : Activity() {
                 textSize = 13f
             }
             row.addView(description, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            row.addView(button("▶") { runTests(listOf(test)) })
+            val runButton = button(if (test.id == "rootcore-capability-audit") "RootCore · Запустить" else "Запустить") {
+                runTests(listOf(test))
+            }
+            row.addView(runButton)
             testList.addView(row)
         }
-        val listScroll = ScrollView(this).apply { addView(testList) }
-        root.addView(listScroll, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+        content.addView(testList, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ))
 
         val logHeader = TextView(this).apply {
@@ -263,7 +265,7 @@ class TestLabActivity : Activity() {
             setTypeface(typeface, Typeface.BOLD)
             setPadding(0, dp(10), 0, dp(4))
         }
-        root.addView(logHeader)
+        content.addView(logHeader)
         logView = TextView(this).apply {
             textSize = 11f
             typeface = Typeface.MONOSPACE
@@ -272,10 +274,14 @@ class TestLabActivity : Activity() {
             setPadding(dp(8), dp(8), dp(8), dp(8))
         }
         val logScroll = ScrollView(this).apply { addView(logView) }
-        root.addView(logScroll, LinearLayout.LayoutParams(
+        content.addView(logScroll, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, dp(170)
         ))
-        setContentView(root)
+        val pageScroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(content)
+        }
+        setContentView(pageScroll)
     }
 
     private data class RunCheckpoint(
