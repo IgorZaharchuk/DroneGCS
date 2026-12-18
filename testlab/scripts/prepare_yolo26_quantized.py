@@ -93,7 +93,7 @@ def verify_model(path: Path, profile: str) -> None:
     output_shape = tuple(int(value) for value in outputs[0]["shape"])
     if input_shape != expected_input or output_shape != expected_output:
         raise RuntimeError(f"{profile}: tensor contract {input_shape}->{output_shape}, expected {expected_input}->{expected_output}")
-    if inputs[0]["dtype"] != "float32" or outputs[0]["dtype"] != "float32":
+    if str(inputs[0]["dtype"]) != "<class 'numpy.float32'>" or str(outputs[0]["dtype"]) != "<class 'numpy.float32'>":
         raise RuntimeError(f"{profile}: public input/output must remain FP32")
     print(f"Verified {profile}: {input_shape}->{output_shape}; bytes={path.stat().st_size}; sha256={sha256(path)}")
 
