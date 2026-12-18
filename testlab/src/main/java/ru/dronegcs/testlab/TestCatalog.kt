@@ -34,10 +34,7 @@ internal object TestCatalog {
         LabTest("video-htp-ab", "Production AI", "Compare production FastRPC one-copy BURST with and without VTCM-8 on the same recorded video") { context, shouldStop ->
             ProductionVideoHtpAbTest.run(context, shouldStop)
         },
-        LabTest("htp-tuning-matrix", "AI optimization", "Compare FP32 BURST, VTCM-8 and BURST+VTCM-8 on identical frames") { context, shouldStop ->
-            HtpTuningIsolatedRunner.run(context, shouldStop)
-        },
-        LabTest("model-resolution-matrix", "AI optimization", "Diagnose W8A16/W8A32 HTP compilation and compare W16A32; W16A16 export capability is recorded; 640 excluded") { context, shouldStop ->
+        LabTest("quantization-research", "Quantization research", "Research W8A16, W8A32, W16A16 export feasibility and W16A32; FP32 960 is reference only") { context, shouldStop ->
             ModelPrecisionBenchmark.run(context, shouldStop)
         },
 

@@ -26,8 +26,8 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * Compares FP32, W8A16, W8A32 and W16A32 YOLO11n models at 960 and 1280 on
- * the same held-out Testvideo segment. Every model runs in a fresh HTP-only session.
+ * Isolated quantization research for W8A16, W8A32 and W16A32 YOLO11n at 960.
+ * FP32-960 is used only as a quality reference, not as a performance candidate.
  *
  * W8 compile failures retain the full LiteRT/QNN cause chain and compiler IR
  * diagnostics. W16A32 is FP16-weight-only with FP32 activations. W16A16 remains
@@ -84,17 +84,14 @@ internal object ModelPrecisionBenchmark {
         val sourceTiming: String,
     )
 
-    // Each quantized profile follows its same-resolution FP32 control.
-    // 640 is deliberately excluded: it does not meet the required accuracy.
+    // Quantization research is isolated from the production FP32 A/B test.
+    // FP32-960 is retained only as the same-resolution quality reference.
+    // W16A16 is investigated as an export/graph-conversion feasibility case.
     private val profiles = listOf(
-        Profile("fp32-960", 960, "FP32", "yolo11n-960.tflite"),
+        Profile("fp32-960-reference", 960, "FP32", "yolo11n-960.tflite"),
         Profile("w8a16-960", 960, "W8A16", "yolo11n-960-w8a16.tflite"),
         Profile("w8a32-960", 960, "W8A32", "yolo11n-960-w8a32.tflite"),
         Profile("w16a32-960", 960, "W16A32", "yolo11n-960-w16a32.tflite"),
-        Profile("fp32-1280", 1280, "FP32", "yolo11n-1280.tflite"),
-        Profile("w8a16-1280", 1280, "W8A16", "yolo11n-1280-w8a16.tflite"),
-        Profile("w8a32-1280", 1280, "W8A32", "yolo11n-1280-w8a32.tflite"),
-        Profile("w16a32-1280", 1280, "W16A32", "yolo11n-1280-w16a32.tflite"),
     )
 
     private val decoder = YoloDecoder(
@@ -193,8 +190,8 @@ internal object ModelPrecisionBenchmark {
         val winner = eligible.minByOrNull { e2ePercentile(it.samples, 0.95) }
 
         val report = buildString {
-            append("benchmark=TestLab-model-resolution-matrix; device=${Build.MANUFACTURER} ${Build.MODEL}; ")
-            append("model=YOLO11n-COCO; precision=FP32,W8A16,W8A32,W16A32; profiles=960,1280; ")
+            append("benchmark=TestLab-quantization-research; device=${Build.MANUFACTURER} ${Build.MODEL}; ")
+            append("model=YOLO11n-COCO; research=W8A16,W8A32,W16A16,W16A32; input=960; FP32-960=quality-reference-only; ")
             append("warmup=$WARMUP; measured=$MEASURED; ")
             append("calibration=Testvideo-0.5..18.0s-64frames; evaluation=Testvideo-20..30s-held-out; ")
             append("input=NV21-to-Vulkan-CHW-FP32; externalModelIO=FP32; transport=LiteRT-TensorBuffer-writeFloat-not-production-FastRPC-one-copy; ")
