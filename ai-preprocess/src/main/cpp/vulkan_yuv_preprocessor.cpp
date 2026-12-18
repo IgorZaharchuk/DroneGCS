@@ -820,9 +820,10 @@ std::string initializeReducedCopyHtpSession(
     const std::string vtcmLabel = vtcmSizeMb == -1 ? "MAX" : std::to_string(vtcmSizeMb);
     if (gReducedCopySession && gReducedCopySession->inputSize == inputSize &&
         gReducedCopySession->vtcmSizeMb == vtcmSizeMb &&
-        gReducedCopySession->modelPath == modelPath) {
+        gReducedCopySession->modelPath == modelPath &&
+        (!requireFastRpc || gReducedCopySession->inputType == "FastRPC")) {
         return "PASS | persistentHtpSession=reused; htpPerformanceMode=BURST; vtcmSizeMb=" +
-            vtcmLabel + "; inputType=" +
+            vtcmLabel + "; requireFastRpc=" + (requireFastRpc ? "yes" : "no") + "; inputType=" +
             gReducedCopySession->inputType + "; outputType=" + gReducedCopySession->outputType;
     }
     gReducedCopySession.reset();
@@ -957,7 +958,7 @@ std::string initializeReducedCopyHtpSession(
 
     gReducedCopySession = std::move(session);
     return "PASS | persistentHtpSession=ready; nonCpuFullyAccelerated=yes; htpPerformanceMode=BURST; vtcmSizeMb=" +
-        vtcmLabel + "; inputType=" +
+        vtcmLabel + "; requireFastRpc=" + (requireFastRpc ? "yes" : "no") + "; inputType=" +
         gReducedCopySession->inputType + "; outputType=" + gReducedCopySession->outputType +
         "; sharedInputAddressMatch=yes; sharedInputFdValid=yes; inputBytes=" +
         std::to_string(gReducedCopySession->inputElements * sizeof(float)) +
