@@ -53,7 +53,7 @@ def extract_calibration_frames(video: Path, destination: Path) -> None:
                 f"Video is too short ({duration:.2f}s); evaluation starts at "
                 f"{EVALUATION_START_SECONDS:.1f}s after calibration"
             )
-        calibration_end = min(CALIBRATION_SECONDS, duration * 0.40)
+        calibration_end = CALIBRATION_SECONDS
         if calibration_end >= EVALUATION_START_SECONDS:
             raise RuntimeError("Calibration and evaluation intervals overlap")
         indices = [round(i * (calibration_end * fps - 1) / (CALIBRATION_IMAGES - 1))
