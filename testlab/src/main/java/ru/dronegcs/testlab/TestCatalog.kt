@@ -168,7 +168,7 @@ internal object ProductionVideoHtpAbTest {
             TestLabProgress.report("Подготовка видео", id + " · testvideo-v1.mp4 · MediaCodec", profileIndex, 6)
             val activeSource = VirtualVideoSource(context)
             source = activeSource
-            TestLabProgress.report("Инициализация HTP", id + " · " + modelAsset + " · BURST · VTCM=" + vtcm + " MiB · FastRPC", profileIndex, 3)
+            TestLabProgress.report("Инициализация HTP", id + " · " + modelAsset + " · BURST · VTCM=" + vtcm + " MiB · FastRPC", profileIndex, 6)
             val initStarted = SystemClock.elapsedRealtimeNanos()
             detector.initialize()
             initMs = elapsedMs(initStarted)
@@ -183,7 +183,7 @@ internal object ProductionVideoHtpAbTest {
                 if (index == WARMUP) activeSource.resetTimingStats()
                 if (index % 10 == 0) {
                     val phase = if (index < WARMUP) "Прогрев" else "Измерение"
-                    TestLabProgress.report("Production HTP comparison", id + " · " + phase + " · кадр " + (index + 1) + "/" + (WARMUP + MEASURED), profileIndex, 3, index, WARMUP + MEASURED)
+                    TestLabProgress.report("Production HTP comparison", id + " · " + phase + " · кадр " + (index + 1) + "/" + (WARMUP + MEASURED), profileIndex, 6, index, WARMUP + MEASURED)
                 }
 
                 val sourceStarted = SystemClock.elapsedRealtimeNanos()
