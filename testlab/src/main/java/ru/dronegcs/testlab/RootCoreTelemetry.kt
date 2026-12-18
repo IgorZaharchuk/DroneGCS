@@ -21,47 +21,111 @@ internal class RootCoreTelemetry(context: Context) : AutoCloseable {
     @Volatile private var session: RootCoreSession? = null
     @Volatile private var probe: RootObject<RootTelemetryProbe>? = null
     @Volatile private var closed = false
+    private var nextConnectAttemptAtMs = 0L
+    private var lastFailureStatus: String? = null
 
     fun start(onUpdate: (status: String, snapshot: String?) -> Unit) {
-        executor.execute {
-            if (closed) return@execute
-            try {
-                val policy = RootCorePolicy.builder().allowCreate().allowInvoke().build()
-                val opened = RootCore.open(appContext, policy, 15_000L)
-                session = opened
-                val uid = opened.ping()
-                if (uid != 0) {
-                    onUpdate("RootCore: подключён, но UID=$uid (ожидался 0)", null)
-                    return@execute
-                }
-                val remoteProbe = opened.createObject(RootTelemetryProbe::class.java)
-                probe = remoteProbe
-                onUpdate("RootCore: UID 0, расширенная телеметрия активна", null)
-                executor.scheduleAtFixedRate({
-                    if (closed) return@scheduleAtFixedRate
-                    try {
-                        val raw = remoteProbe.invoke("snapshot", String::class.java, RootCoreArguments.empty())
-                        onUpdate("RootCore: UID 0 · снимок обновлён", raw)
-                    } catch (error: Throwable) {
-                        onUpdate("RootCore ошибка: ${error.javaClass.simpleName}: ${error.message}", null)
-                    }
-                }, 0L, 1L, TimeUnit.SECONDS)
-            } catch (error: Throwable) {
-                onUpdate("RootCore недоступен/отказ: ${error.javaClass.simpleName}: ${error.message}", null)
+        executor.scheduleWithFixedDelay(
+            { poll(onUpdate) },
+            0L,
+            1L,
+            TimeUnit.SECONDS,
+        )
+    }
+
+    private fun poll(onUpdate: (status: String, snapshot: String?) -> Unit) {
+        if (closed) return
+
+        val currentSession = session
+        val currentProbe = probe
+        if (currentSession == null || currentProbe == null || currentProbe.isClosed) {
+            val now = System.nanoTime() / 1_000_000L
+            if (now < nextConnectAttemptAtMs) return
+            if (!connect(onUpdate)) return
+        }
+
+        if (closed) return
+        val activeProbe = probe ?: return
+        try {
+            val raw = activeProbe.invoke(
+                "snapshot",
+                String::class.java,
+                RootCoreArguments.empty(),
+            )
+            lastFailureStatus = null
+            onUpdate("RootCore: UID 0 · снимок обновлён", raw)
+        } catch (error: Throwable) {
+            invalidateSession()
+            nextConnectAttemptAtMs = System.nanoTime() / 1_000_000L + RECONNECT_DELAY_MS
+            val status = "RootCore: Binder-сессия потеряна (${error.javaClass.simpleName}: ${error.message}); переподключение через ${RECONNECT_DELAY_MS / 1000} с"
+            if (status != lastFailureStatus) {
+                lastFailureStatus = status
+                onUpdate(status, null)
             }
         }
     }
 
-    override fun close() {
-        closed = true
-        val currentProbe = probe
-        val currentSession = session
+    private fun connect(onUpdate: (status: String, snapshot: String?) -> Unit): Boolean {
+        var opened: RootCoreSession? = null
+        var remoteProbe: RootObject<RootTelemetryProbe>? = null
+        return try {
+            val policy = RootCorePolicy.builder().allowCreate().allowInvoke().build()
+            opened = RootCore.open(appContext, policy, 15_000L)
+            if (closed) {
+                runCatching { opened.close() }
+                return false
+            }
+            val uid = opened.ping()
+            if (uid != 0) {
+                runCatching { opened.close() }
+                nextConnectAttemptAtMs = System.nanoTime() / 1_000_000L + DENIED_RETRY_DELAY_MS
+                onUpdate("RootCore: подключён, но UID=$uid (ожидался 0)", null)
+                return false
+            }
+            remoteProbe = opened.createObject(RootTelemetryProbe::class.java)
+            if (closed) {
+                runCatching { remoteProbe.close() }
+                runCatching { opened.close() }
+                return false
+            }
+            session = opened
+            probe = remoteProbe
+            nextConnectAttemptAtMs = 0L
+            lastFailureStatus = null
+            onUpdate("RootCore: UID 0, расширенная телеметрия активна", null)
+            true
+        } catch (error: Throwable) {
+            runCatching { remoteProbe?.close() }
+            runCatching { opened?.close() }
+            session = null
+            probe = null
+            nextConnectAttemptAtMs = System.nanoTime() / 1_000_000L + DENIED_RETRY_DELAY_MS
+            val status = "RootCore недоступен/отказ: ${error.javaClass.simpleName}: ${error.message}; повторная проверка через ${DENIED_RETRY_DELAY_MS / 1000} с"
+            if (status != lastFailureStatus) {
+                lastFailureStatus = status
+                onUpdate(status, null)
+            }
+            false
+        }
+    }
+
+    private fun invalidateSession() {
+        val oldProbe = probe
+        val oldSession = session
         probe = null
         session = null
-        executor.execute {
-            runCatching { currentProbe?.close() }
-            runCatching { currentSession?.close() }
-        }
-        executor.shutdown()
+        runCatching { oldProbe?.close() }
+        runCatching { oldSession?.close() }
+    }
+
+    override fun close() {
+        closed = true
+        executor.shutdownNow()
+        invalidateSession()
+    }
+
+    private companion object {
+        const val RECONNECT_DELAY_MS = 2_000L
+        const val DENIED_RETRY_DELAY_MS = 10_000L
     }
 }
