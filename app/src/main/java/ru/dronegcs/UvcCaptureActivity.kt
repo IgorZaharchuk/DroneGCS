@@ -864,7 +864,12 @@ class UvcCaptureFragment : CameraFragment() {
         aiLastResultCount = 0
         aiStatsText.text = "USB AI: initializing Qualcomm HTP…"
         aiFrameProcessor = LatestFrameProcessor(
-            detector = Yolo11nReducedCopyDetector(requireContext()),
+            detector = Yolo11nReducedCopyDetector(
+                context = requireContext(),
+                inputSize = 960,
+                htpVtcmSizeMb = 0,
+                modelAsset = "yolo11n-960.tflite",
+            ),
             onResult = { result ->
                 val count = aiResultCount.incrementAndGet()
                 val now = SystemClock.elapsedRealtime()
