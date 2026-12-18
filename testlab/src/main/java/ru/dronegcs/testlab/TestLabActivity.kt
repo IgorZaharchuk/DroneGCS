@@ -126,7 +126,7 @@ class TestLabActivity : Activity() {
         telemetryHandler.post(telemetryTicker)
         rootTelemetry.start { status, snapshot ->
             rootTelemetryStatus = status
-            if (snapshot != null) rootTelemetrySnapshot = snapshot
+            rootTelemetrySnapshot = snapshot
             if (snapshot == null || status.contains("ошибка", ignoreCase = true)) {
                 appendLog(if (status.contains("ошибка", ignoreCase = true) || status.contains("отказ", ignoreCase = true)) "WARN" else "INFO", status)
             }
