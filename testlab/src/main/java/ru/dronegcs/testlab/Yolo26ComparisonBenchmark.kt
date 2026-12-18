@@ -363,7 +363,7 @@ internal object Yolo26ComparisonBenchmark {
     }
 
     private fun stageMs(report: String, key: String): Double {
-        val value = Regex("""\\b${Regex.escape(key)}=([0-9]+(?:\\.[0-9]+)?)""")
+        val value = Regex("""\b${Regex.escape(key)}=([0-9]+(?:\.[0-9]+)?)""")
             .find(report)?.groupValues?.get(1)
             ?: error("Missing '$key' stage timing in native report: $report")
         return value.toDouble()
