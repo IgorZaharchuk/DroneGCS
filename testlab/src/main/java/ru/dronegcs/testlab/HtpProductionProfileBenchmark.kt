@@ -49,6 +49,7 @@ internal object HtpProductionProfileBenchmark {
             val thermal = ArrayList<String>()
             val gpu = ArrayList<Double>()
             val htp = ArrayList<Double>()
+            val telemetry = DeviceTelemetry(context)
             var initMs = 0.0
             try {
                 TestLabProgress.report("Компиляция HTP", "$id · production FastRPC one-copy", profileIndex, 2)
@@ -91,14 +92,14 @@ internal object HtpProductionProfileBenchmark {
                             detections += result.detections
                         }
                         if (index >= WARMUP && index % TELEMETRY_EVERY == 0) {
-                            val snapshot = DeviceTelemetry(context).render()
-                            Regex("""CPU app\\s+([0-9]+(?:\\.[0-9]+)?)%""").find(snapshot)
+                            val snapshot = telemetry.render()
+                            Regex("""CPU app\s+([0-9]+(?:\.[0-9]+)?)%""").find(snapshot)
                                 ?.groupValues?.get(1)?.toDoubleOrNull()?.let(cpu::add)
-                            Regex("""ТЕПЛОВОЙ РЕЖИМ\\s+([A-Z_]+)""").find(snapshot)
+                            Regex("""ТЕПЛОВОЙ РЕЖИМ\s+([A-Z_]+)""").find(snapshot)
                                 ?.groupValues?.get(1)?.let(thermal::add)
-                            Regex("""GPU\\s+([0-9]+(?:\\.[0-9]+)?)%""").find(snapshot)
+                            Regex("""GPU\s+([0-9]+(?:\.[0-9]+)?)%""").find(snapshot)
                                 ?.groupValues?.get(1)?.toDoubleOrNull()?.let(gpu::add)
-                            Regex("""NPU/HTP\\s+([0-9]+(?:\\.[0-9]+)?)%""").find(snapshot)
+                            Regex("""NPU/HTP\s+([0-9]+(?:\.[0-9]+)?)%""").find(snapshot)
                                 ?.groupValues?.get(1)?.toDoubleOrNull()?.let(htp::add)
                         }
                     } finally {
@@ -148,7 +149,7 @@ internal object HtpProductionProfileBenchmark {
     }
 
     private fun parseStages(text: String): List<Double>? {
-        val match = Regex("""Stages ms: prep=([0-9]+(?:\\.[0-9]+)?) write=([0-9]+(?:\\.[0-9]+)?) run=([0-9]+(?:\\.[0-9]+)?) read=([0-9]+(?:\\.[0-9]+)?)""")
+        val match = Regex("""Stages ms: prep=([0-9]+(?:\.[0-9]+)?) write=([0-9]+(?:\.[0-9]+)?) run=([0-9]+(?:\.[0-9]+)?) read=([0-9]+(?:\.[0-9]+)?)""")
             .find(text) ?: return null
         return match.groupValues.drop(1).map { it.toDoubleOrNull() ?: return null }
             .takeIf { it.size == 4 && it.all { v -> v.isFinite() && v >= 0.0 } }
