@@ -103,6 +103,22 @@ jobs:
             testlab/src/main/assets/yolo11n-1280-w16a32.tflite
           key: yolo11n-litert-w8-w16-960-1280-v4-${{ hashFiles('testlab/scripts/prepare_precision_models.py') }}
 
+      - name: Install Ultralytics only when W8 models need export
+        shell: bash
+        run: |
+          set -euo pipefail
+          PRECISION_DIR=testlab/src/main/assets
+          if [[ ! -s "$PRECISION_DIR/yolo11n-960-w8a16.tflite" || \
+                ! -s "$PRECISION_DIR/yolo11n-1280-w8a16.tflite" || \
+                ! -s "$PRECISION_DIR/yolo11n-960-w8a32.tflite" || \
+                ! -s "$PRECISION_DIR/yolo11n-1280-w8a32.tflite" ]]; then
+            if ! python -c "import ultralytics" >/dev/null 2>&1; then
+              python -m pip install "ultralytics[export-litert]==8.4.83" remotezip==0.12.3
+            fi
+          else
+            echo "Cached W8 precision models are complete; Ultralytics export dependency is not needed"
+          fi
+
       - name: Export and verify calibrated precision models for Test Lab
         run: build/litert-quantizer-venv/bin/python testlab/scripts/prepare_precision_models.py
 
