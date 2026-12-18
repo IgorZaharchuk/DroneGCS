@@ -9,7 +9,7 @@ from ultralytics import YOLO
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSET_DIR = ROOT / "app" / "src" / "main" / "assets"
-INPUT_SIZES = (960, 1280)
+INPUT_SIZES = (640, 960, 1280)
 
 
 def candidate_count(size: int) -> int:
