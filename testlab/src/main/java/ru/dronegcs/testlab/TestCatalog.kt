@@ -31,7 +31,7 @@ internal object TestCatalog {
             if (shouldStop()) TestOutcome(TestStatus.SKIP, "Cancelled before RootCore audit")
             else RootCoreCapabilityAudit.run(context)
         },
-        LabTest("video-htp-ab", "Production AI", "Compare FP32 VTCM profiles and W16A32 on the same video through production FastRPC one-copy") { context, shouldStop ->
+        LabTest("video-htp-ab", "Production AI", "Compare FP32 and W16A32 VTCM profiles at 960 and 1280 on the same video through production FastRPC one-copy") { context, shouldStop ->
             ProductionVideoHtpAbTest.run(context, shouldStop)
         },
         LabTest("quantization-research", "Quantization research", "Research W8A16, W8A32 and W16A16 export feasibility; W16A32 also has a production-path test") { context, shouldStop ->
@@ -58,8 +58,8 @@ internal object TestCatalog {
 
 
 /** Production FastRPC one-copy A/B on identical frames from testvideo-v1.mp4.
- * Both profiles use YOLO11n FP32 960, Vulkan preprocessing and HTP BURST.
- * A uses default VTCM; B uses VTCM 8 MiB. */
+ * Seven production profiles use YOLO11n FP32/W16A32 at 960 and 1280, Vulkan preprocessing and HTP BURST.
+ * W16A32 at 960 is measured with both VTCM=0 and VTCM=8 MiB. */
 internal object ProductionVideoHtpAbTest {
     private const val WARMUP = 30
     private const val MEASURED = 960
@@ -89,8 +89,8 @@ internal object ProductionVideoHtpAbTest {
         return try {
             TestLabProgress.report(
                 "Production HTP comparison",
-                "960x960: FP32/VTCM=0, FP32/VTCM=8, W16A32/VTCM=0; 1280x1280: same three profiles",
-                0, 6,
+                "960x960: FP32/VTCM=0, FP32/VTCM=8, W16A32/VTCM=0, W16A32/VTCM=8; 1280x1280: FP32/VTCM=0, FP32/VTCM=8, W16A32/VTCM=0",
+                0, 7,
             )
             val a960 = runProfile(context, 960, "A-fp32-burst-vtcm-0", "yolo11n-960.tflite", 0, 0, shouldStop)
                 ?: return TestOutcome(TestStatus.SKIP, "960 A profile stopped or thermally aborted")
@@ -100,27 +100,31 @@ internal object ProductionVideoHtpAbTest {
             if (shouldStop()) return TestOutcome(TestStatus.SKIP, "Stopped after 960 B")
             val c960 = runProfile(context, 960, "C-w16a32-burst-vtcm-0", "yolo11n-960-w16a32.tflite", 0, 2, shouldStop)
                 ?: return TestOutcome(TestStatus.SKIP, "960 C profile stopped or thermally aborted")
+            if (shouldStop()) return TestOutcome(TestStatus.SKIP, "Stopped after 960 C")
+            val d960 = runProfile(context, 960, "D-w16a32-burst-vtcm-8", "yolo11n-960-w16a32.tflite", 8, 3, shouldStop)
+                ?: return TestOutcome(TestStatus.SKIP, "960 D profile stopped or thermally aborted")
 
             if (shouldStop()) return TestOutcome(TestStatus.SKIP, "Stopped before 1280 profiles")
-            val a1280 = runProfile(context, 1280, "D-fp32-burst-vtcm-0", "yolo11n-1280.tflite", 0, 3, shouldStop)
-                ?: return TestOutcome(TestStatus.SKIP, "1280 D profile stopped or thermally aborted")
-            if (shouldStop()) return TestOutcome(TestStatus.SKIP, "Stopped after 1280 D")
-            val b1280 = runProfile(context, 1280, "E-fp32-burst-vtcm-8", "yolo11n-1280.tflite", 8, 4, shouldStop)
+            val a1280 = runProfile(context, 1280, "E-fp32-burst-vtcm-0", "yolo11n-1280.tflite", 0, 4, shouldStop)
                 ?: return TestOutcome(TestStatus.SKIP, "1280 E profile stopped or thermally aborted")
             if (shouldStop()) return TestOutcome(TestStatus.SKIP, "Stopped after 1280 E")
-            val c1280 = runProfile(context, 1280, "F-w16a32-burst-vtcm-0", "yolo11n-1280-w16a32.tflite", 0, 5, shouldStop)
+            val b1280 = runProfile(context, 1280, "F-fp32-burst-vtcm-8", "yolo11n-1280.tflite", 8, 5, shouldStop)
                 ?: return TestOutcome(TestStatus.SKIP, "1280 F profile stopped or thermally aborted")
+            if (shouldStop()) return TestOutcome(TestStatus.SKIP, "Stopped after 1280 F")
+            val c1280 = runProfile(context, 1280, "G-w16a32-burst-vtcm-0", "yolo11n-1280-w16a32.tflite", 0, 6, shouldStop)
+                ?: return TestOutcome(TestStatus.SKIP, "1280 G profile stopped or thermally aborted")
 
             val agreement960B = compare(a960.samples.map { it.detections }, b960.samples.map { it.detections })
             val agreement960C = compare(a960.samples.map { it.detections }, c960.samples.map { it.detections })
+            val agreement960D = compare(a960.samples.map { it.detections }, d960.samples.map { it.detections })
             val agreement1280B = compare(a1280.samples.map { it.detections }, b1280.samples.map { it.detections })
             val agreement1280C = compare(a1280.samples.map { it.detections }, c1280.samples.map { it.detections })
-            val agreements = listOf(agreement960B, agreement960C, agreement1280B, agreement1280C)
+            val agreements = listOf(agreement960B, agreement960C, agreement960D, agreement1280B, agreement1280C)
             val qualityPass = agreements.all {
                 it.precision * 100.0 >= QUALITY_MIN_PERCENT &&
                     it.recall * 100.0 >= QUALITY_MIN_PERCENT
             }
-            val profiles = listOf(a960, b960, c960, a1280, b1280, c1280)
+            val profiles = listOf(a960, b960, c960, d960, a1280, b1280, c1280)
             val thermalPass = profiles.all { it.thermalStart in 0..2 && it.thermalEnd in 0..2 }
             val report = buildString {
                 append("source=testvideo-v1.mp4; sourcePath=MediaCodec->YUV_420_888->NV21-direct; ")
@@ -130,7 +134,8 @@ internal object ProductionVideoHtpAbTest {
                 append(profiles.joinToString("; ") { formatProfile(it) }).append("; ")
                 append("qualityAgreementVsSameSizeFP32Vtcm0[IoU>=").append(fmt(QUALITY_IOU)).append("]={")
                 append("960-FP32-VTCM8=").append(formatAgreement(agreement960B)).append("; ")
-                append("960-W16A32=").append(formatAgreement(agreement960C)).append("; ")
+                append("960-W16A32-VTCM0=").append(formatAgreement(agreement960C)).append("; ")
+                append("960-W16A32-VTCM8=").append(formatAgreement(agreement960D)).append("; ")
                 append("1280-FP32-VTCM8=").append(formatAgreement(agreement1280B)).append("; ")
                 append("1280-W16A32=").append(formatAgreement(agreement1280C)).append("}; ")
                 append("qualityGate=").append(if (qualityPass) "PASS" else "FAIL")
@@ -165,10 +170,10 @@ internal object ProductionVideoHtpAbTest {
         val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         val thermalStart = if (android.os.Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else -1
         try {
-            TestLabProgress.report("Подготовка видео", id + " · testvideo-v1.mp4 · MediaCodec", profileIndex, 6)
+            TestLabProgress.report("Подготовка видео", id + " · testvideo-v1.mp4 · MediaCodec", profileIndex, 7)
             val activeSource = VirtualVideoSource(context)
             source = activeSource
-            TestLabProgress.report("Инициализация HTP", id + " · " + modelAsset + " · BURST · VTCM=" + vtcm + " MiB · FastRPC", profileIndex, 6)
+            TestLabProgress.report("Инициализация HTP", id + " · " + modelAsset + " · BURST · VTCM=" + vtcm + " MiB · FastRPC", profileIndex, 7)
             val initStarted = SystemClock.elapsedRealtimeNanos()
             detector.initialize()
             initMs = elapsedMs(initStarted)
@@ -183,7 +188,7 @@ internal object ProductionVideoHtpAbTest {
                 if (index == WARMUP) activeSource.resetTimingStats()
                 if (index % 10 == 0) {
                     val phase = if (index < WARMUP) "Прогрев" else "Измерение"
-                    TestLabProgress.report("Production HTP comparison", id + " · " + phase + " · кадр " + (index + 1) + "/" + (WARMUP + MEASURED), profileIndex, 6, index, WARMUP + MEASURED)
+                    TestLabProgress.report("Production HTP comparison", id + " · " + phase + " · кадр " + (index + 1) + "/" + (WARMUP + MEASURED), profileIndex, 7, index, WARMUP + MEASURED)
                 }
 
                 val sourceStarted = SystemClock.elapsedRealtimeNanos()
