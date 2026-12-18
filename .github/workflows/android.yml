@@ -246,7 +246,17 @@ jobs:
             trap - EXIT
           done
 
-      - name: Verify NCNN Vulkan runtime and YOLO11n model are packaged\n        shell: bash\n        run: |\n          set -euo pipefail\n          for APK in app/build/outputs/apk/debug/*.apk testlab/build/outputs/apk/debug/*.apk; do\n            unzip -Z1 "$APK" | grep -Fx "lib/arm64-v8a/libncnn.so"\n            unzip -Z1 "$APK" | grep -Fx "lib/arm64-v8a/libdronegcs_ncnn_vulkan.so"\n          done\n          test -s testlab/src/main/assets/yolo11n-960.ncnn.param\n          test -s testlab/src/main/assets/yolo11n-960.ncnn.bin\n\n      - name: Upload DroneGCS debug APK
+      - name: Verify NCNN Vulkan runtime and YOLO11n model are packaged
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="testlab/build/outputs/apk/debug/"*.apk
+          test -f $APK
+          unzip -Z1 $APK | grep -Fx "lib/arm64-v8a/libncnn.so"
+          unzip -Z1 $APK | grep -Fx "lib/arm64-v8a/libdronegcs_ncnn_vulkan.so"
+          test -s testlab/src/main/assets/yolo11n-960.ncnn.param
+          test -s testlab/src/main/assets/yolo11n-960.ncnn.bin
+\n      - name: Upload DroneGCS debug APK
         uses: actions/upload-artifact@v4
         with:
           name: DroneGCS-LiteRT-QNN-debug
