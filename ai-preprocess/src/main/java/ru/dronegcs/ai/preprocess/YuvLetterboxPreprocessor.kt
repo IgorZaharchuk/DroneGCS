@@ -60,11 +60,18 @@ class YuvLetterboxPreprocessor(
                 } else false
                 PixelFormat.NV21 -> {
                     val plane = frame.planes[0]; val buffer = plane.buffer
-                    if (buffer.hasArray()) VulkanYuvPreprocessor.processNv21(
-                        buffer.array(), buffer.arrayOffset() + buffer.position(),
-                        buffer.arrayOffset() + buffer.limit(), plane.rowStride,
-                        frame.width, frame.height, rotation, output, targetWidth, targetHeight, padValue,
-                    ) else false
+                    when {
+                        buffer.isDirect -> VulkanYuvPreprocessor.processNv21Direct(
+                            buffer, buffer.position(), buffer.limit(), plane.rowStride,
+                            frame.width, frame.height, rotation, output, targetWidth, targetHeight, padValue,
+                        )
+                        buffer.hasArray() -> VulkanYuvPreprocessor.processNv21(
+                            buffer.array(), buffer.arrayOffset() + buffer.position(),
+                            buffer.arrayOffset() + buffer.limit(), plane.rowStride,
+                            frame.width, frame.height, rotation, output, targetWidth, targetHeight, padValue,
+                        )
+                        else -> false
+                    }
                 }
             }
         } else false
