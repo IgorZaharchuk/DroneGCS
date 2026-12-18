@@ -40,7 +40,10 @@ internal object TestCatalog {
         LabTest("reduced-copy-e2e", "End-to-end AI", "NV21 → Vulkan → one-copy HTP → YOLO decode/NMS") { context, shouldStop ->
             ReducedCopyE2eTest.run(context, shouldStop)
         },
-        LabTest("htp-tuning-matrix", "AI optimization", "Compare a compact HTP performance-mode matrix on identical video frames") { context, shouldStop ->
+        LabTest("htp-production-burst-vtcm", "AI optimization", "Compare BURST and VTCM-8 through production FastRPC one-copy with CPU/GPU/HTP and thermal telemetry") { context, shouldStop ->
+            HtpTuningIsolatedRunner.run(context, shouldStop, mode = "production-fast-rpc")
+        },
+        LabTest("htp-tuning-matrix", "AI optimization", "Compare a compact HTP performance-mode matrix on identical video frames (FloatArray diagnostic path)") { context, shouldStop ->
             HtpTuningIsolatedRunner.run(context, shouldStop)
         },
         LabTest("model-resolution-matrix", "AI optimization", "Compare FP32 YOLO11n at 640/960/1280; cross-resolution agreement is diagnostic only") { context, shouldStop ->
