@@ -76,13 +76,13 @@ Java_ru_dronegcs_ai_backend_ncnn_NcnnVulkanRuntime_nativeInitialize(
     }
 
     const int gpu_result = ncnn::create_gpu_instance();
+    g_gpu_instance = gpu_result == 0;
     if (gpu_result != 0 || ncnn::get_gpu_count() < 1) {
         g_status = "UNSUPPORTED | NCNN Vulkan GPU initialization failed; result=" +
             std::to_string(gpu_result) + "; gpuCount=" + std::to_string(ncnn::get_gpu_count());
         clearRuntime();
         return toJava(env, g_status);
     }
-    g_gpu_instance = true;
     const int gpu_index = ncnn::get_default_gpu_index();
     const ncnn::GpuInfo* gpu = ncnn::get_gpu_device(gpu_index);
     if (!gpu || gpu->type() == 3) {
