@@ -73,6 +73,5 @@ dependencies {
     implementation(project(":ai-core"))
     implementation(project(":ai-preprocess"))
     implementation(project(":ai-yolo"))
-    implementation(project(":ai-backend-ncnn"))
     implementation(project(":ai-backend-litert"))
 }
