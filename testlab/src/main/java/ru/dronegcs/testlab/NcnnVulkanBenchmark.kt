@@ -43,7 +43,8 @@ internal object NcnnVulkanBenchmark {
                     boxFormat = YoloBoxFormat.CENTER_XY_WIDTH_HEIGHT,
                     scoreFormat = YoloScoreFormat.CLASS_SCORES_ONLY,
                     scoreActivation = YoloScoreActivation.NONE,
-                    // NCNN YOLO11 exports raw xywh in 960x960 model-canvas pixels; unlike LiteRT export it is not normalized.\n                    coordinateUnits = YoloCoordinateUnits.MODEL_PIXELS,
+                    // NCNN YOLO11 exports raw xywh in 960x960 model-canvas pixels; unlike LiteRT export it is not normalized.
+                    coordinateUnits = YoloCoordinateUnits.MODEL_PIXELS,
                     confidenceThreshold = 0.25f,
                     iouThreshold = 0.45f,
                     maxDetections = 100,
