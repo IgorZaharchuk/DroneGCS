@@ -81,6 +81,22 @@ object VulkanYuvPreprocessor {
         output,targetWidth,targetHeight,padValue,
     )
 
+    /** Direct-buffer NV21 path; avoids staging through a heap ByteArray. */
+    fun processNv21Direct(
+        input: ByteBuffer, inputOffset: Int, inputLimit: Int, rowStride: Int,
+        width: Int, height: Int, rotationDegrees: Int,
+        output: FloatArray, targetWidth: Int, targetHeight: Int, padValue: Float,
+    ): Boolean = input.isDirect && nativeProcessNv21Direct(
+        input,inputOffset,inputLimit,rowStride,width,height,rotationDegrees,
+        output,targetWidth,targetHeight,padValue,
+    )
+
+    private external fun nativeProcessNv21Direct(
+        input: ByteBuffer, inputOffset: Int, inputLimit: Int, rowStride: Int,
+        width: Int, height: Int, rotationDegrees: Int,
+        output: FloatArray, targetWidth: Int, targetHeight: Int, padValue: Float,
+    ): Boolean
+
     @Synchronized
     fun shutdown() = nativeShutdown()
 
