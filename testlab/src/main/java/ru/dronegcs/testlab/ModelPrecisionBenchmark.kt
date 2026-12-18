@@ -210,7 +210,7 @@ internal object ModelPrecisionBenchmark {
             append("calibration=Testvideo-0.5..18.0s-64frames; evaluation=Testvideo-20..30s-held-out; ")
             append("input=NV21-to-Vulkan-CHW-FP32; externalModelIO=FP32; transport=LiteRT-TensorBuffer-writeFloat-not-production-FastRPC-one-copy; ")
             append("backend=Qualcomm-HTP-NPU-only; cpuFallback=disabled; ")
-            append("qualityGate=same-resolution-vs-FP32-agreement-precision/recall>=99%-overall-and-person/car,thermal<SEVERE; ")
+            append("qualityGate=same-resolution-vs-FP32>=99%-overall/person/car; non-960-vs-FP32-960>=99%-overall/person/car; thermal<SEVERE; ")
             append("thermalBefore=${thermalName(thermalBefore)}; thermalAfter=${thermalName(thermalAfter)}; ")
             append("bestEligibleByE2Ep95=${winner?.profile?.id ?: "none"}(${winner?.let { fmt(e2ePercentile(it.samples, 0.95)) } ?: "n/a"}ms); ")
             append("fp16=NOT_EXPORTED_BY_PINNED_LITERT_ULTRALYTICS_PATH; ")
