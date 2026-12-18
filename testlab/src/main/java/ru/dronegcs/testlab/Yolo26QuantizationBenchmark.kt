@@ -75,6 +75,7 @@ internal object Yolo26QuantizationBenchmark {
         val thermalBefore = thermalStatus(power)
         val frameChecksums = ArrayList<Long>(MEASURED)
         var referenceDetections: List<List<Detection>>? = null
+        var referenceSweep: Map<Float, List<List<Detection>>>? = null
         val reports = ArrayList<String>(profiles.size)
         var successfulQuantizedProfiles = 0
 
@@ -129,6 +130,12 @@ internal object Yolo26QuantizationBenchmark {
                     val source = VirtualVideoSource(context, EVALUATION_START_US)
                     try {
                         val detections = ArrayList<List<Detection>>(MEASURED)
+                        val collectSweep = profile.id == "FP32" || profile.id == "W8A8"
+                        val sweep = if (collectSweep) DIAGNOSTIC_THRESHOLDS.associateWith {
+                            ArrayList<List<Detection>>(MEASURED)
+                        } else null
+                        var sourceWidth = 0
+                        var sourceHeight = 0
                         val e2e = ArrayList<Double>(MEASURED)
                         val preprocess = ArrayList<Double>(MEASURED)
                         val transfer = ArrayList<Double>(MEASURED)
@@ -153,7 +160,11 @@ internal object Yolo26QuantizationBenchmark {
                                 val plane = frame.planes.single()
                                 val input = plane.buffer
                                 check(input.isDirect) { "Test video NV21 buffer must be direct" }
-                                if (frameSize == "unknown") frameSize = "${frame.width}x${frame.height}"
+                                if (frameSize == "unknown") {
+                                    frameSize = "${frame.width}x${frame.height}"
+                                    sourceWidth = frame.width
+                                    sourceHeight = frame.height
+                                }
 
                                 val checksum = frameChecksum(frame)
                                 if (index >= WARMUP) {
@@ -186,14 +197,16 @@ internal object Yolo26QuantizationBenchmark {
                                 ) { "${profile.id}: FastRPC one-copy inference failed: $nativeReport" }
 
                                 val decodeStarted = SystemClock.elapsedRealtimeNanos()
-                                val decoded = decoder.decodeProfiled(
-                                    YoloOutputTensor(outputShape, output),
-                                    transform(frame.width, frame.height, frame.rotationDegrees),
-                                )
+                                val outputTensor = YoloOutputTensor(outputShape, output)
+                                val frameTransform = transform(frame.width, frame.height, frame.rotationDegrees)
+                                val decoded = decoder.decodeProfiled(outputTensor, frameTransform)
                                 val decodeMs = elapsedMs(decodeStarted)
 
                                 if (index >= WARMUP) {
                                     detections += decoded.detections
+                                    sweep?.forEach { (threshold, frames) ->
+                                        frames += makeDecoder(threshold, 300).decode(outputTensor, frameTransform)
+                                    }
                                     e2e += nativeWallMs + decodeMs
                                     preprocess += stageMs(nativeReport, "prep")
                                     transfer += stageMs(nativeReport, "write")
@@ -222,17 +235,22 @@ internal object Yolo26QuantizationBenchmark {
                         check(detections.any { it.isNotEmpty() }) { "${profile.id}: no detections" }
                         if (profileIndex == 0) {
                             referenceDetections = detections
+                            referenceSweep = sweep?.mapValues { it.value.toList() }
                             check(frameChecksums.size == MEASURED) { "FP32 frame checksum count mismatch" }
                         }
                         val agreement = if (profileIndex == 0) 1.0 to 1.0
                             else agreement(checkNotNull(referenceDetections), detections)
                         if (profileIndex > 0) successfulQuantizedProfiles++
+                        val detail = if (profile.id == "W8A8") int8Diagnostics(
+                            checkNotNull(referenceSweep), checkNotNull(sweep).mapValues { it.value.toList() },
+                            sourceWidth, sourceHeight,
+                        ) else ""
                         reports += "${profile.id}{bytes=${modelFile.length()},initMs=${fmt(initMs)}," +
                             "E2E[p50/p95/max]=${stats(e2e)},HTP[p50/p95/max]=${stats(htp)}," +
                             "prep[p50/p95]=${statsShort(preprocess)},FastRPC[p50/p95]=${statsShort(transfer)}," +
                             "read[p50/p95]=${statsShort(readback)},decode[p50/p95]=${statsShort(decode)}," +
                             "detections=${detections.sumOf { it.size }},agreementIoU50Precision=${fmt(agreement.first * 100)}%," +
-                            "agreementIoU50Recall=${fmt(agreement.second * 100)}%}"
+                            "agreementIoU50Recall=${fmt(agreement.second * 100)}%$detail}"
                     } finally {
                         source.close()
                     }
