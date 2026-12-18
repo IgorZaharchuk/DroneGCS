@@ -75,12 +75,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ ! -s testlab/src/main/assets/yolo26n-960.tflite ]]; then
-            if ! python -c "import ultralytics" >/dev/null 2>&1; then
-              python -m pip install --upgrade pip
-              python -m pip install "ultralytics[export-litert]==8.4.83" remotezip==0.12.3
-            fi
-          fi
+          python -m pip install --upgrade pip
+          python -m pip install "ultralytics[export-litert]==8.4.83" remotezip==0.12.3
           python testlab/scripts/prepare_yolo26.py
 
       - name: Stage YOLO11n and YOLO26n models plus virtual video for Test Lab
