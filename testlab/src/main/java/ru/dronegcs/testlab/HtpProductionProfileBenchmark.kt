@@ -119,6 +119,7 @@ internal object HtpProductionProfileBenchmark {
         val burst = results[0]
         val vtcm = results[1]
         val precision = agreement(burst.detections, vtcm.detections)
+        val qualityGatePassed = precision.first >= 99.0 && precision.second >= 99.0
         val report = buildString {
             append("path=production-NV21->Vulkan-preprocess->FastRPC-one-copy->LiteRT-HTP->YOLO-decode+NMS; ")
             append("model=YOLO11n-FP32-960; warmup=$WARMUP; measured=$MEASURED; ")
@@ -142,10 +143,11 @@ internal object HtpProductionProfileBenchmark {
                 .append(fmt((p(vtcm.samples, .95) / p(burst.samples, .95) - 1.0) * 100.0))
             append("; detectionAgreementPrecision=").append(fmt(precision.first))
             append("; detectionAgreementRecall=").append(fmt(precision.second))
+            append("; qualityGate99Percent=").append(qualityGatePassed)
             append("; energyPerFrame=N/A (no validated battery-discharge power integration; charging state not assumed)")
             append("; cpuPercent=app cores normalized; unavailable GPU/HTP counters remain N/A")
         }
-        return TestOutcome(TestStatus.PASS, report)
+        return TestOutcome(if (qualityGatePassed) TestStatus.PASS else TestStatus.FAIL, report)
     }
 
     private fun parseStages(text: String): List<Double>? {
