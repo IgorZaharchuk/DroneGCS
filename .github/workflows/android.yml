@@ -91,10 +91,6 @@ jobs:
           test -s testlab/src/main/assets/yolo26n-960.tflite
           mkdir -p testlab/src/main/assets/virtual-video
           ASSET_REV=191fd8f1acb04d7e752b690dc67994d70abb2fde
-          curl -fL --retry 3 "https://raw.githubusercontent.com/ultralytics/assets/${ASSET_REV}/im/bus.jpg" -o testlab/src/main/assets/virtual-video/bus.jpg
-          curl -fL --retry 3 "https://raw.githubusercontent.com/ultralytics/assets/${ASSET_REV}/im/zidane.jpg" -o testlab/src/main/assets/virtual-video/zidane.jpg
-          test "$(git hash-object testlab/src/main/assets/virtual-video/bus.jpg)" = "40eaaf5c330d0c498fbe1dcacf9bb8bf566797fe"
-          test "$(git hash-object testlab/src/main/assets/virtual-video/zidane.jpg)" = "eeab1cdcb282b0e026a57c5bf85df36024b4e1f6"
           curl -fL --retry 3 "https://github.com/IgorZaharchuk/DroneGCS/releases/download/Testvideo/Screen_Recording_20261217_111637_YouTube.mp4" -o testlab/src/main/assets/virtual-video/testvideo-v1.mp4
           test "$(stat -c%s testlab/src/main/assets/virtual-video/testvideo-v1.mp4)" = "20549518"
           echo "5fde84dc63832eb28099b0ed3b690896479feca7ce43d69e339b5fe7c1ea3f42  testlab/src/main/assets/virtual-video/testvideo-v1.mp4" | sha256sum --check
