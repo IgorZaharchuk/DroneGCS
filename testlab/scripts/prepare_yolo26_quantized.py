@@ -125,6 +125,11 @@ def main() -> None:
             encoding="utf-8",
         )
         for profile, quantize in PROFILES.items():
+            destination = output / f"yolo26n-960-{profile}.tflite"
+            if destination.is_file() and destination.stat().st_size > 0:
+                verify_model(destination, profile)
+                continue
+            model = YOLO("yolo26n.pt")
             exported = Path(model.export(
                 format="litert",
                 imgsz=INPUT_SIZE,
@@ -136,7 +141,6 @@ def main() -> None:
             ))
             if not exported.is_file():
                 raise FileNotFoundError(f"Ultralytics did not produce {exported}")
-            destination = output / f"yolo26n-960-{profile}.tflite"
             shutil.copy2(exported, destination)
             verify_model(destination, profile)
 
