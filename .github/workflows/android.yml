@@ -26,6 +26,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          submodules: recursive
 
       - name: Install Vulkan shader compiler
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y glslc

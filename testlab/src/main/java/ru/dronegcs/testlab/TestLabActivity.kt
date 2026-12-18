@@ -74,12 +74,15 @@ class TestLabActivity : Activity() {
     private lateinit var progressBar: ProgressBar
     private lateinit var telemetryView: TextView
     private lateinit var deviceTelemetry: DeviceTelemetry
+    private lateinit var rootTelemetry: RootCoreTelemetry
+    @Volatile private var rootTelemetryStatus = "RootCore: проверка доступа…"
+    @Volatile private var rootTelemetrySnapshot: String? = null
     private val telemetryHandler = Handler(Looper.getMainLooper())
     private val telemetryTicker = object : Runnable {
         override fun run() {
             if (::telemetryView.isInitialized && ::deviceTelemetry.isInitialized) {
                 val snapshot = deviceTelemetry.render()
-                telemetryView.text = snapshot
+                telemetryView.text = snapshot + "\\n" + rootTelemetryStatus
                 appendTelemetrySample(snapshot)
                 telemetryHandler.postDelayed(this, 1000L)
             }
@@ -116,8 +119,14 @@ class TestLabActivity : Activity() {
         super.onCreate(savedInstanceState)
         restoreLog()
         deviceTelemetry = DeviceTelemetry(this)
+        rootTelemetry = RootCoreTelemetry(this)
         buildUi()
         telemetryHandler.post(telemetryTicker)
+        rootTelemetry.start { status, snapshot ->
+            rootTelemetryStatus = status
+            if (snapshot != null) rootTelemetrySnapshot = snapshot
+            appendLog(if (status.contains("ошибка", ignoreCase = true) || status.contains("отказ", ignoreCase = true)) "WARN" else "INFO", status)
+        }
         appendLog("INFO", "DroneGCS Test Lab started; appVersion=0.1.0-testlab; device=${Build.MODEL}")
         appendLog("INFO", "Tests available: ${TestCatalog.tests.size}")
         resumeButton.isEnabled = loadCheckpoint() != null
@@ -473,6 +482,8 @@ class TestLabActivity : Activity() {
             put("timestampEpochMs", System.currentTimeMillis())
             put("elapsedRealtimeMs", SystemClock.elapsedRealtime())
             put("deviceTelemetry", rendered)
+            put("rootCoreStatus", rootTelemetryStatus)
+            put("rootCore", rootTelemetrySnapshot?.let { runCatching { JSONObject(it) }.getOrNull() } ?: JSONObject().put("available", false))
         }
         runCatching { telemetryFile.appendText(sample.toString() + "\n", Charsets.UTF_8) }
     }
@@ -552,6 +563,7 @@ class TestLabActivity : Activity() {
         TestLabProgress.attach(null)
         progressHandler.removeCallbacks(progressTicker)
         telemetryHandler.removeCallbacks(telemetryTicker)
+        if (::rootTelemetry.isInitialized) rootTelemetry.close()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         executor.shutdownNow()
         archiveExecutor.shutdownNow()

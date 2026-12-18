@@ -1,0 +1,3 @@
+[submodule "external/Android-RootCore"]
+	path = external/Android-RootCore
+	url = https://github.com/IgorZaharchuk/Android-RootCore.git

@@ -27,7 +27,12 @@ include(
     ":ai-yolo",
     ":ai-backend-ncnn",
     ":ai-backend-litert",
+    ":root-core",
+    ":root-core-bootstrap",
 )
+
+project(":root-core").projectDir = file("external/Android-RootCore/root-core")
+project(":root-core-bootstrap").projectDir = file("external/Android-RootCore/root-core-bootstrap")
 
 project(":libausbc").projectDir = file("uvc/libausbc")
 project(":libuvc").projectDir = file("uvc/libuvc")
