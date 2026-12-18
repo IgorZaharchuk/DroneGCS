@@ -138,6 +138,9 @@ internal object Yolo26QuantizationBenchmark {
                     try {
                         val detections = ArrayList<List<Detection>>(MEASURED)
                         val collectSweep = profile.id == "FP32" || profile.id == "W8A8"
+                        val sweepDecoders = if (collectSweep) {
+                            DIAGNOSTIC_THRESHOLDS.associateWith { makeDecoder(it, 300) }
+                        } else emptyMap()
                         val sweep = if (collectSweep) DIAGNOSTIC_THRESHOLDS.associateWith {
                             ArrayList<List<Detection>>(MEASURED)
                         } else null
@@ -212,7 +215,7 @@ internal object Yolo26QuantizationBenchmark {
                                 if (index >= WARMUP) {
                                     detections += decoded.detections
                                     sweep?.forEach { (threshold, frames) ->
-                                        frames += makeDecoder(threshold, 300).decode(outputTensor, frameTransform)
+                                        frames += sweepDecoders.getValue(threshold).decode(outputTensor, frameTransform)
                                     }
                                     e2e += nativeWallMs + decodeMs
                                     preprocess += stageMs(nativeReport, "prep")
