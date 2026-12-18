@@ -46,7 +46,7 @@ internal object TestCatalog {
         LabTest("htp-tuning-matrix", "AI optimization", "Compare a compact HTP performance-mode matrix on identical video frames (FloatArray diagnostic path)") { context, shouldStop ->
             HtpTuningIsolatedRunner.run(context, shouldStop)
         },
-        LabTest("model-resolution-matrix", "AI optimization", "Compare FP32 YOLO11n at 640/960/1280; cross-resolution agreement is diagnostic only") { context, shouldStop ->
+        LabTest("model-resolution-matrix", "AI optimization", "Compare FP32/W8A16/W8A32 YOLO11n at 960/1280; 640 excluded by accuracy gate") { context, shouldStop ->
             ModelPrecisionBenchmark.run(context, shouldStop)
         },
 
