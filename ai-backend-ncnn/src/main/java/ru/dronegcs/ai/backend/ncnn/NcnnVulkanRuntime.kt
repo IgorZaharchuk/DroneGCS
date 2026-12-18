@@ -34,7 +34,7 @@ class NcnnVulkanRuntime {
     fun status(): String = nativeStatus()
 
     fun close() {
-        if (initialized) nativeClose()
+        nativeClose()
         initialized = false
     }
 
