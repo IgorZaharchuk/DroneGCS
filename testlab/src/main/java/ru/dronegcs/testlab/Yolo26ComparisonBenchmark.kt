@@ -99,7 +99,8 @@ internal object Yolo26ComparisonBenchmark {
             baseline.initialize()
             val baselineInitMs = elapsedMs(baselineInitStarted)
 
-            source = VirtualVideoSource(context)
+            val baselineSource = VirtualVideoSource(context)
+            source = baselineSource
             val baselineDetections = ArrayList<List<Detection>>(MEASURED)
             val frameChecksums = ArrayList<Long>(MEASURED)
             val baselineE2e = ArrayList<Double>(MEASURED)
@@ -119,7 +120,7 @@ internal object Yolo26ComparisonBenchmark {
                 if (thermalNow >= 3) {
                     return TestOutcome(TestStatus.SKIP, "Thermal stop during YOLO11n pass at frame $index: ${thermalName(thermalNow)}")
                 }
-                val frame = source.nextFrame()
+                val frame = baselineSource.nextFrame()
                 try {
                     check(frame.pixelFormat == ru.dronegcs.ai.core.PixelFormat.NV21 && frame.planes.size == 1) {
                         "Test video must decode to one-plane NV21"
@@ -160,7 +161,7 @@ internal object Yolo26ComparisonBenchmark {
                 }
             }
 
-            source.close()
+            baselineSource.close()
             source = null
             baseline.close()
             baselineDetector = null
@@ -199,7 +200,8 @@ internal object Yolo26ComparisonBenchmark {
                     candidateInit.contains("outputElements=${(CLASS_COUNT + 4) * candidateCount(INPUT_SIZE)}")
             ) { "YOLO26n strict FastRPC HTP session was not proven: $candidateInit" }
 
-            source = VirtualVideoSource(context)
+            val candidateSource = VirtualVideoSource(context)
+            source = candidateSource
             val candidateDetections = ArrayList<List<Detection>>(MEASURED)
             val candidateE2e = ArrayList<Double>(MEASURED)
             val preprocessTimes = ArrayList<Double>(MEASURED)
@@ -225,7 +227,7 @@ internal object Yolo26ComparisonBenchmark {
                 if (thermalNow >= 3) {
                     return TestOutcome(TestStatus.SKIP, "Thermal stop during YOLO26n pass at frame $index: ${thermalName(thermalNow)}")
                 }
-                val frame = source.nextFrame()
+                val frame = candidateSource.nextFrame()
                 try {
                     check(frame.pixelFormat == ru.dronegcs.ai.core.PixelFormat.NV21 && frame.planes.size == 1) {
                         "Test video must decode to one-plane NV21"
