@@ -59,7 +59,7 @@ internal object TestCatalog {
 
 /** Production FastRPC one-copy A/B on identical frames from testvideo-v1.mp4.
  * Eight production profiles use YOLO11n FP32/W16A32 at 960 and 1280, Vulkan preprocessing and HTP BURST.
- * W16A32 at both resolutions is measured with VTCM=0 and VTCM=8 MiB. */
+ * W16A32 at both resolutions is measured with VTCM=0 and explicit VTCM=MAX. */
 internal object ProductionVideoHtpAbTest {
     private const val WARMUP = 30
     private const val MEASURED = 960
@@ -89,32 +89,32 @@ internal object ProductionVideoHtpAbTest {
         return try {
             TestLabProgress.report(
                 "Production HTP comparison",
-                "960x960: FP32/VTCM=0, FP32/VTCM=8, W16A32/VTCM=0, W16A32/VTCM=8; 1280x1280: FP32/VTCM=0, FP32/VTCM=8, W16A32/VTCM=0, W16A32/VTCM=8",
+                "960x960: FP32/VTCM=0, FP32/VTCM=MAX, W16A32/VTCM=0, W16A32/VTCM=MAX; 1280x1280: FP32/VTCM=0, FP32/VTCM=MAX, W16A32/VTCM=0, W16A32/VTCM=MAX",
                 0, 8,
             )
             val a960 = runProfile(context, 960, "A-fp32-burst-vtcm-0", "yolo11n-960.tflite", 0, 0, shouldStop)
                 ?: return TestOutcome(TestStatus.SKIP, "960 A profile stopped or thermally aborted")
             if (shouldStop()) return TestOutcome(TestStatus.SKIP, "Stopped after 960 A")
-            val b960 = runProfile(context, 960, "B-fp32-burst-vtcm-8", "yolo11n-960.tflite", 8, 1, shouldStop)
+            val b960 = runProfile(context, 960, "B-fp32-burst-vtcm-max", "yolo11n-960.tflite", -1, 1, shouldStop)
                 ?: return TestOutcome(TestStatus.SKIP, "960 B profile stopped or thermally aborted")
             if (shouldStop()) return TestOutcome(TestStatus.SKIP, "Stopped after 960 B")
             val c960 = runProfile(context, 960, "C-w16a32-burst-vtcm-0", "yolo11n-960-w16a32.tflite", 0, 2, shouldStop)
                 ?: return TestOutcome(TestStatus.SKIP, "960 C profile stopped or thermally aborted")
             if (shouldStop()) return TestOutcome(TestStatus.SKIP, "Stopped after 960 C")
-            val d960 = runProfile(context, 960, "D-w16a32-burst-vtcm-8", "yolo11n-960-w16a32.tflite", 8, 3, shouldStop)
+            val d960 = runProfile(context, 960, "D-w16a32-burst-vtcm-max", "yolo11n-960-w16a32.tflite", -1, 3, shouldStop)
                 ?: return TestOutcome(TestStatus.SKIP, "960 D profile stopped or thermally aborted")
 
             if (shouldStop()) return TestOutcome(TestStatus.SKIP, "Stopped before 1280 profiles")
             val a1280 = runProfile(context, 1280, "E-fp32-burst-vtcm-0", "yolo11n-1280.tflite", 0, 4, shouldStop)
                 ?: return TestOutcome(TestStatus.SKIP, "1280 E profile stopped or thermally aborted")
             if (shouldStop()) return TestOutcome(TestStatus.SKIP, "Stopped after 1280 E")
-            val b1280 = runProfile(context, 1280, "F-fp32-burst-vtcm-8", "yolo11n-1280.tflite", 8, 5, shouldStop)
+            val b1280 = runProfile(context, 1280, "F-fp32-burst-vtcm-max", "yolo11n-1280.tflite", -1, 5, shouldStop)
                 ?: return TestOutcome(TestStatus.SKIP, "1280 F profile stopped or thermally aborted")
             if (shouldStop()) return TestOutcome(TestStatus.SKIP, "Stopped after 1280 F")
             val c1280 = runProfile(context, 1280, "G-w16a32-burst-vtcm-0", "yolo11n-1280-w16a32.tflite", 0, 6, shouldStop)
                 ?: return TestOutcome(TestStatus.SKIP, "1280 G profile stopped or thermally aborted")
             if (shouldStop()) return TestOutcome(TestStatus.SKIP, "Stopped after 1280 G")
-            val d1280 = runProfile(context, 1280, "H-w16a32-burst-vtcm-8", "yolo11n-1280-w16a32.tflite", 8, 7, shouldStop)
+            val d1280 = runProfile(context, 1280, "H-w16a32-burst-vtcm-max", "yolo11n-1280-w16a32.tflite", -1, 7, shouldStop)
                 ?: return TestOutcome(TestStatus.SKIP, "1280 H profile stopped or thermally aborted")
 
             val agreement960B = compare(a960.samples.map { it.detections }, b960.samples.map { it.detections })
@@ -137,12 +137,12 @@ internal object ProductionVideoHtpAbTest {
                 append("warmup=").append(WARMUP).append("; measured=").append(MEASURED).append(" per profile; ")
                 append(profiles.joinToString("; ") { formatProfile(it) }).append("; ")
                 append("qualityAgreementVsSameSizeFP32Vtcm0[IoU>=").append(fmt(QUALITY_IOU)).append("]={")
-                append("960-FP32-VTCM8=").append(formatAgreement(agreement960B)).append("; ")
+                append("960-FP32-VTCMMAX=").append(formatAgreement(agreement960B)).append("; ")
                 append("960-W16A32-VTCM0=").append(formatAgreement(agreement960C)).append("; ")
-                append("960-W16A32-VTCM8=").append(formatAgreement(agreement960D)).append("; ")
-                append("1280-FP32-VTCM8=").append(formatAgreement(agreement1280B)).append("; ")
+                append("960-W16A32-VTCMMAX=").append(formatAgreement(agreement960D)).append("; ")
+                append("1280-FP32-VTCMMAX=").append(formatAgreement(agreement1280B)).append("; ")
                 append("1280-W16A32-VTCM0=").append(formatAgreement(agreement1280C)).append("; ")
-                append("1280-W16A32-VTCM8=").append(formatAgreement(agreement1280D)).append("}; ")
+                append("1280-W16A32-VTCMMAX=").append(formatAgreement(agreement1280D)).append("}; ")
                 append("qualityGate=").append(if (qualityPass) "PASS" else "FAIL")
                     .append("(").append(QUALITY_MIN_PERCENT).append("%); ")
                 append("thermalGate=").append(if (thermalPass) "PASS" else "FAIL").append("; ")
@@ -178,7 +178,7 @@ internal object ProductionVideoHtpAbTest {
             TestLabProgress.report("Подготовка видео", id + " · testvideo-v1.mp4 · MediaCodec", profileIndex, 8)
             val activeSource = VirtualVideoSource(context)
             source = activeSource
-            TestLabProgress.report("Инициализация HTP", id + " · " + modelAsset + " · BURST · VTCM=" + vtcm + " MiB · FastRPC", profileIndex, 7)
+            TestLabProgress.report("Инициализация HTP", id + " · " + modelAsset + " · BURST · VTCM=" + vtcmLabel(vtcm) + " · FastRPC", profileIndex, 7)
             val initStarted = SystemClock.elapsedRealtimeNanos()
             detector.initialize()
             initMs = elapsedMs(initStarted)
@@ -222,7 +222,7 @@ internal object ProductionVideoHtpAbTest {
                         init = diagnostics.lineSequence().firstOrNull { it.startsWith("HTP session: ") }
                             ?.removePrefix("HTP session: ") ?: error("Missing HTP session diagnostics")
                         check(init.contains("htpPerformanceMode=BURST")) { "Expected HTP BURST: " + init }
-                        check(init.contains("vtcmSizeMb=" + vtcm)) { "Expected VTCM=" + vtcm + " MiB: " + init }
+                        check(init.contains("vtcmSizeMb=" + vtcmLabel(vtcm))) { "Expected VTCM=" + vtcmLabel(vtcm) + ": " + init }
                         check(init.contains("inputType=FastRPC")) { "Expected FastRPC: " + init }
                         val expectedOutputElements = 84 * (
                             (inputSize / 8) * (inputSize / 8) +
@@ -253,13 +253,15 @@ internal object ProductionVideoHtpAbTest {
         }
     }
 
+    private fun vtcmLabel(vtcm: Int): String = when (vtcm) { -1 -> "MAX"; 0 -> "DEFAULT"; else -> vtcm.toString() }
+
     private fun formatProfile(profile: ProfileRun): String {
         val s = profile.samples
         fun p(selector: (Sample) -> Double, fraction: Double) = percentile(s.map(selector), fraction)
         val detector = s.map { it.detectorMs }
         val total = s.map { it.totalMs }
         return buildString {
-            append(profile.id).append("{inputSize=").append(profile.inputSize).append(",modelAsset=").append(profile.modelAsset).append(",htpPerformanceMode=BURST,vtcmSizeMb=").append(profile.vtcm)
+            append(profile.id).append("{inputSize=").append(profile.inputSize).append(",modelAsset=").append(profile.modelAsset).append(",htpPerformanceMode=BURST,vtcmSizeMb=").append(vtcmLabel(profile.vtcm))
             append(",modelInitMs=").append(fmt(profile.initMs)).append(",modelInit={").append(profile.init).append("}")
             append(",decodedFrame=").append(profile.frameSize)
             append(",thermal=").append(profile.thermalStart).append("->").append(profile.thermalEnd)
