@@ -29,6 +29,8 @@ internal object Yolo26QuantizationBenchmark {
     private const val MEASURED = 300
     private const val EVALUATION_START_US = 20_000_000L
     private const val MATCH_IOU = 0.50
+    private val DIAGNOSTIC_THRESHOLDS = listOf(0.05f, 0.10f, 0.25f, 0.40f)
+    private data class Match(val ref: Detection, val test: Detection, val iou: Double)
 
     private data class Profile(val id: String, val asset: String)
     private data class Timing(
