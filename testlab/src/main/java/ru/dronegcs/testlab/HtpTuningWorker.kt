@@ -135,7 +135,7 @@ internal class HtpTuningWorkerService : Service() {
             stopSelf(startId)
             return START_NOT_STICKY
         }
-        val mode = intent.getStringExtra(HtpTuningIsolatedRunner.EXTRA_MODE) ?: "tuning"
+        val mode = intent?.getStringExtra(HtpTuningIsolatedRunner.EXTRA_MODE) ?: "tuning"
         executor.execute {
             val runDir = HtpTuningIsolatedRunner.runDirectory(this, runId).apply { mkdirs() }
             val progressFile = File(runDir, "progress.json")
