@@ -4,9 +4,6 @@ import android.content.Context
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
-import com.google.ai.edge.litert.Accelerator
-import com.google.ai.edge.litert.CompiledModel
-import com.google.ai.edge.litert.Environment
 import ru.dronegcs.ai.backend.litert.Yolo11CocoLabels
 import ru.dronegcs.ai.backend.litert.Yolo11nReducedCopyDetector
 import ru.dronegcs.ai.core.Detection
@@ -22,9 +19,14 @@ import ru.dronegcs.ai.yolo.YoloScoreActivation
 import ru.dronegcs.ai.yolo.YoloScoreFormat
 import java.io.File
 import java.util.Locale
+import java.util.zip.CRC32
 import kotlin.math.roundToInt
 
-/** Same-frame comparison: production YOLO11n FastRPC one-copy vs YOLO26n LiteRT HTP. */
+/**
+ * Sequential same-frame comparison:
+ * production YOLO11n FastRPC one-copy, then YOLO26n FP32 FastRPC one-copy.
+ * Only one persistent HTP session is active at a time.
+ */
 internal object Yolo26ComparisonBenchmark {
     private const val INPUT_SIZE = 960
     private const val CLASS_COUNT = 80
@@ -33,16 +35,13 @@ internal object Yolo26ComparisonBenchmark {
     private const val PAD = 114f / 255f
     private const val MATCH_IOU = 0.50
 
-    private data class Sample(
-        val baselineMs: Double,
+    private data class CandidateTiming(
+        val e2eMs: Double,
         val preprocessMs: Double,
-        val writeMs: Double,
-        val runMs: Double,
-        val readMs: Double,
+        val transferMs: Double,
+        val htpMs: Double,
+        val readbackMs: Double,
         val decodeMs: Double,
-        val nativeRunMs: Double,
-        val baseline: List<Detection>,
-        val candidate: List<Detection>,
     )
 
     private val decoder = YoloDecoder(
@@ -63,9 +62,13 @@ internal object Yolo26ComparisonBenchmark {
 
     fun run(context: Context, shouldStop: () -> Boolean): TestOutcome {
         if (!VulkanYuvPreprocessor.deviceInfo().startsWith("READY | ")) {
-            return TestOutcome(TestStatus.SKIP, "Vulkan unavailable; both profiles require the shared Vulkan NV21 preprocessor")
+            return TestOutcome(
+                TestStatus.SKIP,
+                "Vulkan unavailable; both profiles require the shared Vulkan NV21 preprocessor",
+            )
         }
-        val modelFile = File(context.cacheDir, "testlab-yolo26n-960.tflite")
+
+        val modelFile = File(context.cacheDir, "testlab-yolo26n-fast-rpc-960.tflite")
         if (!modelFile.isFile || modelFile.length() == 0L) {
             context.assets.open("yolo26n-960.tflite").use { input ->
                 modelFile.outputStream().use { output -> input.copyTo(output) }
@@ -75,68 +78,48 @@ internal object Yolo26ComparisonBenchmark {
         val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         val thermalBefore = thermalStatus(power)
         var source: VirtualVideoSource? = null
-        var baseline: Yolo11nReducedCopyDetector? = null
-        var environment: Environment? = null
-        var model: CompiledModel? = null
-        var inputs: List<com.google.ai.edge.litert.TensorBuffer> = emptyList()
-        var outputs: List<com.google.ai.edge.litert.TensorBuffer> = emptyList()
+        var baselineDetector: Yolo11nReducedCopyDetector? = null
         try {
-            TestLabProgress.report("Подготовка сравнения", "YOLO11n production MAX ↔ YOLO26n FP32 HTP · 960×960", 0, 2)
-            val baselineDetector = Yolo11nReducedCopyDetector(
+            TestLabProgress.report(
+                "Подготовка сравнения",
+                "Последовательные HTP-сессии · YOLO11n и YOLO26n · 960×960",
+                0,
+                2,
+            )
+
+            // Pass 1: unchanged production YOLO11n profile.
+            val baseline = Yolo11nReducedCopyDetector(
                 context = context,
                 inputSize = INPUT_SIZE,
                 htpVtcmSizeMb = -1,
                 modelAsset = "yolo11n-960.tflite",
             )
-            baseline = baselineDetector
+            baselineDetector = baseline
             val baselineInitStarted = SystemClock.elapsedRealtimeNanos()
-            baselineDetector.initialize()
+            baseline.initialize()
             val baselineInitMs = elapsedMs(baselineInitStarted)
 
-            environment = Environment.create(
-                context,
-                mapOf(
-                    Environment.Option.DispatchLibraryDir to context.applicationInfo.nativeLibraryDir,
-                    Environment.Option.CompilerPluginLibraryDir to context.applicationInfo.nativeLibraryDir,
-                ),
-                true,
-            )
-            val options = CompiledModel.Options(Accelerator.NPU).apply {
-                disableAutoFallbackToCpu()
-                qualcommOptions = CompiledModel.QualcommOptions(
-                    htpPerformanceMode = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST,
-                )
-            }
-            TestLabProgress.report("Компиляция YOLO26 HTP", "yolo26n-960.tflite · HTP v79 · BURST · CPU fallback disabled", 1, 2)
-            val compileStarted = SystemClock.elapsedRealtimeNanos()
-            val compiledModel = CompiledModel.create(modelFile.absolutePath, options, environment)
-            model = compiledModel
-            val compileMs = elapsedMs(compileStarted)
-            inputs = compiledModel.createInputBuffers()
-            outputs = compiledModel.createOutputBuffers()
-            check(inputs.size == 1 && outputs.size == 1) {
-                "YOLO26 expected one input/output tensor, got ${inputs.size}/${outputs.size}"
-            }
-
-            val tensorElements = 3 * INPUT_SIZE * INPUT_SIZE
-            val tensor = FloatArray(tensorElements)
-            val expectedOutputElements = (CLASS_COUNT + 4) * candidateCount(INPUT_SIZE)
-            val outputShape = intArrayOf(1, CLASS_COUNT + 4, candidateCount(INPUT_SIZE))
-            val activeSource = VirtualVideoSource(context)
-            source = activeSource
-            val samples = ArrayList<Sample>(MEASURED)
-            var nv21 = ByteArray(0)
+            source = VirtualVideoSource(context)
+            val baselineDetections = ArrayList<List<Detection>>(MEASURED)
+            val frameChecksums = ArrayList<Long>(MEASURED)
+            val baselineE2e = ArrayList<Double>(MEASURED)
             var frameSize = "unknown"
-            var candidateOutputShape = "unknown"
 
-            TestLabProgress.report("Сравнение кадров", "Общий testvideo-v1.mp4 · прогрев $WARMUP · измерение $MEASURED кадров", 0, 2, 0, WARMUP + MEASURED)
+            TestLabProgress.report(
+                "YOLO11n · контрольный проход",
+                "FastRPC one-copy · прогрев $WARMUP · измерение $MEASURED",
+                1,
+                2,
+                0,
+                WARMUP + MEASURED,
+            )
             for (index in 0 until WARMUP + MEASURED) {
-                if (shouldStop()) return TestOutcome(TestStatus.SKIP, "Stopped at frame $index")
+                if (shouldStop()) return TestOutcome(TestStatus.SKIP, "Cancelled during YOLO11n pass at frame $index")
                 val thermalNow = thermalStatus(power)
                 if (thermalNow >= 3) {
-                    return TestOutcome(TestStatus.SKIP, "Thermal stop at frame $index: ${thermalName(thermalNow)}")
+                    return TestOutcome(TestStatus.SKIP, "Thermal stop during YOLO11n pass at frame $index: ${thermalName(thermalNow)}")
                 }
-                val frame = activeSource.nextFrame()
+                val frame = source.nextFrame()
                 try {
                     check(frame.pixelFormat == ru.dronegcs.ai.core.PixelFormat.NV21 && frame.planes.size == 1) {
                         "Test video must decode to one-plane NV21"
@@ -145,11 +128,13 @@ internal object Yolo26ComparisonBenchmark {
                     check(plane.buffer.isDirect) { "Test video NV21 buffer must be direct" }
                     if (frameSize == "unknown") frameSize = "${frame.width}x${frame.height}"
 
-                    val baselineStarted = SystemClock.elapsedRealtimeNanos()
-                    val baselineResult = baselineDetector.detect(frame)
-                    val baselineMs = elapsedMs(baselineStarted)
+                    val checksum = frameChecksum(frame)
+                    val started = SystemClock.elapsedRealtimeNanos()
+                    val result = baseline.detect(frame)
+                    val e2eMs = elapsedMs(started)
+
                     if (index == 0) {
-                        val diagnostics = baselineResult.diagnostics.orEmpty()
+                        val diagnostics = result.diagnostics.orEmpty()
                         check(
                             diagnostics.contains("nonCpuFullyAccelerated=yes") &&
                                 diagnostics.contains("sharedInputAddressMatch=yes") &&
@@ -158,95 +143,188 @@ internal object Yolo26ComparisonBenchmark {
                                 diagnostics.contains("copiesToHtpInput=1") &&
                                 diagnostics.contains("cpuFallback=false")
                         ) { "YOLO11n production FastRPC one-copy contract not proven: $diagnostics" }
-                        val session = diagnostics.lineSequence().firstOrNull { it.startsWith("HTP session: ") }.orEmpty()
+                        val session = diagnostics.lineSequence()
+                            .firstOrNull { it.startsWith("HTP session: ") }.orEmpty()
                         check(session.contains("htpPerformanceMode=BURST")) { "YOLO11n expected BURST: $session" }
                         check(session.contains("vtcmSizeMb=MAX")) { "YOLO11n expected VTCM MAX: $session" }
                     }
 
-                    val expectedNv21Bytes = frame.width * frame.height * 3 / 2
-                    if (nv21.isEmpty()) nv21 = ByteArray(expectedNv21Bytes)
-                    check(nv21.size == expectedNv21Bytes) { "Test video frame dimensions changed during replay" }
-                    val bytes = plane.buffer.duplicate()
-                    bytes.position(0)
-                    bytes.get(nv21)
-                    val preprocessStarted = SystemClock.elapsedRealtimeNanos()
-                    check(
-                        VulkanYuvPreprocessor.processNv21(
-                            nv21, 0, nv21.size, plane.rowStride, frame.width, frame.height,
-                            frame.rotationDegrees, tensor, INPUT_SIZE, INPUT_SIZE, PAD,
-                        )
-                    ) { "YOLO26 Vulkan preprocessing failed" }
-                    val preprocessMs = elapsedMs(preprocessStarted)
-
-                    val writeStarted = SystemClock.elapsedRealtimeNanos()
-                    inputs[0].writeFloat(tensor)
-                    val writeMs = elapsedMs(writeStarted)
-                    val runStarted = SystemClock.elapsedRealtimeNanos()
-                    compiledModel.run(inputs, outputs)
-                    val runMs = elapsedMs(runStarted)
-                    val nativeRunMs = compiledModel.lastNativeInferenceDurationNanoseconds.coerceAtLeast(0L) / 1_000_000.0
-                    check(nativeRunMs > 0.0) { "YOLO26 HTP native inference duration was not reported" }
-                    val readStarted = SystemClock.elapsedRealtimeNanos()
-                    val output = outputs[0].readFloat()
-                    val readMs = elapsedMs(readStarted)
-                    check(output.size == expectedOutputElements) {
-                        "YOLO26 output size mismatch: ${output.size}, expected $expectedOutputElements"
+                    if (index >= WARMUP) {
+                        frameChecksums += checksum
+                        baselineDetections += result.detections
+                        baselineE2e += e2eMs
                     }
-                    candidateOutputShape = outputShape.joinToString(prefix = "[", postfix = "]")
+                    reportProgress("YOLO11n", index, 1)
+                } finally {
+                    frame.close()
+                }
+            }
+
+            source.close()
+            source = null
+            baseline.close()
+            baselineDetector = null
+            val thermalAfterBaseline = thermalStatus(power)
+            if (thermalAfterBaseline >= 3) {
+                return TestOutcome(
+                    TestStatus.SKIP,
+                    "Thermal stop after YOLO11n pass: ${thermalName(thermalAfterBaseline)}; YOLO26n pass not started",
+                )
+            }
+
+            // Destroy the YOLO11n session before allocating YOLO26n: the native backend owns one HTP session.
+            TestLabProgress.report(
+                "Подготовка YOLO26n",
+                "FP32 960 · HTP BURST · VTCM MAX · strict FastRPC allocation · CPU fallback forbidden",
+                2,
+                2,
+            )
+            val candidateInitStarted = SystemClock.elapsedRealtimeNanos()
+            val candidateInit = VulkanYuvPreprocessor.initializeFastRpcReducedCopyHtpSession(
+                modelPath = modelFile.absolutePath,
+                nativeLibraryDir = context.applicationInfo.nativeLibraryDir,
+                inputSize = INPUT_SIZE,
+                vtcmSizeMb = -1,
+            )
+            val candidateInitMs = elapsedMs(candidateInitStarted)
+            check(
+                candidateInit.startsWith("PASS | ") &&
+                    candidateInit.contains("nonCpuFullyAccelerated=yes") &&
+                    candidateInit.contains("sharedInputAddressMatch=yes") &&
+                    candidateInit.contains("sharedInputFdValid=yes") &&
+                    candidateInit.contains("requireFastRpc=yes") &&
+                    candidateInit.contains("inputType=FastRPC") &&
+                    candidateInit.contains("htpPerformanceMode=BURST") &&
+                    candidateInit.contains("vtcmSizeMb=MAX") &&
+                    candidateInit.contains("outputElements=${(CLASS_COUNT + 4) * candidateCount(INPUT_SIZE)}")
+            ) { "YOLO26n strict FastRPC HTP session was not proven: $candidateInit" }
+
+            source = VirtualVideoSource(context)
+            val candidateDetections = ArrayList<List<Detection>>(MEASURED)
+            val candidateE2e = ArrayList<Double>(MEASURED)
+            val preprocessTimes = ArrayList<Double>(MEASURED)
+            val transferTimes = ArrayList<Double>(MEASURED)
+            val htpTimes = ArrayList<Double>(MEASURED)
+            val readbackTimes = ArrayList<Double>(MEASURED)
+            val decodeTimes = ArrayList<Double>(MEASURED)
+            val output = FloatArray((CLASS_COUNT + 4) * candidateCount(INPUT_SIZE))
+            val outputShape = intArrayOf(1, CLASS_COUNT + 4, candidateCount(INPUT_SIZE))
+            val outputShapeLabel = outputShape.joinToString(prefix = "[", postfix = "]")
+
+            TestLabProgress.report(
+                "YOLO26n · FastRPC one-copy",
+                "Тот же testvideo-v1.mp4 · CRC32-проверка каждого измеряемого кадра",
+                2,
+                2,
+                0,
+                WARMUP + MEASURED,
+            )
+            for (index in 0 until WARMUP + MEASURED) {
+                if (shouldStop()) return TestOutcome(TestStatus.SKIP, "Cancelled during YOLO26n pass at frame $index")
+                val thermalNow = thermalStatus(power)
+                if (thermalNow >= 3) {
+                    return TestOutcome(TestStatus.SKIP, "Thermal stop during YOLO26n pass at frame $index: ${thermalName(thermalNow)}")
+                }
+                val frame = source.nextFrame()
+                try {
+                    check(frame.pixelFormat == ru.dronegcs.ai.core.PixelFormat.NV21 && frame.planes.size == 1) {
+                        "Test video must decode to one-plane NV21"
+                    }
+                    val plane = frame.planes.single()
+                    val input = plane.buffer
+                    check(input.isDirect) { "Test video NV21 buffer must be direct" }
+                    if (index == 0) check("${frame.width}x${frame.height}" == frameSize) {
+                        "Decoded frame dimensions differ between passes: $frameSize vs ${frame.width}x${frame.height}"
+                    }
+
+                    if (index >= WARMUP) {
+                        val checksum = frameChecksum(frame)
+                        check(checksum == frameChecksums[index - WARMUP]) {
+                            "Same-frame replay mismatch at measured frame ${index - WARMUP}: CRC32 $checksum vs ${frameChecksums[index - WARMUP]}"
+                        }
+                    }
+
+                    val nativeStarted = SystemClock.elapsedRealtimeNanos()
+                    val nativeReport = VulkanYuvPreprocessor.runReducedCopyNv21Htp(
+                        input = input,
+                        inputOffset = input.position(),
+                        inputLimit = input.limit(),
+                        rowStride = plane.rowStride,
+                        width = frame.width,
+                        height = frame.height,
+                        rotationDegrees = frame.rotationDegrees,
+                        outputSize = INPUT_SIZE,
+                        output = output,
+                    )
+                    val nativeWallMs = elapsedMs(nativeStarted)
+                    check(
+                        nativeReport.startsWith("PASS | ") &&
+                            nativeReport.contains("inputType=FastRPC") &&
+                            nativeReport.contains("persistentSession=yes") &&
+                            nativeReport.contains("nonCpuFullyAccelerated=yes") &&
+                            nativeReport.contains("copiesToHtpInput=1")
+                    ) { "YOLO26n FastRPC one-copy inference failed: $nativeReport" }
+
                     val decodeStarted = SystemClock.elapsedRealtimeNanos()
                     val decoded = decoder.decodeProfiled(
                         YoloOutputTensor(outputShape, output),
                         transform(frame.width, frame.height, frame.rotationDegrees),
                     )
                     val decodeMs = elapsedMs(decodeStarted)
+                    val timing = CandidateTiming(
+                        e2eMs = nativeWallMs + decodeMs,
+                        preprocessMs = stageMs(nativeReport, "prep"),
+                        transferMs = stageMs(nativeReport, "write"),
+                        htpMs = stageMs(nativeReport, "run"),
+                        readbackMs = stageMs(nativeReport, "read"),
+                        decodeMs = decodeMs,
+                    )
 
                     if (index >= WARMUP) {
-                        samples += Sample(
-                            baselineMs, preprocessMs, writeMs, runMs, readMs, decodeMs, nativeRunMs,
-                            baselineResult.detections, decoded.detections,
-                        )
+                        candidateDetections += decoded.detections
+                        candidateE2e += timing.e2eMs
+                        preprocessTimes += timing.preprocessMs
+                        transferTimes += timing.transferMs
+                        htpTimes += timing.htpMs
+                        readbackTimes += timing.readbackMs
+                        decodeTimes += timing.decodeMs
                     }
-                    if (index == WARMUP - 1 || index >= WARMUP &&
-                        ((index - WARMUP + 1) % 10 == 0 || index == WARMUP + MEASURED - 1)
-                    ) {
-                        val warmup = index < WARMUP
-                        val completed = if (warmup) index + 1 else index - WARMUP + 1
-                        TestLabProgress.report(
-                            if (warmup) "Прогрев" else "Измерение",
-                            "${if (warmup) "YOLO11n + YOLO26" else "YOLO11n + YOLO26"} · $completed/${if (warmup) WARMUP else MEASURED}",
-                            1, 2, completed, if (warmup) WARMUP else MEASURED,
-                        )
-                    }
+                    reportProgress("YOLO26n FastRPC", index, 2)
                 } finally {
                     frame.close()
                 }
             }
 
-            check(samples.size == MEASURED) { "Incomplete same-frame comparison: ${samples.size}/$MEASURED" }
-            check(samples.any { it.baseline.isNotEmpty() }) { "YOLO11n baseline produced no detections" }
-            check(samples.any { it.candidate.isNotEmpty() }) { "YOLO26 produced no detections" }
-            val agreement = agreement(samples)
-            val thermalAfter = thermalStatus(power)
+            check(baselineDetections.size == MEASURED && candidateDetections.size == MEASURED) {
+                "Incomplete sequential same-frame comparison: baseline=${baselineDetections.size}/$MEASURED; candidate=${candidateDetections.size}/$MEASURED"
+            }
+            check(frameChecksums.size == MEASURED) { "Missing baseline frame checksums" }
+            check(baselineDetections.any { it.isNotEmpty() }) { "YOLO11n baseline produced no detections" }
+            check(candidateDetections.any { it.isNotEmpty() }) { "YOLO26n produced no detections" }
+
+            val agreement = agreement(baselineDetections, candidateDetections)
+            val thermalAfterCandidate = thermalStatus(power)
             val report = buildString {
                 append("benchmark=TestLab-YOLO11n-vs-YOLO26n; source=testvideo-v1.mp4; decodedFrame=$frameSize; ")
-                append("sameFrames=yes; warmup=$WARMUP; measured=$MEASURED; input=960x960; ")
+                append("sameFrames=yes; frameChecksum=CRC32-matched-all-measured-frames; warmup=$WARMUP-per-model; measured=$MEASURED-per-model; input=960x960; ")
+                append("execution=sequential-single-HTP-session; ")
                 append("baseline=YOLO11n-COCO-FP32-BURST-VTCM-MAX-FastRPC-one-copy; baselineInitMs=${fmt(baselineInitMs)}; ")
-                append("candidate=YOLO26n-COCO-FP32-LiteRT-HTP-BURST; candidateInput=NCHW-FP32; candidateOutput=$candidateOutputShape; ")
-                append("candidateModelBytes=${modelFile.length()}; candidateCompileMs=${fmt(compileMs)}; cpuFallback=disabled; ")
-                append("baselineE2E[p50/p95/max]=${stats(samples.map { it.baselineMs })}; ")
-                append("candidateE2E[p50/p95/max]=${stats(samples.map { it.preprocessMs + it.writeMs + it.runMs + it.readMs + it.decodeMs })}; ")
-                append("candidateNativeHtp[p50/p95]=${stats(samples.map { it.nativeRunMs })}; ")
-                append("candidatePreprocess[p50/p95]=${stats(samples.map { it.preprocessMs })}; ")
-                append("candidateTransfer[p50/p95]=${stats(samples.map { it.writeMs })}; ")
-                append("candidateReadback[p50/p95]=${stats(samples.map { it.readMs })}; ")
-                append("candidateDecode[p50/p95]=${stats(samples.map { it.decodeMs })}; ")
-                append("baselineDetections=${samples.sumOf { it.baseline.size }}; candidateDetections=${samples.sumOf { it.candidate.size }}; ")
+                append("candidate=YOLO26n-COCO-FP32-BURST-VTCM-MAX-FastRPC-one-copy; candidateInput=NCHW-FP32; candidateOutput=$outputShapeLabel; ")
+                append("candidateModelBytes=${modelFile.length()}; candidateInitMs=${fmt(candidateInitMs)}; cpuFallback=forbidden; ")
+                append("baselineE2E[p50/p95/max]=${stats(baselineE2e)}; ")
+                append("candidateE2E[p50/p95/max]=${stats(candidateE2e)}; ")
+                append("candidateHTP[p50/p95/max]=${stats(htpTimes)}; ")
+                append("candidatePreprocess[p50/p95/max]=${stats(preprocessTimes)}; ")
+                append("candidateFastRpcTransfer[p50/p95/max]=${stats(transferTimes)}; ")
+                append("candidateReadback[p50/p95/max]=${stats(readbackTimes)}; ")
+                append("candidateDecode[p50/p95/max]=${stats(decodeTimes)}; ")
+                append("baselineDetections=${baselineDetections.sumOf { it.size }}; candidateDetections=${candidateDetections.sumOf { it.size }}; ")
                 append("agreementIoU50Precision=${fmt(agreement.first * 100.0)}%; agreementIoU50Recall=${fmt(agreement.second * 100.0)}%; ")
-                append("thermal=${thermalName(thermalBefore)}->${thermalName(thermalAfter)}; ")
-                append("preprocess=Vulkan-NV21-to-CHW-FP32; candidateTransport=LiteRT-TensorBuffer-writeFloat; ")
+                append("thermal=${thermalName(thermalBefore)}->baseline:${thermalName(thermalAfterBaseline)}->candidate:${thermalName(thermalAfterCandidate)}; ")
+                append("preprocess=Vulkan-NV21-to-CHW-FP32; candidateTransport=FastRPC-one-copy; ")
                 append("note=offline same-frame replay, not live USB FPS; agreement is a consistency proxy, not ground-truth mAP")
             }
-            return if (thermalAfter < 3) TestOutcome(TestStatus.PASS, report)
+            return if (thermalAfterCandidate < 3) TestOutcome(TestStatus.PASS, report)
             else TestOutcome(TestStatus.SKIP, report)
         } catch (error: Throwable) {
             return TestOutcome(
@@ -255,29 +333,60 @@ internal object Yolo26ComparisonBenchmark {
             )
         } finally {
             source?.close()
-            inputs.forEach { it.close() }
-            outputs.forEach { it.close() }
-            model?.close()
-            environment?.close()
-            baseline?.close()
+            baselineDetector?.close()
+            VulkanYuvPreprocessor.shutdown()
         }
     }
 
-    private fun agreement(samples: List<Sample>): Pair<Double, Double> {
+    private fun reportProgress(model: String, index: Int, stage: Int) {
+        val warmup = index < WARMUP
+        val completed = if (warmup) index + 1 else index - WARMUP + 1
+        val total = if (warmup) WARMUP else MEASURED
+        if (index == WARMUP - 1 || (!warmup && (completed % 10 == 0 || completed == MEASURED))) {
+            TestLabProgress.report(
+                if (warmup) "Прогрев" else "Измерение",
+                "$model · $completed/$total",
+                stage,
+                2,
+                completed,
+                total,
+            )
+        }
+    }
+
+    private fun frameChecksum(frame: ru.dronegcs.ai.core.VideoFrame): Long {
+        val buffer = frame.planes.single().buffer.duplicate()
+        buffer.position(0)
+        return CRC32().apply { update(buffer) }.value
+    }
+
+    private fun stageMs(report: String, key: String): Double {
+        val value = Regex("""\\b${Regex.escape(key)}=([0-9]+(?:\\.[0-9]+)?)""")
+            .find(report)?.groupValues?.get(1)
+            ?: error("Missing '$key' stage timing in native report: $report")
+        return value.toDouble()
+    }
+
+    private fun agreement(
+        baseline: List<List<Detection>>,
+        candidate: List<List<Detection>>,
+    ): Pair<Double, Double> {
         var expectedCount = 0
         var actualCount = 0
         var matched = 0
-        for (sample in samples) {
-            expectedCount += sample.baseline.size
-            actualCount += sample.candidate.size
-            val used = BooleanArray(sample.candidate.size)
-            for (reference in sample.baseline) {
+        for (frameIndex in baseline.indices) {
+            val references = baseline[frameIndex]
+            val candidates = candidate[frameIndex]
+            expectedCount += references.size
+            actualCount += candidates.size
+            val used = BooleanArray(candidates.size)
+            for (reference in references) {
                 var best = -1
                 var bestIou = MATCH_IOU
-                for (index in sample.candidate.indices) {
-                    val candidate = sample.candidate[index]
-                    if (used[index] || candidate.classId != reference.classId) continue
-                    val overlap = iou(reference, candidate)
+                for (index in candidates.indices) {
+                    val detection = candidates[index]
+                    if (used[index] || detection.classId != reference.classId) continue
+                    val overlap = iou(reference, detection)
                     if (overlap >= bestIou) {
                         best = index
                         bestIou = overlap
