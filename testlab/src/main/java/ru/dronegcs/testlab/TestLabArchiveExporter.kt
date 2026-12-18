@@ -42,10 +42,10 @@ internal object TestLabArchiveExporter {
                     addFile(zip, "full-session.log", logFile)
                     addFile(zip, "telemetry.jsonl", telemetryFile)
                     zip.putNextEntry(ZipEntry("README.txt"))
-                    zip.write(("DroneGCS Test Lab diagnostic archive\\n" +
-                        "report.txt: summary and test outcomes\\n" +
-                        "full-session.log: complete persistent application log\\n" +
-                        "telemetry.jsonl: timestamped one-second device telemetry samples\\n")
+                    zip.write(("DroneGCS Test Lab diagnostic archive\n" +
+                        "report.txt: summary and test outcomes\n" +
+                        "full-session.log: complete persistent application log\n" +
+                        "telemetry.jsonl: timestamped one-second device telemetry samples\n")
                         .toByteArray(Charsets.UTF_8))
                     zip.closeEntry()
                 }
@@ -68,7 +68,7 @@ internal object TestLabArchiveExporter {
         if (file.isFile) {
             FileInputStream(file).use { input -> input.copyTo(zip) }
         } else {
-            zip.write("No data collected yet\\n".toByteArray(Charsets.UTF_8))
+            zip.write("No data collected yet\n".toByteArray(Charsets.UTF_8))
         }
         zip.closeEntry()
     }

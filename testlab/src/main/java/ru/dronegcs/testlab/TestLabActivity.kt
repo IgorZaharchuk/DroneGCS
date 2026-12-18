@@ -474,7 +474,7 @@ class TestLabActivity : Activity() {
             put("elapsedRealtimeMs", SystemClock.elapsedRealtime())
             put("deviceTelemetry", rendered)
         }
-        runCatching { telemetryFile.appendText(sample.toString() + "\\n", Charsets.UTF_8) }
+        runCatching { telemetryFile.appendText(sample.toString() + "\n", Charsets.UTF_8) }
     }
 
     private fun exportArchive(shareAfterSave: Boolean) {
@@ -554,6 +554,7 @@ class TestLabActivity : Activity() {
         telemetryHandler.removeCallbacks(telemetryTicker)
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         executor.shutdownNow()
+        archiveExecutor.shutdownNow()
         super.onDestroy()
     }
 }
