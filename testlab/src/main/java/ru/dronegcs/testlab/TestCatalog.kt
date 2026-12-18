@@ -222,7 +222,11 @@ internal object ProductionVideoHtpAbTest {
                         init = diagnostics.lineSequence().firstOrNull { it.startsWith("HTP session: ") }
                             ?.removePrefix("HTP session: ") ?: error("Missing HTP session diagnostics")
                         check(init.contains("htpPerformanceMode=BURST")) { "Expected HTP BURST: " + init }
-                        check(init.contains("vtcmSizeMb=" + vtcmLabel(vtcm))) { "Expected VTCM=" + vtcmLabel(vtcm) + ": " + init }
+                        val reportedVtcm = statusField(init, "vtcmSizeMb")
+                        val expectedVtcm = if (vtcm == -1) "MAX" else vtcm.toString()
+                        check(reportedVtcm == expectedVtcm) {
+                            "Expected vtcmSizeMb=$expectedVtcm, got ${reportedVtcm ?: "missing"}: " + init
+                        }
                         check(init.contains("inputType=FastRPC")) { "Expected FastRPC: " + init }
                         val expectedOutputElements = 84 * (
                             (inputSize / 8) * (inputSize / 8) +
@@ -251,6 +255,17 @@ internal object ProductionVideoHtpAbTest {
             source?.close()
             detector.close()
         }
+    }
+
+    private fun statusField(status: String, field: String): String? {
+        val prefix = "$field="
+        return status.split(';', '\\n')
+            .asSequence()
+            .map { it.trim() }
+            .firstOrNull { it.startsWith(prefix) }
+            ?.removePrefix(prefix)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
     }
 
     private fun vtcmLabel(vtcm: Int): String = when (vtcm) { -1 -> "MAX"; 0 -> "DEFAULT"; else -> vtcm.toString() }
