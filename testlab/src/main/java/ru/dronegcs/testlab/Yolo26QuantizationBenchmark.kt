@@ -232,6 +232,9 @@ internal object Yolo26QuantizationBenchmark {
                     } finally {
                         source.close()
                     }
+                } catch (error: Throwable) {
+                    if (profileIndex == 0) return TestOutcome(TestStatus.FAIL, "YOLO26n FP32 baseline failed: ${error.message}")
+                    reports += "${profile.id}{status=INFERENCE_FAILED,detail=${error.message?.take(400)}}"
                 } finally {
                     VulkanYuvPreprocessor.shutdown()
                 }
