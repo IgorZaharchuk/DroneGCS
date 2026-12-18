@@ -158,7 +158,6 @@ Java_ru_dronegcs_ai_backend_ncnn_NcnnVulkanRuntime_nativeRun(
     const auto run_start = std::chrono::steady_clock::now();
     ncnn::Mat input_mat(g_input_size, g_input_size, 3, input_data, sizeof(float));
     ncnn::Extractor extractor = g_net->create_extractor();
-    extractor.set_num_threads(1);
     int input_status = extractor.input(g_input_name.c_str(), input_mat);
     ncnn::Mat output;
     int output_status = input_status == 0 ? extractor.extract(g_output_name.c_str(), output) : input_status;
