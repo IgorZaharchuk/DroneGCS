@@ -32,6 +32,10 @@ internal object TestCatalog {
             if (info.startsWith("READY | ")) TestOutcome(TestStatus.PASS, info) else TestOutcome(TestStatus.FAIL, info)
         },
 
+        LabTest("rootcore-capability-audit", "RootCore", "Read-only inventory of CPU, GPU, HTP, DMA-BUF, thermal and scheduler interfaces") { context, shouldStop ->
+            if (shouldStop()) TestOutcome(TestStatus.SKIP, "Cancelled before RootCore audit")
+            else RootCoreCapabilityAudit.run(context)
+        },
         LabTest("reduced-copy-e2e", "End-to-end AI", "NV21 → Vulkan → one-copy HTP → YOLO decode/NMS") { context, shouldStop ->
             ReducedCopyE2eTest.run(context, shouldStop)
         },
