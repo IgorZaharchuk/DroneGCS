@@ -98,6 +98,34 @@ jobs:
       - name: Export and verify calibrated precision models for Test Lab
         run: python testlab/scripts/prepare_precision_models.py
 
+      - name: Export YOLO11n 960 FP32 model to NCNN
+        run: |
+          python -m pip install "ncnn==1.0.20261020" "pnnx==20260526"
+          python scripts/prepare_yolo11n_ncnn.py
+          test -s testlab/src/main/assets/yolo11n-960.ncnn.param
+          test -s testlab/src/main/assets/yolo11n-960.ncnn.bin
+          test -s testlab/src/main/assets/yolo11n-960.ncnn.json
+
+      - name: Download and stage pinned NCNN Android Vulkan runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          ROOT="$GITHUB_WORKSPACE/build/ncnn"
+          ARCHIVE="$ROOT/ncnn-20261020-android-vulkan-shared.zip"
+          mkdir -p "$ROOT/extract" "$ROOT/include" "$ROOT/lib/arm64-v8a"
+          curl -fL --retry 3 "https://github.com/Tencent/ncnn/releases/download/20261020/ncnn-20261020-android-vulkan-shared.zip" -o "$ARCHIVE"
+          echo "1b01048590564bae1c3d2d2a2b37ff101d50ad86c2cd2dc862bce7087905444d  $ARCHIVE" | sha256sum --check
+          unzip -q "$ARCHIVE" -d "$ROOT/extract"
+          HEADER="$(find "$ROOT/extract" -type f -name net.h -print -quit)"
+          LIBRARY="$(find "$ROOT/extract" -type f -name libncnn.so -path '*arm64-v8a*' -print -quit)"
+          test -n "$HEADER" && test -n "$LIBRARY"
+          cp -a "$(dirname "$HEADER")/." "$ROOT/include/"
+          cp "$LIBRARY" "$ROOT/lib/arm64-v8a/libncnn.so"
+          test -s "$ROOT/include/net.h"
+          test -s "$ROOT/include/gpu.h"
+          test -s "$ROOT/lib/arm64-v8a/libncnn.so"
+          echo "Pinned NCNN Vulkan runtime staged: $(sha256sum "$ROOT/lib/arm64-v8a/libncnn.so")"
+
       - name: Cache Qualcomm QAIRT 2.52.0 libraries
         uses: actions/cache@v4
         with:
@@ -186,7 +214,7 @@ jobs:
         run: gradle --no-daemon :ai-core:testDebugUnitTest :ai-preprocess:testDebugUnitTest :ai-yolo:testDebugUnitTest
 
       - name: Build DroneGCS and Test Lab debug APKs
-        run: gradle --no-daemon :app:assembleDebug :testlab:assembleDebug -Pnpu.libs="$GITHUB_WORKSPACE/build/qairt-2.52.0" -Plitert.cc.sdk="$LITERT_CC_SDK_DIR" -Pdronegcs.gitSha="$GITHUB_SHA"
+        run: gradle --no-daemon :app:assembleDebug :testlab:assembleDebug -Pnpu.libs="$GITHUB_WORKSPACE/build/qairt-2.52.0" -Plitert.cc.sdk="$LITERT_CC_SDK_DIR" -Pdronegcs.gitSha="$GITHUB_SHA" -Pncnn.root="$GITHUB_WORKSPACE/build/ncnn"
 
       - name: Verify Qualcomm HTP libraries are packaged exactly once
         shell: bash
@@ -205,7 +233,9 @@ jobs:
               libQnnHtpV79Skel.so \
               libLiteRt.so \
               libLiteRtDispatch_Qualcomm.so \
-              libLiteRtCompilerPlugin_Qualcomm.so; do
+              libLiteRtCompilerPlugin_Qualcomm.so \\
+              libncnn.so \\
+              libdronegcs_ncnn_vulkan.so; do
               count="$(awk -F/ -v lib="$library" '$1 == "lib" && $2 == "arm64-v8a" && $3 == lib { count++ } END { print count + 0 }' "$APK_LIBS")"
               if [[ "$count" -ne 1 ]]; then
                 echo "ERROR: expected exactly one arm64-v8a/$library in $APK, found $count"
@@ -216,7 +246,7 @@ jobs:
             trap - EXIT
           done
 
-      - name: Upload DroneGCS debug APK
+      - name: Verify NCNN Vulkan runtime and YOLO11n model are packaged\n        shell: bash\n        run: |\n          set -euo pipefail\n          for APK in app/build/outputs/apk/debug/*.apk testlab/build/outputs/apk/debug/*.apk; do\n            unzip -Z1 "$APK" | grep -Fx "lib/arm64-v8a/libncnn.so"\n            unzip -Z1 "$APK" | grep -Fx "lib/arm64-v8a/libdronegcs_ncnn_vulkan.so"\n          done\n          test -s testlab/src/main/assets/yolo11n-960.ncnn.param\n          test -s testlab/src/main/assets/yolo11n-960.ncnn.bin\n\n      - name: Upload DroneGCS debug APK
         uses: actions/upload-artifact@v4
         with:
           name: DroneGCS-LiteRT-QNN-debug
