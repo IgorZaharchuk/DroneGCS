@@ -6,8 +6,10 @@ import org.json.JSONObject;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.List;
 
-/** Trusted, read-only RootCore probe over a fixed set of kernel telemetry files. */
+/** Trusted, read-only RootCore probe. Never writes to kernel or device nodes. */
 public final class RootTelemetryProbe {
     public RootTelemetryProbe() {}
 
@@ -30,6 +32,102 @@ public final class RootTelemetryProbe {
             catch (Throwable ignored) {}
         }
         return out.toString();
+    }
+
+    /** Inventory only: canWrite() is advisory; no write test is attempted. */
+    public String audit() {
+        JSONObject out = new JSONObject();
+        try {
+            out.put("schema", 1);
+            out.put("uid", Process.myUid());
+            out.put("writeTestsPerformed", false);
+            JSONArray entries = new JSONArray();
+            List<String> paths = new ArrayList<>();
+            String[] fixed = {
+                    "/proc/stat", "/proc/meminfo", "/proc/pressure/cpu",
+                    "/sys/devices/system/cpu/online",
+                    "/sys/devices/system/cpu/cpufreq",
+                    "/sys/fs/cgroup", "/dev/cpuset",
+                    "/sys/class/devfreq", "/sys/class/kgsl/kgsl-3d0",
+                    "/sys/kernel/debug", "/sys/kernel/debug/kgsl",
+                    "/sys/class/thermal", "/sys/class/dma_heap",
+                    "/dev/dma_heap", "/dev/adsprpc-smd",
+                    "/dev/fastrpc-cdsp", "/dev/fastrpc-adsp",
+                    "/sys/class/adsprpc", "/sys/kernel/debug/adsprpc",
+                    "/sys/class/misc"
+            };
+            for (String path : fixed) paths.add(path);
+            addChildren(paths, "/sys/devices/system/cpu/cpufreq", "policy", 16);
+            addChildren(paths, "/sys/class/devfreq", null, 64);
+            addChildren(paths, "/sys/class/thermal", "thermal_zone", 64);
+            addChildren(paths, "/sys/class/dma_heap", null, 32);
+            addChildren(paths, "/dev", "fastrpc", 32);
+            addChildren(paths, "/dev", "adsprpc", 16);
+            addChildren(paths, "/sys/class/misc", "fastrpc", 16);
+            for (String path : paths) entries.put(inspect(path));
+            out.put("entries", entries);
+            out.put("summary", summarize(entries));
+        } catch (Throwable error) {
+            try { out.put("auditError", error.getClass().getName() + ": " + error.getMessage()); }
+            catch (Throwable ignored) {}
+        }
+        return out.toString();
+    }
+
+    private static void addChildren(List<String> paths, String parent, String prefix, int limit) {
+        File dir = new File(parent);
+        File[] children = dir.listFiles();
+        if (children == null) return;
+        int count = 0;
+        for (File child : children) {
+            if (prefix == null || child.getName().startsWith(prefix)) {
+                paths.add(child.getPath());
+                if (++count >= limit) break;
+            }
+        }
+    }
+
+    private static JSONObject inspect(String path) {
+        JSONObject item = new JSONObject();
+        File file = new File(path);
+        try {
+            item.put("path", path);
+            item.put("exists", file.exists());
+            item.put("directory", file.isDirectory());
+            item.put("file", file.isFile());
+            item.put("readable", file.canRead());
+            item.put("writableHint", file.canWrite());
+            item.put("writeProbe", "NOT_PERFORMED_READ_ONLY");
+            if (file.isFile() && file.canRead()) item.put("sample", read(path, 256));
+            if (file.isDirectory()) {
+                File[] children = file.listFiles();
+                item.put("childrenCount", children == null ? JSONObject.NULL : children.length);
+            }
+        } catch (Throwable error) {
+            try { item.put("error", error.getClass().getSimpleName() + ":" + error.getMessage()); }
+            catch (Throwable ignored) {}
+        }
+        return item;
+    }
+
+    private static JSONObject summarize(JSONArray entries) {
+        int exists = 0, readable = 0, writableHint = 0;
+        for (int i = 0; i < entries.length(); i++) {
+            JSONObject item = entries.optJSONObject(i);
+            if (item == null) continue;
+            if (item.optBoolean("exists")) exists++;
+            if (item.optBoolean("readable")) readable++;
+            if (item.optBoolean("writableHint")) writableHint++;
+        }
+        JSONObject summary = new JSONObject();
+        try {
+            summary.put("checked", entries.length());
+            summary.put("exists", exists);
+            summary.put("readable", readable);
+            summary.put("writableHint", writableHint);
+            summary.put("note", "writableHint is advisory; no writes were attempted");
+        } catch (Throwable ignored) {}
+        return summary;
     }
 
     private static JSONArray cpuPolicies() {
