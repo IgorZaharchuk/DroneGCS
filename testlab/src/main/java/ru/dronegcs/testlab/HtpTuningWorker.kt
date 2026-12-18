@@ -15,9 +15,10 @@ import java.util.concurrent.Executors
 /** Disposable process boundary around native HTP compilation and inference. */
 internal object HtpTuningIsolatedRunner {
     internal const val EXTRA_RUN_ID = "ru.dronegcs.testlab.extra.HTP_RUN_ID"
+    internal const val EXTRA_MODE = "ru.dronegcs.testlab.extra.HTP_MODE"
     private const val POLL_INTERVAL_MS = 500L
 
-    fun run(context: Context, shouldStop: () -> Boolean): TestOutcome {
+    fun run(context: Context, shouldStop: () -> Boolean, mode: String = "tuning"): TestOutcome {
         val runId = UUID.randomUUID().toString()
         val runDir = File(context.cacheDir, "htp-worker-$runId").apply { mkdirs() }
         val progressFile = File(runDir, "progress.json")
@@ -31,7 +32,9 @@ internal object HtpTuningIsolatedRunner {
 
         try {
             context.startService(
-                Intent(context, HtpTuningWorkerService::class.java).putExtra(EXTRA_RUN_ID, runId)
+                Intent(context, HtpTuningWorkerService::class.java)
+                    .putExtra(EXTRA_RUN_ID, runId)
+                    .putExtra(EXTRA_MODE, mode)
             )
         } catch (error: Throwable) {
             runDir.deleteRecursively()
@@ -132,6 +135,7 @@ internal class HtpTuningWorkerService : Service() {
             stopSelf(startId)
             return START_NOT_STICKY
         }
+        val mode = intent.getStringExtra(HtpTuningIsolatedRunner.EXTRA_MODE) ?: "tuning"
         executor.execute {
             val runDir = HtpTuningIsolatedRunner.runDirectory(this, runId).apply { mkdirs() }
             val progressFile = File(runDir, "progress.json")
@@ -149,7 +153,11 @@ internal class HtpTuningWorkerService : Service() {
                 })
             }
             val outcome = try {
-                HtpTuningBenchmark.run(this) { false }
+                when (mode) {
+                    "production-fast-rpc" -> HtpProductionProfileBenchmark.run(this) { false }
+                    "tuning" -> HtpTuningBenchmark.run(this) { false }
+                    else -> TestOutcome(TestStatus.FAIL, "Unknown HTP worker mode: $mode")
+                }
             } catch (error: Throwable) {
                 TestOutcome(TestStatus.FAIL, "${error.javaClass.simpleName}: ${error.message}")
             } finally {
