@@ -36,7 +36,7 @@ internal object TestCatalog {
         LabTest(
             "yolo11n-vs-yolo26n",
             "AI model comparison",
-            "Same 960 measured frames from the intersection video: production YOLO11n FP32 BURST/VTCM MAX vs YOLO26n FP32 HTP BURST",
+            "Same 960 measured frames: production YOLO11n vs YOLO26n FP32 HTP BURST/VTCM MAX, both FastRPC one-copy",
         ) { context, shouldStop ->
             Yolo26ComparisonBenchmark.run(context, shouldStop)
         },
