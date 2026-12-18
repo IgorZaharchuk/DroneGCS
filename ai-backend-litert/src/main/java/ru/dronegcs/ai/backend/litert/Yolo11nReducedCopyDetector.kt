@@ -68,7 +68,7 @@ class Yolo11nReducedCopyDetector(
             "Unsupported HTP VTCM profile: $htpVtcmSizeMb MiB"
         }
         require(modelAsset == "yolo11n-$inputSize.tflite" ||
-            (inputSize == DEFAULT_INPUT_SIZE && modelAsset == "yolo11n-960-w16a32.tflite")) {
+            (modelAsset == "yolo11n-$inputSize-w16a32.tflite" && (inputSize == 960 || inputSize == 1280))) {
             "Unsupported production YOLO11n model asset: $modelAsset"
         }
         check(VulkanYuvPreprocessor.deviceInfo().startsWith("READY | ")) {
