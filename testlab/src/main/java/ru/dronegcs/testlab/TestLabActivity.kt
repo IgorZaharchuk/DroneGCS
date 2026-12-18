@@ -82,7 +82,7 @@ class TestLabActivity : Activity() {
         override fun run() {
             if (::telemetryView.isInitialized && ::deviceTelemetry.isInitialized) {
                 val snapshot = deviceTelemetry.render()
-                telemetryView.text = snapshot + "\\n" + rootTelemetryStatus
+                telemetryView.text = snapshot + "\n" + rootTelemetryStatus
                 appendTelemetrySample(snapshot)
                 telemetryHandler.postDelayed(this, 1000L)
             }
@@ -125,7 +125,9 @@ class TestLabActivity : Activity() {
         rootTelemetry.start { status, snapshot ->
             rootTelemetryStatus = status
             if (snapshot != null) rootTelemetrySnapshot = snapshot
-            appendLog(if (status.contains("ошибка", ignoreCase = true) || status.contains("отказ", ignoreCase = true)) "WARN" else "INFO", status)
+            if (snapshot == null || status.contains("ошибка", ignoreCase = true)) {
+                appendLog(if (status.contains("ошибка", ignoreCase = true) || status.contains("отказ", ignoreCase = true)) "WARN" else "INFO", status)
+            }
         }
         appendLog("INFO", "DroneGCS Test Lab started; appVersion=0.1.0-testlab; device=${Build.MODEL}")
         appendLog("INFO", "Tests available: ${TestCatalog.tests.size}")

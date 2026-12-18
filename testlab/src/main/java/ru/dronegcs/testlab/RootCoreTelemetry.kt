@@ -54,10 +54,14 @@ internal class RootCoreTelemetry(context: Context) : AutoCloseable {
 
     override fun close() {
         closed = true
-        executor.shutdownNow()
-        runCatching { probe?.close() }
+        val currentProbe = probe
+        val currentSession = session
         probe = null
-        runCatching { session?.close() }
         session = null
+        executor.execute {
+            runCatching { currentProbe?.close() }
+            runCatching { currentSession?.close() }
+        }
+        executor.shutdown()
     }
 }
