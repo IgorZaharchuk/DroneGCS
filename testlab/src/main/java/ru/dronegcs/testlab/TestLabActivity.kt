@@ -316,6 +316,17 @@ class TestLabActivity : Activity() {
             while (nextIndex < selected.size) {
                 if (stopRequested.get() || pauseRequested.get()) break
                 val test = selected[nextIndex]
+                if (skipRequested.getAndSet(false)) {
+                    val skipped = "${test.id}: SKIP_USER — пропущен пользователем до запуска"
+                    outcomes += skipped
+                    appendLog("WARN", skipped)
+                    nextIndex++
+                    saveCheckpoint(selected.map { it.id }, nextIndex, outcomes)
+                    runOnUiThread {
+                        if (statusView.text == "Выполняется…") skipButton.isEnabled = true
+                    }
+                    continue
+                }
                 val thermal = currentThermalStatus()
                 if (thermal >= 3 && test.id in setOf("jni-repeat", "large-shape")) {
                     val message = "${test.id}: SKIP — thermal status ${thermalName(thermal)}"
