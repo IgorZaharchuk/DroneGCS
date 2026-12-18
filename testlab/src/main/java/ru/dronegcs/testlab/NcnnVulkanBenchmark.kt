@@ -28,7 +28,7 @@ internal object NcnnVulkanBenchmark {
     fun run(context: Context, shouldStop: () -> Boolean): TestOutcome {
         val root = RootCoreTelemetry(context)
         val rootSnapshot = AtomicReference<String?>(null)
-        root.start { _, snapshot -> if (snapshot != null) rootSnapshot.set(snapshot) }
+        root.start { _, snapshot -> rootSnapshot.set(snapshot) }
         try {
             val reference = runHtpReference(context, shouldStop) ?: return TestOutcome(TestStatus.SKIP, "HTP reference pass stopped")
             val runtime = NcnnVulkanRuntime()

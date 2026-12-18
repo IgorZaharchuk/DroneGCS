@@ -25,7 +25,7 @@ internal class RootCoreTelemetry(context: Context) : AutoCloseable {
     private var lastFailureStatus: String? = null
 
     fun start(onUpdate: (status: String, snapshot: String?) -> Unit) {
-        executor.scheduleWithFixedDelay({ poll(onUpdate) }, 0L, 1L, TimeUnit.SECONDS)
+        executor.scheduleWithFixedDelay({ poll(onUpdate) }, 0L, ROOT_POLL_INTERVAL_MS, TimeUnit.MILLISECONDS)
     }
 
     private fun poll(onUpdate: (status: String, snapshot: String?) -> Unit) {
@@ -121,6 +121,8 @@ internal class RootCoreTelemetry(context: Context) : AutoCloseable {
     }
 
     private companion object {
+        // Refresh privileged /proc/stat often enough for short benchmark sampling windows.
+        const val ROOT_POLL_INTERVAL_MS = 250L
         const val RECONNECT_DELAY_MS = 2_000L
         const val DENIED_RETRY_DELAY_MS = 10_000L
     }

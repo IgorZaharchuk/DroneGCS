@@ -121,15 +121,31 @@ Java_ru_dronegcs_ai_backend_ncnn_NcnnVulkanRuntime_nativeInitialize(
     }
 
     int layer_count = 0;
-    int non_vulkan_layers = 0;
-    for (const ncnn::Layer* layer : net->layers()) {
+    std::vector<std::string> non_vulkan_details;
+    for (size_t layer_index = 0; layer_index < net->layers().size(); ++layer_index) {
+        const ncnn::Layer* layer = net->layers()[layer_index];
         if (!layer) continue;
         ++layer_count;
-        if (!layer->support_vulkan) ++non_vulkan_layers;
+        if (!layer->support_vulkan) {
+            std::string detail = "index=" + std::to_string(layer_index);
+#if defined(NCNN_STRING) && NCNN_STRING
+            detail += " type=" + layer->type + " name=" + layer->name;
+#else
+            detail += " typeIndex=" + std::to_string(layer->typeindex);
+#endif
+            non_vulkan_details.emplace_back(std::move(detail));
+        }
     }
-    if (layer_count == 0 || non_vulkan_layers != 0) {
+    if (layer_count == 0 || !non_vulkan_details.empty()) {
+        std::string details;
+        for (size_t i = 0; i < non_vulkan_details.size(); ++i) {
+            if (i != 0) details += " ; ";
+            details += non_vulkan_details[i];
+        }
         g_status = "FAIL | model contains layers without Vulkan implementation; layers=" +
-            std::to_string(layer_count) + "; nonVulkan=" + std::to_string(non_vulkan_layers);
+            std::to_string(layer_count) + "; nonVulkan=" +
+            std::to_string(non_vulkan_details.size()) + "; details=[" + details + "]";
+        __android_log_print(ANDROID_LOG_ERROR, TAG, "%s", g_status.c_str());
         net.reset();
         clearRuntime();
         return toJava(env, g_status);
