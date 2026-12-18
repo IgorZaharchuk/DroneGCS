@@ -810,9 +810,9 @@ std::unique_ptr<ReducedCopyHtpSession> gReducedCopySession;
 
 std::string initializeReducedCopyHtpSession(
     const std::string& modelPath, const std::string& nativeLibraryDir,
-    int inputSize, int vtcmSizeMb) {
+    int inputSize, int vtcmSizeMb, bool requireFastRpc = false) {
     if (inputSize != 960 && inputSize != 1280) {
-        return "FAIL | Reduced-copy supports YOLO11n 960 or 1280 profiles only";
+        return "FAIL | Reduced-copy supports 960 or 1280 FP32 profiles only";
     }
     if (vtcmSizeMb != -1 && vtcmSizeMb != 0 && vtcmSizeMb != 8) {
         return "FAIL | Supported VTCM profiles are MAX, default or 8 MiB";
@@ -860,11 +860,11 @@ std::string initializeReducedCopyHtpSession(
     }
 
     auto model = CompiledModel::Create(*session->environment, modelPath, modelOptions);
-    if (!model) return "FAIL | LiteRT YOLO11n HTP model compilation failed";
+    if (!model) return "FAIL | LiteRT HTP model compilation failed";
     session->model = std::make_unique<CompiledModel>(std::move(*model));
     auto delegated = session->model->IsNonCpuFullyAccelerated();
     if (!delegated || !*delegated) {
-        return "FAIL | YOLO11n HTP model is not verified fully non-CPU accelerated";
+        return "FAIL | HTP model is not verified fully non-CPU accelerated";
     }
 
     auto inputReq = session->model->GetInputBufferRequirements(0);
@@ -876,13 +876,14 @@ std::string initializeReducedCopyHtpSession(
         std::find(inputTypes->begin(), inputTypes->end(), TensorBufferType::kFastRpc) != inputTypes->end();
     const bool supportsDmaBuf =
         std::find(inputTypes->begin(), inputTypes->end(), TensorBufferType::kDmaBuf) != inputTypes->end();
-    if (!supportsFastRpc && !supportsDmaBuf) {
+    if ((requireFastRpc && !supportsFastRpc) || (!requireFastRpc && !supportsFastRpc && !supportsDmaBuf)) {
         std::string supported;
         for (auto type : *inputTypes) {
             if (!supported.empty()) supported += ",";
             supported += managedBufferTypeName(type);
         }
-        return "UNSUPPORTED | HTP input does not advertise FastRPC/DmaBuf; supported=" + supported;
+        return std::string("UNSUPPORTED | HTP input does not advertise ") +
+            (requireFastRpc ? "FastRPC" : "FastRPC/DmaBuf") + "; supported=" + supported;
     }
 
     const int candidates = (inputSize / 8) * (inputSize / 8) +
@@ -890,8 +891,23 @@ std::string initializeReducedCopyHtpSession(
                            (inputSize / 32) * (inputSize / 32);
     const auto inputType = MakeRankedTensorType<float>({1, 3, inputSize, inputSize});
     const auto outputType = MakeRankedTensorType<float>({1, 84, candidates});
-    auto inputBuffer = TensorBuffer::CreateManagedFromRequirements(
-        *session->environment, inputType, *inputReq);
+    size_t fastRpcAllocationBytes = 0;
+    if (requireFastRpc) {
+        auto inputAlignment = inputReq->Alignment();
+        auto requiredInputBytes = inputReq->BufferSize();
+        if (!inputAlignment || *inputAlignment == 0 ||
+            ((*inputAlignment) & ((*inputAlignment) - 1)) != 0 || !requiredInputBytes) {
+            return "FAIL | FastRPC input alignment/size requirements are invalid";
+        }
+        if (*requiredInputBytes > std::numeric_limits<size_t>::max() - (*inputAlignment - 1)) {
+            return "FAIL | FastRPC input allocation size overflow";
+        }
+        fastRpcAllocationBytes = (*requiredInputBytes + *inputAlignment - 1) & ~(*inputAlignment - 1);
+    }
+    auto inputBuffer = requireFastRpc
+        ? TensorBuffer::CreateManaged(*session->environment, TensorBufferType::kFastRpc,
+            inputType, fastRpcAllocationBytes)
+        : TensorBuffer::CreateManagedFromRequirements(*session->environment, inputType, *inputReq);
     if (!inputBuffer) return "FAIL | HTP managed input TensorBuffer allocation failed";
     auto outputBuffer = TensorBuffer::CreateManagedFromRequirements(
         *session->environment, outputType, *outputReq);
@@ -902,9 +918,10 @@ std::string initializeReducedCopyHtpSession(
     if (!actualInputType || !actualOutputType) {
         return "FAIL | HTP TensorBuffer type query failed";
     }
-    if (*actualInputType != TensorBufferType::kFastRpc &&
-        *actualInputType != TensorBufferType::kDmaBuf) {
-        return "UNSUPPORTED | HTP allocator selected non-shared input type=" +
+    if ((requireFastRpc && *actualInputType != TensorBufferType::kFastRpc) ||
+        (!requireFastRpc && *actualInputType != TensorBufferType::kFastRpc &&
+         *actualInputType != TensorBufferType::kDmaBuf)) {
+        return "UNSUPPORTED | HTP allocator selected an unacceptable input type=" +
             managedBufferTypeName(*actualInputType);
     }
     auto packedInput = inputBuffer->PackedSize();
@@ -1068,7 +1085,38 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInitReducedCopyHtpSes
     const auto started = std::chrono::steady_clock::now();
     {
         std::lock_guard<std::mutex> lock(gMutex);
-        report = initializeReducedCopyHtpSession(model, libs, inputSize, vtcmSizeMb);
+        report = initializeReducedCopyHtpSession(model, libs, inputSize, vtcmSizeMb, false);
+    }
+    if (report.rfind("PASS | ", 0) == 0) {
+        report += "; initMs=" + std::to_string(std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - started).count());
+    }
+#else
+    report = "UNSUPPORTED | LiteRT C++ SDK was not staged for this build";
+#endif
+    env->ReleaseStringUTFChars(modelPath, model);
+    env->ReleaseStringUTFChars(nativeLibraryDir, libs);
+    return env->NewStringUTF(report.c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInitFastRpcReducedCopyHtpSession(
+    JNIEnv* env, jobject, jstring modelPath, jstring nativeLibraryDir,
+    jint inputSize, jint vtcmSizeMb) {
+    if (!modelPath || !nativeLibraryDir) return env->NewStringUTF("FAIL | Missing model or native library path");
+    const char* model = env->GetStringUTFChars(modelPath, nullptr);
+    const char* libs = env->GetStringUTFChars(nativeLibraryDir, nullptr);
+    if (!model || !libs) {
+        if (model) env->ReleaseStringUTFChars(modelPath, model);
+        if (libs) env->ReleaseStringUTFChars(nativeLibraryDir, libs);
+        return env->NewStringUTF("FAIL | Unable to read model or native library path");
+    }
+    std::string report;
+#if DRONEGCS_HAS_LITERT_CPP
+    const auto started = std::chrono::steady_clock::now();
+    {
+        std::lock_guard<std::mutex> lock(gMutex);
+        report = initializeReducedCopyHtpSession(model, libs, inputSize, vtcmSizeMb, true);
     }
     if (report.rfind("PASS | ", 0) == 0) {
         report += "; initMs=" + std::to_string(std::chrono::duration<double, std::milli>(
