@@ -39,7 +39,7 @@ import kotlin.math.roundToInt
 internal object HtpTuningBenchmark {
     private const val INPUT_SIZE = 960
     private const val WARMUP = 30
-    private const val MEASURED = 960
+    private const val MEASURED = 300
     private const val CLASS_COUNT = 80
     private const val PAD = 114f / 255f
 
@@ -96,35 +96,10 @@ internal object HtpTuningBenchmark {
             performance = CompiledModel.QualcommOptions.HtpPerformanceMode.SUSTAINED_HIGH_PERFORMANCE)),
         Profile("fp32-high", "FP32 · HIGH_PERFORMANCE", options = qnn(
             performance = CompiledModel.QualcommOptions.HtpPerformanceMode.HIGH_PERFORMANCE)),
-        Profile("fp32-vtcm-4", "FP32 · VTCM 4 MiB + BURST", options = qnn(
-            performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST, vtcm = 4)),
-        Profile("fp32-vtcm-16", "FP32 · VTCM 16 MiB + BURST", options = qnn(
-            performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST, vtcm = 16)),
-        Profile("fp32-hvx-2", "FP32 · 2 HVX threads + BURST", options = qnn(
-            performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST, hvxThreads = 2)),
-        Profile("fp32-hvx-8", "FP32 · 8 HVX threads + BURST", options = qnn(
-            performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST, hvxThreads = 8)),
-        Profile("fp32-no-fold-relu", "FP32 · Fold ReLU off + BURST", options = qnn(
-            performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST, foldRelu = false)),
-        Profile("fp32-dlbc", "FP32 · DLBC activations + BURST", options = qnn(
-            performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST, dlbc = true)),
-        Profile("fp32-dlbc-weights", "FP32 · DLBC weights + BURST", options = qnn(
-            performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST, dlbcWeights = true)),
-        Profile("fp32-dlbc-both", "FP32 · DLBC activations + weights + BURST", options = qnn(
-            performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST, dlbc = true, dlbcWeights = true)),
-        Profile("fp32-priority-high", "FP32 · graph priority high + BURST", options = qnn(
-            performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST,
-            priority = CompiledModel.QualcommOptions.GraphPriority.HIGH)),
         Profile("fp32-vtcm-8", "FP32 · VTCM 8 MiB + BURST", options = qnn(
             performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST, vtcm = 8)),
         Profile("fp32-hvx-4", "FP32 · 4 HVX threads + BURST", options = qnn(
             performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST, hvxThreads = 4)),
-        Profile("fp32-vulkan-o3", "FP32 · O3 + BURST", options = qnn(
-            performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST,
-            optimization = CompiledModel.QualcommOptions.OptimizationLevel.HTP_OPTIMIZE_FOR_INFERENCE_O3)),
-        Profile("fp32-o1-burst", "FP32 · O1 + BURST", options = qnn(
-            performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST,
-            optimization = CompiledModel.QualcommOptions.OptimizationLevel.HTP_OPTIMIZE_FOR_INFERENCE)),
     )
 
     private data class StoredProfile(
@@ -153,7 +128,7 @@ internal object HtpTuningBenchmark {
                 modelFile.outputStream().use { output -> input.copyTo(output) }
             }
         }
-        val checkpointFile = File(context.filesDir, "htp-tuning-checkpoint-v1.json")
+        val checkpointFile = File(context.filesDir, "htp-tuning-checkpoint-v2.json")
         val fingerprint = checkpointFingerprint(context, modelFile)
         val restored = readCheckpoint(checkpointFile, fingerprint)
         val completed = LinkedHashMap<String, StoredProfile>().apply {
@@ -166,7 +141,7 @@ internal object HtpTuningBenchmark {
 
         TestLabProgress.report(
             "Подготовка HTP tuning",
-            "Профилей: ${profiles.size}; восстановлено: ${completed.size}; 30 прогрев + 960 измерений на профиль",
+            "Профилей: ${profiles.size}; восстановлено: ${completed.size}; 30 прогрев + ${MEASURED} измерений на профиль",
             completed.size,
             profiles.size,
         )

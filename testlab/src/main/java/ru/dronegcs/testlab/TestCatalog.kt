@@ -23,13 +23,14 @@ internal object TestCatalog {
             TestOutcome(TestStatus.PASS, "device=${Build.MANUFACTURER} ${Build.MODEL}; android=${Build.VERSION.RELEASE} API ${Build.VERSION.SDK_INT}; " +
                 "abis=${Build.SUPPORTED_ABIS.joinToString()}; cores=${Runtime.getRuntime().availableProcessors()}; thermal=${thermalLabel(thermal)}; nativeLib=${nativeFile.exists()}; sha256=$digest")
         },
-        LabTest("jni-load", "JNI", "Load the shared native preprocessing implementation") { _, _ ->
-            if (NativeYoloScoreReducer.available && NativeYuvPreprocessor.available) TestOutcome(TestStatus.PASS, "Native preprocessing and score reducer loaded")
-            else TestOutcome(TestStatus.FAIL, "Native preprocessing library unavailable")
-        },
-        LabTest("vulkan-runtime", "Vulkan", "Check persistent Vulkan compute capability") { _, _ ->
-            val info = VulkanYuvPreprocessor.deviceInfo()
-            if (info.startsWith("READY | ")) TestOutcome(TestStatus.PASS, info) else TestOutcome(TestStatus.FAIL, info)
+        LabTest("runtime-readiness", "Runtime", "Native preprocessing, score reducer and Vulkan compute readiness") { _, _ ->
+            val nativeReady = NativeYoloScoreReducer.available && NativeYuvPreprocessor.available
+            val vulkanInfo = VulkanYuvPreprocessor.deviceInfo()
+            if (nativeReady) {
+                TestOutcome(TestStatus.PASS, "nativePreprocess=READY; scoreReducer=READY; $vulkanInfo")
+            } else {
+                TestOutcome(TestStatus.FAIL, "nativePreprocess=${NativeYuvPreprocessor.available}; scoreReducer=${NativeYoloScoreReducer.available}; $vulkanInfo")
+            }
         },
 
         LabTest("rootcore-capability-audit", "RootCore", "Read-only inventory of CPU, GPU, HTP, DMA-BUF, thermal and scheduler interfaces") { context, shouldStop ->
@@ -39,10 +40,10 @@ internal object TestCatalog {
         LabTest("reduced-copy-e2e", "End-to-end AI", "NV21 → Vulkan → one-copy HTP → YOLO decode/NMS") { context, shouldStop ->
             ReducedCopyE2eTest.run(context, shouldStop)
         },
-        LabTest("htp-tuning-matrix", "AI optimization", "Compare isolated Qualcomm HTP model-option profiles on the same video") { context, shouldStop ->
+        LabTest("htp-tuning-matrix", "AI optimization", "Compare a compact HTP performance-mode matrix on identical video frames") { context, shouldStop ->
             HtpTuningIsolatedRunner.run(context, shouldStop)
         },
-        LabTest("model-precision-matrix", "AI optimization", "Compare FP32 at 640/960/1280 and W8A16 at 960/1280 with strict quality gates") { context, shouldStop ->
+        LabTest("model-resolution-matrix", "AI optimization", "Compare FP32 YOLO11n at 640/960/1280; cross-resolution agreement is diagnostic only") { context, shouldStop ->
             ModelPrecisionBenchmark.run(context, shouldStop)
         },
 

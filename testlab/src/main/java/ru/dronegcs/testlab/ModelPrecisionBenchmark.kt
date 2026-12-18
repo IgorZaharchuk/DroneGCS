@@ -80,11 +80,9 @@ internal object ModelPrecisionBenchmark {
     )
 
     private val profiles = listOf(
-        Profile("fp32-960", 960, "FP32", "yolo11n-960.tflite"),
         Profile("fp32-640", 640, "FP32", "yolo11n-640.tflite"),
+        Profile("fp32-960", 960, "FP32", "yolo11n-960.tflite"),
         Profile("fp32-1280", 1280, "FP32", "yolo11n-1280.tflite"),
-        Profile("w8a16-960", 960, "W8A16", "yolo11n-960-w8a16.tflite"),
-        Profile("w8a16-1280", 1280, "W8A16", "yolo11n-1280-w8a16.tflite"),
     )
 
     private val decoder = YoloDecoder(
@@ -173,44 +171,21 @@ internal object ModelPrecisionBenchmark {
         TestLabProgress.report("Формирование отчёта", "Расчёт итогового допуска и победителя", profiles.size, profiles.size)
         val thermalAfter = thermalStatus(power)
         val eligible = summaries.filter { summary ->
-            val sameSizeQuality = if (summary.profile.precision == "FP32") {
-                Quality(1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0)
-            } else {
-                val baseline = baselineBySize[summary.profile.size]
-                qualityAgainstBaseline(baseline, summary.samples.map { it.detections })
-            }
-            val crossResolutionQuality = if (summary.profile.size == 960) {
-                sameSizeQuality
-            } else {
-                qualityAgainstBaseline(baseline960, summary.samples.map { it.detections })
-            }
-            sameSizeQuality != null &&
-                sameSizeQuality.precision >= 0.99 &&
-                sameSizeQuality.recall >= 0.99 &&
-                sameSizeQuality.personPrecision >= 0.99 &&
-                sameSizeQuality.personRecall >= 0.99 &&
-                sameSizeQuality.carPrecision >= 0.99 &&
-                sameSizeQuality.carRecall >= 0.99 &&
-                crossResolutionQuality != null &&
-                crossResolutionQuality.precision >= 0.99 &&
-                crossResolutionQuality.recall >= 0.99 &&
-                crossResolutionQuality.personPrecision >= 0.99 &&
-                crossResolutionQuality.personRecall >= 0.99 &&
-                crossResolutionQuality.carPrecision >= 0.99 &&
-                crossResolutionQuality.carRecall >= 0.99 &&
-                summary.thermalStart in 0..2 &&
+            // All current profiles are FP32. Cross-resolution differences remain
+            // diagnostic data and are not a valid quantization-quality gate.
+            summary.thermalStart in 0..2 &&
                 summary.thermalEnd in 0..2
         }
         val winner = eligible.minByOrNull { e2ePercentile(it.samples, 0.95) }
 
         val report = buildString {
-            append("benchmark=TestLab-model-precision-matrix; device=${Build.MANUFACTURER} ${Build.MODEL}; ")
-            append("model=YOLO11n-COCO; profiles=FP32 x 640,960,1280; W8A16 x 960,1280; ")
+            append("benchmark=TestLab-model-resolution-matrix; device=${Build.MANUFACTURER} ${Build.MODEL}; ")
+            append("model=YOLO11n-COCO; precision=FP32; profiles=640,960,1280; quantization=W8A16-deferred-after-current-LiteRT-QNN-compile-failure; ")
             append("warmup=$WARMUP; measured=$MEASURED; ")
             append("calibration=Testvideo-0.5..18.0s-64frames; evaluation=Testvideo-20..30s-held-out; ")
             append("input=NV21-to-Vulkan-CHW-FP32; externalModelIO=FP32; transport=LiteRT-TensorBuffer-writeFloat-not-production-FastRPC-one-copy; ")
             append("backend=Qualcomm-HTP-NPU-only; cpuFallback=disabled; ")
-            append("qualityGate=same-resolution-vs-FP32>=99%-overall/person/car; non-960-vs-FP32-960>=99%-overall/person/car; thermal<SEVERE; ")
+            append("qualityGate=FP32-only-resolution-comparison; cross-resolution-agreement=diagnostic-not-quality-gate; thermal<SEVERE; ")
             append("thermalBefore=${thermalName(thermalBefore)}; thermalAfter=${thermalName(thermalAfter)}; ")
             append("bestEligibleByE2Ep95=${winner?.profile?.id ?: "none"}(${winner?.let { fmt(e2ePercentile(it.samples, 0.95)) } ?: "n/a"}ms); ")
             append("fp16=NOT_EXPORTED_BY_PINNED_LITERT_ULTRALYTICS_PATH; ")

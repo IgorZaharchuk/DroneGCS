@@ -333,15 +333,6 @@ class TestLabActivity : Activity() {
                     }
                     continue
                 }
-                val thermal = currentThermalStatus()
-                if (thermal >= 3 && test.id in setOf("jni-repeat", "large-shape")) {
-                    val message = "${test.id}: SKIP — thermal status ${thermalName(thermal)}"
-                    outcomes += message
-                    appendLog("WARN", message)
-                    nextIndex++
-                    saveCheckpoint(selected.map { it.id }, nextIndex, outcomes)
-                    continue
-                }
                 saveCheckpoint(selected.map { it.id }, nextIndex, outcomes)
                 appendLog("INFO", "START ${test.id} — ${test.description}")
                 val outcome = try {
