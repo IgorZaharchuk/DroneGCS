@@ -13,6 +13,7 @@ import cv2
 import yaml
 from ai_edge_litert.interpreter import Interpreter
 from ultralytics import YOLO
+from litert_quantizer import algorithm_manager, quantizer
 
 INPUT_SIZE = 960
 CLASS_COUNT = 80
@@ -102,6 +103,32 @@ def verify_model(path: Path, profile: str) -> None:
     print(f"Verified {profile}: {input_shape}->{output_shape}; bytes={path.stat().st_size}; sha256={sha256(path)}")
 
 
+def export_w16a32(source: Path, destination: Path) -> None:
+    if destination.is_file() and destination.stat().st_size > 0:
+        verify_model(destination, "W16A32")
+        return
+    if not source.is_file():
+        raise FileNotFoundError(f"FP32 source model is missing: {source}")
+    qt = quantizer.Quantizer(str(source))
+    qt.add_weight_only_config(
+        regex=".*",
+        operation_name="*",
+        num_bits=16,
+        algorithm_key=algorithm_manager.AlgorithmName.FLOAT_CASTING,
+    )
+    qt.quantize().export_model(str(destination))
+    verify_model(destination, "W16A32")
+    interpreter = Interpreter(model_path=str(destination))
+    interpreter.allocate_tensors()
+    fp16_tensors = [
+        item for item in interpreter.get_tensor_details()
+        if str(item["dtype"]) == "<class 'numpy.float16'>"
+    ]
+    if not fp16_tensors:
+        raise RuntimeError("W16A32: exported model contains no internal FP16 tensors")
+    print(f"Verified W16A32 internal FP16 tensors={len(fp16_tensors)}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--video", type=Path, required=True)
@@ -114,6 +141,8 @@ def main() -> None:
     output.mkdir(parents=True, exist_ok=True)
 
     model = YOLO("yolo26n.pt")
+    export_w16a32(output / "yolo26n-960.tflite", output / "yolo26n-960-w16a32.tflite")
+
     with tempfile.TemporaryDirectory(prefix="yolo26-calibration-") as temp:
         calibration_root = Path(temp)
         extract_calibration_frames(video, calibration_root)
