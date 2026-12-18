@@ -49,25 +49,27 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
+            app/src/main/assets/yolo11n-640.tflite
             app/src/main/assets/yolo11n-960.tflite
             app/src/main/assets/yolo11n-1280.tflite
-          key: yolo11n-litert-fp32-960-1280-v3-${{ hashFiles('scripts/prepare_yolo11n.py', '.github/workflows/android.yml') }}
+          key: yolo11n-litert-fp32-640-960-1280-v4-${{ hashFiles('scripts/prepare_yolo11n.py', '.github/workflows/android.yml') }}
 
       - name: Export and verify YOLO11n COCO LiteRT model
         run: |
-          if [[ ! -s app/src/main/assets/yolo11n-960.tflite || ! -s app/src/main/assets/yolo11n-1280.tflite ]]; then
+          if [[ ! -s app/src/main/assets/yolo11n-640.tflite || ! -s app/src/main/assets/yolo11n-960.tflite || ! -s app/src/main/assets/yolo11n-1280.tflite ]]; then
             python -m pip install --upgrade pip
             python -m pip install "ultralytics[export-litert]==8.4.83" remotezip==0.12.3
             python scripts/prepare_yolo11n.py
           else
             echo "Using cached YOLO11n profiles:"
-            ls -lh app/src/main/assets/yolo11n-{960,1280}.tflite
+            ls -lh app/src/main/assets/yolo11n-{640,960,1280}.tflite
           fi
 
       - name: Stage YOLO11n profiles and virtual video assets for Test Lab
         run: |
           set -euo pipefail
           mkdir -p testlab/src/main/assets
+          cp app/src/main/assets/yolo11n-640.tflite testlab/src/main/assets/yolo11n-640.tflite
           cp app/src/main/assets/yolo11n-960.tflite testlab/src/main/assets/yolo11n-960.tflite
           cp app/src/main/assets/yolo11n-1280.tflite testlab/src/main/assets/yolo11n-1280.tflite
           mkdir -p testlab/src/main/assets/virtual-video
