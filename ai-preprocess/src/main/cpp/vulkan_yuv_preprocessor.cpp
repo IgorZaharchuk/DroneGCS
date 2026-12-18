@@ -814,14 +814,15 @@ std::string initializeReducedCopyHtpSession(
     if (inputSize != 960 && inputSize != 1280) {
         return "FAIL | Reduced-copy supports YOLO11n 960 or 1280 profiles only";
     }
-    if (vtcmSizeMb != 0 && vtcmSizeMb != 8) {
-        return "FAIL | Supported VTCM profiles are default or 8 MiB";
+    if (vtcmSizeMb != -1 && vtcmSizeMb != 0 && vtcmSizeMb != 8) {
+        return "FAIL | Supported VTCM profiles are MAX, default or 8 MiB";
     }
+    const std::string vtcmLabel = vtcmSizeMb == -1 ? "MAX" : std::to_string(vtcmSizeMb);
     if (gReducedCopySession && gReducedCopySession->inputSize == inputSize &&
         gReducedCopySession->vtcmSizeMb == vtcmSizeMb &&
         gReducedCopySession->modelPath == modelPath) {
         return "PASS | persistentHtpSession=reused; htpPerformanceMode=BURST; vtcmSizeMb=" +
-            std::to_string(vtcmSizeMb) + "; inputType=" +
+            vtcmLabel + "; inputType=" +
             gReducedCopySession->inputType + "; outputType=" + gReducedCopySession->outputType;
     }
     gReducedCopySession.reset();
@@ -849,7 +850,11 @@ std::string initializeReducedCopyHtpSession(
     auto& qualcommOptions = *qualcommOptionsResult;
     qualcommOptions.SetHtpPerformanceMode(
         qualcomm::QualcommOptions::HtpPerformanceMode::kBurst);
-    if (vtcmSizeMb > 0) {
+    // LiteRT Qualcomm defines VTCM size 0 as the target device maximum.
+    // -1 is our explicit MAX profile; 0 remains the existing no-override profile.
+    if (vtcmSizeMb == -1) {
+        qualcommOptions.SetVtcmSize(0);
+    } else if (vtcmSizeMb > 0) {
         qualcommOptions.SetVtcmSize(static_cast<uint32_t>(vtcmSizeMb));
     }
 
@@ -952,7 +957,7 @@ std::string initializeReducedCopyHtpSession(
 
     gReducedCopySession = std::move(session);
     return "PASS | persistentHtpSession=ready; nonCpuFullyAccelerated=yes; htpPerformanceMode=BURST; vtcmSizeMb=" +
-        std::to_string(gReducedCopySession->vtcmSizeMb) + "; inputType=" +
+        vtcmLabel + "; inputType=" +
         gReducedCopySession->inputType + "; outputType=" + gReducedCopySession->outputType +
         "; sharedInputAddressMatch=yes; sharedInputFdValid=yes; inputBytes=" +
         std::to_string(gReducedCopySession->inputElements * sizeof(float)) +
