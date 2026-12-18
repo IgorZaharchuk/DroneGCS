@@ -4,7 +4,7 @@ plugins {
 }
 
 val ncnnRoot = providers.gradleProperty("ncnn.root").orNull
-    ?: error("Missing -Pncnn.root: the pinned NCNN Android Vulkan runtime must be staged by CI")
+    ?: rootProject.layout.buildDirectory.dir("ncnn").get().asFile.absolutePath
 
 android {
     namespace = "ru.dronegcs.ai.backend.ncnn"
