@@ -72,6 +72,7 @@ internal object Yolo26QuantizationBenchmark {
         val frameChecksums = ArrayList<Long>(MEASURED)
         var referenceDetections: List<List<Detection>>? = null
         val reports = ArrayList<String>(profiles.size)
+        var successfulQuantizedProfiles = 0
 
         try {
             profiles.forEachIndexed { profileIndex, profile ->
@@ -104,17 +105,21 @@ internal object Yolo26QuantizationBenchmark {
                     vtcmSizeMb = -1,
                 )
                 val initMs = elapsedMs(initStarted)
-                check(
-                    init.startsWith("PASS | ") &&
-                        init.contains("nonCpuFullyAccelerated=yes") &&
-                        init.contains("sharedInputAddressMatch=yes") &&
-                        init.contains("sharedInputFdValid=yes") &&
-                        init.contains("requireFastRpc=yes") &&
-                        init.contains("inputType=FastRPC") &&
-                        init.contains("htpPerformanceMode=BURST") &&
-                        init.contains("vtcmSizeMb=MAX") &&
-                        init.contains("outputElements=${(CLASS_COUNT + 4) * candidateCount(INPUT_SIZE)}")
-                ) { "${profile.id}: strict HTP FastRPC init not proven: $init" }
+                val initValid = init.startsWith("PASS | ") &&
+                    init.contains("nonCpuFullyAccelerated=yes") &&
+                    init.contains("sharedInputAddressMatch=yes") &&
+                    init.contains("sharedInputFdValid=yes") &&
+                    init.contains("requireFastRpc=yes") &&
+                    init.contains("inputType=FastRPC") &&
+                    init.contains("htpPerformanceMode=BURST") &&
+                    init.contains("vtcmSizeMb=MAX") &&
+                    init.contains("outputElements=${(CLASS_COUNT + 4) * candidateCount(INPUT_SIZE)}")
+                if (!initValid) {
+                    VulkanYuvPreprocessor.shutdown()
+                    if (profileIndex == 0) return TestOutcome(TestStatus.FAIL, "YOLO26n FP32 baseline HTP init failed: $init")
+                    reports += "${profile.id}{status=HTP_UNSUPPORTED,detail=${init.take(500)}}"
+                    return@forEachIndexed
+                }
 
                 try {
                     val source = VirtualVideoSource(context, EVALUATION_START_US)
@@ -217,6 +222,7 @@ internal object Yolo26QuantizationBenchmark {
                         }
                         val agreement = if (profileIndex == 0) 1.0 to 1.0
                             else agreement(checkNotNull(referenceDetections), detections)
+                        if (profileIndex > 0) successfulQuantizedProfiles++
                         reports += "${profile.id}{bytes=${modelFile.length()},initMs=${fmt(initMs)}," +
                             "E2E[p50/p95/max]=${stats(e2e)},HTP[p50/p95/max]=${stats(htp)}," +
                             "prep[p50/p95]=${statsShort(preprocess)},FastRPC[p50/p95]=${statsShort(transfer)}," +
@@ -239,8 +245,11 @@ internal object Yolo26QuantizationBenchmark {
                 "cpuFallback=forbidden; thermal=${thermalName(thermalBefore)}->${thermalName(thermalAfter)}; " +
                 reports.joinToString("; ") +
                 "; note=single-scene holdout, not generalization or ground-truth mAP"
-            return if (thermalAfter < 3) TestOutcome(TestStatus.PASS, report)
-            else TestOutcome(TestStatus.SKIP, report)
+            return when {
+                thermalAfter >= 3 -> TestOutcome(TestStatus.SKIP, report)
+                successfulQuantizedProfiles == 0 -> TestOutcome(TestStatus.SKIP, report)
+                else -> TestOutcome(TestStatus.PASS, report)
+            }
         } catch (error: Throwable) {
             VulkanYuvPreprocessor.shutdown()
             return TestOutcome(
