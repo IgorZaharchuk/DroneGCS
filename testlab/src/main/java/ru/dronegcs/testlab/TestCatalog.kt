@@ -43,7 +43,7 @@ internal object TestCatalog {
         LabTest(
             "yolo26n-quantization",
             "AI quantization",
-            "YOLO26n FP32 vs W8A32, W8A16 and INT8 on the held-out segment of the intersection video",
+            "YOLO26n FP32 vs W16A32, W8A32, W8A16 and INT8 on the held-out segment of the intersection video",
         ) { context, shouldStop ->
             Yolo26QuantizationBenchmark.run(context, shouldStop)
         },
