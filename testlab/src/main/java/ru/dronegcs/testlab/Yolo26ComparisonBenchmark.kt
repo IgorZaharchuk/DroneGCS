@@ -82,14 +82,15 @@ internal object Yolo26ComparisonBenchmark {
         var outputs: List<com.google.ai.edge.litert.TensorBuffer> = emptyList()
         try {
             TestLabProgress.report("Подготовка сравнения", "YOLO11n production MAX ↔ YOLO26n FP32 HTP · 960×960", 0, 2)
-            baseline = Yolo11nReducedCopyDetector(
+            val baselineDetector = Yolo11nReducedCopyDetector(
                 context = context,
                 inputSize = INPUT_SIZE,
                 htpVtcmSizeMb = -1,
                 modelAsset = "yolo11n-960.tflite",
             )
+            baseline = baselineDetector
             val baselineInitStarted = SystemClock.elapsedRealtimeNanos()
-            baseline.initialize()
+            baselineDetector.initialize()
             val baselineInitMs = elapsedMs(baselineInitStarted)
 
             environment = Environment.create(
@@ -108,10 +109,11 @@ internal object Yolo26ComparisonBenchmark {
             }
             TestLabProgress.report("Компиляция YOLO26 HTP", "yolo26n-960.tflite · HTP v79 · BURST · CPU fallback disabled", 1, 2)
             val compileStarted = SystemClock.elapsedRealtimeNanos()
-            model = CompiledModel.create(modelFile.absolutePath, options, environment)
+            val compiledModel = CompiledModel.create(modelFile.absolutePath, options, environment)
+            model = compiledModel
             val compileMs = elapsedMs(compileStarted)
-            inputs = model.createInputBuffers()
-            outputs = model.createOutputBuffers()
+            inputs = compiledModel.createInputBuffers()
+            outputs = compiledModel.createOutputBuffers()
             check(inputs.size == 1 && outputs.size == 1) {
                 "YOLO26 expected one input/output tensor, got ${inputs.size}/${outputs.size}"
             }
@@ -120,7 +122,6 @@ internal object Yolo26ComparisonBenchmark {
             val tensor = FloatArray(tensorElements)
             val expectedOutputElements = (CLASS_COUNT + 4) * candidateCount(INPUT_SIZE)
             val outputShape = intArrayOf(1, CLASS_COUNT + 4, candidateCount(INPUT_SIZE))
-            val nv21SizeRef = 0
             val activeSource = VirtualVideoSource(context)
             source = activeSource
             val samples = ArrayList<Sample>(MEASURED)
@@ -144,7 +145,7 @@ internal object Yolo26ComparisonBenchmark {
                     if (frameSize == "unknown") frameSize = "${frame.width}x${frame.height}"
 
                     val baselineStarted = SystemClock.elapsedRealtimeNanos()
-                    val baselineResult = baseline.detect(frame)
+                    val baselineResult = baselineDetector.detect(frame)
                     val baselineMs = elapsedMs(baselineStarted)
                     if (index == 0) {
                         val diagnostics = baselineResult.diagnostics.orEmpty()
@@ -178,9 +179,9 @@ internal object Yolo26ComparisonBenchmark {
                     inputs[0].writeFloat(tensor)
                     val writeMs = elapsedMs(writeStarted)
                     val runStarted = SystemClock.elapsedRealtimeNanos()
-                    model.run(inputs, outputs)
+                    compiledModel.run(inputs, outputs)
                     val runMs = elapsedMs(runStarted)
-                    val nativeRunMs = model.lastNativeInferenceDurationNanoseconds.coerceAtLeast(0L) / 1_000_000.0
+                    val nativeRunMs = compiledModel.lastNativeInferenceDurationNanoseconds.coerceAtLeast(0L) / 1_000_000.0
                     check(nativeRunMs > 0.0) { "YOLO26 HTP native inference duration was not reported" }
                     val readStarted = SystemClock.elapsedRealtimeNanos()
                     val output = outputs[0].readFloat()
