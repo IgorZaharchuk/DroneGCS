@@ -125,6 +125,7 @@ internal object Yolo26ComparisonBenchmark {
             val activeSource = VirtualVideoSource(context)
             source = activeSource
             val samples = ArrayList<Sample>(MEASURED)
+            var nv21 = ByteArray(0)
             var frameSize = "unknown"
             var candidateOutputShape = "unknown"
 
@@ -162,7 +163,9 @@ internal object Yolo26ComparisonBenchmark {
                         check(session.contains("vtcmSizeMb=MAX")) { "YOLO11n expected VTCM MAX: $session" }
                     }
 
-                    val nv21 = ByteArray(frame.width * frame.height * 3 / 2)
+                    val expectedNv21Bytes = frame.width * frame.height * 3 / 2
+                    if (nv21.isEmpty()) nv21 = ByteArray(expectedNv21Bytes)
+                    check(nv21.size == expectedNv21Bytes) { "Test video frame dimensions changed during replay" }
                     val bytes = plane.buffer.duplicate()
                     bytes.position(0)
                     bytes.get(nv21)
