@@ -44,16 +44,16 @@ public final class RootTelemetryProbe {
             JSONArray entries = new JSONArray();
             List<String> paths = new ArrayList<>();
             String[] fixed = {
-                    "/proc/stat", "/proc/meminfo", "/proc/pressure/cpu",
+                    "/proc/stat", "/proc/meminfo", "/proc/pressure/cpu", "/proc/self/cgroup", "/proc/self/status",
                     "/sys/devices/system/cpu/online",
                     "/sys/devices/system/cpu/cpufreq",
-                    "/sys/fs/cgroup", "/dev/cpuset",
+                    "/sys/fs/cgroup", "/sys/fs/cgroup/cpu.uclamp.min", "/sys/fs/cgroup/cpu.uclamp.max",\n                    "/dev/cpuset", "/dev/cpuctl",
                     "/sys/class/devfreq", "/sys/class/kgsl/kgsl-3d0",
-                    "/sys/kernel/debug", "/sys/kernel/debug/kgsl",
+                    "/sys/kernel/debug", "/sys/kernel/debug/kgsl", "/sys/kernel/debug/sched_features",\n                    "/sys/kernel/debug/dma_buf/bufinfo", "/sys/kernel/dmabuf/buffers",
                     "/sys/class/thermal", "/sys/class/dma_heap",
                     "/dev/dma_heap", "/dev/adsprpc-smd",
                     "/dev/fastrpc-cdsp", "/dev/fastrpc-adsp",
-                    "/sys/class/adsprpc", "/sys/kernel/debug/adsprpc",
+                    "/sys/class/adsprpc", "/sys/kernel/debug/adsprpc",\n                    "/sys/devices/platform/soc",
                     "/sys/class/misc"
             };
             for (String path : fixed) paths.add(path);
