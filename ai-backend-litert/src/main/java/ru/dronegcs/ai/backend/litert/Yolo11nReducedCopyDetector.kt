@@ -64,8 +64,8 @@ class Yolo11nReducedCopyDetector(
         require(inputSize == DEFAULT_INPUT_SIZE || inputSize == 1280) {
             "Unsupported YOLO11n input profile: $inputSize"
         }
-        require(htpVtcmSizeMb == 0 || htpVtcmSizeMb == 8) {
-            "Unsupported HTP VTCM profile: $htpVtcmSizeMb MiB"
+        require(htpVtcmSizeMb == -1 || htpVtcmSizeMb == 0 || htpVtcmSizeMb == 8) {
+            "Unsupported HTP VTCM profile: ${if (htpVtcmSizeMb == -1) "MAX" else "$htpVtcmSizeMb MiB"}"
         }
         require(modelAsset == "yolo11n-$inputSize.tflite" ||
             (modelAsset == "yolo11n-$inputSize-w16a32.tflite" && (inputSize == 960 || inputSize == 1280))) {
