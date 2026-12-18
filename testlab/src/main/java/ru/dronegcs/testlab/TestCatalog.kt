@@ -259,7 +259,7 @@ internal object ProductionVideoHtpAbTest {
 
     private fun statusField(status: String, field: String): String? {
         val prefix = "$field="
-        return status.split(';', '\\n')
+        return status.split(';')
             .asSequence()
             .map { it.trim() }
             .firstOrNull { it.startsWith(prefix) }
