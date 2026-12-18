@@ -11,7 +11,7 @@ from ai_edge_litert.interpreter import Interpreter
 from ultralytics import YOLO
 
 ROOT = Path(__file__).resolve().parents[1]
-ASSET_DIR = ROOT / "testlab" / "src" / "main" / "assets"
+ASSET_DIR = ROOT / "src" / "main" / "assets"
 INPUT_SIZE = 960
 CLASS_COUNT = 80
 
