@@ -104,19 +104,18 @@ def verify_model(path: Path, profile: str) -> None:
 
 
 def export_w16a32(source: Path, destination: Path) -> None:
-    if destination.is_file() and destination.stat().st_size > 0:
-        verify_model(destination, "W16A32")
-        return
-    if not source.is_file():
-        raise FileNotFoundError(f"FP32 source model is missing: {source}")
-    qt = quantizer.Quantizer(str(source))
-    qt.add_weight_only_config(
-        regex=".*",
-        operation_name="*",
-        num_bits=16,
-        algorithm_key=algorithm_manager.AlgorithmName.FLOAT_CASTING,
-    )
-    qt.quantize().export_model(str(destination))
+    if not (destination.is_file() and destination.stat().st_size > 0):
+        if not source.is_file():
+            raise FileNotFoundError(f"FP32 source model is missing: {source}")
+        qt = quantizer.Quantizer(str(source))
+        qt.add_weight_only_config(
+            regex=".*",
+            operation_name="*",
+            num_bits=16,
+            algorithm_key=algorithm_manager.AlgorithmName.FLOAT_CASTING,
+        )
+        qt.quantize().export_model(str(destination))
+
     verify_model(destination, "W16A32")
     interpreter = Interpreter(model_path=str(destination))
     interpreter.allocate_tensors()
