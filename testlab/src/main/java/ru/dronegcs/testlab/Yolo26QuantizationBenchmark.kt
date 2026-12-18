@@ -296,6 +296,102 @@ internal object Yolo26QuantizationBenchmark {
         return value.toDouble()
     }
 
+    private fun int8Diagnostics(
+        baseline: Map<Float, List<List<Detection>>>,
+        candidate: Map<Float, List<List<Detection>>>,
+        width: Int,
+        height: Int,
+    ): String {
+        val thresholdStats = DIAGNOSTIC_THRESHOLDS.joinToString("|") { threshold ->
+            val score = agreement(baseline.getValue(threshold), candidate.getValue(threshold))
+            "\${fmt(threshold.toDouble())}:\${fmt(score.first * 100)}/\${fmt(score.second * 100)}"
+        }
+        val refs = baseline.getValue(0.25f)
+        val tests = candidate.getValue(0.25f)
+        val classes = Array(CLASS_COUNT) { intArrayOf(0, 0, 0) }
+        val sizes = linkedMapOf("small" to intArrayOf(0, 0), "medium" to intArrayOf(0, 0), "large" to intArrayOf(0, 0))
+        var matched = 0
+        var missing = 0
+        var extra = 0
+        for (frame in refs.indices) {
+            val pairs = match(refs[frame], tests[frame], MATCH_IOU)
+            val matchedRefs = pairs.mapTo(HashSet()) { it.ref }
+            val matchedTests = pairs.mapTo(HashSet()) { it.test }
+            matched += pairs.size
+            missing += refs[frame].size - pairs.size
+            extra += tests[frame].size - pairs.size
+            refs[frame].forEach { detection ->
+                val cls = classes[detection.classId]
+                cls[0]++
+                if (detection in matchedRefs) cls[1]++
+                val area = (detection.box.right - detection.box.left) *
+                    (detection.box.bottom - detection.box.top) * width * height
+                val bucket = when {
+                    area < 1024f -> "small"
+                    area < 9216f -> "medium"
+                    else -> "large"
+                }
+                sizes.getValue(bucket)[0]++
+                if (detection in matchedRefs) sizes.getValue(bucket)[1]++
+            }
+            tests[frame].filterNot { it in matchedTests }.forEach { classes[it.classId][2]++ }
+        }
+        val classSummary = classes.mapIndexedNotNull { id, values ->
+            if (values.all { it == 0 }) null
+            else "\${Yolo11CocoLabels.names[id]}:\${values[1]}/\${values[0]},miss=\${values[0] - values[1]},extra=\${values[2]}"
+        }.joinToString("|")
+        val sizeSummary = sizes.entries.joinToString("|") { (name, values) ->
+            "$name:\${values[1]}/\${values[0]},miss=\${values[0] - values[1]}"
+        }
+        val lowThresholdMatches = baseline.getValue(0.05f).indices.flatMap { index ->
+            match(baseline.getValue(0.05f)[index], candidate.getValue(0.05f)[index], MATCH_IOU)
+        }
+        val confidenceDelta = lowThresholdMatches.map { it.test.confidence - it.ref.confidence }
+        val overlaps = lowThresholdMatches.map { it.iou }
+        val centerShifts = lowThresholdMatches.map { pair ->
+            val dx = ((pair.test.box.left + pair.test.box.right) -
+                (pair.ref.box.left + pair.ref.box.right)) * 0.5 * width
+            val dy = ((pair.test.box.top + pair.test.box.bottom) -
+                (pair.ref.box.top + pair.ref.box.bottom)) * 0.5 * height
+            kotlin.math.sqrt(dx * dx + dy * dy)
+        }
+        return ";diagnostics={thresholds[precision/recall%]=$thresholdStats;" +
+            "default025[matched/missing/extra]=$matched/$missing/$extra;" +
+            "classes=$classSummary;sizes=$sizeSummary;matched005=\${lowThresholdMatches.size};" +
+            "confidenceDelta(INT8-FP32)[p10/p50/p90]=\${fmt(percentile(confidenceDelta,.10))}/\${fmt(percentile(confidenceDelta,.50))}/\${fmt(percentile(confidenceDelta,.90))};" +
+            "IoU[p10/p50]=\${fmt(percentile(overlaps,.10))}/\${fmt(percentile(overlaps,.50))};" +
+            "centerShiftPx[p50/p95]=\${fmt(percentile(centerShifts,.50))}/\${fmt(percentile(centerShifts,.95))}}"
+    }
+
+    private fun match(refs: List<Detection>, tests: List<Detection>, minimumIou: Double): List<Match> {
+        val used = BooleanArray(tests.size)
+        val result = ArrayList<Match>()
+        for (reference in refs) {
+            var bestIndex = -1
+            var bestIou = minimumIou
+            for (index in tests.indices) {
+                val test = tests[index]
+                if (used[index] || test.classId != reference.classId) continue
+                val overlap = iou(reference, test)
+                if (overlap >= bestIou) {
+                    bestIndex = index
+                    bestIou = overlap
+                }
+            }
+            if (bestIndex >= 0) {
+                used[bestIndex] = true
+                result += Match(reference, tests[bestIndex], bestIou)
+            }
+        }
+        return result
+    }
+
+    private fun percentile(values: List<Double>, fraction: Double): Double {
+        if (values.isEmpty()) return 0.0
+        val sorted = values.sorted()
+        return sorted[((sorted.size - 1) * fraction).roundToInt().coerceIn(0, sorted.lastIndex)]
+    }
+
     private fun agreement(
         baseline: List<List<Detection>>,
         candidate: List<List<Detection>>,
