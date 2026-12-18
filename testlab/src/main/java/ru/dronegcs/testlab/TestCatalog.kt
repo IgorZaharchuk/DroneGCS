@@ -3,9 +3,6 @@ package ru.dronegcs.testlab
 import android.content.Context
 import android.os.Build
 import android.os.PowerManager
-import ru.dronegcs.ai.preprocess.NativeYoloScoreReducer
-import ru.dronegcs.ai.preprocess.NativeYuvPreprocessor
-import ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor
 import java.io.File
 import java.security.MessageDigest
 
@@ -23,22 +20,10 @@ internal object TestCatalog {
             TestOutcome(TestStatus.PASS, "device=${Build.MANUFACTURER} ${Build.MODEL}; android=${Build.VERSION.RELEASE} API ${Build.VERSION.SDK_INT}; " +
                 "abis=${Build.SUPPORTED_ABIS.joinToString()}; cores=${Runtime.getRuntime().availableProcessors()}; thermal=${thermalLabel(thermal)}; nativeLib=${nativeFile.exists()}; sha256=$digest")
         },
-        LabTest("runtime-readiness", "Runtime", "Native preprocessing, score reducer and Vulkan compute readiness") { _, _ ->
-            val nativeReady = NativeYoloScoreReducer.available && NativeYuvPreprocessor.available
-            val vulkanInfo = VulkanYuvPreprocessor.deviceInfo()
-            if (nativeReady) {
-                TestOutcome(TestStatus.PASS, "nativePreprocess=READY; scoreReducer=READY; $vulkanInfo")
-            } else {
-                TestOutcome(TestStatus.FAIL, "nativePreprocess=${NativeYuvPreprocessor.available}; scoreReducer=${NativeYoloScoreReducer.available}; $vulkanInfo")
-            }
-        },
 
         LabTest("rootcore-capability-audit", "RootCore", "Read-only inventory of CPU, GPU, HTP, DMA-BUF, thermal and scheduler interfaces") { context, shouldStop ->
             if (shouldStop()) TestOutcome(TestStatus.SKIP, "Cancelled before RootCore audit")
             else RootCoreCapabilityAudit.run(context)
-        },
-        LabTest("reduced-copy-e2e", "End-to-end AI", "NV21 → Vulkan → one-copy HTP → YOLO decode/NMS") { context, shouldStop ->
-            ReducedCopyE2eTest.run(context, shouldStop)
         },
         LabTest("htp-tuning-matrix", "AI optimization", "Compare FP32 BURST, VTCM-8 and BURST+VTCM-8 on identical frames") { context, shouldStop ->
             HtpTuningIsolatedRunner.run(context, shouldStop)

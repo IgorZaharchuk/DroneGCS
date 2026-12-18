@@ -26,12 +26,12 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * Compares FP32, W8A16, and W8A32 YOLO11n models at 960 and 1280 on the
- * same held-out Testvideo segment. Every model runs in a fresh NPU-only session.
+ * Compares FP32, W8A16, W8A32 and W16A32 YOLO11n models at 960 and 1280 on
+ * the same held-out Testvideo segment. Every model runs in a fresh HTP-only session.
  *
- * Static INT8 and FP16 are excluded: this matrix is limited to the requested
- * FP32/W8A16/W8A32 LiteRT profiles. W8A16 and W8A32 compile/delegate support on
- * the device is measured independently; export success is not a runtime pass.
+ * W8 compile failures retain the full LiteRT/QNN cause chain and compiler IR
+ * diagnostics. W16A32 is FP16-weight-only with FP32 activations. W16A16 remains
+ * a separately reported graph-conversion feasibility investigation.
  */
 internal object ModelPrecisionBenchmark {
     private const val TAG = "ModelPrecisionBenchmark"
