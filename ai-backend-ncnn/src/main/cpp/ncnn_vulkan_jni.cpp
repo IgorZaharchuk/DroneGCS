@@ -102,11 +102,13 @@ Java_ru_dronegcs_ai_backend_ncnn_NcnnVulkanRuntime_nativeInitialize(
 
     if (net->load_param(assets, param.c_str()) != 0 || net->load_model(assets, model.c_str()) != 0) {
         g_status = "FAIL | NCNN failed to load YOLO11n model assets";
+        net.reset();
         clearRuntime();
         return toJava(env, g_status);
     }
     if (net->input_names().empty() || net->output_names().empty()) {
         g_status = "FAIL | NCNN model has no named input/output blobs";
+        net.reset();
         clearRuntime();
         return toJava(env, g_status);
     }
@@ -121,6 +123,7 @@ Java_ru_dronegcs_ai_backend_ncnn_NcnnVulkanRuntime_nativeInitialize(
     if (layer_count == 0 || non_vulkan_layers != 0) {
         g_status = "FAIL | model contains layers without Vulkan implementation; layers=" +
             std::to_string(layer_count) + "; nonVulkan=" + std::to_string(non_vulkan_layers);
+        net.reset();
         clearRuntime();
         return toJava(env, g_status);
     }
