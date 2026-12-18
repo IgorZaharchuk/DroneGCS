@@ -31,6 +31,13 @@ internal object Yolo26QuantizationBenchmark {
     private const val MATCH_IOU = 0.50
     private val DIAGNOSTIC_THRESHOLDS = listOf(0.05f, 0.10f, 0.25f, 0.40f)
     private data class Match(val ref: Detection, val test: Detection, val iou: Double)
+    private data class ProxyTrack(
+        val classId: Int,
+        var last: Detection,
+        var missing: Int = 0,
+        var gap: Int = 0,
+        var longestGap: Int = 0,
+    )
 
     private data class Profile(val id: String, val asset: String)
     private data class Timing(
@@ -304,7 +311,7 @@ internal object Yolo26QuantizationBenchmark {
     ): String {
         val thresholdStats = DIAGNOSTIC_THRESHOLDS.joinToString("|") { threshold ->
             val score = agreement(baseline.getValue(threshold), candidate.getValue(threshold))
-            "\${fmt(threshold.toDouble())}:\${fmt(score.first * 100)}/\${fmt(score.second * 100)}"
+            "${fmt(threshold.toDouble())}:${fmt(score.first * 100)}/${fmt(score.second * 100)}"
         }
         val refs = baseline.getValue(0.25f)
         val tests = candidate.getValue(0.25f)
@@ -338,10 +345,10 @@ internal object Yolo26QuantizationBenchmark {
         }
         val classSummary = classes.mapIndexedNotNull { id, values ->
             if (values.all { it == 0 }) null
-            else "\${Yolo11CocoLabels.names[id]}:\${values[1]}/\${values[0]},miss=\${values[0] - values[1]},extra=\${values[2]}"
+            else "${Yolo11CocoLabels.names[id]}:${values[1]}/${values[0]},miss=${values[0] - values[1]},extra=${values[2]}"
         }.joinToString("|")
         val sizeSummary = sizes.entries.joinToString("|") { (name, values) ->
-            "$name:\${values[1]}/\${values[0]},miss=\${values[0] - values[1]}"
+            "$name:${values[1]}/${values[0]},miss=${values[0] - values[1]}"
         }
         val lowThresholdMatches = baseline.getValue(0.05f).indices.flatMap { index ->
             match(baseline.getValue(0.05f)[index], candidate.getValue(0.05f)[index], MATCH_IOU)
@@ -355,12 +362,14 @@ internal object Yolo26QuantizationBenchmark {
                 (pair.ref.box.top + pair.ref.box.bottom)) * 0.5 * height
             kotlin.math.sqrt(dx * dx + dy * dy)
         }
+        val temporal = temporalLoss(refs, tests)
         return ";diagnostics={thresholds[precision/recall%]=$thresholdStats;" +
             "default025[matched/missing/extra]=$matched/$missing/$extra;" +
-            "classes=$classSummary;sizes=$sizeSummary;matched005=\${lowThresholdMatches.size};" +
-            "confidenceDelta(INT8-FP32)[p10/p50/p90]=\${fmt(percentile(confidenceDelta,.10))}/\${fmt(percentile(confidenceDelta,.50))}/\${fmt(percentile(confidenceDelta,.90))};" +
-            "IoU[p10/p50]=\${fmt(percentile(overlaps,.10))}/\${fmt(percentile(overlaps,.50))};" +
-            "centerShiftPx[p50/p95]=\${fmt(percentile(centerShifts,.50))}/\${fmt(percentile(centerShifts,.95))}}"
+            "classes=$classSummary;sizes=$sizeSummary;matched005=${lowThresholdMatches.size};" +
+            "confidenceDelta(INT8-FP32)[p10/p50/p90]=${fmt(percentile(confidenceDelta,.10))}/${fmt(percentile(confidenceDelta,.50))}/${fmt(percentile(confidenceDelta,.90))};" +
+            "IoU[p10/p50]=${fmt(percentile(overlaps,.10))}/${fmt(percentile(overlaps,.50))};" +
+            "centerShiftPx[p50/p95]=${fmt(percentile(centerShifts,.50))}/${fmt(percentile(centerShifts,.95))};" +
+            "temporal[proxyTracks/missedFrames/tracksWithMiss/longestMissRun]=${temporal[0]}/${temporal[1]}/${temporal[2]}/${temporal[3]}}"
     }
 
     private fun match(refs: List<Detection>, tests: List<Detection>, minimumIou: Double): List<Match> {
@@ -384,6 +393,58 @@ internal object Yolo26QuantizationBenchmark {
             }
         }
         return result
+    }
+
+    /** Links adjacent FP32 detections by class and IoU; INT8 gaps count only while FP32 sees the object. */
+    private fun temporalLoss(
+        references: List<List<Detection>>,
+        candidates: List<List<Detection>>,
+    ): List<Int> {
+        var previous = emptyList<ProxyTrack>()
+        val finished = ArrayList<ProxyTrack>()
+        for (frameIndex in references.indices) {
+            val currentReferences = references[frameIndex]
+            val visibleInInt8 = match(currentReferences, candidates[frameIndex], MATCH_IOU)
+                .mapTo(HashSet()) { it.ref }
+            val used = BooleanArray(previous.size)
+            val current = ArrayList<ProxyTrack>(currentReferences.size)
+            for (detection in currentReferences) {
+                var best = -1
+                var bestIou = 0.30
+                for (index in previous.indices) {
+                    val track = previous[index]
+                    if (used[index] || track.classId != detection.classId) continue
+                    val overlap = iou(track.last, detection)
+                    if (overlap >= bestIou) {
+                        best = index
+                        bestIou = overlap
+                    }
+                }
+                val track = if (best >= 0) {
+                    used[best] = true
+                    previous[best].also { it.last = detection }
+                } else {
+                    ProxyTrack(detection.classId, detection)
+                }
+                if (detection in visibleInInt8) {
+                    track.gap = 0
+                } else {
+                    track.missing++
+                    track.gap++
+                    track.longestGap = maxOf(track.longestGap, track.gap)
+                }
+                current += track
+            }
+            previous.forEachIndexed { index, track -> if (!used[index]) finished += track }
+            previous = current
+        }
+        finished += previous
+        return listOf(
+            finished.size,
+            finished.sumOf { it.missing },
+            finished.count { it.missing > 0 },
+            finished.maxOfOrNull { it.longestGap } ?: 0,
+        )
     }
 
     private fun percentile(values: List<Double>, fraction: Double): Double {
