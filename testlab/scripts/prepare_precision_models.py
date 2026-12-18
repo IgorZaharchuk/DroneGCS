@@ -8,9 +8,12 @@ benchmark reserves the final 10 seconds as a held-out evaluation segment.
 from __future__ import annotations
 
 import hashlib
+import json
 import shutil
 import urllib.request
 from pathlib import Path
+
+MODEL_MANIFEST: dict[str, dict] = {}
 
 import cv2
 import yaml
@@ -138,7 +141,7 @@ def candidate_count(size: int) -> int:
     return sum((size // stride) ** 2 for stride in (8, 16, 32))
 
 
-def verify_model(path: Path, size: int) -> None:
+def verify_model(path: Path, size: int) -> dict:
     interpreter = Interpreter(model_path=str(path))
     interpreter.allocate_tensors()
     inputs = interpreter.get_input_details()
@@ -158,10 +161,34 @@ def verify_model(path: Path, size: int) -> None:
             f"{path.name}: LiteRT external IO must stay FP32, got "
             f"{inputs[0]['dtype']} -> {outputs[0]['dtype']}"
         )
+    tensor_details = interpreter.get_tensor_details()
+    dtype_counts: dict[str, int] = {}
+    quantized_tensors = 0
+    for detail in tensor_details:
+        dtype_name = str(detail["dtype"]).replace("<class 'numpy.", "").replace("'>", "")
+        dtype_counts[dtype_name] = dtype_counts.get(dtype_name, 0) + 1
+        quantization = detail.get("quantization_parameters", {})
+        if len(quantization.get("scales", [])) > 0:
+            quantized_tensors += 1
+    metadata = {
+        "asset": path.name,
+        "sha256": sha256(path),
+        "bytes": path.stat().st_size,
+        "inputShape": list(input_shape),
+        "inputDtype": str(inputs[0]["dtype"]),
+        "outputShape": list(output_shape),
+        "outputDtype": str(outputs[0]["dtype"]),
+        "tensorCount": len(tensor_details),
+        "tensorDtypes": dict(sorted(dtype_counts.items())),
+        "quantizedTensorCount": quantized_tensors,
+    }
     print(
         f"Verified {path.name}: {input_shape} -> {output_shape}; "
-        f"input/output FP32; {path.stat().st_size:,} bytes; sha256={sha256(path)}"
+        f"input/output FP32; tensors={len(tensor_details)}; "
+        f"dtypes={metadata['tensorDtypes']}; quantizedTensors={quantized_tensors}; "
+        f"{path.stat().st_size:,} bytes; sha256={metadata['sha256']}"
     )
+    return metadata
 
 
 def main() -> None:
@@ -175,7 +202,7 @@ def main() -> None:
             destination = ASSET_DIR / f"yolo11n-{size}-{suffix}.tflite"
             if destination.is_file() and destination.stat().st_size > 0:
                 try:
-                    verify_model(destination, size)
+                    MODEL_MANIFEST[destination.name] = verify_model(destination, size)
                     continue
                 except Exception:
                     destination.unlink(missing_ok=True)
@@ -197,7 +224,14 @@ def main() -> None:
             if not exported_path.is_file():
                 raise FileNotFoundError(f"Ultralytics did not produce {exported_path}")
             shutil.copy2(exported_path, destination)
-            verify_model(destination, size)
+            MODEL_MANIFEST[destination.name] = verify_model(destination, size)
+
+    manifest_path = ASSET_DIR / "model_precision_manifest.json"
+    manifest_path.write_text(
+        json.dumps({"schema": 1, "models": MODEL_MANIFEST}, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    print(f"Precision tensor manifest: {manifest_path}")
 
 
 if __name__ == "__main__":

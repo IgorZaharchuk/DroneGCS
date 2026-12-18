@@ -41,11 +41,13 @@ internal object TestLabArchiveExporter {
                     zip.closeEntry()
                     addFile(zip, "full-session.log", logFile)
                     addFile(zip, "telemetry.jsonl", telemetryFile)
+                    addDirectory(zip, "qnn-ir-diagnostics", File(context.filesDir, "qnn-ir-diagnostics"))
                     zip.putNextEntry(ZipEntry("README.txt"))
                     zip.write(("DroneGCS Test Lab diagnostic archive\n" +
                         "report.txt: summary and test outcomes\n" +
                         "full-session.log: complete persistent application log\n" +
-                        "telemetry.jsonl: timestamped one-second device telemetry samples\n")
+                        "telemetry.jsonl: timestamped one-second device telemetry samples\n" +
+                        "qnn-ir-diagnostics/: LiteRT Qualcomm compiler IR JSON files from W8A16/W8A32 diagnostics, when generated\n")
                         .toByteArray(Charsets.UTF_8))
                     zip.closeEntry()
                 }
@@ -60,6 +62,16 @@ internal object TestLabArchiveExporter {
         } catch (error: Throwable) {
             runCatching { resolver.delete(uri, null, null) }
             throw error
+        }
+    }
+
+    private fun addDirectory(zip: ZipOutputStream, entryRoot: String, directory: File) {
+        if (!directory.isDirectory) return
+        directory.walkTopDown().filter { it.isFile }.sortedBy { it.absolutePath }.forEach { file ->
+            val relative = file.relativeTo(directory).invariantSeparatorsPath
+            zip.putNextEntry(ZipEntry("$entryRoot/$relative"))
+            FileInputStream(file).use { input -> input.copyTo(zip) }
+            zip.closeEntry()
         }
     }
 

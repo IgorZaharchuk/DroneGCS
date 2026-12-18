@@ -139,7 +139,11 @@ internal object ModelPrecisionBenchmark {
                 runProfile(context, profile, profileIndex, profiles.size, shouldStop)
             } catch (error: Throwable) {
                 Log.e(TAG, "Profile ${profile.id} failed; full LiteRT/QNN exception follows", error)
-                reportLines += describeFailure(profile.id, error)
+                val qnnIrDir = File(context.filesDir, "qnn-ir-diagnostics/${profile.id}")
+                val qnnIrFiles = qnnIrDir.walkTopDown().filter { it.isFile }
+                    .joinToString(",") { "${it.name}:${it.length()}B" }
+                reportLines += describeFailure(profile.id, error) +
+                    ";qnnLogLevel=DEBUG;qnnIrDir=${qnnIrDir.absolutePath};qnnIrFiles=${qnnIrFiles.ifBlank { "none" }}"
                 continue
             }
             if (summary == null) {
@@ -197,6 +201,12 @@ internal object ModelPrecisionBenchmark {
             append("thermalBefore=${thermalName(thermalBefore)}; thermalAfter=${thermalName(thermalAfter)}; ")
             append("bestEligibleByE2Ep95=${winner?.profile?.id ?: "none"}(${winner?.let { fmt(e2ePercentile(it.samples, 0.95)) } ?: "n/a"}ms); ")
             append("fp16=NOT_EXPORTED_BY_PINNED_LITERT_ULTRALYTICS_PATH; ")
+            val precisionManifest = runCatching {
+                context.assets.open("model_precision_manifest.json").bufferedReader().use { it.readText() }
+                    .replace("\n", "").replace("\r", "")
+            }.getOrNull()
+            append("modelTensorManifest=${precisionManifest ?: "unavailable"}; ")
+            append("quantizedCompileDiagnostics=QNN-logLevel-DEBUG+IR-JSON; ")
             append(reportLines.joinToString(" || "))
             append("; qualityMetric=agreement-vs-FP32-proxy-not-ground-truth-mAP")
         }
@@ -235,8 +245,22 @@ internal object ModelPrecisionBenchmark {
         var inputBuffers: List<TensorBuffer> = emptyList()
         var outputBuffers: List<TensorBuffer> = emptyList()
         try {
+            val qnnIrDir = if (profile.precision == "FP32") null else {
+                File(context.filesDir, "qnn-ir-diagnostics/${profile.id}").apply {
+                    deleteRecursively()
+                    mkdirs()
+                }
+            }
             val options = CompiledModel.Options(Accelerator.NPU).apply {
                 disableAutoFallbackToCpu()
+                qualcommOptions = CompiledModel.QualcommOptions(
+                    logLevel = if (profile.precision == "FP32") {
+                        CompiledModel.QualcommOptions.LogLevel.INFO
+                    } else {
+                        CompiledModel.QualcommOptions.LogLevel.DEBUG
+                    },
+                    irJsonDir = qnnIrDir?.absolutePath,
+                )
             }
             val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
             val thermalStart = thermalStatus(power)
