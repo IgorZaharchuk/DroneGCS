@@ -50,7 +50,7 @@ internal object Yolo26QuantizationBenchmark {
         Profile("W8A8", "yolo26n-960-int8.tflite"),
     )
 
-    private val decoder = YoloDecoder(
+    private fun makeDecoder(threshold: Float, maxDetections: Int = 100) = YoloDecoder(
         YoloDecoderConfig(
             classCount = CLASS_COUNT,
             classNames = Yolo11CocoLabels.names,
@@ -59,12 +59,13 @@ internal object Yolo26QuantizationBenchmark {
             scoreFormat = YoloScoreFormat.CLASS_SCORES_ONLY,
             scoreActivation = YoloScoreActivation.NONE,
             coordinateUnits = YoloCoordinateUnits.NORMALIZED,
-            confidenceThreshold = 0.25f,
+            confidenceThreshold = threshold,
             iouThreshold = 0.45f,
-            maxDetections = 100,
+            maxDetections = maxDetections,
             classAwareNms = true,
         )
     )
+    private val decoder = makeDecoder(0.25f)
 
     fun run(context: Context, shouldStop: () -> Boolean): TestOutcome {
         if (!VulkanYuvPreprocessor.deviceInfo().startsWith("READY | ")) {
