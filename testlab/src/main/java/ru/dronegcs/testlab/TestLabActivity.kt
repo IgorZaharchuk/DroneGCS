@@ -579,7 +579,7 @@ class TestLabActivity : Activity() {
             appendLine("cpuCores=${Runtime.getRuntime().availableProcessors()}")
             appendLine("thermal=${thermalName(currentThermalStatus())}")
             appendLine("deviceTelemetry:")
-            appendLine(deviceTelemetry.render())
+            appendLine(deviceTelemetry.render(rootTelemetrySnapshot))
             appendLine("timestamp=${Date()}")
             appendLine()
             appendLine(body.ifBlank { "No test results yet" })
