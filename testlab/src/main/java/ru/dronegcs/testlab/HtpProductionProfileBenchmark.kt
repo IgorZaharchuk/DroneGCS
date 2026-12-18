@@ -8,6 +8,7 @@ import ru.dronegcs.ai.core.PixelFormat
 import java.util.Locale
 import kotlin.math.roundToInt
 import java.util.concurrent.atomic.AtomicReference
+import org.json.JSONObject
 
 /**
  * Compares BURST and VTCM-8 through the exact production FastRPC one-copy path.
@@ -33,6 +34,7 @@ internal object HtpProductionProfileBenchmark {
         val cpuTemp: List<Double>,
         val gpuTemp: List<Double>,
         val socTemp: List<Double>,
+        val frequencies: List<String>,
         val initMs: Double,
     )
 
@@ -61,6 +63,7 @@ internal object HtpProductionProfileBenchmark {
             val cpuTemp = ArrayList<Double>()
             val gpuTemp = ArrayList<Double>()
             val socTemp = ArrayList<Double>()
+            val frequencies = ArrayList<String>()
             var initMs = 0.0
             try {
                 TestLabProgress.report("Компиляция HTP", "$id · production FastRPC one-copy", profileIndex, 2)
@@ -112,6 +115,13 @@ internal object HtpProductionProfileBenchmark {
                                 ?.groupValues?.get(1)?.toDoubleOrNull()?.let(gpu::add)
                             Regex("""NPU/HTP\s+([0-9]+(?:\.[0-9]+)?)%""").find(snapshot)
                                 ?.groupValues?.get(1)?.toDoubleOrNull()?.let(htp::add)
+                            Regex("""Температуры\s+CPU\s+(-?[0-9]+(?:\.[0-9]+)?)°C""").find(snapshot)
+                                ?.groupValues?.get(1)?.toDoubleOrNull()?.let(cpuTemp::add)
+                            Regex("""GPU\s+(-?[0-9]+(?:\.[0-9]+)?)°C""").find(snapshot.substringAfter("Температуры", ""))
+                                ?.groupValues?.get(1)?.toDoubleOrNull()?.let(gpuTemp::add)
+                            Regex("""SoC\s+(-?[0-9]+(?:\.[0-9]+)?)°C""").find(snapshot)
+                                ?.groupValues?.get(1)?.toDoubleOrNull()?.let(socTemp::add)
+                            frequencySummary(rootSnapshot.get())?.let(frequencies::add)
                         }
                     } finally {
                         frame.close()
@@ -120,7 +130,7 @@ internal object HtpProductionProfileBenchmark {
                 check(samples.size == MEASURED) { "$id incomplete: ${samples.size}/$MEASURED" }
                 check(detections.any { it.isNotEmpty() }) { "$id produced no detections" }
                 results += ProfileResult(id, samples, prep, transfer, inference, readback, detections,
-                    cpu, thermal, gpu, htp, cpuTemp, gpuTemp, socTemp, initMs)
+                    cpu, thermal, gpu, htp, cpuTemp, gpuTemp, socTemp, frequencies, initMs)
             } finally {
                 source.close()
                 detector.close()
@@ -147,6 +157,8 @@ internal object HtpProductionProfileBenchmark {
                 append(";temperatureCpuAvgMaxC=").append(avg(r.cpuTemp)).append("/").append(fmt(r.cpuTemp.maxOrNull() ?: Double.NaN))
                 append(";temperatureGpuAvgMaxC=").append(avg(r.gpuTemp)).append("/").append(fmt(r.gpuTemp.maxOrNull() ?: Double.NaN))
                 append(";temperatureSocAvgMaxC=").append(avg(r.socTemp)).append("/").append(fmt(r.socTemp.maxOrNull() ?: Double.NaN))
+                append(";frequencyStart=").append(r.frequencies.firstOrNull() ?: "N/A")
+                append(";frequencyEnd=").append(r.frequencies.lastOrNull() ?: "N/A")
                 append(";thermalStartEnd=").append(r.thermal.firstOrNull() ?: "N/A").append("/")
                     .append(r.thermal.lastOrNull() ?: "N/A")
                 append(";thermalSamples=").append(r.thermal.groupingBy { it }.eachCount())
@@ -166,6 +178,26 @@ internal object HtpProductionProfileBenchmark {
             rootTelemetry.close()
         }
     }
+
+    private fun frequencySummary(raw: String?): String? = runCatching {
+        val root = JSONObject(raw ?: return null)
+        val cpu = root.optJSONArray("cpuPolicies")
+        val cpuText = (0 until (cpu?.length() ?: 0)).mapNotNull { i ->
+            val item = cpu?.optJSONObject(i) ?: return@mapNotNull null
+            val freq = item.optString("scalingCurFreq").toLongOrNull() ?: return@mapNotNull null
+            "${item.optString("policy")}=${freq / 1000}MHz"
+        }.joinToString(",")
+        val devices = root.optJSONArray("devfreq")
+        val deviceText = (0 until (devices?.length() ?: 0)).mapNotNull { i ->
+            val item = devices?.optJSONObject(i) ?: return@mapNotNull null
+            val freq = item.optString("curFreq").toLongOrNull() ?: return@mapNotNull null
+            "${item.optString("name")}=${freq / 1_000_000}MHz"
+        }.joinToString(",")
+        val kgsl = root.optJSONObject("kgsl")
+        val gpu = (kgsl?.optString("gpuclk") ?: "")
+        listOf(cpuText, deviceText, gpu.takeIf { it.isNotBlank() }?.let { "kgsl=$it" }.orEmpty())
+            .filter { it.isNotBlank() }.joinToString(";").takeIf { it.isNotBlank() }
+    }.getOrNull()
 
     private fun parseStages(text: String): List<Double>? {
         val match = Regex("""Stages ms: prep=([0-9]+(?:\.[0-9]+)?) write=([0-9]+(?:\.[0-9]+)?) run=([0-9]+(?:\.[0-9]+)?) read=([0-9]+(?:\.[0-9]+)?)""")
