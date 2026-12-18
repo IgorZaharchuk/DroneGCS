@@ -26,13 +26,12 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * Compares FP32 and W8A16 YOLO11n models at 960 and 1280 on the same held-out
- * Testvideo segment. Every model runs in a fresh NPU-only session.
+ * Compares FP32, W8A16, and W8A32 YOLO11n models at 960 and 1280 on the
+ * same held-out Testvideo segment. Every model runs in a fresh NPU-only session.
  *
- * Static INT8 is excluded from routine testing because the previous Fold7 run
- * showed unacceptable person-detection agreement against the FP32 baseline.
- * FP16 is not a standalone LiteRT export format in the pinned Ultralytics
- * exporter; it is deliberately not represented as a model profile here.
+ * Static INT8 and FP16 are excluded: this matrix is limited to the requested
+ * FP32/W8A16/W8A32 LiteRT profiles. W8A16 and W8A32 compile/delegate support on
+ * the device is measured independently; export success is not a runtime pass.
  */
 internal object ModelPrecisionBenchmark {
     private const val TAG = "ModelPrecisionBenchmark"
@@ -41,6 +40,7 @@ internal object ModelPrecisionBenchmark {
     private const val CLASS_COUNT = 80
     private const val PAD = 114f / 255f
     private const val EVALUATION_START_US = 20_000_000L
+    private const val QUALITY_GATE = 0.99
 
     private data class Profile(
         val id: String,
@@ -67,7 +67,12 @@ internal object ModelPrecisionBenchmark {
         val personRecall: Double,
         val carPrecision: Double,
         val carRecall: Double,
-    )
+    ) {
+        fun meetsGate(threshold: Double) =
+            precision >= threshold && recall >= threshold &&
+                personPrecision >= threshold && personRecall >= threshold &&
+                carPrecision >= threshold && carRecall >= threshold
+    }
 
     private data class Summary(
         val profile: Profile,
@@ -79,10 +84,15 @@ internal object ModelPrecisionBenchmark {
         val sourceTiming: String,
     )
 
+    // Each quantized profile follows its same-resolution FP32 control.
+    // 640 is deliberately excluded: it does not meet the required accuracy.
     private val profiles = listOf(
-        Profile("fp32-640", 640, "FP32", "yolo11n-640.tflite"),
         Profile("fp32-960", 960, "FP32", "yolo11n-960.tflite"),
+        Profile("w8a16-960", 960, "W8A16", "yolo11n-960-w8a16.tflite"),
+        Profile("w8a32-960", 960, "W8A32", "yolo11n-960-w8a32.tflite"),
         Profile("fp32-1280", 1280, "FP32", "yolo11n-1280.tflite"),
+        Profile("w8a16-1280", 1280, "W8A16", "yolo11n-1280-w8a16.tflite"),
+        Profile("w8a32-1280", 1280, "W8A32", "yolo11n-1280-w8a32.tflite"),
     )
 
     private val decoder = YoloDecoder(
@@ -114,7 +124,7 @@ internal object ModelPrecisionBenchmark {
         val summaries = mutableListOf<Summary>()
         val reportLines = mutableListOf<String>()
         val baselineBySize = mutableMapOf<Int, List<List<Detection>>>()
-        var baseline960: List<List<Detection>>? = null
+        val qualityByProfile = mutableMapOf<String, Quality?>()
 
         TestLabProgress.report("Подготовка матрицы", "Профилей: ${profiles.size}", 0, profiles.size)
         for ((profileIndex, profile) in profiles.withIndex()) {
@@ -146,7 +156,6 @@ internal object ModelPrecisionBenchmark {
             val detections = summary.samples.map { it.detections }
             if (profile.precision == "FP32") {
                 baselineBySize[profile.size] = detections
-                if (profile.size == 960) baseline960 = detections
             }
 
             val sameSizeQuality = if (profile.precision == "FP32") {
@@ -154,12 +163,11 @@ internal object ModelPrecisionBenchmark {
             } else {
                 qualityAgainstBaseline(baselineBySize[profile.size], detections)
             }
-            val crossResolutionQuality = if (profile.size == 960) {
-                sameSizeQuality
-            } else {
-                qualityAgainstBaseline(baseline960, detections)
-            }
-            reportLines += formatSummary(summary, sameSizeQuality, crossResolutionQuality)
+            qualityByProfile[profile.id] = sameSizeQuality
+            val qualityPass = profile.precision == "FP32" ||
+                sameSizeQuality?.meetsGate(QUALITY_GATE) == true
+            reportLines += formatSummary(summary, sameSizeQuality, null) +
+                ";qualityGate=${if (qualityPass) "PASS" else "FAIL_OR_UNAVAILABLE"}"
             TestLabProgress.report(
                 "Профиль завершён",
                 "${profileIndex + 1}/${profiles.size} · ${profile.id}",
@@ -171,21 +179,21 @@ internal object ModelPrecisionBenchmark {
         TestLabProgress.report("Формирование отчёта", "Расчёт итогового допуска и победителя", profiles.size, profiles.size)
         val thermalAfter = thermalStatus(power)
         val eligible = summaries.filter { summary ->
-            // All current profiles are FP32. Cross-resolution differences remain
-            // diagnostic data and are not a valid quantization-quality gate.
             summary.thermalStart in 0..2 &&
-                summary.thermalEnd in 0..2
+                summary.thermalEnd in 0..2 &&
+                (summary.profile.precision == "FP32" ||
+                    qualityByProfile[summary.profile.id]?.meetsGate(QUALITY_GATE) == true)
         }
         val winner = eligible.minByOrNull { e2ePercentile(it.samples, 0.95) }
 
         val report = buildString {
             append("benchmark=TestLab-model-resolution-matrix; device=${Build.MANUFACTURER} ${Build.MODEL}; ")
-            append("model=YOLO11n-COCO; precision=FP32; profiles=640,960,1280; quantization=W8A16-deferred-after-current-LiteRT-QNN-compile-failure; ")
+            append("model=YOLO11n-COCO; precision=FP32,W8A16,W8A32; profiles=960,1280; ")
             append("warmup=$WARMUP; measured=$MEASURED; ")
             append("calibration=Testvideo-0.5..18.0s-64frames; evaluation=Testvideo-20..30s-held-out; ")
             append("input=NV21-to-Vulkan-CHW-FP32; externalModelIO=FP32; transport=LiteRT-TensorBuffer-writeFloat-not-production-FastRPC-one-copy; ")
             append("backend=Qualcomm-HTP-NPU-only; cpuFallback=disabled; ")
-            append("qualityGate=FP32-only-resolution-comparison; cross-resolution-agreement=diagnostic-not-quality-gate; thermal<SEVERE; ")
+            append("qualityGate=overall+person+car precision/recall>=99% vs same-resolution FP32; cross-resolution-comparison=excluded; thermal<SEVERE; ")
             append("thermalBefore=${thermalName(thermalBefore)}; thermalAfter=${thermalName(thermalAfter)}; ")
             append("bestEligibleByE2Ep95=${winner?.profile?.id ?: "none"}(${winner?.let { fmt(e2ePercentile(it.samples, 0.95)) } ?: "n/a"}ms); ")
             append("fp16=NOT_EXPORTED_BY_PINNED_LITERT_ULTRALYTICS_PATH; ")
