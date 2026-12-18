@@ -96,8 +96,14 @@ internal object HtpTuningBenchmark {
             performance = CompiledModel.QualcommOptions.HtpPerformanceMode.SUSTAINED_HIGH_PERFORMANCE)),
         Profile("fp32-high", "FP32 · HIGH_PERFORMANCE", options = qnn(
             performance = CompiledModel.QualcommOptions.HtpPerformanceMode.HIGH_PERFORMANCE)),
-        Profile("fp32-no-hmx", "FP32 · Conv HMX off + BURST", options = qnn(
-            performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST, hmx = false)),
+        Profile("fp32-vtcm-4", "FP32 · VTCM 4 MiB + BURST", options = qnn(
+            performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST, vtcm = 4)),
+        Profile("fp32-vtcm-16", "FP32 · VTCM 16 MiB + BURST", options = qnn(
+            performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST, vtcm = 16)),
+        Profile("fp32-hvx-2", "FP32 · 2 HVX threads + BURST", options = qnn(
+            performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST, hvxThreads = 2)),
+        Profile("fp32-hvx-8", "FP32 · 8 HVX threads + BURST", options = qnn(
+            performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST, hvxThreads = 8)),
         Profile("fp32-no-fold-relu", "FP32 · Fold ReLU off + BURST", options = qnn(
             performance = CompiledModel.QualcommOptions.HtpPerformanceMode.BURST, foldRelu = false)),
         Profile("fp32-dlbc", "FP32 · DLBC activations + BURST", options = qnn(
