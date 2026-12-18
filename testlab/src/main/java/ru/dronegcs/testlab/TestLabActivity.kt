@@ -65,11 +65,13 @@ class TestLabActivity : Activity() {
     private val executor = Executors.newSingleThreadExecutor()
     private val stopRequested = AtomicBoolean(false)
     private val pauseRequested = AtomicBoolean(false)
+    private val skipRequested = AtomicBoolean(false)
     private lateinit var logView: TextView
     private lateinit var statusView: TextView
     private lateinit var runAllButton: Button
     private lateinit var pauseButton: Button
     private lateinit var resumeButton: Button
+    private lateinit var skipButton: Button
     private lateinit var progressView: TextView
     private lateinit var progressBar: ProgressBar
     private lateinit var telemetryView: TextView
@@ -199,6 +201,17 @@ class TestLabActivity : Activity() {
         }, weightedParams())
         root.addView(actions)
 
+        skipButton = button("Продолжить со следующего теста") {
+            if (statusView.text == "Выполняется…") {
+                skipRequested.set(true)
+                skipButton.isEnabled = false
+                appendLog("WARN", "Skip requested; current test will be cancelled and next test started")
+            }
+        }.apply { isEnabled = false }
+        root.addView(skipButton, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+
         resumeButton = button("Возобновить сохранённые тесты") {
             val checkpoint = loadCheckpoint()
             if (checkpoint != null) runTests(emptyList(), checkpoint)
@@ -279,8 +292,10 @@ class TestLabActivity : Activity() {
         if (selected.isEmpty()) return
         stopRequested.set(false)
         pauseRequested.set(false)
+        skipRequested.set(false)
         runAllButton.isEnabled = false
         pauseButton.isEnabled = true
+        skipButton.isEnabled = true
         resumeButton.isEnabled = false
         statusView.text = "Выполняется…"
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -313,11 +328,22 @@ class TestLabActivity : Activity() {
                 saveCheckpoint(selected.map { it.id }, nextIndex, outcomes)
                 appendLog("INFO", "START ${test.id} — ${test.description}")
                 val outcome = try {
-                    test.run(this) { stopRequested.get() || pauseRequested.get() }
+                    test.run(this) { stopRequested.get() || pauseRequested.get() || skipRequested.get() }
                 } catch (error: Throwable) {
                     TestOutcome(TestStatus.FAIL, "${error.javaClass.simpleName}: ${error.message}")
                 }
                 if (stopRequested.get()) break
+                if (skipRequested.getAndSet(false)) {
+                    val skipped = "${test.id}: SKIP_USER — пропущен пользователем; следующий тест запущен"
+                    outcomes += skipped
+                    appendLog("WARN", skipped)
+                    nextIndex++
+                    saveCheckpoint(selected.map { it.id }, nextIndex, outcomes)
+                    runOnUiThread {
+                        if (statusView.text == "Выполняется…") skipButton.isEnabled = true
+                    }
+                    continue
+                }
                 if (pauseRequested.get() && outcome.status == TestStatus.SKIP) {
                     appendLog("WARN", "PAUSED at ${test.id}; current test will resume from its safe restart point")
                     saveCheckpoint(selected.map { it.id }, nextIndex, outcomes)
@@ -376,6 +402,7 @@ class TestLabActivity : Activity() {
                 }
                 runAllButton.isEnabled = true
                 pauseButton.isEnabled = false
+                skipButton.isEnabled = false
                 resumeButton.isEnabled = !stopped && loadCheckpoint() != null
             }
         }
