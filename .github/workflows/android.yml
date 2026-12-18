@@ -256,7 +256,8 @@ jobs:
           unzip -Z1 $APK | grep -Fx "lib/arm64-v8a/libdronegcs_ncnn_vulkan.so"
           test -s testlab/src/main/assets/yolo11n-960.ncnn.param
           test -s testlab/src/main/assets/yolo11n-960.ncnn.bin
-\n      - name: Upload DroneGCS debug APK
+
+      - name: Upload DroneGCS debug APK
         uses: actions/upload-artifact@v4
         with:
           name: DroneGCS-LiteRT-QNN-debug
