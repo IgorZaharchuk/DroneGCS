@@ -84,9 +84,16 @@ Java_ru_dronegcs_ai_backend_ncnn_NcnnVulkanRuntime_nativeInitialize(
         return toJava(env, g_status);
     }
     const int gpu_index = ncnn::get_default_gpu_index();
-    const ncnn::GpuInfo* gpu = ncnn::get_gpu_device(gpu_index);
-    if (!gpu || gpu->type() == 3) {
-        g_status = "FAIL | selected NCNN Vulkan device is absent or reports CPU device type";
+    const ncnn::VulkanDevice* vk_device = ncnn::get_gpu_device(gpu_index);
+    if (!vk_device || !vk_device->is_valid()) {
+        g_status = "FAIL | selected NCNN Vulkan device is absent or invalid";
+        clearRuntime();
+        return toJava(env, g_status);
+    }
+
+    const ncnn::GpuInfo& gpu = vk_device->info;
+    if (gpu.type() == VK_PHYSICAL_DEVICE_TYPE_CPU) {
+        g_status = "FAIL | selected NCNN Vulkan device reports CPU device type";
         clearRuntime();
         return toJava(env, g_status);
     }
@@ -98,7 +105,7 @@ Java_ru_dronegcs_ai_backend_ncnn_NcnnVulkanRuntime_nativeInitialize(
     net->opt.use_fp16_storage = false;
     net->opt.use_fp16_arithmetic = false;
     net->opt.use_int8_inference = false;
-    net->set_vulkan_device(gpu_index);
+    net->set_vulkan_device(vk_device);
 
     if (net->load_param(assets, param.c_str()) != 0 || net->load_model(assets, model.c_str()) != 0) {
         g_status = "FAIL | NCNN failed to load YOLO11n model assets";
@@ -133,8 +140,8 @@ Java_ru_dronegcs_ai_backend_ncnn_NcnnVulkanRuntime_nativeInitialize(
     g_input_size = input_size;
     g_output_elements = 84 * 18900;
     g_net = std::move(net);
-    g_status = std::string("READY | backend=NCNN-Vulkan | device=") + gpu->device_name() +
-        " | vendorId=" + std::to_string(gpu->vendor_id()) +
+    g_status = std::string("READY | backend=NCNN-Vulkan | device=") + gpu.device_name() +
+        " | vendorId=" + std::to_string(gpu.vendor_id()) +
         " | gpuIndex=" + std::to_string(gpu_index) +
         " | vulkanCompute=enabled | modelLayers=" + std::to_string(layer_count) +
         " | nonVulkanLayers=0 | precision=FP32 | input=" + g_input_name +
