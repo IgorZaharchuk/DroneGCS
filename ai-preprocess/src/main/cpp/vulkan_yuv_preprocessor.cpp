@@ -948,7 +948,8 @@ std::string initializeReducedCopyHtpSession(
     if (!addressMatch) return "FAIL | HTP Lock pointer differs from shared-buffer address";
 
     gReducedCopySession = std::move(session);
-    return "PASS | persistentHtpSession=ready; nonCpuFullyAccelerated=yes; inputType=" +
+    return "PASS | persistentHtpSession=ready; nonCpuFullyAccelerated=yes; htpPerformanceMode=BURST; vtcmSizeMb=" +
+        std::to_string(gReducedCopySession->vtcmSizeMb) + "; inputType=" +
         gReducedCopySession->inputType + "; outputType=" + gReducedCopySession->outputType +
         "; sharedInputAddressMatch=yes; sharedInputFdValid=yes; inputBytes=" +
         std::to_string(gReducedCopySession->inputElements * sizeof(float)) +
