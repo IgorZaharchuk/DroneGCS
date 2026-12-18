@@ -40,6 +40,9 @@ internal object TestCatalog {
         LabTest("reduced-copy-e2e", "End-to-end AI", "NV21 → Vulkan → one-copy HTP → YOLO decode/NMS") { context, shouldStop ->
             ReducedCopyE2eTest.run(context, shouldStop)
         },
+        LabTest("ncnn-adreno-vulkan", "AI optimization", "Full YOLO11n FP32 inference on Adreno Vulkan versus production HTP BURST; strict no-CPU-fallback gate") { context, shouldStop ->
+            NcnnVulkanBenchmark.run(context, shouldStop)
+        },
         LabTest("htp-production-burst-vtcm", "AI optimization", "Compare BURST and VTCM-8 through production FastRPC one-copy with CPU/GPU/HTP and thermal telemetry") { context, shouldStop ->
             HtpTuningIsolatedRunner.run(context, shouldStop, mode = "production-fast-rpc")
         },
