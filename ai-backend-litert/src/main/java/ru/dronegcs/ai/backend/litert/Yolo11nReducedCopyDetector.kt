@@ -30,6 +30,7 @@ import kotlin.math.roundToInt
 class Yolo11nReducedCopyDetector(
     context: Context,
     private val inputSize: Int = DEFAULT_INPUT_SIZE,
+    private val htpVtcmSizeMb: Int = 0,
 ) : Detector {
     private val appContext = context.applicationContext
     private val modelFile = File(appContext.cacheDir, "yolo11n-reduced-copy-$inputSize.tflite")
@@ -62,6 +63,9 @@ class Yolo11nReducedCopyDetector(
         require(inputSize == DEFAULT_INPUT_SIZE || inputSize == 1280) {
             "Unsupported YOLO11n input profile: $inputSize"
         }
+        require(htpVtcmSizeMb == 0 || htpVtcmSizeMb == 8) {
+            "Unsupported HTP VTCM profile: $htpVtcmSizeMb MiB"
+        }
         check(VulkanYuvPreprocessor.deviceInfo().startsWith("READY | ")) {
             "Vulkan compute is unavailable: ${VulkanYuvPreprocessor.deviceInfo()}"
         }
@@ -75,6 +79,7 @@ class Yolo11nReducedCopyDetector(
             modelFile.absolutePath,
             appContext.applicationInfo.nativeLibraryDir,
             inputSize,
+            htpVtcmSizeMb,
         )
         check(initReport.startsWith("PASS | ") &&
             initReport.contains("nonCpuFullyAccelerated=yes") &&
