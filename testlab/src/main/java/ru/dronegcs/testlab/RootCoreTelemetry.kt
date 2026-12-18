@@ -25,33 +25,22 @@ internal class RootCoreTelemetry(context: Context) : AutoCloseable {
     private var lastFailureStatus: String? = null
 
     fun start(onUpdate: (status: String, snapshot: String?) -> Unit) {
-        executor.scheduleWithFixedDelay(
-            { poll(onUpdate) },
-            0L,
-            1L,
-            TimeUnit.SECONDS,
-        )
+        executor.scheduleWithFixedDelay({ poll(onUpdate) }, 0L, 1L, TimeUnit.SECONDS)
     }
 
     private fun poll(onUpdate: (status: String, snapshot: String?) -> Unit) {
         if (closed) return
 
-        val currentSession = session
         val currentProbe = probe
-        if (currentSession == null || currentProbe == null || currentProbe.isClosed) {
-            val now = System.nanoTime() / 1_000_000L
-            if (now < nextConnectAttemptAtMs) return
+        if (session == null || currentProbe == null || currentProbe.isClosed) {
+            if (System.nanoTime() / 1_000_000L < nextConnectAttemptAtMs) return
             if (!connect(onUpdate)) return
         }
 
         if (closed) return
         val activeProbe = probe ?: return
         try {
-            val raw = activeProbe.invoke(
-                "snapshot",
-                String::class.java,
-                RootCoreArguments.empty(),
-            )
+            val raw = activeProbe.invoke("snapshot", String::class.java, RootCoreArguments.empty())
             lastFailureStatus = null
             onUpdate("RootCore: UID 0 · снимок обновлён", raw)
         } catch (error: Throwable) {
@@ -66,15 +55,17 @@ internal class RootCoreTelemetry(context: Context) : AutoCloseable {
     }
 
     private fun connect(onUpdate: (status: String, snapshot: String?) -> Unit): Boolean {
-        var opened: RootCoreSession? = null
-        var remoteProbe: RootObject<RootTelemetryProbe>? = null
+        var candidateSession: RootCoreSession? = null
+        var candidateProbe: RootObject<RootTelemetryProbe>? = null
         return try {
             val policy = RootCorePolicy.builder().allowCreate().allowInvoke().build()
-            opened = RootCore.open(appContext, policy, 15_000L)
+            val opened = RootCore.open(appContext, policy, 15_000L)
+            candidateSession = opened
             if (closed) {
                 runCatching { opened.close() }
                 return false
             }
+
             val uid = opened.ping()
             if (uid != 0) {
                 runCatching { opened.close() }
@@ -82,21 +73,26 @@ internal class RootCoreTelemetry(context: Context) : AutoCloseable {
                 onUpdate("RootCore: подключён, но UID=$uid (ожидался 0)", null)
                 return false
             }
-            remoteProbe = opened.createObject(RootTelemetryProbe::class.java)
+
+            val createdProbe = opened.createObject(RootTelemetryProbe::class.java)
+            candidateProbe = createdProbe
             if (closed) {
-                runCatching { remoteProbe.close() }
+                runCatching { createdProbe.close() }
                 runCatching { opened.close() }
                 return false
             }
+
             session = opened
-            probe = remoteProbe
+            probe = createdProbe
+            candidateSession = null
+            candidateProbe = null
             nextConnectAttemptAtMs = 0L
             lastFailureStatus = null
             onUpdate("RootCore: UID 0, расширенная телеметрия активна", null)
             true
         } catch (error: Throwable) {
-            runCatching { remoteProbe?.close() }
-            runCatching { opened?.close() }
+            runCatching { candidateProbe?.close() }
+            runCatching { candidateSession?.close() }
             session = null
             probe = null
             nextConnectAttemptAtMs = System.nanoTime() / 1_000_000L + DENIED_RETRY_DELAY_MS
