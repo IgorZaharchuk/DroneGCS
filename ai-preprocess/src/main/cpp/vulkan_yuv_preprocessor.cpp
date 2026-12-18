@@ -800,6 +800,7 @@ struct ReducedCopyHtpSession {
     std::vector<TensorBuffer> outputs;
     int inputSize = 0;
     int vtcmSizeMb = 0;
+    std::string modelPath;
     size_t inputElements = 0;
     size_t outputElements = 0;
     std::string inputType;
@@ -817,7 +818,8 @@ std::string initializeReducedCopyHtpSession(
         return "FAIL | Supported VTCM profiles are default or 8 MiB";
     }
     if (gReducedCopySession && gReducedCopySession->inputSize == inputSize &&
-        gReducedCopySession->vtcmSizeMb == vtcmSizeMb) {
+        gReducedCopySession->vtcmSizeMb == vtcmSizeMb &&
+        gReducedCopySession->modelPath == modelPath) {
         return "PASS | persistentHtpSession=reused; htpPerformanceMode=BURST; vtcmSizeMb=" +
             std::to_string(vtcmSizeMb) + "; inputType=" +
             gReducedCopySession->inputType + "; outputType=" + gReducedCopySession->outputType;
@@ -826,6 +828,7 @@ std::string initializeReducedCopyHtpSession(
     auto session = std::make_unique<ReducedCopyHtpSession>();
     session->inputSize = inputSize;
     session->vtcmSizeMb = vtcmSizeMb;
+    session->modelPath = modelPath;
     std::vector<EnvironmentOptions::Option> environmentOptions;
     environmentOptions.emplace_back(EnvironmentOptions::Tag::kDispatchLibraryDir, nativeLibraryDir.c_str());
     environmentOptions.emplace_back(EnvironmentOptions::Tag::kCompilerPluginLibraryDir, nativeLibraryDir.c_str());

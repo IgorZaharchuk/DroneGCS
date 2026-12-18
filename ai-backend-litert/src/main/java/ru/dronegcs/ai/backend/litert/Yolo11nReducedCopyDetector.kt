@@ -31,9 +31,10 @@ class Yolo11nReducedCopyDetector(
     context: Context,
     private val inputSize: Int = DEFAULT_INPUT_SIZE,
     private val htpVtcmSizeMb: Int = 0,
+    private val modelAsset: String = "yolo11n-$inputSize.tflite",
 ) : Detector {
     private val appContext = context.applicationContext
-    private val modelFile = File(appContext.cacheDir, "yolo11n-reduced-copy-$inputSize.tflite")
+    private val modelFile = File(appContext.cacheDir, "yolo11n-reduced-copy-$modelAsset")
     private val candidateCount = candidatesFor(inputSize)
     private var output: FloatArray? = null
     private var initReport: String = "Not initialized"
@@ -56,7 +57,7 @@ class Yolo11nReducedCopyDetector(
     )
 
     override val backendName: String =
-        "Vulkan reduced-copy + LiteRT Qualcomm HTP / YOLO11n ${inputSize}x${inputSize}"
+        "Vulkan reduced-copy + LiteRT Qualcomm HTP / YOLO11n ${inputSize}x${inputSize} / ${modelAsset}"
 
     override fun initialize() {
         check(!closed && initReport == "Not initialized") { "Detector is already initialized or closed" }
@@ -66,11 +67,15 @@ class Yolo11nReducedCopyDetector(
         require(htpVtcmSizeMb == 0 || htpVtcmSizeMb == 8) {
             "Unsupported HTP VTCM profile: $htpVtcmSizeMb MiB"
         }
+        require(modelAsset == "yolo11n-$inputSize.tflite" ||
+            (inputSize == DEFAULT_INPUT_SIZE && modelAsset == "yolo11n-960-w16a32.tflite")) {
+            "Unsupported production YOLO11n model asset: $modelAsset"
+        }
         check(VulkanYuvPreprocessor.deviceInfo().startsWith("READY | ")) {
             "Vulkan compute is unavailable: ${VulkanYuvPreprocessor.deviceInfo()}"
         }
         if (!modelFile.isFile || modelFile.length() == 0L) {
-            appContext.assets.open("yolo11n-$inputSize.tflite").use { source ->
+            appContext.assets.open(modelAsset).use { source ->
                 modelFile.outputStream().use { target -> source.copyTo(target) }
             }
         }
