@@ -799,6 +799,7 @@ struct ReducedCopyHtpSession {
     std::vector<TensorBuffer> inputs;
     std::vector<TensorBuffer> outputs;
     int inputSize = 0;
+    int vtcmSizeMb = 0;
     size_t inputElements = 0;
     size_t outputElements = 0;
     std::string inputType;
@@ -807,16 +808,24 @@ struct ReducedCopyHtpSession {
 std::unique_ptr<ReducedCopyHtpSession> gReducedCopySession;
 
 std::string initializeReducedCopyHtpSession(
-    const std::string& modelPath, const std::string& nativeLibraryDir, int inputSize) {
+    const std::string& modelPath, const std::string& nativeLibraryDir,
+    int inputSize, int vtcmSizeMb) {
     if (inputSize != 960 && inputSize != 1280) {
         return "FAIL | Reduced-copy supports YOLO11n 960 or 1280 profiles only";
     }
-    if (gReducedCopySession && gReducedCopySession->inputSize == inputSize) {
-        return "PASS | persistentHtpSession=reused; inputType=" +
+    if (vtcmSizeMb != 0 && vtcmSizeMb != 8) {
+        return "FAIL | Supported VTCM profiles are default or 8 MiB";
+    }
+    if (gReducedCopySession && gReducedCopySession->inputSize == inputSize &&
+        gReducedCopySession->vtcmSizeMb == vtcmSizeMb) {
+        return "PASS | persistentHtpSession=reused; htpPerformanceMode=BURST; vtcmSizeMb=" +
+            std::to_string(vtcmSizeMb) + "; inputType=" +
             gReducedCopySession->inputType + "; outputType=" + gReducedCopySession->outputType;
     }
     gReducedCopySession.reset();
     auto session = std::make_unique<ReducedCopyHtpSession>();
+    session->inputSize = inputSize;
+    session->vtcmSizeMb = vtcmSizeMb;
     std::vector<EnvironmentOptions::Option> environmentOptions;
     environmentOptions.emplace_back(EnvironmentOptions::Tag::kDispatchLibraryDir, nativeLibraryDir.c_str());
     environmentOptions.emplace_back(EnvironmentOptions::Tag::kCompilerPluginLibraryDir, nativeLibraryDir.c_str());
@@ -837,6 +846,9 @@ std::string initializeReducedCopyHtpSession(
     auto& qualcommOptions = *qualcommOptionsResult;
     qualcommOptions.SetHtpPerformanceMode(
         qualcomm::QualcommOptions::HtpPerformanceMode::kBurst);
+    if (vtcmSizeMb > 0) {
+        qualcommOptions.SetVtcmSize(static_cast<uint32_t>(vtcmSizeMb));
+    }
 
     auto model = CompiledModel::Create(*session->environment, modelPath, modelOptions);
     if (!model) return "FAIL | LiteRT YOLO11n HTP model compilation failed";
@@ -1031,7 +1043,8 @@ std::string runReducedCopyNv21Htp(
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInitReducedCopyHtpSession(
-    JNIEnv* env, jobject, jstring modelPath, jstring nativeLibraryDir, jint inputSize) {
+    JNIEnv* env, jobject, jstring modelPath, jstring nativeLibraryDir,
+    jint inputSize, jint vtcmSizeMb) {
     if (!modelPath || !nativeLibraryDir) return env->NewStringUTF("FAIL | Missing model or native library path");
     const char* model = env->GetStringUTFChars(modelPath, nullptr);
     const char* libs = env->GetStringUTFChars(nativeLibraryDir, nullptr);
@@ -1045,7 +1058,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInitReducedCopyHtpSes
     const auto started = std::chrono::steady_clock::now();
     {
         std::lock_guard<std::mutex> lock(gMutex);
-        report = initializeReducedCopyHtpSession(model, libs, inputSize);
+        report = initializeReducedCopyHtpSession(model, libs, inputSize, vtcmSizeMb);
     }
     if (report.rfind("PASS | ", 0) == 0) {
         report += "; initMs=" + std::to_string(std::chrono::duration<double, std::milli>(
