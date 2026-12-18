@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build reproducible W8A16 YOLO11n LiteRT assets for Test Lab.
+"""Build reproducible W8A16 and W8A32 YOLO11n LiteRT assets for Test Lab.
 
 Calibration uses the first 18 seconds of the pinned Testvideo release. The
 benchmark reserves the final 10 seconds as a held-out evaluation segment.
@@ -28,7 +28,7 @@ VIDEO_URL = (
 EXPECTED_SHA256 = "5fde84dc63832eb28099b0ed3b690896479feca7ce43d69e339b5fe7c1ea3f42"
 EXPECTED_BYTES = 20_549_518
 INPUT_SIZES = (960, 1280)
-QUANTIZATIONS = (("w8a16", "w8a16"),)
+QUANTIZATIONS = (("w8a16", "w8a16"), ("w8a32", "w8a32"))
 CALIBRATION_SECONDS = (0.5, 18.0)
 CALIBRATION_SAMPLES = 64
 COCO_NAMES = [
@@ -181,16 +181,18 @@ def main() -> None:
                     destination.unlink(missing_ok=True)
 
             print(f"Exporting YOLO11n LiteRT {suffix} at {size}x{size}...")
-            exported = model.export(
-                format="litert",
-                imgsz=size,
-                batch=1,
-                nms=False,
-                device="cpu",
-                quantize=quantize,
-                data=str(calibration_yaml),
-                fraction=1.0,
-            )
+            export_args = {
+                "format": "litert",
+                "imgsz": size,
+                "batch": 1,
+                "nms": False,
+                "device": "cpu",
+                "quantize": quantize,
+            }
+            if quantize == "w8a16":
+                export_args["data"] = str(calibration_yaml)
+                export_args["fraction"] = 1.0
+            exported = model.export(**export_args)
             exported_path = Path(exported)
             if not exported_path.is_file():
                 raise FileNotFoundError(f"Ultralytics did not produce {exported_path}")
