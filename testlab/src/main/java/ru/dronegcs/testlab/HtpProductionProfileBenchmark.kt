@@ -7,6 +7,7 @@ import ru.dronegcs.ai.core.Detection
 import ru.dronegcs.ai.core.PixelFormat
 import java.util.Locale
 import kotlin.math.roundToInt
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Compares BURST and VTCM-8 through the exact production FastRPC one-copy path.
@@ -29,11 +30,18 @@ internal object HtpProductionProfileBenchmark {
         val thermal: List<String>,
         val gpu: List<Double>,
         val htp: List<Double>,
+        val cpuTemp: List<Double>,
+        val gpuTemp: List<Double>,
+        val socTemp: List<Double>,
         val initMs: Double,
     )
 
     fun run(context: Context, shouldStop: () -> Boolean): TestOutcome {
         val results = ArrayList<ProfileResult>(2)
+        val rootTelemetry = RootCoreTelemetry(context)
+        val rootSnapshot = AtomicReference<String?>(null)
+        rootTelemetry.start { _, snapshot -> if (snapshot != null) rootSnapshot.set(snapshot) }
+        try {
         for ((profileIndex, vtcm) in listOf(0, 8).withIndex()) {
             if (shouldStop()) return TestOutcome(TestStatus.SKIP, "Stopped before profile $vtcm")
             val id = if (vtcm == 0) "BURST" else "VTCM-8"
@@ -50,6 +58,9 @@ internal object HtpProductionProfileBenchmark {
             val gpu = ArrayList<Double>()
             val htp = ArrayList<Double>()
             val telemetry = DeviceTelemetry(context)
+            val cpuTemp = ArrayList<Double>()
+            val gpuTemp = ArrayList<Double>()
+            val socTemp = ArrayList<Double>()
             var initMs = 0.0
             try {
                 TestLabProgress.report("Компиляция HTP", "$id · production FastRPC one-copy", profileIndex, 2)
@@ -92,7 +103,7 @@ internal object HtpProductionProfileBenchmark {
                             detections += result.detections
                         }
                         if (index >= WARMUP && index % TELEMETRY_EVERY == 0) {
-                            val snapshot = telemetry.render()
+                            val snapshot = telemetry.render(rootSnapshot.get())
                             Regex("""CPU app\s+([0-9]+(?:\.[0-9]+)?)%""").find(snapshot)
                                 ?.groupValues?.get(1)?.toDoubleOrNull()?.let(cpu::add)
                             Regex("""ТЕПЛОВОЙ РЕЖИМ\s+([A-Z_]+)""").find(snapshot)
@@ -109,7 +120,7 @@ internal object HtpProductionProfileBenchmark {
                 check(samples.size == MEASURED) { "$id incomplete: ${samples.size}/$MEASURED" }
                 check(detections.any { it.isNotEmpty() }) { "$id produced no detections" }
                 results += ProfileResult(id, samples, prep, transfer, inference, readback, detections,
-                    cpu, thermal, gpu, htp, initMs)
+                    cpu, thermal, gpu, htp, cpuTemp, gpuTemp, socTemp, initMs)
             } finally {
                 source.close()
                 detector.close()
@@ -133,6 +144,9 @@ internal object HtpProductionProfileBenchmark {
                 append(";htpReadback[p50/p95]=").append(fmt(p(r.readback, .50))).append("/").append(fmt(p(r.readback, .95)))
                 append(";cpuApp[avg/max]=").append(avg(r.cpu)).append("/").append(fmt(r.cpu.maxOrNull() ?: Double.NaN))
                 append(";gpuUtil=").append(avg(r.gpu)).append(";htpUtil=").append(avg(r.htp))
+                append(";temperatureCpuAvgMaxC=").append(avg(r.cpuTemp)).append("/").append(fmt(r.cpuTemp.maxOrNull() ?: Double.NaN))
+                append(";temperatureGpuAvgMaxC=").append(avg(r.gpuTemp)).append("/").append(fmt(r.gpuTemp.maxOrNull() ?: Double.NaN))
+                append(";temperatureSocAvgMaxC=").append(avg(r.socTemp)).append("/").append(fmt(r.socTemp.maxOrNull() ?: Double.NaN))
                 append(";thermalStartEnd=").append(r.thermal.firstOrNull() ?: "N/A").append("/")
                     .append(r.thermal.lastOrNull() ?: "N/A")
                 append(";thermalSamples=").append(r.thermal.groupingBy { it }.eachCount())
@@ -148,6 +162,9 @@ internal object HtpProductionProfileBenchmark {
             append("; cpuPercent=app cores normalized; unavailable GPU/HTP counters remain N/A")
         }
         return TestOutcome(if (qualityGatePassed) TestStatus.PASS else TestStatus.FAIL, report)
+        } finally {
+            rootTelemetry.close()
+        }
     }
 
     private fun parseStages(text: String): List<Double>? {
