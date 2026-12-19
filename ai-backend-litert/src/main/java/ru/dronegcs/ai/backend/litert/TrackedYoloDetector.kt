@@ -1,0 +1,288 @@
+package ru.dronegcs.ai.backend.litert
+
+import android.content.Context
+import android.os.SystemClock
+import ru.dronegcs.ai.core.Detector
+import ru.dronegcs.ai.core.InferenceResult
+import ru.dronegcs.ai.core.NormalizedBox
+import ru.dronegcs.ai.core.PixelFormat
+import ru.dronegcs.ai.core.VideoFrame
+import ru.dronegcs.ai.preprocess.LetterboxTransform
+import ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor
+import ru.dronegcs.ai.yolo.YoloDecoder
+import ru.dronegcs.ai.yolo.YoloDecoderConfig
+import ru.dronegcs.ai.yolo.YoloOutputLayout
+import ru.dronegcs.ai.yolo.YoloOutputTensor
+import ru.dronegcs.ai.yolo.YoloScoreActivation
+import ru.dronegcs.ai.yolo.YoloScoreFormat
+import ru.dronegcs.ai.yolo.YoloBoxFormat
+import ru.dronegcs.ai.yolo.YoloCoordinateUnits
+import java.io.File
+import java.util.Locale
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
+/**
+ * Production UVC profiles qualified in Test Lab. Both use the same NV21 -> Vulkan ->
+ * FastRPC one-copy -> HTP path and detector-native P3 descriptors for Ultralytics tracking.
+ * Camera-motion compensation is intentionally not enabled (identity warp, matching Test Lab).
+ */
+class TrackedYoloDetector(
+    context: Context,
+    private val inputSize: Int,
+    private val modelAsset: String,
+) : Detector {
+    private val appContext = context.applicationContext
+    private val modelFile = File(appContext.cacheDir, "dronegcs-$modelAsset")
+    private val candidateCount = candidatesFor(inputSize)
+    private val decoder = YoloDecoder(
+        YoloDecoderConfig(
+            classCount = CLASS_COUNT,
+            classNames = Yolo11CocoLabels.names,
+            outputLayout = YoloOutputLayout.CHANNELS_FIRST,
+            boxFormat = YoloBoxFormat.CENTER_XY_WIDTH_HEIGHT,
+            scoreFormat = YoloScoreFormat.CLASS_SCORES_ONLY,
+            scoreActivation = YoloScoreActivation.NONE,
+            coordinateUnits = YoloCoordinateUnits.NORMALIZED,
+            confidenceThreshold = 0.25f,
+            iouThreshold = 0.45f,
+            maxDetections = 100,
+            classAwareNms = true,
+        )
+    )
+    private var output: FloatArray? = null
+    private var tracker: UltralyticsTrackerSession? = null
+    private var initReport = "Not initialized"
+    private var closed = false
+
+    override val backendName: String =
+        "FastRPC one-copy HTP + P3 + Ultralytics Tracker / $modelAsset"
+
+    override fun initialize() {
+        check(!closed && initReport == "Not initialized")
+        require(
+            (inputSize == 960 && modelAsset == "yolo11n-960-ultralytics-tracker.tflite") ||
+                (inputSize == 1280 && modelAsset == "yolo26n-1280-w8a8-ultralytics-tracker.tflite")
+        ) { "Unsupported production tracker profile: $modelAsset @ $inputSize" }
+        check(VulkanYuvPreprocessor.deviceInfo().startsWith("READY | ")) {
+            "Vulkan unavailable: ${VulkanYuvPreprocessor.deviceInfo()}"
+        }
+        if (!modelFile.isFile || modelFile.length() == 0L) {
+            appContext.assets.open(modelAsset).use { input ->
+                modelFile.outputStream().use { output -> input.copyTo(output) }
+            }
+        }
+        output = FloatArray((CLASS_COUNT + 4) * candidateCount)
+        initReport = VulkanYuvPreprocessor.initializeFastRpcReducedCopyHtpSessionWithP3(
+            modelFile.absolutePath,
+            appContext.applicationInfo.nativeLibraryDir,
+            inputSize,
+            -1,
+        )
+        check(
+            initReport.startsWith("PASS | ") &&
+                initReport.contains("nonCpuFullyAccelerated=yes") &&
+                initReport.contains("inputType=FastRPC") &&
+                initReport.contains("requireFastRpc=yes") &&
+                initReport.contains("p3Enabled=yes") &&
+                initReport.contains("htpPerformanceMode=BURST") &&
+                initReport.contains("vtcmSizeMb=MAX")
+        ) { "NPU-only HTP/P3 initialization failed: $initReport" }
+        val p3Type = Regex("p3Quantization=([A-Z0-9]+)").find(initReport)?.groupValues?.get(1)
+            ?: error("P3 quantization missing: $initReport")
+        val expectedP3 = if (modelAsset.contains("w8a8")) "INT8" else "FP32"
+        check(p3Type == expectedP3) { "Expected P3 $expectedP3, got $p3Type" }
+        val channels = Regex("p3Channels=(\\d+)").find(initReport)?.groupValues?.get(1)?.toIntOrNull()
+            ?: error("P3 channel count missing: $initReport")
+        check(channels == 64 && initReport.contains("p3Grid=${inputSize / 8}x${inputSize / 8}")) {
+            "Invalid P3 tensor contract: $initReport"
+        }
+        if (p3Type == "INT8") {
+            val scale = Regex("p3Scale=([0-9.eE+-]+)").find(initReport)?.groupValues?.get(1)?.toDoubleOrNull()
+                ?: error("P3 INT8 scale missing")
+            val zero = Regex("p3ZeroPoint=(-?\\d+)").find(initReport)?.groupValues?.get(1)?.toIntOrNull()
+                ?: error("P3 INT8 zero point missing")
+            check(scale > 0.0 && scale.isFinite() && zero in -128..127)
+        }
+        tracker = UltralyticsTrackerSession()
+    }
+
+    override fun detect(frame: VideoFrame): InferenceResult {
+        check(initReport.startsWith("PASS | ")) { "Detector is not initialized" }
+        require(frame.pixelFormat == PixelFormat.NV21 && frame.planes.size == 1) {
+            "Tracker detector requires one packed NV21 plane"
+        }
+        val plane = frame.planes.single()
+        val input = plane.buffer
+        require(input.isDirect) { "NV21 input must be a direct ByteBuffer" }
+        val startedNs = SystemClock.elapsedRealtimeNanos()
+        val tensor = checkNotNull(output)
+        val nativeReport = VulkanYuvPreprocessor.runReducedCopyNv21Htp(
+            input, input.position(), input.limit(), plane.rowStride,
+            frame.width, frame.height, frame.rotationDegrees, inputSize, tensor,
+        )
+        check(nativeReport.startsWith("PASS | ") && nativeReport.contains("inputType=FastRPC") &&
+            nativeReport.contains("nonCpuFullyAccelerated=yes") && nativeReport.contains("copiesToHtpInput=1")) {
+            "FastRPC HTP inference failed: $nativeReport"
+        }
+        val decoded = decoder.decodeProfiled(
+            YoloOutputTensor(intArrayOf(1, CLASS_COUNT + 4, candidateCount), tensor),
+            transform(frame.width, frame.height, frame.rotationDegrees),
+        )
+        val detections = decoded.detections.take(MAX_DETECTIONS)
+        var sampleMs = 0.0
+        var trackerMs = 0.0
+        val tracked = if (detections.isEmpty()) {
+            checkNotNull(tracker).update(frame.timestampNs, frame.width, frame.height, emptyList())
+            emptyList()
+        } else {
+            val features = FloatArray(detections.size * 256)
+            val sampleStarted = SystemClock.elapsedRealtimeNanos()
+            val sampleReport = VulkanYuvPreprocessor.sampleP3Features(
+                samplePoints(detections, frame.width, frame.height, frame.rotationDegrees),
+                features,
+            )
+            sampleMs = elapsedMs(sampleStarted)
+            check(sampleReport.startsWith("PASS | ") && features.all(Float::isFinite)) {
+                "P3 sampling failed: $sampleReport"
+            }
+            normalizeFeatures(features)
+            val trackerStarted = SystemClock.elapsedRealtimeNanos()
+            val tracks = checkNotNull(tracker).update(
+                frame.timestampNs, frame.width, frame.height, detections, features,
+            )
+            trackerMs = elapsedMs(trackerStarted)
+            tracks.mapNotNull { item ->
+                val detection = detections.getOrNull(item.detectionIndex) ?: return@mapNotNull null
+                detection.copy(
+                    box = NormalizedBox(
+                        (item.left / frame.width).coerceIn(0f, 1f),
+                        (item.top / frame.height).coerceIn(0f, 1f),
+                        (item.right / frame.width).coerceIn(0f, 1f),
+                        (item.bottom / frame.height).coerceIn(0f, 1f),
+                    ),
+                    trackId = item.trackId,
+                )
+            }
+        }
+        val completedNs = SystemClock.elapsedRealtimeNanos()
+        return InferenceResult(
+            frameTimestampNs = frame.timestampNs,
+            inferenceStartedNs = startedNs,
+            inferenceCompletedNs = completedNs,
+            detections = tracked,
+            sourceWidth = frame.width,
+            sourceHeight = frame.height,
+            sourceRotationDegrees = frame.rotationDegrees,
+            frameReceivedNs = frame.receivedAtNs,
+            diagnostics = buildString {
+                append("Backend: NV21 → Vulkan CHW FP32 → one FastRPC copy → Qualcomm HTP\n")
+                append("HTP/P3: $initReport\nStages: $nativeReport\n")
+                append("Tracked: ${tracked.size}/${detections.size} | P3 sample %.3f ms | tracker %.3f ms".format(
+                    Locale.US, sampleMs, trackerMs,
+                ))
+                append("\nUltralytics Rust tracker; P3 4×64→256; cameraMotionWarp=identity; separateReID=false")
+                append("\nE2E ms: %.2f | cpuFallback=false".format(Locale.US, elapsedMs(startedNs)))
+            },
+        )
+    }
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        initReport = "Closed"
+        output = null
+        tracker?.close()
+        tracker = null
+        VulkanYuvPreprocessor.shutdown()
+    }
+
+    private fun transform(width: Int, height: Int, rotationDegrees: Int): LetterboxTransform {
+        val rotation = ((rotationDegrees % 360) + 360) % 360
+        require(rotation == 0 || rotation == 90 || rotation == 180 || rotation == 270)
+        val sw = if (rotation == 90 || rotation == 270) height else width
+        val sh = if (rotation == 90 || rotation == 270) width else height
+        val scale = minOf(inputSize.toFloat() / sw, inputSize.toFloat() / sh)
+        val rw = (sw * scale).roundToInt().coerceIn(1, inputSize)
+        val rh = (sh * scale).roundToInt().coerceIn(1, inputSize)
+        return LetterboxTransform(
+            sw, sh, inputSize, inputSize, rw, rh,
+            rw.toFloat() / sw, rh.toFloat() / sh,
+            (inputSize - rw) / 2, (inputSize - rh) / 2,
+        )
+    }
+
+    private fun samplePoints(
+        detections: List<ru.dronegcs.ai.core.Detection>,
+        width: Int,
+        height: Int,
+        rotationDegrees: Int,
+    ): FloatArray {
+        val rotation = ((rotationDegrees % 360) + 360) % 360
+        val sw = if (rotation == 90 || rotation == 270) height else width
+        val sh = if (rotation == 90 || rotation == 270) width else height
+        val scale = minOf(inputSize.toFloat() / sw, inputSize.toFloat() / sh)
+        val rw = (sw * scale).roundToInt().coerceIn(1, inputSize)
+        val rh = (sh * scale).roundToInt().coerceIn(1, inputSize)
+        val sx = rw.toFloat() / sw
+        val sy = rh.toFloat() / sh
+        val px = ((inputSize - rw) / 2).toFloat()
+        val py = ((inputSize - rh) / 2).toFloat()
+        val points = FloatArray(detections.size * 8)
+        detections.forEachIndexed { index, detection ->
+            val left = px + detection.box.left * sw * sx
+            val top = py + detection.box.top * sh * sy
+            val right = px + detection.box.right * sw * sx
+            val bottom = py + detection.box.bottom * sh * sy
+            val xs = floatArrayOf(left + (right - left) * .25f, left + (right - left) * .75f)
+            val ys = floatArrayOf(top + (bottom - top) * .25f, top + (bottom - top) * .75f)
+            val o = index * 8
+            points[o] = xs[0] / 8f - .5f
+            points[o + 1] = ys[0] / 8f - .5f
+            points[o + 2] = xs[1] / 8f - .5f
+            points[o + 3] = ys[0] / 8f - .5f
+            points[o + 4] = xs[0] / 8f - .5f
+            points[o + 5] = ys[1] / 8f - .5f
+            points[o + 6] = xs[1] / 8f - .5f
+            points[o + 7] = ys[1] / 8f - .5f
+        }
+        return points
+    }
+
+    private fun normalizeFeatures(features: FloatArray) {
+        var offset = 0
+        while (offset < features.size) {
+            var norm2 = 0.0
+            for (point in 0 until 4) {
+                var pointNorm2 = 0.0
+                val pointOffset = offset + point * 64
+                for (channel in 0 until 64) {
+                    val value = features[pointOffset + channel].toDouble()
+                    check(value.isFinite())
+                    pointNorm2 += value * value
+                }
+                check(pointNorm2 == 0.0 || kotlin.math.abs(sqrt(pointNorm2) - 1.0) < .02) {
+                    "P3 point descriptor is not normalized: ${sqrt(pointNorm2)}"
+                }
+                norm2 += pointNorm2
+            }
+            val norm = sqrt(norm2)
+            if (norm > 1e-12) for (i in 0 until 256) {
+                features[offset + i] = (features[offset + i] / norm).toFloat()
+            }
+            offset += 256
+        }
+    }
+
+    private fun elapsedMs(startedNs: Long) =
+        (SystemClock.elapsedRealtimeNanos() - startedNs) / 1_000_000.0
+
+    private companion object {
+        const val CLASS_COUNT = 80
+        const val MAX_DETECTIONS = 100
+        fun candidatesFor(size: Int): Int {
+            require(size > 0 && size % 32 == 0)
+            return (size / 8) * (size / 8) + (size / 16) * (size / 16) + (size / 32) * (size / 32)
+        }
+    }
+}
