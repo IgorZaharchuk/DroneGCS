@@ -25,7 +25,7 @@ import kotlin.math.sqrt
 /**
  * Production UVC profiles qualified in Test Lab. Both use the same NV21 -> Vulkan ->
  * FastRPC one-copy -> HTP path and detector-native P3 descriptors for Ultralytics tracking.
- * Camera-motion compensation is intentionally not enabled (identity warp, matching Test Lab).
+ * Sparse optical-flow GMC and pre-NMS recovery are shared with Test Lab.
  */
 class TrackedYoloDetector(
     context: Context,
@@ -45,6 +45,7 @@ class TrackedYoloDetector(
             scoreActivation = YoloScoreActivation.NONE,
             coordinateUnits = YoloCoordinateUnits.NORMALIZED,
             confidenceThreshold = 0.25f,
+            candidateConfidenceThreshold = 0.065f,
             iouThreshold = 0.45f,
             maxDetections = 100,
             classAwareNms = true,
@@ -115,6 +116,9 @@ class TrackedYoloDetector(
         val plane = frame.planes.single()
         val input = plane.buffer
         require(input.isDirect) { "NV21 input must be a direct ByteBuffer" }
+        val lumaBuffer = input.duplicate()
+        val luma = ByteArray(plane.rowStride * frame.height)
+        lumaBuffer.get(luma)
         val startedNs = SystemClock.elapsedRealtimeNanos()
         val tensor = checkNotNull(output)
         val nativeReport = VulkanYuvPreprocessor.runReducedCopyNv21Htp(
@@ -132,11 +136,8 @@ class TrackedYoloDetector(
         val detections = decoded.detections.take(MAX_DETECTIONS)
         var sampleMs = 0.0
         var trackerMs = 0.0
-        val tracked = if (detections.isEmpty()) {
-            checkNotNull(tracker).update(frame.timestampNs, frame.width, frame.height, emptyList())
-            emptyList()
-        } else {
-            val features = FloatArray(detections.size * 256)
+        val features = if (detections.isEmpty()) FloatArray(0) else FloatArray(detections.size * 256)
+        if (detections.isNotEmpty()) {
             val sampleStarted = SystemClock.elapsedRealtimeNanos()
             val sampleReport = VulkanYuvPreprocessor.sampleP3Features(
                 samplePoints(detections, frame.width, frame.height, frame.rotationDegrees),
@@ -147,20 +148,35 @@ class TrackedYoloDetector(
                 "P3 sampling failed: $sampleReport"
             }
             normalizeFeatures(features)
-            val trackerStarted = SystemClock.elapsedRealtimeNanos()
-            val tracks = checkNotNull(tracker).update(
-                frame.timestampNs, frame.width, frame.height, detections, features,
+        }
+        val trackerStarted = SystemClock.elapsedRealtimeNanos()
+        val tracks = checkNotNull(tracker).update(
+            ptsNs = frame.timestampNs,
+            frameWidth = frame.width,
+            frameHeight = frame.height,
+            luma = luma,
+            lumaStride = plane.rowStride,
+            detections = detections,
+            recoveryCandidates = decoded.preNmsCandidates,
+            p3Descriptors = features,
+        )
+        trackerMs = elapsedMs(trackerStarted)
+        val tracked = tracks.map { item ->
+            val box = NormalizedBox(
+                (item.left / frame.width).coerceIn(0f, 1f),
+                (item.top / frame.height).coerceIn(0f, 1f),
+                (item.right / frame.width).coerceIn(0f, 1f),
+                (item.bottom / frame.height).coerceIn(0f, 1f),
             )
-            trackerMs = elapsedMs(trackerStarted)
-            tracks.mapNotNull { item ->
-                val detection = detections.getOrNull(item.detectionIndex) ?: return@mapNotNull null
-                detection.copy(
-                    box = NormalizedBox(
-                        (item.left / frame.width).coerceIn(0f, 1f),
-                        (item.top / frame.height).coerceIn(0f, 1f),
-                        (item.right / frame.width).coerceIn(0f, 1f),
-                        (item.bottom / frame.height).coerceIn(0f, 1f),
-                    ),
+            val sourceDetection = detections.getOrNull(item.detectionIndex)
+            if (sourceDetection != null) {
+                sourceDetection.copy(box = box, trackId = item.trackId)
+            } else {
+                ru.dronegcs.ai.core.Detection(
+                    classId = item.classId,
+                    label = Yolo11CocoLabels.names.getOrNull(item.classId) ?: "class-${item.classId}",
+                    confidence = item.confidence,
+                    box = box,
                     trackId = item.trackId,
                 )
             }
