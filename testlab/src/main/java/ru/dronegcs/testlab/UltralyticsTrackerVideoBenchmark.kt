@@ -3,6 +3,7 @@ package ru.dronegcs.testlab
 import android.content.Context
 import android.os.Build
 import android.os.PowerManager
+import android.os.Process
 import android.os.SystemClock
 import ru.dronegcs.ai.backend.litert.Yolo11CocoLabels
 import ru.dronegcs.ai.core.Detection
@@ -64,6 +65,8 @@ internal object UltralyticsTrackerVideoBenchmark {
         val maxActive: Int,
         val channels: Int,
         val initMs: Double,
+        val processCpuMs: Long,
+        val wallMs: Long,
         val finalThermal: Int,
     )
 
@@ -125,7 +128,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                     "P3LockMs[p50/p95/max]=${stats(pass.p3LockMs)}; " +
                     "P3SampleWallMs[p50/p95/max]=${stats(pass.p3SampleMs)}; " +
                     "TrackerUpdateMs[p50/p95/max]=${stats(pass.trackerMs)}; " +
-                    "thermalEnd=${thermalName(pass.finalThermal)}"
+                    "processCpuMs=${pass.processCpuMs}; wallMs=${pass.wallMs}; avgCpuCores=${if (pass.wallMs > 0) fmt(pass.processCpuMs.toDouble() / pass.wallMs) else "n/a"}; " +\n                    "thermalEnd=${thermalName(pass.finalThermal)}"
             }
             return TestOutcome(
                 TestStatus.PASS,
@@ -222,6 +225,8 @@ internal object UltralyticsTrackerVideoBenchmark {
         totalRuns: Int = profiles.size,
     ): PassResult {
         val modelName = "${profile.name}-${runLabel}"
+        val passWallStartedMs = SystemClock.elapsedRealtime()
+        val passCpuStartedMs = Process.getElapsedCpuTime()
         val inputSize = profile.inputSize
         val candidates = profile.candidates
         val modelFile = File(context.cacheDir, profile.asset)
@@ -445,7 +450,10 @@ internal object UltralyticsTrackerVideoBenchmark {
             check(checksums.size == ptsValues.size && checksums.size == htpRunTimes.size) { "$modelName frame/timing count mismatch" }
             return PassResult(
                 modelName, checksums, ptsValues, csvRows, inputSize, htpRunTimes, decodeTimes, p3LockTimes, p3SampleTimes,
-                trackerTimes, detectionTotal, trackedTotal, lives, maxActive, channels, initMs, thermalStatus(power),
+                trackerTimes, detectionTotal, trackedTotal, lives, maxActive, channels, initMs,
+                Process.getElapsedCpuTime() - passCpuStartedMs,
+                SystemClock.elapsedRealtime() - passWallStartedMs,
+                thermalStatus(power),
             )
         } finally {
             tracker?.close()
