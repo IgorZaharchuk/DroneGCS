@@ -1,6 +1,7 @@
 package ru.dronegcs.ai.backend.litert
 
 import ru.dronegcs.ai.core.Detection
+import java.nio.ByteBuffer
 import java.io.Closeable
 
 data class NativeTrackedDetection(
@@ -27,7 +28,7 @@ class UltralyticsTrackerSession(
         ptsNs: Long,
         frameWidth: Int,
         frameHeight: Int,
-        luma: ByteArray,
+        lumaBuffer: ByteBuffer,
         lumaStride: Int,
         detections: List<Detection>,
         recoveryCandidates: List<Detection> = emptyList(),
@@ -35,7 +36,8 @@ class UltralyticsTrackerSession(
     ): List<NativeTrackedDetection> {
         check(handle != 0L) { "Tracker session is closed" }
         require(frameWidth > 0 && frameHeight > 0 && lumaStride >= frameWidth)
-        require(luma.size >= lumaStride * frameHeight)
+        require(lumaBuffer.isDirect && lumaBuffer.remaining() >= lumaStride * frameHeight)
+        val luma = lumaBuffer.slice()
         val rows = FloatArray(detections.size * 6)
         detections.forEachIndexed { index, detection ->
             val base = index * 6
