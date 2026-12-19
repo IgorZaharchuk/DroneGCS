@@ -535,8 +535,8 @@ class TestLabActivity : Activity() {
                     report = buildReport(),
                     logFile = sessionLogFile,
                     telemetryFile = telemetryFile,
-                    detectionDiffFile = File(filesDir, "yolo11n-vs-yolo26n-diff.csv"),
                     trackerCsvFile = File(filesDir, "ultralytics-tracker-video.csv"),
+                    w8a8CsvFile = File(filesDir, "yolo26-w8a8-1280-htp.csv"),
                 )
                 runOnUiThread {
                     appendLog("INFO", "Diagnostic archive saved: $uri")
