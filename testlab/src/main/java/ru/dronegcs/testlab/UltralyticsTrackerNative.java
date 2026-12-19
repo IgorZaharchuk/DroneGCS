@@ -11,6 +11,7 @@ public final class UltralyticsTrackerNative {
     private UltralyticsTrackerNative() {}
 
     public static native long nativeCreate(float confidenceThreshold);
+    public static native long nativeCreateConfigured(float confidenceThreshold, int featureMask);
     public static native void nativeReset(long handle);
     public static native void nativeDestroy(long handle);
 
