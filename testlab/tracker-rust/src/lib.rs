@@ -269,7 +269,7 @@ pub extern "system" fn Java_ru_dronegcs_testlab_UltralyticsTrackerNative_nativeU
     pts_ns: jni::sys::jlong,
     frame_width: jni::sys::jint,
     frame_height: jni::sys::jint,
-    luma_rows: jni::objects::JByteArray<'_>,
+    luma_buffer: jni::objects::JByteBuffer<'_>,
     luma_stride: jni::sys::jint,
     detection_rows: jni::objects::JFloatArray<'_>,
     recovery_rows: jni::objects::JFloatArray<'_>,
@@ -291,18 +291,22 @@ pub extern "system" fn Java_ru_dronegcs_testlab_UltralyticsTrackerNative_nativeU
         return fail(&mut env, "invalid source timestamp or frame dimensions");
     }
 
-    let luma_len = match env.get_array_length(&luma_rows) {
-        Ok(value) => value as usize,
+    let required_luma = (luma_stride as usize).saturating_mul(frame_height as usize);
+    let luma_capacity = match env.get_direct_buffer_capacity(&luma_buffer) {
+        Ok(value) => value,
         Err(error) => return fail(&mut env, &error.to_string()),
     };
-    if luma_len < (luma_stride as usize).saturating_mul(frame_height as usize) {
-        return fail(&mut env, "luma plane is shorter than rowStride * frameHeight");
+    if luma_capacity < required_luma as isize {
+        return fail(&mut env, "direct luma buffer is shorter than rowStride * frameHeight");
     }
-    let mut raw_luma = vec![0_i8; luma_len];
-    if let Err(error) = env.get_byte_array_region(&luma_rows, 0, &mut raw_luma) {
-        return fail(&mut env, &error.to_string());
+    let luma_ptr = match env.get_direct_buffer_address(&luma_buffer) {
+        Ok(value) => value,
+        Err(error) => return fail(&mut env, &error.to_string()),
+    };
+    if luma_ptr.is_null() {
+        return fail(&mut env, "luma input must be a direct ByteBuffer");
     }
-    let luma: Vec<u8> = raw_luma.into_iter().map(|value| value as u8).collect();
+    let luma = unsafe { std::slice::from_raw_parts(luma_ptr, required_luma) };
 
     let detection_len = match env.get_array_length(&detection_rows) {
         Ok(value) => value as usize,
@@ -378,7 +382,7 @@ pub extern "system" fn Java_ru_dronegcs_testlab_UltralyticsTrackerNative_nativeU
         pts_ns as u64,
         frame_width as usize,
         frame_height as usize,
-        &luma,
+        luma,
         luma_stride as usize,
         &detections,
         &recovery_candidates,
