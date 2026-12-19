@@ -79,6 +79,7 @@ internal object UltralyticsTrackerVideoBenchmark {
             scoreActivation = YoloScoreActivation.NONE,
             coordinateUnits = YoloCoordinateUnits.NORMALIZED,
             confidenceThreshold = 0.25f,
+            candidateConfidenceThreshold = 0.065f,
             iouThreshold = 0.45f,
             maxDetections = MAX_DETECTIONS,
             classAwareNms = true,
@@ -299,6 +300,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                         luma = luma,
                         lumaStride = plane.rowStride,
                         detections = detections,
+                        recoveryCandidates = decoded.preNmsCandidates,
                         p3Descriptors = features,
                     )
                     val trackerMs = elapsedMs(trackedStarted)
