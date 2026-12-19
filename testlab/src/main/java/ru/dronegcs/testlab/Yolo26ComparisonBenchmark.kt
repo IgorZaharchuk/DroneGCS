@@ -32,7 +32,6 @@ internal object Yolo26ComparisonBenchmark {
     private const val CLASS_COUNT = 80
     private const val WARMUP = 30
     private const val MEASURED = 960
-    private const val PAD = 114f / 255f
     private const val MATCH_IOU = 0.50
 
     private data class CandidateTiming(
@@ -304,7 +303,15 @@ internal object Yolo26ComparisonBenchmark {
             check(baselineDetections.any { it.isNotEmpty() }) { "YOLO11n baseline produced no detections" }
             check(candidateDetections.any { it.isNotEmpty() }) { "YOLO26n produced no detections" }
 
-            val agreement = agreement(baselineDetections, candidateDetections)
+            val diff = compareDetections(baselineDetections, candidateDetections)
+            val diffFile = File(context.filesDir, "yolo11n-vs-yolo26n-diff.csv")
+            writeDiffCsv(diffFile, diff)
+            val perClassDiff = diff.byClass.entries
+                .sortedBy { it.key }
+                .joinToString("|") { (classId, counts) ->
+                    val label = Yolo11CocoLabels.names.getOrNull(classId) ?: "class-$classId"
+                    "$label:onlyYOLO11=${counts.first},onlyYOLO26=${counts.second}"
+                }
             val thermalAfterCandidate = thermalStatus(power)
             val report = buildString {
                 append("benchmark=TestLab-YOLO11n-vs-YOLO26n; source=testvideo-v1.mp4; decodedFrame=$frameSize; ")
@@ -321,7 +328,9 @@ internal object Yolo26ComparisonBenchmark {
                 append("candidateReadback[p50/p95/max]=${stats(readbackTimes)}; ")
                 append("candidateDecode[p50/p95/max]=${stats(decodeTimes)}; ")
                 append("baselineDetections=${baselineDetections.sumOf { it.size }}; candidateDetections=${candidateDetections.sumOf { it.size }}; ")
-                append("agreementIoU50Precision=${fmt(agreement.first * 100.0)}%; agreementIoU50Recall=${fmt(agreement.second * 100.0)}%; ")
+                append("matchedIoU50=${diff.matched}; onlyYOLO11=${diff.onlyBaseline.size}; onlyYOLO26=${diff.onlyCandidate.size}; ")
+                append("perClassDiff={${perClassDiff}}; ")
+                append("diffCsv=yolo11n-vs-yolo26n-diff.csv (included in ZIP archive); ")
                 append("thermal=${thermalName(thermalBefore)}->baseline:${thermalName(thermalAfterBaseline)}->candidate:${thermalName(thermalAfterCandidate)}; ")
                 append("preprocess=Vulkan-NV21-to-CHW-FP32; candidateTransport=FastRPC-one-copy; ")
                 append("note=offline same-frame replay, not live USB FPS; agreement is a consistency proxy, not ground-truth mAP")
@@ -369,39 +378,160 @@ internal object Yolo26ComparisonBenchmark {
         return value.toDouble()
     }
 
-    private fun agreement(
+    private data class DetectionDiff(
+        val frame: Int,
+        val detection: Detection,
+    )
+
+    private data class DiffSummary(
+        val matched: Int,
+        val onlyBaseline: List<DetectionDiff>,
+        val onlyCandidate: List<DetectionDiff>,
+        val byClass: Map<Int, Pair<Int, Int>>,
+    )
+
+    /**
+     * Match detections independently per frame and class. Hungarian assignment maximizes
+     * match cardinality first, then total IoU; pairs below MATCH_IOU are never accepted.
+     */
+    private fun compareDetections(
         baseline: List<List<Detection>>,
         candidate: List<List<Detection>>,
-    ): Pair<Double, Double> {
-        var expectedCount = 0
-        var actualCount = 0
+    ): DiffSummary {
+        require(baseline.size == candidate.size) { "Frame count differs between models" }
+        val onlyBaseline = ArrayList<DetectionDiff>()
+        val onlyCandidate = ArrayList<DetectionDiff>()
         var matched = 0
-        for (frameIndex in baseline.indices) {
-            val references = baseline[frameIndex]
-            val candidates = candidate[frameIndex]
-            expectedCount += references.size
-            actualCount += candidates.size
-            val used = BooleanArray(candidates.size)
-            for (reference in references) {
-                var best = -1
-                var bestIou = MATCH_IOU
-                for (index in candidates.indices) {
-                    val detection = candidates[index]
-                    if (used[index] || detection.classId != reference.classId) continue
-                    val overlap = iou(reference, detection)
-                    if (overlap >= bestIou) {
-                        best = index
-                        bestIou = overlap
+
+        baseline.indices.forEach { frameIndex ->
+            val refs = baseline[frameIndex]
+            val tests = candidate[frameIndex]
+            val classIds = (refs.asSequence().map { it.classId } + tests.asSequence().map { it.classId }).toSet()
+            for (classId in classIds) {
+                val classRefs = refs.filter { it.classId == classId }
+                val classTests = tests.filter { it.classId == classId }
+                val assignment = maximumIouAssignment(classRefs, classTests)
+                val usedTests = BooleanArray(classTests.size)
+                assignment.forEachIndexed { refIndex, testIndex ->
+                    if (testIndex >= 0) {
+                        usedTests[testIndex] = true
+                        matched++
+                    } else {
+                        onlyBaseline += DetectionDiff(frameIndex + 1, classRefs[refIndex])
                     }
                 }
-                if (best >= 0) {
-                    used[best] = true
-                    matched++
+                classTests.forEachIndexed { index, detection ->
+                    if (!usedTests[index]) onlyCandidate += DetectionDiff(frameIndex + 1, detection)
                 }
             }
         }
-        return (if (actualCount == 0) 1.0 else matched.toDouble() / actualCount) to
-            (if (expectedCount == 0) 1.0 else matched.toDouble() / expectedCount)
+
+        val byClass = (onlyBaseline.map { it.detection.classId } + onlyCandidate.map { it.detection.classId })
+            .distinct()
+            .associateWith { classId ->
+                onlyBaseline.count { it.detection.classId == classId } to
+                    onlyCandidate.count { it.detection.classId == classId }
+            }
+        return DiffSummary(matched, onlyBaseline, onlyCandidate, byClass)
+    }
+
+    /** Returns the candidate index for each reference, or -1 when no IoU>=MATCH_IOU pair exists. */
+    private fun maximumIouAssignment(refs: List<Detection>, tests: List<Detection>): IntArray {
+        val rows = refs.size
+        val columns = tests.size
+        if (rows == 0) return IntArray(0)
+        if (columns == 0) return IntArray(rows) { -1 }
+        val size = maxOf(rows, columns)
+        val weights = Array(size) { DoubleArray(size) }
+        for (row in 0 until rows) {
+            for (column in 0 until columns) {
+                val overlap = iou(refs[row], tests[column])
+                if (overlap >= MATCH_IOU) {
+                    // Cardinality dominates; IoU breaks ties between equally large matchings.
+                    weights[row][column] = 1.0 + overlap * 0.001
+                }
+            }
+        }
+
+        // Hungarian algorithm for a square minimum-cost matrix (cost = -weight).
+        val u = DoubleArray(size + 1)
+        val v = DoubleArray(size + 1)
+        val p = IntArray(size + 1)
+        val way = IntArray(size + 1)
+        for (i in 1..size) {
+            p[0] = i
+            var j0 = 0
+            val minv = DoubleArray(size + 1) { Double.POSITIVE_INFINITY }
+            val used = BooleanArray(size + 1)
+            do {
+                used[j0] = true
+                val i0 = p[j0]
+                var delta = Double.POSITIVE_INFINITY
+                var j1 = 0
+                for (j in 1..size) {
+                    if (used[j]) continue
+                    val current = -weights[i0 - 1][j - 1] - u[i0] - v[j]
+                    if (current < minv[j]) {
+                        minv[j] = current
+                        way[j] = j0
+                    }
+                    if (minv[j] < delta) {
+                        delta = minv[j]
+                        j1 = j
+                    }
+                }
+                for (j in 0..size) {
+                    if (used[j]) {
+                        u[p[j]] += delta
+                        v[j] -= delta
+                    } else {
+                        minv[j] -= delta
+                    }
+                }
+                j0 = j1
+            } while (p[j0] != 0)
+            do {
+                val j1 = way[j0]
+                p[j0] = p[j1]
+                j0 = j1
+            } while (j0 != 0)
+        }
+
+        val assignment = IntArray(rows) { -1 }
+        for (column in 1..size) {
+            val row = p[column] - 1
+            val candidateIndex = column - 1
+            if (row in 0 until rows && candidateIndex in 0 until columns &&
+                weights[row][candidateIndex] > 0.0
+            ) {
+                assignment[row] = candidateIndex
+            }
+        }
+        return assignment
+    }
+
+    private fun writeDiffCsv(file: File, diff: DiffSummary) {
+        fun csv(value: String) = "\"" + value.replace("\"", "\"\"") + "\""
+        val output = buildString {
+            appendLine("frame,model_only,class_id,class,confidence,left_norm,top_norm,right_norm,bottom_norm,iou_threshold")
+            (diff.onlyBaseline.map { "YOLO11n" to it } + diff.onlyCandidate.map { "YOLO26n" to it })
+                .sortedWith(compareBy<Pair<String, DetectionDiff>> { it.second.frame }.thenBy { it.first }
+                    .thenBy { it.second.detection.classId })
+                .forEach { (model, item) ->
+                    val detection = item.detection
+                    append(item.frame).append(',')
+                    append(model).append(',')
+                    append(detection.classId).append(',')
+                    append(csv(detection.label)).append(',')
+                    append(fmt(detection.confidence.toDouble())).append(',')
+                    append(fmt(detection.box.left.toDouble())).append(',')
+                    append(fmt(detection.box.top.toDouble())).append(',')
+                    append(fmt(detection.box.right.toDouble())).append(',')
+                    append(fmt(detection.box.bottom.toDouble())).append(',')
+                    appendLine(fmt(MATCH_IOU))
+                }
+        }
+        file.writeText(output, Charsets.UTF_8)
     }
 
     private fun iou(a: Detection, b: Detection): Double {
