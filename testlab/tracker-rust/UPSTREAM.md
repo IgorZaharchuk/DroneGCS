@@ -18,16 +18,16 @@ The extraction excludes the general tracker dispatcher, other tracker families, 
 ## Current integration
 
 - Android JNI exports are exposed through `UltralyticsTrackerNative.java`; the Kotlin `UltralyticsTrackerSession` owns the native handle and serializes access.
-- The JNI library is built for `aarch64-linux-android` and staged into the Test Lab APK.
-- Inputs are source-frame XYXY detections, low-score pre-NMS recovery candidates, classes, confidence values, PTS nanoseconds, a borrowed luma plane with row stride, and optional row-aligned P3 descriptors.
+- The JNI library is built for `aarch64-linux-android`; Test Lab and Production package their respective JNI adapters against the same Rust crate.
+- Inputs are source-frame XYXY tracker rows, low-score NMS rows, loose-NMS recovery rows, classes, confidence values, PTS nanoseconds, a borrowed direct Y-plane ByteBuffer with row stride, and optional row-aligned P3 descriptors.
 - Each descriptor is 256 FP32 values (four sampled P3 points × 64 channels). The upstream tracker normalizes the full descriptor and pools each group of four adjacent values to its 64-value scene-relative feature vector.
 - Timestamp deltas come from source PTS. Non-increasing PTS resets the tracking epoch.
 - The wrapper uses the upstream tracker thresholds `low=0.1`, `new=0.25`, `max_age=10s`; the detector confidence threshold is passed to the tracker.
 - No second detector inference and no separate ReID model are used.
 
-## Explicitly incomplete upstream behavior
+## Implementation and validation status
 
-- Sparse optical-flow GMC is ported from the pinned upstream implementation and consumes the NV21/YUV luma plane directly (no RGB/Bitmap conversion). It estimates a similarity warp with pyramidal Lucas–Kanade flow and RANSAC; validation against synthetic motion and Fold 7 video remains required.
+- Sparse optical-flow GMC is ported from the pinned upstream implementation and borrows the NV21/YUV luma plane from a direct ByteBuffer (no full-frame Java byte-array copy, RGB or Bitmap conversion). It estimates a similarity warp with pyramidal Lucas–Kanade flow and RANSAC; validation against synthetic motion and Fold 7 video remains required.
 - Tracker association receives low-score NMS rows down to 0.065. A separate loose-NMS set (IoU 0.8, capped at 300) is passed to the upstream lost-box recovery path; the normal NMS contract remains IoU 0.45/max 100.
 - Visual playback, YOLO11n-vs-YOLO26n tracker comparison and track-quality evaluation remain pending.
 - No production detector, preview, navigation, guidance or MAVLink behavior is changed.
