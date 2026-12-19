@@ -56,8 +56,10 @@ class Yolo11nReducedCopyDetector(
         )
     )
 
+    private val modelFamily: String = if (modelAsset.startsWith("yolo26n-")) "YOLO26n" else "YOLO11n"
+
     override val backendName: String =
-        "Vulkan reduced-copy + LiteRT Qualcomm HTP / YOLO11n ${inputSize}x${inputSize} / ${modelAsset}"
+        "Vulkan reduced-copy + LiteRT Qualcomm HTP / $modelFamily ${inputSize}x${inputSize} / ${modelAsset}"
 
     override fun initialize() {
         check(!closed && initReport == "Not initialized") { "Detector is already initialized or closed" }
@@ -67,9 +69,12 @@ class Yolo11nReducedCopyDetector(
         require(htpVtcmSizeMb == -1 || htpVtcmSizeMb == 0 || htpVtcmSizeMb == 8) {
             "Unsupported HTP VTCM profile: ${if (htpVtcmSizeMb == -1) "MAX" else "$htpVtcmSizeMb MiB"}"
         }
-        require(modelAsset == "yolo11n-$inputSize.tflite" ||
-            (modelAsset == "yolo11n-$inputSize-w16a32.tflite" && (inputSize == 960 || inputSize == 1280))) {
-            "Unsupported production YOLO11n model asset: $modelAsset"
+        require(
+            modelAsset == "yolo11n-$inputSize.tflite" ||
+            (modelAsset == "yolo11n-$inputSize-w16a32.tflite" && (inputSize == 960 || inputSize == 1280)) ||
+            (modelAsset == "yolo26n-960.tflite" && inputSize == 960)
+        ) {
+            "Unsupported production model asset: $modelAsset"
         }
         check(VulkanYuvPreprocessor.deviceInfo().startsWith("READY | ")) {
             "Vulkan compute is unavailable: ${VulkanYuvPreprocessor.deviceInfo()}"
