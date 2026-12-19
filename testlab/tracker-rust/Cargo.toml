@@ -1,0 +1,15 @@
+[package]
+name = "dronegcs-ultralytics-tracker"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+publish = false
+
+[lib]
+name = "dronegcs_ultralytics_tracker"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+ndarray = "0.17"
+jni = "0.21"

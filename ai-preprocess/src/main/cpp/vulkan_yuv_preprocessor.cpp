@@ -814,14 +814,23 @@ struct ReducedCopyHtpSession {
     std::string modelPath;
     size_t inputElements = 0;
     size_t outputElements = 0;
+    size_t p3OutputElements = 0;
+    size_t p3Channels = 0;
+    int p3GridWidth = 0;
+    int p3GridHeight = 0;
+    bool p3IsInt8 = false;
+    float p3Scale = 1.0f;
+    int64_t p3ZeroPoint = 0;
+    bool includeP3 = false;
     std::string inputType;
     std::string outputType;
+    std::string p3OutputType;
 };
 std::unique_ptr<ReducedCopyHtpSession> gReducedCopySession;
 
 std::string initializeReducedCopyHtpSession(
     const std::string& modelPath, const std::string& nativeLibraryDir,
-    int inputSize, int vtcmSizeMb, bool requireFastRpc = false) {
+    int inputSize, int vtcmSizeMb, bool requireFastRpc = false, bool includeP3 = false) {
     if (inputSize != 960 && inputSize != 1280) {
         return "FAIL | Reduced-copy supports 960 or 1280 FP32 profiles only";
     }
@@ -832,16 +841,27 @@ std::string initializeReducedCopyHtpSession(
     if (gReducedCopySession && gReducedCopySession->inputSize == inputSize &&
         gReducedCopySession->vtcmSizeMb == vtcmSizeMb &&
         gReducedCopySession->modelPath == modelPath &&
+        gReducedCopySession->includeP3 == includeP3 &&
         (!requireFastRpc || gReducedCopySession->inputType == "FastRPC")) {
         return "PASS | persistentHtpSession=reused; htpPerformanceMode=BURST; vtcmSizeMb=" +
             vtcmLabel + "; requireFastRpc=" + (requireFastRpc ? "yes" : "no") + "; inputType=" +
-            gReducedCopySession->inputType + "; outputType=" + gReducedCopySession->outputType;
+            gReducedCopySession->inputType + "; outputType=" + gReducedCopySession->outputType +
+            "; p3Enabled=" + (includeP3 ? "yes" : "no") +
+            (includeP3 ? "; p3OutputType=" + gReducedCopySession->p3OutputType +
+                "; p3Elements=" + std::to_string(gReducedCopySession->p3OutputElements) +
+                "; p3Channels=" + std::to_string(gReducedCopySession->p3Channels) +
+                "; p3Grid=" + std::to_string(gReducedCopySession->p3GridWidth) + "x" +
+                    std::to_string(gReducedCopySession->p3GridHeight) +
+                "; p3Quantization=" + (gReducedCopySession->p3IsInt8 ? "INT8" : "FP32") +
+                (gReducedCopySession->p3IsInt8 ? "; p3Scale=" + std::to_string(gReducedCopySession->p3Scale) +
+                    "; p3ZeroPoint=" + std::to_string(gReducedCopySession->p3ZeroPoint) : std::string()) : std::string());
     }
     gReducedCopySession.reset();
     auto session = std::make_unique<ReducedCopyHtpSession>();
     session->inputSize = inputSize;
     session->vtcmSizeMb = vtcmSizeMb;
     session->modelPath = modelPath;
+    session->includeP3 = includeP3;
     std::vector<EnvironmentOptions::Option> environmentOptions;
     environmentOptions.emplace_back(EnvironmentOptions::Tag::kDispatchLibraryDir, nativeLibraryDir.c_str());
     environmentOptions.emplace_back(EnvironmentOptions::Tag::kCompilerPluginLibraryDir, nativeLibraryDir.c_str());
@@ -881,6 +901,57 @@ std::string initializeReducedCopyHtpSession(
     auto inputReq = session->model->GetInputBufferRequirements(0);
     auto outputReq = session->model->GetOutputBufferRequirements(0);
     if (!inputReq || !outputReq) return "FAIL | HTP input/output requirements unavailable";
+    size_t p3OutputElements = 0;
+    size_t p3OutputBytes = 0;
+    std::vector<TensorBuffer> p3OutputBuffers;
+    if (includeP3) {
+        auto p3OutputReq = session->model->GetOutputBufferRequirements(1);
+        auto p3Type = session->model->GetOutputTensorType(0, 1);
+        if (!p3OutputReq || !p3Type) return "UNSUPPORTED | HTP model does not expose a second P3 output";
+        const auto p3ElementType = p3Type->ElementType();
+        const bool p3IsFloat32 = p3ElementType == ElementType::Float32;
+        const bool p3IsInt8 = p3ElementType == ElementType::Int8;
+        if (!p3IsFloat32 && !p3IsInt8) {
+            return "UNSUPPORTED | P3 output must be FP32 or INT8";
+        }
+        const int expectedGrid = inputSize / 8;
+        const size_t expectedP3Elements = size_t(64) * expectedGrid * expectedGrid;
+        const size_t expectedP3Bytes = expectedP3Elements * (p3IsInt8 ? sizeof(int8_t) : sizeof(float));
+        const auto dimensions = p3Type->Layout().Dimensions();
+        auto elements = p3Type->Layout().NumElements();
+        auto bytes = p3Type->Bytes();
+        if (dimensions.size() != 4 || dimensions[0] != 1 || dimensions[1] != 64 ||
+            dimensions[2] != expectedGrid || dimensions[3] != expectedGrid ||
+            !elements || !bytes || *elements != expectedP3Elements || *bytes != expectedP3Bytes) {
+            return "FAIL | P3 output shape/byte size does not match [1,64,inputSize/8,inputSize/8]";
+        }
+        float p3Scale = 1.0f;
+        int64_t p3ZeroPoint = 0;
+        if (p3IsInt8) {
+            auto qType = session->model->GetOutputTensorQTypeId(0, 1);
+            auto quantization = session->model->GetOutputTensorPerTensorQuantization(0, 1);
+            if (!qType || *qType != QuantizationTypeId::PerTensor || !quantization) {
+                return "UNSUPPORTED | INT8 P3 requires per-tensor quantization metadata";
+            }
+            p3Scale = quantization->scale;
+            p3ZeroPoint = quantization->zero_point;
+            if (!std::isfinite(p3Scale) || p3Scale <= 0.0f ||
+                p3ZeroPoint < -128 || p3ZeroPoint > 127) {
+                return "FAIL | INT8 P3 quantization scale/zero-point is invalid";
+            }
+        }
+        p3OutputElements = *elements;
+        p3OutputBytes = *bytes;
+        session->p3GridWidth = expectedGrid;
+        session->p3GridHeight = expectedGrid;
+        session->p3IsInt8 = p3IsInt8;
+        session->p3Scale = p3Scale;
+        session->p3ZeroPoint = p3ZeroPoint;
+        auto p3OutputBuffer = TensorBuffer::CreateManagedFromRequirements(
+            *session->environment, *p3Type, *p3OutputReq);
+        if (!p3OutputBuffer) return "UNSUPPORTED | HTP P3 output TensorBuffer allocation failed";
+        p3OutputBuffers.emplace_back(std::move(*p3OutputBuffer));
+    }
     auto inputTypes = inputReq->SupportedTypes();
     if (!inputTypes) return "FAIL | HTP input supported buffer types unavailable";
     const bool supportsFastRpc =
@@ -929,9 +1000,17 @@ std::string initializeReducedCopyHtpSession(
     auto outputBuffer = TensorBuffer::CreateManagedFromRequirements(
         *session->environment, *outputType, *outputReq);
     if (!outputBuffer) return "FAIL | HTP managed output TensorBuffer allocation failed";
-
     auto actualInputType = inputBuffer->BufferType();
     auto actualOutputType = outputBuffer->BufferType();
+    std::string p3OutputName;
+    if (includeP3) {
+        auto actualP3OutputType = p3OutputBuffers[0].BufferType();
+        auto packedP3 = p3OutputBuffers[0].PackedSize();
+        if (!actualP3OutputType || !packedP3 || *packedP3 < p3OutputBytes) {
+            return "FAIL | HTP P3 output TensorBuffer does not satisfy the tensor contract";
+        }
+        p3OutputName = managedBufferTypeName(*actualP3OutputType);
+    }
     if (!actualInputType || !actualOutputType) {
         return "FAIL | HTP TensorBuffer type query failed";
     }
@@ -948,14 +1027,18 @@ std::string initializeReducedCopyHtpSession(
         *packedOutput < *outputTensorBytes) {
         return "FAIL | HTP TensorBuffer packed sizes do not satisfy YOLO tensor contract";
     }
-
     session->inputType = managedBufferTypeName(*actualInputType);
     session->outputType = managedBufferTypeName(*actualOutputType);
+    session->p3OutputType = p3OutputName;
     session->inputSize = inputSize;
     session->inputElements = size_t(3) * inputSize * inputSize;
     session->outputElements = *outputElements;
+    session->p3OutputElements = p3OutputElements;
+    session->p3Channels = includeP3 ? p3OutputElements /
+        (size_t(session->p3GridWidth) * session->p3GridHeight) : 0;
     session->inputs.emplace_back(std::move(*inputBuffer));
     session->outputs.emplace_back(std::move(*outputBuffer));
+    if (includeP3) session->outputs.emplace_back(std::move(p3OutputBuffers[0]));
 
     // Verify that the shared allocation exposes the same address through Lock
     // and the corresponding Qualcomm shared-buffer API before accepting frames.
@@ -994,6 +1077,15 @@ std::string initializeReducedCopyHtpSession(
     return "PASS | persistentHtpSession=ready; nonCpuFullyAccelerated=yes; htpPerformanceMode=BURST; vtcmSizeMb=" +
         vtcmLabel + "; requireFastRpc=" + (requireFastRpc ? "yes" : "no") + "; inputType=" +
         gReducedCopySession->inputType + "; outputType=" + gReducedCopySession->outputType +
+        "; p3Enabled=" + (includeP3 ? "yes" : "no") +
+        (includeP3 ? "; p3OutputType=" + gReducedCopySession->p3OutputType +
+            "; p3Elements=" + std::to_string(gReducedCopySession->p3OutputElements) +
+            "; p3Channels=" + std::to_string(gReducedCopySession->p3Channels) +
+            "; p3Grid=" + std::to_string(gReducedCopySession->p3GridWidth) + "x" +
+                std::to_string(gReducedCopySession->p3GridHeight) +
+            "; p3Quantization=" + (gReducedCopySession->p3IsInt8 ? "INT8" : "FP32") +
+            (gReducedCopySession->p3IsInt8 ? "; p3Scale=" + std::to_string(gReducedCopySession->p3Scale) +
+                "; p3ZeroPoint=" + std::to_string(gReducedCopySession->p3ZeroPoint) : std::string()) : std::string()) +
         "; sharedInputAddressMatch=yes; sharedInputFdValid=yes; inputBytes=" +
         std::to_string(gReducedCopySession->inputElements * sizeof(float)) +
         "; outputElements=" + std::to_string(gReducedCopySession->outputElements);
@@ -1081,6 +1173,95 @@ std::string runReducedCopyNv21Htp(
         " read=" + std::to_string(readMs);
 }
 
+std::string sampleP3Features(JNIEnv* env, jfloatArray pointsArray, jfloatArray featuresArray) {
+    if (!gReducedCopySession || !gReducedCopySession->includeP3 ||
+        gReducedCopySession->outputs.size() < 2 || !pointsArray || !featuresArray) {
+        return "FAIL | P3 HTP session or arrays unavailable";
+    }
+    const jsize pointsLength = env->GetArrayLength(pointsArray);
+    const jsize featuresLength = env->GetArrayLength(featuresArray);
+    if (pointsLength <= 0 || pointsLength % 8 != 0) {
+        return "FAIL | P3 sample points must contain four (x,y) points per detection";
+    }
+    const size_t detections = static_cast<size_t>(pointsLength / 8);
+    const size_t channels = gReducedCopySession->p3Channels;
+    const size_t expectedFeatures = detections * 4u * channels;
+    if (featuresLength != static_cast<jsize>(expectedFeatures)) {
+        return "FAIL | P3 feature output array size mismatch";
+    }
+    std::vector<jfloat> points(static_cast<size_t>(pointsLength));
+    env->GetFloatArrayRegion(pointsArray, 0, pointsLength, points.data());
+    if (env->ExceptionCheck()) return "FAIL | Unable to read P3 sample coordinates";
+
+    const auto lockStart = std::chrono::steady_clock::now();
+    auto p3Lock = gReducedCopySession->outputs[1].Lock(TensorBuffer::LockMode::kRead);
+    const double lockMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - lockStart).count();
+    if (!p3Lock || !*p3Lock) return "FAIL | HTP P3 output Lock(kRead) failed";
+    const auto* p3Bytes = static_cast<const uint8_t*>(*p3Lock);
+    const auto* p3Floats = static_cast<const float*>(*p3Lock);
+    std::vector<jfloat> features(expectedFeatures);
+    const int kWidth = gReducedCopySession->p3GridWidth;
+    const int kHeight = gReducedCopySession->p3GridHeight;
+    const size_t kPlane = static_cast<size_t>(kWidth) * kHeight;
+    const auto readP3 = [&](size_t index) -> float {
+        if (gReducedCopySession->p3IsInt8) {
+            const int8_t q = reinterpret_cast<const int8_t*>(p3Bytes)[index];
+            return (static_cast<int32_t>(q) -
+                static_cast<int32_t>(gReducedCopySession->p3ZeroPoint)) *
+                gReducedCopySession->p3Scale;
+        }
+        return p3Floats[index];
+    };
+    const auto sampleStart = std::chrono::steady_clock::now();
+    for (size_t detection = 0; detection < detections; ++detection) {
+        for (size_t point = 0; point < 4; ++point) {
+            const size_t pointIndex = detection * 8u + point * 2u;
+            if (!std::isfinite(points[pointIndex]) || !std::isfinite(points[pointIndex + 1])) {
+                gReducedCopySession->outputs[1].Unlock();
+                return "FAIL | P3 sample coordinate is not finite";
+            }
+            const float x = std::clamp(points[pointIndex], 0.0f, float(kWidth - 1));
+            const float y = std::clamp(points[pointIndex + 1], 0.0f, float(kHeight - 1));
+            const int x0 = static_cast<int>(std::floor(x));
+            const int y0 = static_cast<int>(std::floor(y));
+            const int x1 = std::min(x0 + 1, kWidth - 1);
+            const int y1 = std::min(y0 + 1, kHeight - 1);
+            const float wx = x - x0;
+            const float wy = y - y0;
+            float norm2 = 0.0f;
+            const size_t base = (detection * 4u + point) * channels;
+            for (size_t channel = 0; channel < channels; ++channel) {
+                const size_t channelOffset = channel * kPlane;
+                const float v00 = readP3(channelOffset + static_cast<size_t>(y0) * kWidth + x0);
+                const float v01 = readP3(channelOffset + static_cast<size_t>(y0) * kWidth + x1);
+                const float v10 = readP3(channelOffset + static_cast<size_t>(y1) * kWidth + x0);
+                const float v11 = readP3(channelOffset + static_cast<size_t>(y1) * kWidth + x1);
+                const float top = v00 + wx * (v01 - v00);
+                const float bottom = v10 + wx * (v11 - v10);
+                const float value = top + wy * (bottom - top);
+                features[base + channel] = value;
+                norm2 += value * value;
+            }
+            const float invNorm = 1.0f / std::max(std::sqrt(norm2), 1.0e-12f);
+            for (size_t channel = 0; channel < channels; ++channel) {
+                features[base + channel] *= invNorm;
+            }
+        }
+    }
+    const double sampleMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - sampleStart).count();
+    auto unlock = gReducedCopySession->outputs[1].Unlock();
+    if (!unlock) return "FAIL | HTP P3 output Unlock failed";
+    env->SetFloatArrayRegion(featuresArray, 0, featuresLength, features.data());
+    if (env->ExceptionCheck()) return "FAIL | JNI failed to copy sampled P3 descriptors";
+    return "PASS | p3Channels=" + std::to_string(channels) +
+        "; detections=" + std::to_string(detections) +
+        "; p3LockMs=" + std::to_string(lockMs) +
+        "; p3SampleMs=" + std::to_string(sampleMs);
+}
+
+
 #endif
 
 }
@@ -1103,6 +1284,37 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInitReducedCopyHtpSes
     {
         std::lock_guard<std::mutex> lock(gMutex);
         report = initializeReducedCopyHtpSession(model, libs, inputSize, vtcmSizeMb, false);
+    }
+    if (report.rfind("PASS | ", 0) == 0) {
+        report += "; initMs=" + std::to_string(std::chrono::duration<double, std::milli>(
+            std::chrono::steady_clock::now() - started).count());
+    }
+#else
+    report = "UNSUPPORTED | LiteRT C++ SDK was not staged for this build";
+#endif
+    env->ReleaseStringUTFChars(modelPath, model);
+    env->ReleaseStringUTFChars(nativeLibraryDir, libs);
+    return env->NewStringUTF(report.c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInitFastRpcReducedCopyHtpSessionWithP3(
+    JNIEnv* env, jobject, jstring modelPath, jstring nativeLibraryDir,
+    jint inputSize, jint vtcmSizeMb) {
+    if (!modelPath || !nativeLibraryDir) return env->NewStringUTF("FAIL | Missing model or native library path");
+    const char* model = env->GetStringUTFChars(modelPath, nullptr);
+    const char* libs = env->GetStringUTFChars(nativeLibraryDir, nullptr);
+    if (!model || !libs) {
+        if (model) env->ReleaseStringUTFChars(modelPath, model);
+        if (libs) env->ReleaseStringUTFChars(nativeLibraryDir, libs);
+        return env->NewStringUTF("FAIL | Unable to read model or native library path");
+    }
+    std::string report;
+#if DRONEGCS_HAS_LITERT_CPP
+    const auto started = std::chrono::steady_clock::now();
+    {
+        std::lock_guard<std::mutex> lock(gMutex);
+        report = initializeReducedCopyHtpSession(model, libs, inputSize, vtcmSizeMb, true, true);
     }
     if (report.rfind("PASS | ", 0) == 0) {
         report += "; initMs=" + std::to_string(std::chrono::duration<double, std::milli>(
@@ -1168,6 +1380,18 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeRunReducedCopyNv21Htp
         width, height, rowStride, rotation, inputSize, pad, outputArray);
 #else
     report = "UNSUPPORTED | LiteRT C++ SDK was not staged for this build";
+#endif
+    return env->NewStringUTF(report.c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSampleP3Features(
+    JNIEnv* env, jobject, jfloatArray points, jfloatArray features) {
+#if DRONEGCS_HAS_LITERT_CPP
+    std::lock_guard<std::mutex> lock(gMutex);
+    const std::string report = sampleP3Features(env, points, features);
+#else
+    const std::string report = "UNSUPPORTED | LiteRT C++ SDK was not staged for this build";
 #endif
     return env->NewStringUTF(report.c_str());
 }

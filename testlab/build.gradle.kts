@@ -8,6 +8,9 @@ val droneGcsGitSha = providers.gradleProperty("dronegcs.gitSha")
     .orElse(providers.environmentVariable("GITHUB_SHA"))
     .getOrElse("unknown")
 val qnnStage = layout.buildDirectory.dir("qnnJniLibs")
+val trackerRustDir = layout.projectDirectory.dir("tracker-rust")
+val trackerJniStage = layout.buildDirectory.dir("trackerRustJniLibs")
+val trackerRustTarget = "aarch64-linux-android"
 
 android {
     namespace = "ru.dronegcs.testlab"
@@ -31,6 +34,8 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+
+    sourceSets["main"].jniLibs.srcDir(trackerJniStage)
 
     if (qnnLibsDir != null) {
         sourceSets["main"].jniLibs.srcDir(qnnStage.get().asFile)
@@ -70,3 +75,29 @@ dependencies {
     implementation("com.google.ai.edge.litert:litert:2.4.1")
     implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.1")
 }
+
+val trackerNdkLinker = android.ndkDirectory.resolve(
+    "toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang",
+)
+val buildUltralyticsTracker by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Build the Test Lab-only Rust Ultralytics Tracker for Android arm64"
+    workingDir(trackerRustDir.asFile)
+    environment("CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER", trackerNdkLinker.absolutePath)
+    commandLine("cargo", "build", "--release", "--target", trackerRustTarget)
+    inputs.files(fileTree(trackerRustDir) { exclude("target/**") })
+    outputs.file(
+        trackerJniStage.map { it.file("arm64-v8a/libdronegcs_ultralytics_tracker.so") },
+    )
+    doLast {
+        copy {
+            from(
+                trackerRustDir.file(
+                    "target/aarch64-linux-android/release/libdronegcs_ultralytics_tracker.so",
+                ).asFile,
+            )
+            into(trackerJniStage.get().dir("arm64-v8a").asFile)
+        }
+    }
+}
+tasks.named("preBuild") { dependsOn(buildUltralyticsTracker) }

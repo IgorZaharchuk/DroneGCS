@@ -34,11 +34,11 @@ internal object TestCatalog {
             else RootCoreCapabilityAudit.run(context)
         },
         LabTest(
-            "yolo11n-vs-yolo26n",
-            "AI model comparison",
-            "Same 960 frames: per-frame YOLO11n vs YOLO26n object differences, class totals and CSV export; FP32 HTP BURST/VTCM MAX",
+            "ultralytics-tracker-video-benchmark",
+            "AI tracking research",
+            "Full testvideo-v1.mp4 run: YOLO11n FP32 960, YOLO26n FP32 960 and YOLO26n W8A8 1280 with P3 descriptors, Rust tracker and per-observation CSV",
         ) { context, shouldStop ->
-            Yolo26ComparisonBenchmark.run(context, shouldStop)
+            UltralyticsTrackerVideoBenchmark.run(context, shouldStop)
         },
     )
 

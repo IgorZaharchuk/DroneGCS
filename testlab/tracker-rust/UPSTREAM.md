@@ -1,0 +1,42 @@
+# Test Lab Ultralytics Tracker extraction
+
+This crate and its JNI bridge are isolated under Test Lab. The native library is packaged only in the Test Lab APK and is not linked into the production DroneGCS app path.
+
+## Upstream source
+
+- Repository: https://github.com/ultralytics/inference
+- Pinned commit: `85c0149ec0231663b033a855d2bca3e4b1d1cc60`
+- Upstream crate version at the pinned commit: `0.0.71`
+- License: GNU AGPL-3.0 (the repository root LICENSE is the corresponding license text).
+
+Vendored algorithm files:
+- `src/ultralytics_tracker.rs`: upstream `src/tracker/ultralytics_tracker.rs`, retained as source.
+- `src/matching.rs`: upstream Jonker-Volgenant `assign`/`lapjv` implementation, extracted from `src/tracker/matching.rs`.
+
+The extraction excludes the general tracker dispatcher, other tracker families, model loading, ONNX Runtime, image/video I/O, and external ReID model support.
+
+## Current integration
+
+- Android JNI exports are exposed through `UltralyticsTrackerNative.java`; the Kotlin `UltralyticsTrackerSession` owns the native handle and serializes access.
+- The JNI library is built for `aarch64-linux-android` and staged into the Test Lab APK.
+- Inputs are source-frame XYXY detections, classes, confidence values, PTS nanoseconds, and optional row-aligned P3 descriptors.
+- Each descriptor is 256 FP32 values (four sampled P3 points × 64 channels). The upstream tracker normalizes the full descriptor and pools each group of four adjacent values to its 64-value scene-relative feature vector.
+- Timestamp deltas come from source PTS. Non-increasing PTS resets the tracking epoch.
+- The wrapper uses the upstream tracker thresholds `low=0.1`, `new=0.25`, `max_age=10s`; the detector confidence threshold is passed to the tracker.
+- No second detector inference and no separate ReID model are used.
+
+## Explicitly incomplete upstream behavior
+
+- Camera-motion warp is currently identity. Upstream sparse optical-flow GMC is not yet ported; its Y-plane adaptation must be validated before enabling it.
+- Pre-NMS recovery candidates are currently passed as `None`; recovery of detections removed by NMS is therefore not active.
+- Visual playback, YOLO11n-vs-YOLO26n tracker comparison and track-quality evaluation are not yet wired into Test Lab.
+- No production detector, preview, navigation, guidance or MAVLink behavior is changed.
+
+## Build and tests
+
+```sh
+cargo test --manifest-path testlab/tracker-rust/Cargo.toml
+cargo build --manifest-path testlab/tracker-rust/Cargo.toml --release --target aarch64-linux-android
+```
+
+CI runs the host Rust unit tests, builds the Android arm64 JNI library, and builds the Test Lab APK. A Fold 7 run is still required to validate the JNI smoke test on-device.
