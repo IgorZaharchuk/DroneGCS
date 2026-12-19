@@ -104,7 +104,7 @@ internal object Yolo26EndToEndBenchmark {
                 if (index >= WARMUP) {
                     val checksum = frameChecksum(frame)
                     check(checksum == checksumsSink[index - WARMUP]) {
-                        "YOLO26 end2end frame mismatch at ${index - WARMUP}: CRC32 $checksum vs ${checksums[index - WARMUP]}"
+                        "YOLO26 end2end frame mismatch at ${index - WARMUP}: CRC32 $checksum vs ${checksumsSink[index - WARMUP]}"
                     }
                     end2endDetections += decoded.first
                     end2endE2e += wallMs + decodeMs
