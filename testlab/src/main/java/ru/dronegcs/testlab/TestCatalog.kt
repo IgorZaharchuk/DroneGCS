@@ -36,23 +36,9 @@ internal object TestCatalog {
         LabTest(
             "yolo11n-vs-yolo26n",
             "AI model comparison",
-            "Same 960 measured frames: production YOLO11n vs YOLO26n FP32 HTP BURST/VTCM MAX, both FastRPC one-copy",
+            "Same 960 frames: per-frame YOLO11n vs YOLO26n object differences, class totals and CSV export; FP32 HTP BURST/VTCM MAX",
         ) { context, shouldStop ->
             Yolo26ComparisonBenchmark.run(context, shouldStop)
-        },
-        LabTest(
-            "yolo11n-allocator-ab",
-            "AI memory allocator",
-            "Production-compatible LiteRT allocator (SDK-selected FastRPC/DMA-BUF) vs strict FastRPC; same YOLO11n FP32 960 frames",
-        ) { context, shouldStop ->
-            Yolo11nAllocatorBenchmark.run(context, shouldStop)
-        },
-        LabTest(
-            "yolo26n-quantization",
-            "AI quantization",
-            "YOLO26n precision profiles plus INT8 class, size, confidence, geometry and temporal-loss diagnostics on held-out intersection video",
-        ) { context, shouldStop ->
-            Yolo26QuantizationBenchmark.run(context, shouldStop)
         },
     )
 
