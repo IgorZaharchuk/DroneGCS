@@ -31,26 +31,29 @@ def sha256(path: Path) -> str:
 
 def export_and_verify(model_name: str) -> None:
     checkpoint = f"{model_name}.pt"
-    print(f"Exporting {checkpoint} to LiteRT FP32 with embed=1 (P3)...")
-    model = YOLO(checkpoint)
-    export_args = {
+    destination = ASSET_DIR / f"{model_name}-960-ultralytics-tracker.tflite"
+    if not destination.is_file() or destination.stat().st_size == 0:
+        print(f"Exporting {checkpoint} to LiteRT FP32 with embed=1 (P3)...")
+        model = YOLO(checkpoint)
+        export_args = {
         "format": "litert",
         "imgsz": INPUT_SIZE,
         "batch": 1,
         "embed": 1,
         "device": "cpu",
     }
-    if model_name == "yolo11n":
-        export_args["nms"] = False
-    else:
-        # Keep YOLO26's one-to-many raw head; Android performs NMS.
-        export_args["end2end"] = False
+        if model_name == "yolo11n":
+            export_args["nms"] = False
+        else:
+            # Keep YOLO26's one-to-many raw head; Android performs NMS.
+            export_args["end2end"] = False
 
-    exported = Path(model.export(**export_args))
-    if not exported.is_file():
-        raise FileNotFoundError(f"Ultralytics did not produce {exported}")
+        exported = Path(model.export(**export_args))
+        if not exported.is_file():
+            raise FileNotFoundError(f"Ultralytics did not produce {exported}")
+        destination.write_bytes(exported.read_bytes())
 
-    interpreter = Interpreter(model_path=str(exported))
+    interpreter = Interpreter(model_path=str(destination))
     interpreter.allocate_tensors()
     inputs = interpreter.get_input_details()
     outputs = interpreter.get_output_details()
@@ -78,8 +81,6 @@ def export_and_verify(model_name: str) -> None:
     if any(str(detail["dtype"]) != "<class 'numpy.float32'>" for detail in inputs + outputs):
         raise RuntimeError(f"{model_name}: all LiteRT graph I/O tensors must be FP32")
 
-    destination = ASSET_DIR / f"{model_name}-960-ultralytics-tracker.tflite"
-    destination.write_bytes(exported.read_bytes())
     print(
         f"Verified {model_name}: {input_shape} -> detections={detection_shape}, "
         f"P3={p3_shape}; bytes={destination.stat().st_size}; sha256={sha256(destination)}"
