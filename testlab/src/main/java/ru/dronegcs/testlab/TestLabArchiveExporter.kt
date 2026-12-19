@@ -17,6 +17,7 @@ internal object TestLabArchiveExporter {
         report: String,
         logFile: File,
         telemetryFile: File,
+        detectionDiffFile: File? = null,
     ): Uri {
         val resolver = context.contentResolver
         val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US)
@@ -41,13 +42,13 @@ internal object TestLabArchiveExporter {
                     zip.closeEntry()
                     addFile(zip, "full-session.log", logFile)
                     addFile(zip, "telemetry.jsonl", telemetryFile)
-                    addDirectory(zip, "qnn-ir-diagnostics", File(context.filesDir, "qnn-ir-diagnostics"))
+                    detectionDiffFile?.takeIf { it.isFile }?.let { addFile(zip, "yolo11n-vs-yolo26n-diff.csv", it) }
                     zip.putNextEntry(ZipEntry("README.txt"))
                     zip.write(("DroneGCS Test Lab diagnostic archive\n" +
                         "report.txt: summary and test outcomes\n" +
                         "full-session.log: complete persistent application log\n" +
                         "telemetry.jsonl: timestamped one-second device telemetry samples\n" +
-                        "qnn-ir-diagnostics/: LiteRT Qualcomm compiler IR JSON files from W8A16/W8A32/W16A32 diagnostics, when generated\n")
+                        "yolo11n-vs-yolo26n-diff.csv: per-frame detections found by only one of the two models, when generated\n")
                         .toByteArray(Charsets.UTF_8))
                     zip.closeEntry()
                 }
