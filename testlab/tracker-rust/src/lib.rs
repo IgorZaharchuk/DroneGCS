@@ -24,7 +24,7 @@ pub struct Detection {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrackedDetection {
-    pub detection_index: usize,
+    pub detection_index: i32,
     pub xyxy: [f32; 4],
     pub track_id: u64,
     pub confidence: f32,
@@ -73,6 +73,7 @@ impl Tracker {
         }
         let mut inner = ultralytics_tracker::UltralyticsTracker::new();
         inner.conf = f64::from(confidence_threshold);
+        inner.nms = Some((0.45, 100));
         Ok(Self { inner, confidence_threshold, last_pts_ns: None, gmc: gmc::Gmc::default() })
     }
 
@@ -92,6 +93,7 @@ impl Tracker {
         luma: &[u8],
         luma_stride: usize,
         detections: &[Detection],
+        recovery_candidates: &[Detection],
         p3_descriptors: Option<&[f32]>,
     ) -> Result<Vec<TrackedDetection>, TrackerError> {
         if frame_width == 0 || frame_height == 0 {
@@ -133,6 +135,12 @@ impl Tracker {
         let boxes: Vec<[f32; 4]> = detections.iter().map(|d| d.xyxy).collect();
         let confidence: Vec<f32> = detections.iter().map(|d| d.confidence).collect();
         let classes: Vec<f32> = detections.iter().map(|d| d.class_id as f32).collect();
+        let recovery_boxes: Vec<[f32; 4]> = recovery_candidates.iter().map(|d| d.xyxy).collect();
+        let recovery_confidence: Vec<f32> = recovery_candidates.iter().map(|d| d.confidence).collect();
+        let recovery_classes: Vec<f32> = recovery_candidates.iter().map(|d| d.class_id as f32).collect();
+        let recovery = (!recovery_candidates.is_empty()).then_some((
+            recovery_boxes.as_slice(), recovery_confidence.as_slice(), recovery_classes.as_slice(),
+        ));
 
         let warp = self.gmc.apply_luma(luma, frame_width, frame_height, luma_stride, true);
         let hits = self.inner.update(
@@ -142,15 +150,14 @@ impl Tracker {
             dt,
             (0.1, 0.25, 10.0),
             features.as_ref().map(|f| (f, true)),
-            None,
+            recovery,
         );
 
         Ok(hits
             .into_iter()
             .filter_map(|hit| {
-                let detection_index = hit.idx?;
                 Some(TrackedDetection {
-                    detection_index,
+                    detection_index: hit.idx.map_or(-1, |index| index as i32),
                     xyxy: hit.xyxy,
                     track_id: hit.id,
                     confidence: hit.score,
@@ -178,7 +185,7 @@ mod tests {
             confidence: 0.9,
             class_id: 0,
         };
-        let error = tracker.update(1, 640, 480, &[0; 640 * 480], 640, &[detection], Some(&[0.0; 255])).unwrap_err();
+        let error = tracker.update(1, 640, 480, &[0; 640 * 480], 640, &[detection], &[], Some(&[0.0; 255])).unwrap_err();
         assert_eq!(error, TrackerError::InvalidDescriptorLength { expected: 256, actual: 255 });
         assert_eq!(tracker.last_pts_ns(), None);
     }
@@ -186,16 +193,16 @@ mod tests {
     #[test]
     fn empty_frame_advances_source_timestamp() {
         let mut tracker = Tracker::new(0.25).unwrap();
-        assert!(tracker.update(1_000_000_000, 640, 480, &[0; 640 * 480], 640, &[], Some(&[])).unwrap().is_empty());
-        assert!(tracker.update(1_033_333_333, 640, 480, &[0; 640 * 480], 640, &[], Some(&[])).unwrap().is_empty());
+        assert!(tracker.update(1_000_000_000, 640, 480, &[0; 640 * 480], 640, &[], &[], Some(&[])).unwrap().is_empty());
+        assert!(tracker.update(1_033_333_333, 640, 480, &[0; 640 * 480], 640, &[], &[], Some(&[])).unwrap().is_empty());
         assert_eq!(tracker.last_pts_ns(), Some(1_033_333_333));
     }
 
     #[test]
     fn non_monotonic_pts_starts_new_epoch() {
         let mut tracker = Tracker::new(0.4).unwrap();
-        tracker.update(2_000, 640, 480, &[0; 640 * 480], 640, &[], None).unwrap();
-        tracker.update(1_000, 640, 480, &[0; 640 * 480], 640, &[], None).unwrap();
+        tracker.update(2_000, 640, 480, &[0; 640 * 480], 640, &[], &[], None).unwrap();
+        tracker.update(1_000, 640, 480, &[0; 640 * 480], 640, &[], &[], None).unwrap();
         assert_eq!(tracker.last_pts_ns(), Some(1_000));
         assert!(tracker.inner.is_empty());
         assert!((tracker.inner.conf - f64::from(0.4_f32)).abs() < f64::EPSILON);
@@ -265,6 +272,7 @@ pub extern "system" fn Java_ru_dronegcs_testlab_UltralyticsTrackerNative_nativeU
     luma_rows: jni::objects::JByteArray<'_>,
     luma_stride: jni::sys::jint,
     detection_rows: jni::objects::JFloatArray<'_>,
+    recovery_rows: jni::objects::JFloatArray<'_>,
     p3_descriptors: jni::objects::JFloatArray<'_>,
     output_rows: jni::objects::JFloatArray<'_>,
     output_ids: jni::objects::JLongArray<'_>,
@@ -303,6 +311,13 @@ pub extern "system" fn Java_ru_dronegcs_testlab_UltralyticsTrackerNative_nativeU
     if detection_len % 6 != 0 {
         return fail(&mut env, "detection array must contain six floats per row");
     }
+    let recovery_len = match env.get_array_length(&recovery_rows) {
+        Ok(value) => value as usize,
+        Err(error) => return fail(&mut env, &error.to_string()),
+    };
+    if recovery_len % 6 != 0 {
+        return fail(&mut env, "recovery array must contain six floats per row");
+    }
     let feature_len = match env.get_array_length(&p3_descriptors) {
         Ok(value) => value as usize,
         Err(error) => return fail(&mut env, &error.to_string()),
@@ -324,6 +339,10 @@ pub extern "system" fn Java_ru_dronegcs_testlab_UltralyticsTrackerNative_nativeU
     if let Err(error) = env.get_float_array_region(&detection_rows, 0, &mut raw_detections) {
         return fail(&mut env, &error.to_string());
     }
+    let mut raw_recovery = vec![0.0_f32; recovery_len];
+    if let Err(error) = env.get_float_array_region(&recovery_rows, 0, &mut raw_recovery) {
+        return fail(&mut env, &error.to_string());
+    }
     let mut raw_features = vec![0.0_f32; feature_len];
     if let Err(error) = env.get_float_array_region(&p3_descriptors, 0, &mut raw_features) {
         return fail(&mut env, &error.to_string());
@@ -341,6 +360,18 @@ pub extern "system" fn Java_ru_dronegcs_testlab_UltralyticsTrackerNative_nativeU
         });
     }
 
+    let mut recovery_candidates = Vec::with_capacity(recovery_len / 6);
+    for row in raw_recovery.chunks_exact(6) {
+        if !row[5].is_finite() || row[5] < 0.0 || row[5] > i32::MAX as f32 {
+            return fail(&mut env, "invalid recovery class id");
+        }
+        recovery_candidates.push(Detection {
+            xyxy: [row[0], row[1], row[2], row[3]],
+            confidence: row[4],
+            class_id: row[5] as i32,
+        });
+    }
+
     let features = if raw_features.is_empty() { None } else { Some(raw_features.as_slice()) };
     let tracker = unsafe { &mut *(handle as *mut Tracker) };
     let hits = match tracker.update(
@@ -350,6 +381,7 @@ pub extern "system" fn Java_ru_dronegcs_testlab_UltralyticsTrackerNative_nativeU
         &luma,
         luma_stride as usize,
         &detections,
+        &recovery_candidates,
         features,
     ) {
         Ok(value) => value,
