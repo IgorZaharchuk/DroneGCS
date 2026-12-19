@@ -110,6 +110,7 @@ impl Tracker {
     pub fn reset(&mut self) {
         self.inner = ultralytics_tracker::UltralyticsTracker::new();
         self.inner.conf = f64::from(self.confidence_threshold);
+        self.inner.nms = self.features.recovery.then_some((0.45, 100));
         self.last_pts_ns = None;
         self.gmc = gmc::Gmc::default();
     }
