@@ -34,33 +34,6 @@ internal object TestCatalog {
             else RootCoreCapabilityAudit.run(context)
         },
         LabTest(
-            "yolo11n-vs-yolo26n",
-            "AI model comparison",
-            "Same 960 frames: per-frame YOLO11n vs YOLO26n object differences, class totals and CSV export; FP32 HTP BURST/VTCM MAX",
-        ) { context, shouldStop ->
-            Yolo26ComparisonBenchmark.run(context, shouldStop)
-        },
-        LabTest(
-            "ultralytics-tracker-jni-smoke",
-            "AI tracking research",
-            "Load the Test Lab-only arm64 Rust tracker through JNI and exercise create, update, reset and destroy",
-        ) { _, shouldStop ->
-            if (shouldStop()) {
-                TestOutcome(TestStatus.SKIP, "Cancelled before native tracker smoke test")
-            } else {
-                runCatching {
-                    UltralyticsTrackerSession().use { tracker ->
-                        check(tracker.update(1_000_000_000L, 640, 480, emptyList(), FloatArray(0)).isEmpty())
-                        tracker.reset()
-                        check(tracker.update(1_033_333_333L, 640, 480, emptyList(), FloatArray(0)).isEmpty())
-                    }
-                }.fold(
-                    onSuccess = { TestOutcome(TestStatus.PASS, "JNI tracker create/update/reset/destroy passed") },
-                    onFailure = { TestOutcome(TestStatus.FAIL, "JNI tracker smoke failed: ${it.message ?: it.javaClass.simpleName}") },
-                )
-            }
-        },
-        LabTest(
             "ultralytics-tracker-native-input",
             "AI tracking research",
             "Non-empty JNI detections plus row-aligned 256-value P3 descriptors; verify stable track IDs and reject malformed descriptor lengths",
@@ -135,18 +108,18 @@ internal object TestCatalog {
             }
         },
         LabTest(
+            "yolo26-w8a8-1280-htp",
+            "AI model qualification",
+            "YOLO26n W8A8 1280 on strict FastRPC HTP; verify INT8 P3 dequantization, decode, sampled descriptors and per-stage latency on the reference video",
+        ) { context, shouldStop ->
+            Yolo26W8A81280HtpBenchmark.run(context, shouldStop)
+        },
+        LabTest(
             "ultralytics-tracker-video-benchmark",
             "AI tracking research",
             "Real YOLO11n/YOLO26n HTP detections plus sampled P3 descriptors into Rust tracker on identical video frames/PTS; timing and track CSV",
         ) { context, shouldStop ->
             UltralyticsTrackerVideoBenchmark.run(context, shouldStop)
-        },
-        LabTest(
-            "ultralytics-p3-htp-audit",
-            "AI tracking research",
-            "YOLO11n/YOLO26n detector-native P3 outputs on HTP FastRPC; sampled descriptors, lock/readback and latency",
-        ) { context, shouldStop ->
-            UltralyticsP3HtpAudit.run(context, shouldStop)
         },
     )
 
