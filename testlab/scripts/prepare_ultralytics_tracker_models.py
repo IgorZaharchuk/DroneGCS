@@ -36,12 +36,12 @@ def export_and_verify(model_name: str) -> None:
         print(f"Exporting {checkpoint} to LiteRT FP32 with embed=1 (P3)...")
         model = YOLO(checkpoint)
         export_args = {
-        "format": "litert",
-        "imgsz": INPUT_SIZE,
-        "batch": 1,
-        "embed": 1,
-        "device": "cpu",
-    }
+            "format": "litert",
+            "imgsz": INPUT_SIZE,
+            "batch": 1,
+            "embed": 1,
+            "device": "cpu",
+        }
         if model_name == "yolo11n":
             export_args["nms"] = False
         else:
