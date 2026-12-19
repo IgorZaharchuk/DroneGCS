@@ -55,6 +55,7 @@ impl std::error::Error for TrackerError {}
 /// Timestamp is source presentation time in nanoseconds, not processing time.
 pub struct Tracker {
     inner: ultralytics_tracker::UltralyticsTracker,
+    confidence_threshold: f32,
     last_pts_ns: Option<u64>,
 }
 
@@ -65,12 +66,12 @@ impl Tracker {
         }
         let mut inner = ultralytics_tracker::UltralyticsTracker::new();
         inner.conf = f64::from(confidence_threshold);
-        Ok(Self { inner, last_pts_ns: None })
+        Ok(Self { inner, confidence_threshold, last_pts_ns: None })
     }
 
     pub fn reset(&mut self) {
         self.inner = ultralytics_tracker::UltralyticsTracker::new();
-        self.inner.conf = 0.25;
+        self.inner.conf = f64::from(self.confidence_threshold);
         self.last_pts_ns = None;
     }
 
@@ -109,8 +110,7 @@ impl Tracker {
         let dt = match self.last_pts_ns {
             Some(previous) if pts_ns > previous => (pts_ns - previous) as f64 / 1_000_000_000.0,
             Some(_) => {
-                self.inner = ultralytics_tracker::UltralyticsTracker::new();
-                self.inner.conf = 0.25;
+                self.reset();
                 DEFAULT_DT_SECONDS
             }
             None => DEFAULT_DT_SECONDS,
@@ -179,10 +179,18 @@ mod tests {
 
     #[test]
     fn non_monotonic_pts_starts_new_epoch() {
-        let mut tracker = Tracker::new(0.25).unwrap();
+        let mut tracker = Tracker::new(0.4).unwrap();
         tracker.update(2_000, 640, 480, &[], None).unwrap();
         tracker.update(1_000, 640, 480, &[], None).unwrap();
         assert_eq!(tracker.last_pts_ns(), Some(1_000));
         assert!(tracker.inner.is_empty());
+        assert_eq!(tracker.inner.conf, 0.4);
+    }
+
+    #[test]
+    fn reset_preserves_detector_confidence_threshold() {
+        let mut tracker = Tracker::new(0.4).unwrap();
+        tracker.reset();
+        assert_eq!(tracker.inner.conf, 0.4);
     }
 }

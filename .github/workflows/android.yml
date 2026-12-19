@@ -193,6 +193,12 @@ jobs:
             bash scripts/prepare_uvc.sh
           fi
 
+      - name: Set up Rust for the vendored tracker core
+        uses: dtolnay/rust-toolchain@1.92.0
+
+      - name: Test the pinned Ultralytics tracker extraction
+        run: cargo test --manifest-path testlab/tracker-rust/Cargo.toml
+
       - name: Run AI core, preprocessing and YOLO unit tests
         run: gradle --no-daemon :ai-core:testDebugUnitTest :ai-preprocess:testDebugUnitTest :ai-yolo:testDebugUnitTest
 
