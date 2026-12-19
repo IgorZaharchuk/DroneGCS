@@ -968,6 +968,7 @@ class UvcCaptureFragment : CameraFragment() {
         modelSwitchButton.isEnabled = false
         modelSwitchButton.text = "$activeAiModel…"
         aiStatsText.text = "Switching to $activeAiModel: waiting for previous HTP session to close…"
+        detectionOverlay.visibility = View.INVISIBLE
 
         val previous = aiFrameProcessor
         aiFrameProcessor = null
@@ -992,12 +993,6 @@ class UvcCaptureFragment : CameraFragment() {
         val processor = aiFrameProcessor
         aiFrameProcessor = null
         processor?.close()
-    }
-
-    private companion object {
-        const val MODEL_YOLO11 = "YOLO11"
-        const val MODEL_YOLO26 = "YOLO26"
-        const val KEY_ACTIVE_AI_MODEL = "active_ai_model"
     }
 
     private fun refreshSupportedModes() {
@@ -1028,6 +1023,9 @@ class UvcCaptureFragment : CameraFragment() {
     companion object {
         private const val PREFERENCES_NAME = "uvc_camera_settings"
         private const val KEY_LAST_GOOD_FORMAT = "last_good_format"
+        private const val MODEL_YOLO11 = "YOLO11"
+        private const val MODEL_YOLO26 = "YOLO26"
+        private const val KEY_ACTIVE_AI_MODEL = "active_ai_model"
     }
 }
 
