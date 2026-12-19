@@ -887,12 +887,11 @@ std::string initializeReducedCopyHtpSession(
     auto inputReq = session->model->GetInputBufferRequirements(0);
     auto outputReq = session->model->GetOutputBufferRequirements(0);
     if (!inputReq || !outputReq) return "FAIL | HTP input/output requirements unavailable";
-    std::optional<OutputBufferRequirements> p3OutputReq;
-    std::optional<RankedTensorType> p3OutputType;
     size_t p3OutputElements = 0;
     size_t p3OutputBytes = 0;
+    std::optional<TensorBuffer> p3OutputBuffer;
     if (includeP3) {
-        p3OutputReq = session->model->GetOutputBufferRequirements(1);
+        auto p3OutputReq = session->model->GetOutputBufferRequirements(1);
         auto p3Type = session->model->GetOutputTensorType(0, 1);
         if (!p3OutputReq || !p3Type) return "UNSUPPORTED | HTP model does not expose a second P3 output";
         if (p3Type->ElementType() != ElementType::Float32) {
@@ -905,7 +904,9 @@ std::string initializeReducedCopyHtpSession(
         }
         p3OutputElements = *elements;
         p3OutputBytes = *bytes;
-        p3OutputType = std::move(*p3Type);
+        p3OutputBuffer = TensorBuffer::CreateManagedFromRequirements(
+            *session->environment, *p3Type, *p3OutputReq);
+        if (!p3OutputBuffer) return "UNSUPPORTED | HTP P3 output TensorBuffer allocation failed";
     }
     auto inputTypes = inputReq->SupportedTypes();
     if (!inputTypes) return "FAIL | HTP input supported buffer types unavailable";
@@ -955,13 +956,6 @@ std::string initializeReducedCopyHtpSession(
     auto outputBuffer = TensorBuffer::CreateManagedFromRequirements(
         *session->environment, *outputType, *outputReq);
     if (!outputBuffer) return "FAIL | HTP managed output TensorBuffer allocation failed";
-    std::optional<TensorBuffer> p3OutputBuffer;
-    if (includeP3) {
-        p3OutputBuffer = TensorBuffer::CreateManagedFromRequirements(
-            *session->environment, *p3OutputType, *p3OutputReq);
-        if (!p3OutputBuffer) return "UNSUPPORTED | HTP P3 output TensorBuffer allocation failed";
-    }
-
     auto actualInputType = inputBuffer->BufferType();
     auto actualOutputType = outputBuffer->BufferType();
     auto actualP3OutputType = includeP3 ? p3OutputBuffer->BufferType() : std::optional<TensorBufferType>();
