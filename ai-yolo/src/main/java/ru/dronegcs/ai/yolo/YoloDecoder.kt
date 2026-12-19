@@ -86,6 +86,8 @@ data class YoloDecoderConfig(
  */
 data class YoloDecodeProfile(
     val detections: List<Detection>,
+    /** NMS-filtered rows down to the tracker low-score floor, with P3 row alignment. */
+    val trackerCandidates: List<Detection>,
     /** All valid boxes above candidateConfidenceThreshold, before the normal confidence gate and NMS. */
     val preNmsCandidates: List<Detection>,
     val scoreScanMs: Double,
@@ -252,6 +254,12 @@ class YoloDecoder(
 
         val nmsStartedNs = System.nanoTime()
         val reportableCandidates = candidates.filter { it.confidence >= config.confidenceThreshold }
+        val trackerCandidates = NonMaximumSuppression.apply(
+            detections = candidates,
+            iouThreshold = config.iouThreshold,
+            maxDetections = config.maxDetections,
+            classAware = config.classAwareNms,
+        )
         val detections = NonMaximumSuppression.apply(
             detections = reportableCandidates,
             iouThreshold = config.iouThreshold,
@@ -262,6 +270,7 @@ class YoloDecoder(
 
         return YoloDecodeProfile(
             detections = detections,
+            trackerCandidates = trackerCandidates,
             preNmsCandidates = candidates,
             scoreScanMs = scoreScanMs,
             boxMapMs = boxMapMs,
