@@ -420,11 +420,17 @@ std::string runManagedTensorBufferQualification(
         return "UNSUPPORTED | Requirements do not advertise FastRPC/DmaBuf for both tensors";
     }
 
-    const int candidates = (inputSize / 8) * (inputSize / 8) +
-                           (inputSize / 16) * (inputSize / 16) +
-                           (inputSize / 32) * (inputSize / 32);
+    auto outputType = model->GetOutputTensorType(0, 0);
+    if (!outputType) return "FAIL | LiteRT output tensor type query failed";
+    if (outputType->ElementType() != ElementType::Float32) {
+        return "UNSUPPORTED | Managed qualification requires an FP32 model output";
+    }
+    auto modelOutputElements = outputType->Layout().NumElements();
+    auto modelOutputBytes = outputType->Bytes();
+    if (!modelOutputElements || !modelOutputBytes || *modelOutputElements == 0) {
+        return "FAIL | LiteRT output tensor shape/size is invalid";
+    }
     const auto inputType = MakeRankedTensorType<float>({1, 3, inputSize, inputSize});
-    const auto outputType = MakeRankedTensorType<float>({1, 84, candidates});
     size_t inputAllocationBytes = *inputBytes;
     if (requestedInputType) {
         if (std::find(inputTypes->begin(), inputTypes->end(), *requestedInputType) == inputTypes->end()) {
@@ -444,7 +450,7 @@ std::string runManagedTensorBufferQualification(
     if (!inputBuffer) return requestedInputType
         ? "UNSUPPORTED | Explicit managed input allocation failed: " + managedBufferTypeName(*requestedInputType)
         : "UNSUPPORTED | CreateManagedFromRequirements(input) failed";
-    auto outputBuffer = TensorBuffer::CreateManagedFromRequirements(*environment, outputType, *outputReq);
+    auto outputBuffer = TensorBuffer::CreateManagedFromRequirements(*environment, *outputType, *outputReq);
     if (!outputBuffer) return "UNSUPPORTED | CreateManagedFromRequirements(output) failed";
     auto actualInputType = inputBuffer->BufferType();
     auto actualOutputType = outputBuffer->BufferType();
@@ -630,7 +636,7 @@ std::string runManagedTensorBufferQualification(
         std::chrono::steady_clock::now() - lockStart).count();
     if (!outputLock || !*outputLock) return "FAIL | Managed output Lock(kRead) failed";
     const auto* outputValues = static_cast<const float*>(*outputLock);
-    const size_t outputElements = size_t(84) * candidates;
+    const size_t outputElements = *modelOutputElements;
     const auto outputDiagnosticCpuStart=currentThreadCpuNs();
     const auto outputDiagnosticStart=std::chrono::steady_clock::now();
     size_t finiteValues = 0;
@@ -714,10 +720,15 @@ std::string runAhwbInputQualification(
 
     const size_t elements = size_t(3) * inputSize * inputSize;
     const auto inputType = MakeRankedTensorType<float>({1, 3, inputSize, inputSize});
-    const int candidates = (inputSize / 8) * (inputSize / 8) +
-                           (inputSize / 16) * (inputSize / 16) +
-                           (inputSize / 32) * (inputSize / 32);
-    const auto outputType = MakeRankedTensorType<float>({1, 84, candidates});
+    auto outputType = model->GetOutputTensorType(0, 0);
+    if (!outputType) return "FAIL | LiteRT AHWB output tensor type query failed";
+    if (outputType->ElementType() != ElementType::Float32) {
+        return "UNSUPPORTED | AHWB qualification requires an FP32 model output";
+    }
+    auto modelOutputBytes = outputType->Bytes();
+    if (!modelOutputBytes || *modelOutputBytes == 0) {
+        return "FAIL | LiteRT AHWB output tensor size is invalid";
+    }
     auto alignment = inputReq->Alignment();
     if (!alignment || *alignment == 0 || ((*alignment) & ((*alignment) - 1)) != 0) {
         return "FAIL | Invalid HTP input alignment";
@@ -772,7 +783,7 @@ std::string runAhwbInputQualification(
     auto inputUnlock = inputBuffer->Unlock();
     if (!inputUnlock) return "FAIL | AHWB input unlock failed";
 
-    auto outputBuffer = TensorBuffer::CreateManagedFromRequirements(*environment, outputType, *outputReq);
+    auto outputBuffer = TensorBuffer::CreateManagedFromRequirements(*environment, *outputType, *outputReq);
     if (!outputBuffer) return "FAIL | HTP output TensorBuffer allocation failed";
     std::vector<TensorBuffer> inputs;
     inputs.emplace_back(std::move(*inputBuffer));
@@ -886,11 +897,17 @@ std::string initializeReducedCopyHtpSession(
             (requireFastRpc ? "FastRPC" : "FastRPC/DmaBuf") + "; supported=" + supported;
     }
 
-    const int candidates = (inputSize / 8) * (inputSize / 8) +
-                           (inputSize / 16) * (inputSize / 16) +
-                           (inputSize / 32) * (inputSize / 32);
+    auto outputType = session->model->GetOutputTensorType(0, 0);
+    if (!outputType) return "FAIL | HTP output tensor type query failed";
+    if (outputType->ElementType() != ElementType::Float32) {
+        return "UNSUPPORTED | Reduced-copy HTP session requires an FP32 model output";
+    }
+    auto outputElements = outputType->Layout().NumElements();
+    auto outputTensorBytes = outputType->Bytes();
+    if (!outputElements || !outputTensorBytes || *outputElements == 0) {
+        return "FAIL | HTP output tensor shape/size is invalid";
+    }
     const auto inputType = MakeRankedTensorType<float>({1, 3, inputSize, inputSize});
-    const auto outputType = MakeRankedTensorType<float>({1, 84, candidates});
     size_t fastRpcAllocationBytes = 0;
     if (requireFastRpc) {
         auto inputAlignment = inputReq->Alignment();
@@ -910,7 +927,7 @@ std::string initializeReducedCopyHtpSession(
         : TensorBuffer::CreateManagedFromRequirements(*session->environment, inputType, *inputReq);
     if (!inputBuffer) return "FAIL | HTP managed input TensorBuffer allocation failed";
     auto outputBuffer = TensorBuffer::CreateManagedFromRequirements(
-        *session->environment, outputType, *outputReq);
+        *session->environment, *outputType, *outputReq);
     if (!outputBuffer) return "FAIL | HTP managed output TensorBuffer allocation failed";
 
     auto actualInputType = inputBuffer->BufferType();
@@ -928,7 +945,7 @@ std::string initializeReducedCopyHtpSession(
     auto packedOutput = outputBuffer->PackedSize();
     if (!packedInput || !packedOutput ||
         *packedInput < size_t(3) * inputSize * inputSize * sizeof(float) ||
-        *packedOutput < size_t(84) * candidates * sizeof(float)) {
+        *packedOutput < *outputTensorBytes) {
         return "FAIL | HTP TensorBuffer packed sizes do not satisfy YOLO tensor contract";
     }
 
@@ -936,7 +953,7 @@ std::string initializeReducedCopyHtpSession(
     session->outputType = managedBufferTypeName(*actualOutputType);
     session->inputSize = inputSize;
     session->inputElements = size_t(3) * inputSize * inputSize;
-    session->outputElements = size_t(84) * candidates;
+    session->outputElements = *outputElements;
     session->inputs.emplace_back(std::move(*inputBuffer));
     session->outputs.emplace_back(std::move(*outputBuffer));
 
