@@ -62,8 +62,12 @@ class CameraAiTestActivity : ComponentActivity() {
     private lateinit var diagnosticsPanel: LinearLayout
     private lateinit var collapseButton: Button
     private lateinit var expandDiagnosticsButton: Button
+    private lateinit var modelSwitchButton: Button
     private lateinit var detectionOverlay: DetectionOverlayView
     private var diagnosticsCollapsed = false
+    private var activeAiModel = AiModelSelection.MODEL_YOLO11
+    private var modelSwitching = false
+    @Volatile private var aiModelGeneration = 0
     private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var frameProcessor: LatestFrameProcessor? = null
     private var cameraProvider: ProcessCameraProvider? = null
@@ -95,6 +99,7 @@ class CameraAiTestActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        activeAiModel = AiModelSelection.load(this)
 
         previewView = PreviewView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
@@ -104,7 +109,7 @@ class CameraAiTestActivity : ComponentActivity() {
             scaleType = PreviewView.ScaleType.FILL_CENTER
         }
         statusView = TextView(this).apply {
-            text = "Phone camera AI test\\nLoading YOLO11n COCO / LiteRT NPU-only diagnostic…"
+            text = "Phone camera AI test\\nLoading $activeAiModel COCO / LiteRT NPU-only diagnostic…"
             setTextColor(Color.WHITE)
             textSize = 10f
             typeface = Typeface.MONOSPACE
@@ -126,6 +131,14 @@ class CameraAiTestActivity : ComponentActivity() {
             setPadding(8, 0, 8, 0)
             setOnClickListener { copyDiagnostics() }
         }
+        modelSwitchButton = Button(this).apply {
+            text = activeAiModel
+            textSize = 10f
+            minHeight = (34 * resources.displayMetrics.density).toInt()
+            setPadding(8, 0, 8, 0)
+            isEnabled = false
+            setOnClickListener { switchAiModel() }
+        }
         val panelHeader = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -138,6 +151,7 @@ class CameraAiTestActivity : ComponentActivity() {
                 typeface = Typeface.DEFAULT_BOLD
                 setPadding(6, 0, 6, 0)
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(modelSwitchButton)
             addView(copyButton)
             addView(collapseButton)
         }
@@ -280,8 +294,14 @@ class CameraAiTestActivity : ComponentActivity() {
                 // that same camera session and keeps only the latest pending frame.
                 val analysis = analysisBuilder.build()
 
+                val modelForRun = activeAiModel
+                val generation = aiModelGeneration
                 frameProcessor = LatestFrameProcessor(
-                    detector = Yolo11nLiteRtDetector(this),
+                    detector = Yolo11nLiteRtDetector(
+                        this,
+                        inputSize = 960,
+                        modelAsset = AiModelSelection.modelAsset(modelForRun),
+                    ),
                     onResult = { result ->
                         receivedFrames++
                         val now = SystemClock.elapsedRealtime()
@@ -333,7 +353,7 @@ class CameraAiTestActivity : ComponentActivity() {
                             val dropped = processorStats?.replacedFrames ?: 0L
                             val submitted = processorStats?.submittedFrames ?: 0L
                             val detections = result.detections
-                            runOnUiThread {
+                            if (generation == aiModelGeneration) runOnUiThread {
                                 detectionOverlay.setDetections(
                                     detections = detections,
                                     sourceWidth = result.sourceWidth,
@@ -344,9 +364,9 @@ class CameraAiTestActivity : ComponentActivity() {
                             val previewText = detections.take(5).joinToString(", ") {
                                 "${it.label} ${(it.confidence * 100).toInt()}%"
                             }.ifEmpty { "none" }
-                            runOnUiThread {
+                            if (generation == aiModelGeneration) runOnUiThread {
                                 statusView.text =
-                                    "Phone camera AI test\n" +
+                                    "Phone camera AI test · $modelForRun\n" +
                                     "Capture: %.1f FPS | AI: %.1f FPS\n".format(captureFps, fps) +
                                     "AI submitted: $submitted | replaced: $dropped\n" +
                                     "Frame age: %.1f ms\n".format(frameAgeMs) +
@@ -361,7 +381,7 @@ class CameraAiTestActivity : ComponentActivity() {
                                     ) +
                                     "Camera timestamp source: $cameraTimestampSource\n" +
                                     "Frame: ${result.sourceWidth}×${result.sourceHeight}\n" +
-                                    "YOLO11n / LiteRT NPU-only diagnostic: %.1f ms\n".format(inferenceMs) +
+                                    "$modelForRun / LiteRT NPU-only diagnostic: %.1f ms\n".format(inferenceMs) +
                                     "Objects: ${detections.size}\n$previewText\n" +
                                     (result.diagnostics ?: "No backend diagnostics") + "\n" +
                                     camera2SensorDiagnostics + "\n\n" +
@@ -370,8 +390,8 @@ class CameraAiTestActivity : ComponentActivity() {
                         }
                     },
                     onError = { error ->
-                        runOnUiThread {
-                            statusView.text = "YOLO / LiteRT error: ${error.message}"
+                        if (generation == aiModelGeneration) runOnUiThread {
+                            statusView.text = "$modelForRun / LiteRT error: ${error.message}"
                         }
                     },
                 )
@@ -400,18 +420,51 @@ class CameraAiTestActivity : ComponentActivity() {
                 check(actualPreviewSize == Size(1920, 1080) && actualAnalysisSize == Size(1920, 1080)) {
                     "Strict 1080p60 profile unavailable: Preview=$actualPreviewSize, Analysis=$actualAnalysisSize, requested FPS=$requestedFpsRange"
                 }
+                modelSwitchButton.text = activeAiModel
+                modelSwitchButton.isEnabled = true
+                modelSwitching = false
                 statusView.text =
-                    "Phone camera AI test\nLoading YOLO11n COCO / LiteRT NPU-only diagnostic…\n" +
+                    "Phone camera AI test\nLoading $activeAiModel COCO / LiteRT NPU-only diagnostic…\n" +
                     "Requested/negotiated: Preview 1920×1080, Analysis 1920×1080; AE FPS range: $requestedFpsRange."
             } catch (error: Exception) {
+                modelSwitching = false
+                if (::modelSwitchButton.isInitialized) {
+                    modelSwitchButton.text = activeAiModel
+                    modelSwitchButton.isEnabled = true
+                }
                 statusView.text = "Camera start failed: ${error.message}"
             }
         }, ContextCompat.getMainExecutor(this))
     }
 
+    private fun switchAiModel() {
+        if (modelSwitching || !::modelSwitchButton.isInitialized || !modelSwitchButton.isEnabled) return
+        modelSwitching = true
+        modelSwitchButton.isEnabled = false
+        activeAiModel = if (activeAiModel == AiModelSelection.MODEL_YOLO11) {
+            AiModelSelection.MODEL_YOLO26
+        } else {
+            AiModelSelection.MODEL_YOLO11
+        }
+        AiModelSelection.save(this, activeAiModel)
+        aiModelGeneration++
+        modelSwitchButton.text = "$activeAiModel…"
+        statusView.text = "Switching to $activeAiModel · closing previous HTP session…"
+
+        cameraProvider?.unbindAll()
+        val previous = frameProcessor
+        frameProcessor = null
+        val restartCamera = {
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) startCamera()
+            }
+        }
+        if (previous == null) restartCamera() else previous.closeAsync(restartCamera)
+    }
+
     override fun onDestroy() {
         cameraProvider?.unbindAll()
-        frameProcessor?.close()
+        frameProcessor?.closeAsync()
         frameProcessor = null
         cameraExecutor.shutdown()
         super.onDestroy()
