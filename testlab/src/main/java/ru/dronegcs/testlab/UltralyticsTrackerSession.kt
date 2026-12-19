@@ -57,8 +57,8 @@ internal class UltralyticsTrackerSession(
             recoveryRows[base + 5] = detection.classId.toFloat()
         }
         val features = p3Descriptors ?: FloatArray(0)
-        val outputRows = FloatArray(detections.size * 7)
-        val outputIds = LongArray(detections.size)
+        val outputRows = FloatArray(maxOf(detections.size, 100) * 7)
+        val outputIds = LongArray(maxOf(detections.size, 100))
         val count = UltralyticsTrackerNative.nativeUpdate(
             handle,
             ptsNs,
