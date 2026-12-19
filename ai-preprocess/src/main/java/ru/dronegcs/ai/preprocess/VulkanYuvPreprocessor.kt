@@ -219,6 +219,24 @@ object VulkanYuvPreprocessor {
         rotationDegrees, outputSize, padValue, output,
     )
 
+
+    fun runReducedCopyYuv420Htp(
+        yBuffer:ByteBuffer,yPosition:Int,yLimit:Int,yRowStride:Int,yPixelStride:Int,
+        uBuffer:ByteBuffer,uPosition:Int,uLimit:Int,uRowStride:Int,uPixelStride:Int,
+        vBuffer:ByteBuffer,vPosition:Int,vLimit:Int,vRowStride:Int,vPixelStride:Int,
+        width:Int,height:Int,rotationDegrees:Int,inputSize:Int,output:FloatArray,
+    ):String = if (NativeYuvPreprocessor.available) nativeRunReducedCopyYuv420Htp(
+        yBuffer,yPosition,yLimit,yRowStride,yPixelStride,uBuffer,uPosition,uLimit,uRowStride,uPixelStride,
+        vBuffer,vPosition,vLimit,vRowStride,vPixelStride,width,height,rotationDegrees,inputSize,114f/255f,output
+    ) else "FAIL | Native preprocessing library unavailable"
+
+    private external fun nativeRunReducedCopyYuv420Htp(
+        yBuffer:ByteBuffer,yPosition:Int,yLimit:Int,yRowStride:Int,yPixelStride:Int,
+        uBuffer:ByteBuffer,uPosition:Int,uLimit:Int,uRowStride:Int,uPixelStride:Int,
+        vBuffer:ByteBuffer,vPosition:Int,vLimit:Int,vRowStride:Int,vPixelStride:Int,
+        width:Int,height:Int,rotationDegrees:Int,inputSize:Int,padValue:Float,output:FloatArray,
+    ):String
+
     private external fun nativeInitReducedCopyHtpSession(
         modelPath: String, nativeLibraryDir: String, inputSize: Int, vtcmSizeMb: Int,
     ): String

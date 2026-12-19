@@ -110,19 +110,31 @@ class TrackedYoloDetector(
 
     override fun detect(frame: VideoFrame): InferenceResult {
         check(initReport.startsWith("PASS | ")) { "Detector is not initialized" }
-        require(frame.pixelFormat == PixelFormat.NV21 && frame.planes.size == 1) {
-            "Tracker detector requires one packed NV21 plane"
+        require((frame.pixelFormat == PixelFormat.NV21 && frame.planes.size == 1) ||
+            (frame.pixelFormat == PixelFormat.YUV_420_888 && frame.planes.size == 3)) {
+            "Tracker detector requires NV21 or three-plane YUV_420_888"
         }
-        val plane = frame.planes.single()
-        val input = plane.buffer
-        require(input.isDirect) { "NV21 input must be a direct ByteBuffer" }
-        val lumaBuffer = input.slice()
+        val y = frame.planes[0]
+        val lumaBuffer = y.buffer.slice()
+        require(lumaBuffer.isDirect) { "Tracker luma must be a direct ByteBuffer" }
         val startedNs = SystemClock.elapsedRealtimeNanos()
         val tensor = checkNotNull(output)
-        val nativeReport = VulkanYuvPreprocessor.runReducedCopyNv21Htp(
-            input, input.position(), input.limit(), plane.rowStride,
-            frame.width, frame.height, frame.rotationDegrees, inputSize, tensor,
-        )
+        val nativeReport = if (frame.pixelFormat == PixelFormat.NV21) {
+            require(y.buffer.isDirect) { "NV21 input must be direct" }
+            VulkanYuvPreprocessor.runReducedCopyNv21Htp(
+                y.buffer,y.buffer.position(),y.buffer.limit(),y.rowStride,
+                frame.width,frame.height,frame.rotationDegrees,inputSize,tensor,
+            )
+        } else {
+            val u=frame.planes[1]; val v=frame.planes[2]
+            require(u.buffer.isDirect && v.buffer.isDirect) { "YUV420 planes must be direct" }
+            VulkanYuvPreprocessor.runReducedCopyYuv420Htp(
+                y.buffer,y.buffer.position(),y.buffer.limit(),y.rowStride,y.pixelStride,
+                u.buffer,u.buffer.position(),u.buffer.limit(),u.rowStride,u.pixelStride,
+                v.buffer,v.buffer.position(),v.rowStride,v.pixelStride,
+                frame.width,frame.height,frame.rotationDegrees,inputSize,tensor,
+            )
+        }
         check(nativeReport.startsWith("PASS | ") && nativeReport.contains("inputType=FastRPC") &&
             nativeReport.contains("nonCpuFullyAccelerated=yes") && nativeReport.contains("copiesToHtpInput=1")) {
             "FastRPC HTP inference failed: $nativeReport"
@@ -153,7 +165,7 @@ class TrackedYoloDetector(
             frameWidth = frame.width,
             frameHeight = frame.height,
             lumaBuffer = lumaBuffer,
-            lumaStride = plane.rowStride,
+            lumaStride = y.rowStride,
             detections = detections,
             recoveryCandidates = decoded.recoveryCandidates,
             p3Descriptors = features,
@@ -190,7 +202,7 @@ class TrackedYoloDetector(
             sourceRotationDegrees = frame.rotationDegrees,
             frameReceivedNs = frame.receivedAtNs,
             diagnostics = buildString {
-                append("Backend: NV21 → Vulkan CHW FP32 → one FastRPC copy → Qualcomm HTP\n")
+                append("Backend: CameraX YUV420/NV21 → Vulkan CHW FP32 → one FastRPC copy → Qualcomm HTP\n")
                 append("HTP/P3: $initReport\nStages: $nativeReport\n")
                 append("Tracked: ${tracked.size}/${detections.size} | P3 sample %.3f ms | tracker %.3f ms".format(
                     Locale.US, sampleMs, trackerMs,

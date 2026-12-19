@@ -1091,6 +1091,38 @@ std::string initializeReducedCopyHtpSession(
         "; outputElements=" + std::to_string(gReducedCopySession->outputElements);
 }
 
+
+std::string runReducedCopyYuv420Htp(Runtime* r, JNIEnv* env, const Yuv420Input& frame, int inputSize, jfloatArray outputArray) {
+    if (!r || !gReducedCopySession || !outputArray) return "FAIL | Reduced-copy runtime/session/input/output unavailable";
+    auto& session = *gReducedCopySession;
+    if (session.inputSize != inputSize || env->GetArrayLength(outputArray) != static_cast<jsize>(session.outputElements))
+        return "FAIL | Reduced-copy YUV420 profile or output tensor shape mismatch";
+    if (!std::isfinite(frame.pad) || frame.pad < 0.f || frame.pad > 1.f || session.inputType != "FastRPC")
+        return "FAIL | Invalid YUV420 pad or non-FastRPC HTP session";
+    auto t0 = std::chrono::steady_clock::now();
+    if (!runVulkanYuv420ToTensor(r, frame, inputSize)) return "FAIL | Vulkan YUV420 preprocessing failed: " + r->error;
+    double prep = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
+    t0 = std::chrono::steady_clock::now();
+    auto in = session.inputs[0].Lock(TensorBuffer::LockMode::kWrite);
+    if (!in || !*in) return "FAIL | HTP input Lock(kWrite) failed";
+    std::memcpy(*in, r->output.mapped, session.inputElements*sizeof(float));
+    auto iu = session.inputs[0].Unlock();
+    if (!iu) return "FAIL | HTP input Unlock failed";
+    double write = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
+    t0 = std::chrono::steady_clock::now();
+    auto run = session.model->Run(session.inputs,session.outputs);
+    double infer = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
+    if (!run) return "FAIL | Qualcomm HTP inference failed";
+    t0 = std::chrono::steady_clock::now();
+    auto out = session.outputs[0].Lock(TensorBuffer::LockMode::kRead);
+    if (!out || !*out) return "FAIL | HTP output Lock(kRead) failed";
+    env->SetFloatArrayRegion(outputArray,0,static_cast<jsize>(session.outputElements),static_cast<const jfloat*>(*out));
+    auto ou = session.outputs[0].Unlock();
+    if (!ou || env->ExceptionCheck()) return "FAIL | HTP output readback failed";
+    double read = std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-t0).count();
+    return "PASS | path=YUV420->VulkanCHWFP32->oneMemcpy->HTP->YOLOTensor; inputType=FastRPC; persistentSession=yes; nonCpuFullyAccelerated=yes; copiesToHtpInput=1; Stages ms: prep="+std::to_string(prep)+" write="+std::to_string(write)+" run="+std::to_string(infer)+" read="+std::to_string(read);
+}
+
 std::string runReducedCopyNv21Htp(
     Runtime* r, JNIEnv* env, const uint8_t* nv21, size_t nv21Bytes,
     int width, int height, int rowStride, int rotation, int inputSize,
@@ -1356,6 +1388,29 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInitFastRpcReducedCop
 #endif
     env->ReleaseStringUTFChars(modelPath, model);
     env->ReleaseStringUTFChars(nativeLibraryDir, libs);
+    return env->NewStringUTF(report.c_str());
+}
+
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeRunReducedCopyYuv420Htp(
+JNIEnv* env,jobject,jobject yb,jint yp,jint yl,jint yrs,jint yps,jobject ub,jint up,jint ul,jint urs,jint ups,
+jobject vb,jint vp,jint vl,jint vrs,jint vps,jint w,jint h,jint rotation,jint inputSize,jfloat pad,jfloatArray output) {
+    if(!yb||!ub||!vb||!output) return env->NewStringUTF("FAIL | Missing YUV420 plane or output");
+    Yuv420Input f{};
+    f.y=static_cast<const uint8_t*>(env->GetDirectBufferAddress(yb)); f.yCapacity=env->GetDirectBufferCapacity(yb);
+    f.u=static_cast<const uint8_t*>(env->GetDirectBufferAddress(ub)); f.uCapacity=env->GetDirectBufferCapacity(ub);
+    f.v=static_cast<const uint8_t*>(env->GetDirectBufferAddress(vb)); f.vCapacity=env->GetDirectBufferCapacity(vb);
+    f.yPosition=yp;f.yLimit=yl;f.yRow=yrs;f.yPixel=yps;f.uPosition=up;f.uLimit=ul;f.uRow=urs;f.uPixel=ups;
+    f.vPosition=vp;f.vLimit=vl;f.vRow=vrs;f.vPixel=vps;f.width=w;f.height=h;f.rotation=rotation;f.pad=pad;
+    if(!f.y||!f.u||!f.v) return env->NewStringUTF("FAIL | YUV420 planes must be direct ByteBuffers");
+    std::string report;
+#if DRONEGCS_HAS_LITERT_CPP
+    std::lock_guard<std::mutex> lock(gMutex); Runtime* r=runtime();
+    report=r?runReducedCopyYuv420Htp(r,env,f,inputSize,output):"FAIL | Vulkan runtime unavailable";
+#else
+    report="UNSUPPORTED | LiteRT C++ SDK was not staged for this build";
+#endif
     return env->NewStringUTF(report.c_str());
 }
 

@@ -42,6 +42,7 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import ru.dronegcs.ai.backend.litert.Yolo11nLiteRtDetector
+import ru.dronegcs.ai.backend.litert.TrackedYoloDetector
 import ru.dronegcs.ai.core.Detection
 import ru.dronegcs.ai.core.FramePlane
 import ru.dronegcs.ai.core.LatestFrameProcessor
@@ -281,7 +282,7 @@ class CameraAiTestActivity : ComponentActivity() {
                 val analysis = analysisBuilder.build()
 
                 frameProcessor = LatestFrameProcessor(
-                    detector = Yolo11nLiteRtDetector(this),
+                    detector = TrackedYoloDetector(this, 960, "yolo11n-960-ultralytics-tracker.tflite"),
                     onResult = { result ->
                         receivedFrames++
                         val now = SystemClock.elapsedRealtime()
@@ -342,7 +343,7 @@ class CameraAiTestActivity : ComponentActivity() {
                                 )
                             }
                             val previewText = detections.take(5).joinToString(", ") {
-                                "${it.label} ${(it.confidence * 100).toInt()}%"
+                                "${it.trackId?.let { id -> "#$id " } ?: ""}${it.label} ${(it.confidence * 100).toInt()}%"
                             }.ifEmpty { "none" }
                             runOnUiThread {
                                 statusView.text =
@@ -513,7 +514,7 @@ private class DetectionOverlayView(context: android.content.Context) : View(cont
             val rect = RectF(left, top, right, bottom)
             canvas.drawRect(rect, boxPaint)
 
-            val label = "${detection.label} ${(detection.confidence * 100).toInt()}%"
+            val label = "${detection.trackId?.let { id -> "#$id " } ?: ""}${detection.label} ${(detection.confidence * 100).toInt()}%"
             val textWidth = labelPaint.measureText(label)
             val textHeight = labelPaint.textSize
             val labelTop = (top - textHeight - 8f).coerceAtLeast(0f)
