@@ -27,11 +27,14 @@ internal class UltralyticsTrackerSession(
         ptsNs: Long,
         frameWidth: Int,
         frameHeight: Int,
+        luma: ByteArray,
+        lumaStride: Int,
         detections: List<Detection>,
         p3Descriptors: FloatArray? = null,
     ): List<NativeTrackedDetection> {
         check(handle != 0L) { "Tracker session is closed" }
-        require(frameWidth > 0 && frameHeight > 0)
+        require(frameWidth > 0 && frameHeight > 0 && lumaStride >= frameWidth)
+        require(luma.size >= lumaStride * frameHeight)
         val rows = FloatArray(detections.size * 6)
         detections.forEachIndexed { index, detection ->
             val base = index * 6
@@ -50,6 +53,8 @@ internal class UltralyticsTrackerSession(
             ptsNs,
             frameWidth,
             frameHeight,
+            luma,
+            lumaStride,
             rows,
             features,
             outputRows,
