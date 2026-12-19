@@ -45,7 +45,7 @@ def main() -> None:
     inputs = interpreter.get_input_details()
     outputs = interpreter.get_output_details()
     expected_input = (1, 3, INPUT_SIZE, INPUT_SIZE)
-    expected_output = (1, 300, 6)
+    expected_output = (1, 1000, 6)
     if len(inputs) != 1 or len(outputs) != 1:
         raise RuntimeError(f"Expected one YOLO26 end2end input/output, got {len(inputs)}/{len(outputs)}")
     input_shape = tuple(int(value) for value in inputs[0]["shape"])
