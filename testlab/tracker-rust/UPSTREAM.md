@@ -1,6 +1,6 @@
 # Test Lab Ultralytics Tracker extraction
 
-This crate and its JNI bridge are isolated under Test Lab. The native library is packaged only in the Test Lab APK and is not linked into the production DroneGCS app path.
+This crate is the shared native tracker core used by Test Lab and the production DroneGCS app. The Test Lab JNI adapter and production JNI adapter call the same Rust implementation.
 
 ## Upstream source
 
@@ -19,7 +19,7 @@ The extraction excludes the general tracker dispatcher, other tracker families, 
 
 - Android JNI exports are exposed through `UltralyticsTrackerNative.java`; the Kotlin `UltralyticsTrackerSession` owns the native handle and serializes access.
 - The JNI library is built for `aarch64-linux-android` and staged into the Test Lab APK.
-- Inputs are source-frame XYXY detections, classes, confidence values, PTS nanoseconds, and optional row-aligned P3 descriptors.
+- Inputs are source-frame XYXY detections, low-score pre-NMS recovery candidates, classes, confidence values, PTS nanoseconds, a borrowed luma plane with row stride, and optional row-aligned P3 descriptors.
 - Each descriptor is 256 FP32 values (four sampled P3 points × 64 channels). The upstream tracker normalizes the full descriptor and pools each group of four adjacent values to its 64-value scene-relative feature vector.
 - Timestamp deltas come from source PTS. Non-increasing PTS resets the tracking epoch.
 - The wrapper uses the upstream tracker thresholds `low=0.1`, `new=0.25`, `max_age=10s`; the detector confidence threshold is passed to the tracker.
@@ -27,9 +27,9 @@ The extraction excludes the general tracker dispatcher, other tracker families, 
 
 ## Explicitly incomplete upstream behavior
 
-- Camera-motion warp is currently identity. Upstream sparse optical-flow GMC is not yet ported; its Y-plane adaptation must be validated before enabling it.
-- Pre-NMS recovery candidates are currently passed as `None`; recovery of detections removed by NMS is therefore not active.
-- Visual playback, YOLO11n-vs-YOLO26n tracker comparison and track-quality evaluation are not yet wired into Test Lab.
+- Sparse optical-flow GMC is ported from the pinned upstream implementation and consumes the NV21/YUV luma plane directly (no RGB/Bitmap conversion). It estimates a similarity warp with pyramidal Lucas–Kanade flow and RANSAC; validation against synthetic motion and Fold 7 video remains required.
+- Pre-NMS candidates down to the upstream recovery floor are passed to the tracker together with the configured NMS IoU/max-detection limits, enabling upstream lost-box recovery.
+- Visual playback, YOLO11n-vs-YOLO26n tracker comparison and track-quality evaluation remain pending.
 - No production detector, preview, navigation, guidance or MAVLink behavior is changed.
 
 ## Build and tests
