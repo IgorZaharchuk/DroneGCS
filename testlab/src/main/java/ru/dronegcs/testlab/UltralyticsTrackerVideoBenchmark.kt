@@ -269,7 +269,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                         YoloOutputTensor(shape, output),
                         transform(frame.width, frame.height, frame.rotationDegrees, inputSize),
                     )
-                    val detections = decoded.detections.take(MAX_DETECTIONS)
+                    val detections = decoded.trackerCandidates.take(MAX_DETECTIONS)
                     val decodeMs = elapsedMs(decodeStarted)
                     val features: FloatArray
                     val p3LockMs: Double
