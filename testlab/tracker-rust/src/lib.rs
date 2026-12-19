@@ -201,7 +201,7 @@ mod tests {
 
 #[allow(non_snake_case)]
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_ru_dronegcs_testlab_UltralyticsTrackerNative_nativeCreate(
+pub extern "system" fn Java_ru_dronegcs_ai_backend_litert_UltralyticsTrackerNative_nativeCreate(
     mut env: jni::JNIEnv<'_>,
     _class: jni::objects::JClass<'_>,
     confidence_threshold: jni::sys::jfloat,
@@ -218,7 +218,7 @@ pub extern "system" fn Java_ru_dronegcs_testlab_UltralyticsTrackerNative_nativeC
 
 #[allow(non_snake_case)]
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_ru_dronegcs_testlab_UltralyticsTrackerNative_nativeReset(
+pub extern "system" fn Java_ru_dronegcs_ai_backend_litert_UltralyticsTrackerNative_nativeReset(
     _env: jni::JNIEnv<'_>,
     _class: jni::objects::JClass<'_>,
     handle: jni::sys::jlong,
@@ -231,7 +231,7 @@ pub extern "system" fn Java_ru_dronegcs_testlab_UltralyticsTrackerNative_nativeR
 
 #[allow(non_snake_case)]
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_ru_dronegcs_testlab_UltralyticsTrackerNative_nativeDestroy(
+pub extern "system" fn Java_ru_dronegcs_ai_backend_litert_UltralyticsTrackerNative_nativeDestroy(
     _env: jni::JNIEnv<'_>,
     _class: jni::objects::JClass<'_>,
     handle: jni::sys::jlong,
@@ -244,7 +244,7 @@ pub extern "system" fn Java_ru_dronegcs_testlab_UltralyticsTrackerNative_nativeD
 
 #[allow(non_snake_case)]
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_ru_dronegcs_testlab_UltralyticsTrackerNative_nativeUpdate(
+pub extern "system" fn Java_ru_dronegcs_ai_backend_litert_UltralyticsTrackerNative_nativeUpdate(
     mut env: jni::JNIEnv<'_>,
     _class: jni::objects::JClass<'_>,
     handle: jni::sys::jlong,
