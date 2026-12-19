@@ -60,6 +60,7 @@ internal object Yolo26ComparisonBenchmark {
     )
 
     fun run(context: Context, shouldStop: () -> Boolean): TestOutcome {
+        File(context.filesDir, "yolo11n-vs-yolo26n-diff.csv").delete()
         if (!VulkanYuvPreprocessor.deviceInfo().startsWith("READY | ")) {
             return TestOutcome(
                 TestStatus.SKIP,
