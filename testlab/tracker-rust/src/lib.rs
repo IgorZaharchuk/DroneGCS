@@ -274,6 +274,28 @@ mod tests {
 
 #[allow(non_snake_case)]
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_ru_dronegcs_testlab_UltralyticsTrackerNative_nativeCreateConfigured(
+    mut env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
+    confidence_threshold: jni::sys::jfloat,
+    feature_mask: jni::sys::jint,
+) -> jni::sys::jlong {
+    if !(0..=15).contains(&feature_mask) {
+        let _ = env.throw_new("java/lang/IllegalArgumentException", "tracker feature mask must be in [0, 15]");
+        return 0;
+    }
+    match Tracker::new_with_features(confidence_threshold, TrackerFeatures::from_mask(feature_mask as u32)) {
+        Ok(tracker) => Box::into_raw(Box::new(tracker)) as jni::sys::jlong,
+        Err(error) => {
+            let message = error.to_string();
+            let _ = env.throw_new("java/lang/IllegalArgumentException", message.as_str());
+            0
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_ru_dronegcs_testlab_UltralyticsTrackerNative_nativeCreate(
     mut env: jni::JNIEnv<'_>,
     _class: jni::objects::JClass<'_>,
