@@ -104,7 +104,6 @@ internal object UltralyticsP3HtpAudit {
                 val e2eTimes = ArrayList<Double>(MEASURED)
                 val p3LockTimes = ArrayList<Double>(MEASURED)
                 val p3SampleTimes = ArrayList<Double>(MEASURED)
-                var totalDetections = 0L
                 var sampledDetections = 0L
                 var sampleCount = 0L
 
@@ -146,7 +145,7 @@ internal object UltralyticsP3HtpAudit {
                             transform(frame.width, frame.height, frame.rotationDegrees),
                         )
                         val detections = decoded.detections.take(MAX_SAMPLES)
-                        totalDetections += detections.size
+                        val inferenceMs = elapsedMs(inferenceStarted)
                         val points = samplePoints(
                             detections,
                             frame.width,
@@ -155,7 +154,9 @@ internal object UltralyticsP3HtpAudit {
                         )
                         val sampledCount = points.size / 8
                         val features = FloatArray(sampledCount * 4 * channels)
+                        val sampleStarted = SystemClock.elapsedRealtimeNanos()
                         val sampleReport = VulkanYuvPreprocessor.sampleP3Features(points, features)
+                        val sampleWallMs = elapsedMs(sampleStarted)
                         check(sampleReport.startsWith("PASS | ")) {
                             "$modelName P3 sampling failed: $sampleReport"
                         }
@@ -163,9 +164,9 @@ internal object UltralyticsP3HtpAudit {
                         verifyUnitDescriptors(features, channels)
 
                         if (index >= WARMUP) {
-                            e2eTimes += elapsedMs(inferenceStarted)
+                            e2eTimes += inferenceMs
                             p3LockTimes += parseMetric(sampleReport, "p3LockMs")
-                            p3SampleTimes += parseMetric(sampleReport, "p3SampleMs")
+                            p3SampleTimes += sampleWallMs
                             sampledDetections += detections.size
                             sampleCount += sampledCount
                         }
@@ -185,9 +186,9 @@ internal object UltralyticsP3HtpAudit {
                 summaries += buildString {
                     append("$modelName: initMs=${fmt(initMs)}; p3Channels=$channels; ")
                     append("P3Lock p50/p95=${fmt(percentile(p3LockTimes, 0.50))}/${fmt(percentile(p3LockTimes, 0.95))}ms; ")
-                    append("P3Sample p50/p95=${fmt(percentile(p3SampleTimes, 0.50))}/${fmt(percentile(p3SampleTimes, 0.95))}ms; ")
-                    append("E2E+decode p50/p95=${fmt(percentile(e2eTimes, 0.50))}/${fmt(percentile(e2eTimes, 0.95))}ms; ")
-                    append("detectionsMeasured=$sampledDetections; descriptors=$sampleCount")
+                    append("P3 sample total p50/p95=${fmt(percentile(p3SampleTimes, 0.50))}/${fmt(percentile(p3SampleTimes, 0.95))}ms; ")
+                    append("HTP pipeline p50/p95=${fmt(percentile(e2eTimes, 0.50))}/${fmt(percentile(e2eTimes, 0.95))}ms; ")
+                    append("P3Bytes=${channels * 120 * 120 * 4}; detectionsMeasured=$sampledDetections; descriptors=$sampleCount")
                 }
             } catch (error: Throwable) {
                 return TestOutcome(TestStatus.FAIL, "$modelName P3 HTP audit failed: ${error.message}\n${summaries.joinToString("\n")}")
