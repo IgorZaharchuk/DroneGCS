@@ -157,7 +157,7 @@ internal object UltralyticsTrackerVideoBenchmark {
         val candidates = profile.candidates
         val modelFile = File(context.cacheDir, profile.asset)
         if (!modelFile.isFile || modelFile.length() == 0L) {
-            context.assets.open(assetName).use { input ->
+            context.assets.open(profile.asset).use { input ->
                 modelFile.outputStream().use { output -> input.copyTo(output) }
             }
         }
