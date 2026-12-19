@@ -1,4 +1,4 @@
-//! Test Lab-only extraction of the upstream Ultralytics Tracker core.
+//! Shared upstream Ultralytics Tracker core for Test Lab and Production.
 //!
 //! Upstream: ultralytics/inference 85c0149ec0231663b033a855d2bca3e4b1d1cc60 (AGPL-3.0).
 //! Sparse optical-flow GMC is deliberately disabled in this first extraction;
