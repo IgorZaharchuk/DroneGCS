@@ -215,8 +215,9 @@ internal object UltralyticsP3HtpAudit {
         val resizedHeight = (sourceHeight * scale).roundToInt().coerceIn(1, INPUT_SIZE)
         val scaleX = resizedWidth.toFloat() / sourceWidth
         val scaleY = resizedHeight.toFloat() / sourceHeight
-        val padLeft = (INPUT_SIZE - resizedWidth) / 2f
-        val padTop = (INPUT_SIZE - resizedHeight) / 2f
+        // Match the native Vulkan letterbox: odd padding leaves the extra pixel on right/bottom.
+        val padLeft = ((INPUT_SIZE - resizedWidth) / 2).toFloat()
+        val padTop = ((INPUT_SIZE - resizedHeight) / 2).toFloat()
         val points = FloatArray(detections.size * 8)
         detections.forEachIndexed { index, detection ->
             val left = padLeft + detection.box.left * sourceWidth * scaleX
