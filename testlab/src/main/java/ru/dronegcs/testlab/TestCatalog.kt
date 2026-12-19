@@ -41,6 +41,26 @@ internal object TestCatalog {
             Yolo26ComparisonBenchmark.run(context, shouldStop)
         },
         LabTest(
+            "ultralytics-tracker-jni-smoke",
+            "AI tracking research",
+            "Load the Test Lab-only arm64 Rust tracker through JNI and exercise create, update, reset and destroy",
+        ) { _, shouldStop ->
+            if (shouldStop()) {
+                TestOutcome(TestStatus.SKIP, "Cancelled before native tracker smoke test")
+            } else {
+                runCatching {
+                    UltralyticsTrackerSession().use { tracker ->
+                        check(tracker.update(1_000_000_000L, 640, 480, emptyList(), FloatArray(0)).isEmpty())
+                        tracker.reset()
+                        check(tracker.update(1_033_333_333L, 640, 480, emptyList(), FloatArray(0)).isEmpty())
+                    }
+                }.fold(
+                    onSuccess = { TestOutcome(TestStatus.PASS, "JNI tracker create/update/reset/destroy passed") },
+                    onFailure = { TestOutcome(TestStatus.FAIL, "JNI tracker smoke failed: ${it.message ?: it.javaClass.simpleName}") },
+                )
+            }
+        },
+        LabTest(
             "ultralytics-p3-htp-audit",
             "AI tracking research",
             "YOLO11n/YOLO26n detector-native P3 outputs on HTP FastRPC; sampled descriptors, lock/readback and latency",

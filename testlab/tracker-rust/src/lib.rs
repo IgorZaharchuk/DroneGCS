@@ -194,3 +194,156 @@ mod tests {
         assert_eq!(tracker.inner.conf, 0.4);
     }
 }
+
+
+#[allow(non_snake_case)]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_ru_dronegcs_testlab_UltralyticsTrackerNative_nativeCreate(
+    mut env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
+    confidence_threshold: jni::sys::jfloat,
+) -> jni::sys::jlong {
+    match Tracker::new(confidence_threshold) {
+        Ok(tracker) => Box::into_raw(Box::new(tracker)) as jni::sys::jlong,
+        Err(error) => {
+            let message = error.to_string();
+            let _ = env.throw_new("java/lang/IllegalArgumentException", message.as_str());
+            0
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_ru_dronegcs_testlab_UltralyticsTrackerNative_nativeReset(
+    _env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
+    handle: jni::sys::jlong,
+) {
+    if handle != 0 {
+        // The Kotlin session serializes access and owns this handle until close().
+        unsafe { (&mut *(handle as *mut Tracker)).reset() };
+    }
+}
+
+#[allow(non_snake_case)]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_ru_dronegcs_testlab_UltralyticsTrackerNative_nativeDestroy(
+    _env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
+    handle: jni::sys::jlong,
+) {
+    if handle != 0 {
+        // The handle is created by nativeCreate and destroyed exactly once by the session.
+        unsafe { drop(Box::from_raw(handle as *mut Tracker)) };
+    }
+}
+
+#[allow(non_snake_case)]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_ru_dronegcs_testlab_UltralyticsTrackerNative_nativeUpdate(
+    mut env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
+    handle: jni::sys::jlong,
+    pts_ns: jni::sys::jlong,
+    frame_width: jni::sys::jint,
+    frame_height: jni::sys::jint,
+    detection_rows: jni::objects::JFloatArray<'_>,
+    p3_descriptors: jni::objects::JFloatArray<'_>,
+    output_rows: jni::objects::JFloatArray<'_>,
+    output_ids: jni::objects::JLongArray<'_>,
+) -> jni::sys::jint {
+    use jni::JNIEnv;
+
+    fn fail(env: &mut JNIEnv<'_>, message: &str) -> jni::sys::jint {
+        let _ = env.throw_new("java/lang/IllegalArgumentException", message);
+        -1
+    }
+
+    if handle == 0 {
+        return fail(&mut env, "tracker handle is closed");
+    }
+    if pts_ns < 0 || frame_width <= 0 || frame_height <= 0 {
+        return fail(&mut env, "invalid source timestamp or frame dimensions");
+    }
+
+    let detection_len = match env.get_array_length(&detection_rows) {
+        Ok(value) => value as usize,
+        Err(error) => return fail(&mut env, &error.to_string()),
+    };
+    if detection_len % 6 != 0 {
+        return fail(&mut env, "detection array must contain six floats per row");
+    }
+    let feature_len = match env.get_array_length(&p3_descriptors) {
+        Ok(value) => value as usize,
+        Err(error) => return fail(&mut env, &error.to_string()),
+    };
+    let output_len = match env.get_array_length(&output_rows) {
+        Ok(value) => value as usize,
+        Err(error) => return fail(&mut env, &error.to_string()),
+    };
+    let ids_len = match env.get_array_length(&output_ids) {
+        Ok(value) => value as usize,
+        Err(error) => return fail(&mut env, &error.to_string()),
+    };
+    let detection_count = detection_len / 6;
+    if output_len < detection_count * 7 || ids_len < detection_count {
+        return fail(&mut env, "output arrays are smaller than the detection count");
+    }
+
+    let mut raw_detections = vec![0.0_f32; detection_len];
+    if let Err(error) = env.get_float_array_region(&detection_rows, 0, &mut raw_detections) {
+        return fail(&mut env, &error.to_string());
+    }
+    let mut raw_features = vec![0.0_f32; feature_len];
+    if let Err(error) = env.get_float_array_region(&p3_descriptors, 0, &mut raw_features) {
+        return fail(&mut env, &error.to_string());
+    }
+
+    let mut detections = Vec::with_capacity(detection_count);
+    for row in raw_detections.chunks_exact(6) {
+        if !row[5].is_finite() || row[5] < 0.0 || row[5] > i32::MAX as f32 {
+            return fail(&mut env, "invalid detection class id");
+        }
+        detections.push(Detection {
+            xyxy: [row[0], row[1], row[2], row[3]],
+            confidence: row[4],
+            class_id: row[5] as i32,
+        });
+    }
+
+    let features = if raw_features.is_empty() { None } else { Some(raw_features.as_slice()) };
+    let tracker = unsafe { &mut *(handle as *mut Tracker) };
+    let hits = match tracker.update(
+        pts_ns as u64,
+        frame_width as usize,
+        frame_height as usize,
+        &detections,
+        features,
+    ) {
+        Ok(value) => value,
+        Err(error) => return fail(&mut env, &error.to_string()),
+    };
+
+    let mut flat_rows = Vec::with_capacity(hits.len() * 7);
+    let mut ids = Vec::with_capacity(hits.len());
+    for hit in &hits {
+        flat_rows.extend_from_slice(&[
+            hit.detection_index as f32,
+            hit.xyxy[0],
+            hit.xyxy[1],
+            hit.xyxy[2],
+            hit.xyxy[3],
+            hit.confidence,
+            hit.class_id as f32,
+        ]);
+        ids.push(hit.track_id as jni::sys::jlong);
+    }
+    if let Err(error) = env.set_float_array_region(&output_rows, 0, &flat_rows) {
+        return fail(&mut env, &error.to_string());
+    }
+    if let Err(error) = env.set_long_array_region(&output_ids, 0, &ids) {
+        return fail(&mut env, &error.to_string());
+    }
+    hits.len() as jni::sys::jint
+}

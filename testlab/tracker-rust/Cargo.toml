@@ -12,3 +12,4 @@ crate-type = ["rlib", "cdylib"]
 
 [dependencies]
 ndarray = "0.17"
+jni = "0.21"

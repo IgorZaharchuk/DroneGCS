@@ -195,6 +195,8 @@ jobs:
 
       - name: Set up Rust for the vendored tracker core
         uses: dtolnay/rust-toolchain@1.92.0
+        with:
+          targets: aarch64-linux-android
 
       - name: Test the pinned Ultralytics tracker extraction
         run: cargo test --manifest-path testlab/tracker-rust/Cargo.toml
