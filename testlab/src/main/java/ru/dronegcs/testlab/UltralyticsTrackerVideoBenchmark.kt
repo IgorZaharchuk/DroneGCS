@@ -128,7 +128,8 @@ internal object UltralyticsTrackerVideoBenchmark {
                     "P3LockMs[p50/p95/max]=${stats(pass.p3LockMs)}; " +
                     "P3SampleWallMs[p50/p95/max]=${stats(pass.p3SampleMs)}; " +
                     "TrackerUpdateMs[p50/p95/max]=${stats(pass.trackerMs)}; " +
-                    "processCpuMs=${pass.processCpuMs}; wallMs=${pass.wallMs}; avgCpuCores=${if (pass.wallMs > 0) fmt(pass.processCpuMs.toDouble() / pass.wallMs) else "n/a"}; " +\n                    "thermalEnd=${thermalName(pass.finalThermal)}"
+                    "processCpuMs=${pass.processCpuMs}; wallMs=${pass.wallMs}; avgCpuCores=${if (pass.wallMs > 0) fmt(pass.processCpuMs.toDouble() / pass.wallMs) else "n/a"}; " +
+                    "thermalEnd=${thermalName(pass.finalThermal)}"
             }
             return TestOutcome(
                 TestStatus.PASS,
@@ -197,6 +198,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                     "uniqueTrackIds=${pass.lives.size}; maxActive=${pass.maxActive}; gaps=${pass.lives.values.sumOf { it.gapCount }}; " +
                     "trackSpan[p50/p95/max]=${stats(durations.map(Int::toDouble))}; HTP[p50/p95/max]=${stats(pass.htpRunMs)}; " +
                     "decode=${stats(pass.decodeMs)}; P3sample=${stats(pass.p3SampleMs)}; tracker=${stats(pass.trackerMs)}; " +
+                    "processCpuMs=${pass.processCpuMs}; wallMs=${pass.wallMs}; avgCpuCores=${if (pass.wallMs > 0) fmt(pass.processCpuMs.toDouble() / pass.wallMs) else "n/a"}; " +
                     "thermalEnd=${thermalName(pass.finalThermal)}"
             }
             return TestOutcome(TestStatus.PASS,
