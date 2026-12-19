@@ -85,7 +85,7 @@ jobs:
           set -euo pipefail
           python testlab/scripts/prepare_ultralytics_tracker_models.py
 
-      - name: Cache YOLO26n W8A8 1280 P3 LiteRT research model
+      - name: Cache YOLO26n W8A8 960/1280 P3 LiteRT research models
         uses: actions/cache@v4
         with:
           path: |
@@ -93,7 +93,7 @@ jobs:
             testlab/src/main/assets/yolo26n-1280-w8a8-ultralytics-tracker.tflite
           key: yolo26n-litert-w8a8-p3-960-1280-v2-${{ hashFiles('testlab/scripts/prepare_yolo26_w8a8_1280.py', '.github/workflows/android.yml') }}
 
-      - name: Export and verify YOLO26n W8A8 1280 P3 model
+      - name: Export and verify YOLO26n W8A8 960/1280 P3 models
         shell: bash
         run: |
           set -euo pipefail

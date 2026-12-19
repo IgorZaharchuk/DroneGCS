@@ -84,9 +84,7 @@ def verify_model(input_size: int) -> None:
             raise RuntimeError(f"{label} graph tensor must remain FP32, got {detail['dtype']}")
 
     p3_dtype = np.dtype(outputs[1]["dtype"])
-    if p3_dtype == np.dtype(np.float32):
-        p3_quantization = "FP32"
-    elif p3_dtype == np.dtype(np.int8):
+    if p3_dtype == np.dtype(np.int8):
         quant = outputs[1].get("quantization_parameters", {})
         scales = np.asarray(quant.get("scales", []), dtype=np.float64)
         zero_points = np.asarray(quant.get("zero_points", []), dtype=np.int64)
@@ -98,7 +96,7 @@ def verify_model(input_size: int) -> None:
             raise RuntimeError(f"INT8 P3 zero point is outside int8 range: {zero_points[0]}")
         p3_quantization = f"INT8(scale={scales[0]:.9g},zeroPoint={int(zero_points[0])})"
     else:
-        raise RuntimeError(f"P3 graph tensor must be FP32 or INT8, got {outputs[1]['dtype']}")
+        raise RuntimeError(f"W8A8 P3 graph tensor must be INT8, got {outputs[1]['dtype']}")
 
     int8_tensors = []
     int8_without_scales = []
