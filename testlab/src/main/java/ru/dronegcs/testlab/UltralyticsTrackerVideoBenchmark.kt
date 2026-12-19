@@ -433,7 +433,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                         "$modelName · HTP + P3 + Tracker",
                         "detections=${detections.size} · tracks=${tracked.size} · P3=${features.size / 256}×256",
                         modelIndex,
-                        profiles.size,
+                        totalRuns,
                         measuredFrame,
                         0,
                     )
