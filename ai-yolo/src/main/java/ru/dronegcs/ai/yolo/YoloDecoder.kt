@@ -61,6 +61,8 @@ data class YoloDecoderConfig(
     val confidenceThreshold: Float = 0.25f,
     /** Lower score floor retained only for tracker pre-NMS recovery candidates. */
     val candidateConfidenceThreshold: Float = confidenceThreshold,
+    val recoveryIouThreshold: Float = 0.8f,
+    val maxRecoveryCandidates: Int = 300,
     val iouThreshold: Float = 0.45f,
     val maxDetections: Int = 100,
     val classAwareNms: Boolean = true,
@@ -72,6 +74,8 @@ data class YoloDecoderConfig(
         }
         require(confidenceThreshold in 0f..1f)
         require(candidateConfidenceThreshold in 0f..confidenceThreshold)
+        require(recoveryIouThreshold in 0f..1f)
+        require(maxRecoveryCandidates > 0)
         require(iouThreshold in 0f..1f)
         require(maxDetections > 0)
     }
@@ -88,8 +92,8 @@ data class YoloDecodeProfile(
     val detections: List<Detection>,
     /** NMS-filtered rows down to the tracker low-score floor, with P3 row alignment. */
     val trackerCandidates: List<Detection>,
-    /** All valid boxes above candidateConfidenceThreshold, before the normal confidence gate and NMS. */
-    val preNmsCandidates: List<Detection>,
+    /** Loose-NMS rows from the low-score candidate set, for upstream lost-box recovery. */
+    val recoveryCandidates: List<Detection>,
     val scoreScanMs: Double,
     val boxMapMs: Double,
     val nmsMs: Double,
@@ -254,6 +258,12 @@ class YoloDecoder(
 
         val nmsStartedNs = System.nanoTime()
         val reportableCandidates = candidates.filter { it.confidence >= config.confidenceThreshold }
+        val recoveryCandidates = NonMaximumSuppression.apply(
+            detections = candidates,
+            iouThreshold = config.recoveryIouThreshold,
+            maxDetections = config.maxRecoveryCandidates,
+            classAware = config.classAwareNms,
+        )
         val trackerCandidates = NonMaximumSuppression.apply(
             detections = candidates,
             iouThreshold = config.iouThreshold,
@@ -271,7 +281,7 @@ class YoloDecoder(
         return YoloDecodeProfile(
             detections = detections,
             trackerCandidates = trackerCandidates,
-            preNmsCandidates = candidates,
+            recoveryCandidates = recoveryCandidates,
             scoreScanMs = scoreScanMs,
             boxMapMs = boxMapMs,
             nmsMs = nmsMs,
