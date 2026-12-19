@@ -1,4 +1,4 @@
-# Test Lab Ultralytics Tracker extraction
+# Shared Ultralytics Tracker core
 
 This crate is the shared native tracker core used by Test Lab and the production DroneGCS app. The Test Lab JNI adapter and production JNI adapter call the same Rust implementation.
 
