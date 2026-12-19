@@ -69,7 +69,7 @@ internal object Yolo26EndToEndBenchmark {
             var outputCoordinateUnits = "undetermined"
 
             runProfile(
-                context, rawFile, "YOLO26n one-to-many", intArrayOf(1, CLASS_COUNT + 4, candidateCount(INPUT_SIZE)),
+                context, rawFile, "YOLO26n one-to-many",
                 (CLASS_COUNT + 4) * candidateCount(INPUT_SIZE), shouldStop, power,
             ) { frame, output, nativeReport, wallMs, index ->
                 if (frameSize == "unknown") frameSize = "${frame.width}x${frame.height}"
@@ -87,13 +87,14 @@ internal object Yolo26EndToEndBenchmark {
                 }
             }
 
+            check(checksumsSink.size == MEASURED) { "Missing raw-profile frame checksums: " + checksumsSink.size + "/$MEASURED" }
             val thermalAfterRaw = thermalStatus(power)
             if (thermalAfterRaw >= 3) {
                 return TestOutcome(TestStatus.SKIP, "Thermal stop after one-to-many pass: ${thermalName(thermalAfterRaw)}")
             }
 
             runProfile(
-                context, end2endFile, "YOLO26n end2end", intArrayOf(1, 300, 6), 300 * 6,
+                context, end2endFile, "YOLO26n end2end", 300 * 6,
                 shouldStop, power,
             ) { frame, output, nativeReport, wallMs, index ->
                 val started = SystemClock.elapsedRealtimeNanos()
@@ -145,7 +146,6 @@ internal object Yolo26EndToEndBenchmark {
         context: Context,
         modelFile: File,
         label: String,
-        outputShape: IntArray,
         outputElements: Int,
         shouldStop: () -> Boolean,
         power: PowerManager,
