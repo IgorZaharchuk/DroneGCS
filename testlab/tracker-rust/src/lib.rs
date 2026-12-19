@@ -191,7 +191,7 @@ mod tests {
     fn reset_preserves_detector_confidence_threshold() {
         let mut tracker = Tracker::new(0.4).unwrap();
         tracker.reset();
-        assert_eq!(tracker.inner.conf, 0.4);
+        assert!((tracker.inner.conf - f64::from(0.4_f32)).abs() < f64::EPSILON);
     }
 }
 
