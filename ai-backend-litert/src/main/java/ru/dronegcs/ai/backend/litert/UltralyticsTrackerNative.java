@@ -9,5 +9,5 @@ public final class UltralyticsTrackerNative {
     public static native void nativeDestroy(long handle);
     public static native int nativeUpdate(
             long handle, long ptsNs, int frameWidth, int frameHeight,
-            float[] detectionRows, float[] p3Descriptors, float[] outputRows, long[] outputIds);
+            byte[] lumaRows, int lumaStride, float[] detectionRows, float[] recoveryRows, float[] p3Descriptors, float[] outputRows, long[] outputIds);
 }
