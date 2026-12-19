@@ -49,7 +49,7 @@ internal object TestLabArchiveExporter {
                         "full-session.log: complete persistent application log\n" +
                         "telemetry.jsonl: timestamped one-second device telemetry samples\n" +
                         "ultralytics-tracker-video.csv: full-video three-profile tracker observations, source PTS/CRC32, boxes and per-stage timings, when generated\n" +
-                        "yolo26-w8a8-1280-htp.csv: per-frame W8A8 HTP, decode and INT8 P3 qualification metrics, when generated\n")
+                        "")
                         .toByteArray(Charsets.UTF_8))
                     zip.closeEntry()
                 }
