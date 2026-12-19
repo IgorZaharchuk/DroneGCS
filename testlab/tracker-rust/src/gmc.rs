@@ -2,10 +2,10 @@
 
 //! Camera motion by sparse optical flow, `GMC(method="sparseOptFlow")` in Ultralytics.
 //!
-//! On a half-size grayscale frame, corners from `OpenCV` `goodFeaturesToTrack` are followed into
-//! the next frame by `calcOpticalFlowPyrLK` and fitted with `estimateAffinePartial2D`, each
-//! written here with the same parameters and arithmetic, down to the float rounding of the
-//! `OpenCV` x86 SIMD code, so corners and flow match it bit for bit.
+//! On a half-size grayscale frame, corners are detected and followed by a pyramidal
+//! Lucas–Kanade sparse flow, then a RANSAC partial-affine transform is fitted. The optical-flow,
+//! corner scoring and robust-fit stages are ported from the pinned upstream implementation.
+//! The Android adapter supplies the Y plane directly instead of converting NV21 to RGB.
 
 use super::Warp;
 use rayon::prelude::*;
