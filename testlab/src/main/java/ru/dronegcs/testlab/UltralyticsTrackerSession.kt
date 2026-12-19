@@ -1,5 +1,15 @@
 package ru.dronegcs.testlab
 
+/** Bit flags understood by the Test Lab-only native tracker constructor. */
+internal object TrackerFeatureSet {
+    const val P3_APPEARANCE = 1
+    const val GMC = 2
+    const val LOW_SCORE_ASSOCIATION = 4
+    const val RECOVERY = 8
+    const val FULL_MASK = P3_APPEARANCE or GMC or LOW_SCORE_ASSOCIATION or RECOVERY
+    const val BASELINE_MASK = 0
+}
+
 import ru.dronegcs.ai.core.Detection
 import java.nio.ByteBuffer
 import java.io.Closeable
@@ -18,8 +28,10 @@ internal data class NativeTrackedDetection(
 /** Test Lab adapter. All boxes passed to Rust are in source-frame pixel coordinates. */
 internal class UltralyticsTrackerSession(
     confidenceThreshold: Float = 0.25f,
+    private val featureMask: Int = TrackerFeatureSet.FULL_MASK,
 ) : Closeable {
-    private var handle: Long = UltralyticsTrackerNative.nativeCreate(confidenceThreshold).also {
+    init { require(featureMask in 0..15) }
+    private var handle: Long = UltralyticsTrackerNative.nativeCreateConfigured(confidenceThreshold, featureMask).also {
         check(it != 0L) { "Native Ultralytics tracker creation failed" }
     }
 
