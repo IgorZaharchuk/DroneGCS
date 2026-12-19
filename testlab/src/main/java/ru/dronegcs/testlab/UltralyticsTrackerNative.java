@@ -1,5 +1,7 @@
 package ru.dronegcs.testlab;
 
+import java.nio.ByteBuffer;
+
 /** JNI entry points for the Test Lab-only Ultralytics tracker. */
 public final class UltralyticsTrackerNative {
     static {
@@ -22,7 +24,7 @@ public final class UltralyticsTrackerNative {
             long ptsNs,
             int frameWidth,
             int frameHeight,
-            byte[] lumaRows,
+            ByteBuffer lumaBuffer,
             int lumaStride,
             float[] detectionRows,
             float[] recoveryRows,
