@@ -167,17 +167,17 @@ internal object UltralyticsTrackerVideoBenchmark {
         try {
             TestLabProgress.report(
                 "$modelName · HTP + P3 + Tracker",
-                "FastRPC one-copy · HTP BURST · VTCM MAX · P3 native",
+                "FastRPC one-copy · HTP BURST · VTCM MAX · P3 ${profile.p3Type}",
                 modelIndex,
-                2,
+                profiles.size,
                 0,
-                WARMUP + MEASURED,
+                0,
             )
             val initStarted = SystemClock.elapsedRealtimeNanos()
             val initReport = VulkanYuvPreprocessor.initializeFastRpcReducedCopyHtpSessionWithP3(
                 modelPath = modelFile.absolutePath,
                 nativeLibraryDir = context.applicationInfo.nativeLibraryDir,
-                inputSize = INPUT_SIZE,
+                inputSize = inputSize,
                 vtcmSizeMb = -1,
             )
             val initMs = elapsedMs(initStarted)
@@ -187,8 +187,20 @@ internal object UltralyticsTrackerVideoBenchmark {
                     initReport.contains("inputType=FastRPC") &&
                     initReport.contains("htpPerformanceMode=BURST") &&
                     initReport.contains("vtcmSizeMb=MAX") &&
+                    initReport.contains("requireFastRpc=yes") &&
                     initReport.contains("p3Enabled=yes")
             ) { "$modelName P3 HTP initialization not proven: $initReport" }
+            val p3Type = Regex("p3Quantization=([A-Z0-9]+)").find(initReport)?.groupValues?.get(1)
+                ?: error("$modelName P3 quantization missing: $initReport")
+            check(p3Type == profile.p3Type) { "$modelName expected P3 ${profile.p3Type}, got $p3Type" }
+            check(initReport.contains("p3Grid=${inputSize/8}x${inputSize/8}")) { "$modelName P3 grid mismatch: $initReport" }
+            if (p3Type == "INT8") {
+                val scale = Regex("p3Scale=([0-9.eE+-]+)").find(initReport)?.groupValues?.get(1)?.toDoubleOrNull()
+                    ?: error("INT8 P3 scale missing")
+                val zero = Regex("p3ZeroPoint=(-?\\d+)").find(initReport)?.groupValues?.get(1)?.toIntOrNull()
+                    ?: error("INT8 P3 zero point missing")
+                check(scale > 0.0 && scale.isFinite() && zero in -128..127) { "Invalid INT8 P3 quantization" }
+            }
             val channels = Regex("p3Channels=(\\d+)").find(initReport)
                 ?.groupValues?.get(1)?.toIntOrNull()
                 ?: error("$modelName P3 channel count missing: $initReport")
@@ -196,26 +208,27 @@ internal object UltralyticsTrackerVideoBenchmark {
 
             source = VirtualVideoSource(context)
             tracker = UltralyticsTrackerSession()
-            val output = FloatArray((CLASS_COUNT + 4) * CANDIDATES)
-            val shape = intArrayOf(1, CLASS_COUNT + 4, CANDIDATES)
-            val checksums = ArrayList<Long>(MEASURED)
-            val csvRows = ArrayList<String>(MEASURED * 20)
-            val htpRunTimes = ArrayList<Double>(MEASURED)
-            val decodeTimes = ArrayList<Double>(MEASURED)
-            val p3LockTimes = ArrayList<Double>(MEASURED)
-            val p3SampleTimes = ArrayList<Double>(MEASURED)
-            val trackerTimes = ArrayList<Double>(MEASURED)
+            val output = FloatArray((CLASS_COUNT + 4) * candidates)
+            val shape = intArrayOf(1, CLASS_COUNT + 4, candidates)
+            val checksums = ArrayList<Long>()
+            val ptsValues = ArrayList<Long>()
+            val csvRows = ArrayList<String>()
+            val htpRunTimes = ArrayList<Double>()
+            val decodeTimes = ArrayList<Double>()
+            val p3LockTimes = ArrayList<Double>()
+            val p3SampleTimes = ArrayList<Double>()
+            val trackerTimes = ArrayList<Double>()
             val lives = linkedMapOf<Long, TrackLife>()
             var detectionTotal = 0L
             var trackedTotal = 0L
             var maxActive = 0
             var measuredFrame = 0
 
-            for (index in 0 until WARMUP + MEASURED) {
-                if (shouldStop()) throw BenchmarkStop("Cancelled during $modelName at decoded frame $index")
+            while (true) {
+                if (shouldStop()) throw BenchmarkStop("Cancelled during $modelName at decoded frame ${checksums.size}")
                 val thermal = thermalStatus(power)
                 if (thermal >= 3) throw BenchmarkStop("Thermal stop during $modelName at frame $index: ${thermalName(thermal)}")
-                val frame = source.nextFrame()
+                val frame = source.nextFrameOrNull() ?: break
                 try {
                     check(frame.pixelFormat == ru.dronegcs.ai.core.PixelFormat.NV21 && frame.planes.size == 1) {
                         "Tracker benchmark requires packed NV21 frames"
@@ -231,7 +244,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                         width = frame.width,
                         height = frame.height,
                         rotationDegrees = frame.rotationDegrees,
-                        outputSize = INPUT_SIZE,
+                        outputSize = inputSize,
                         output = output,
                     )
                     check(
@@ -245,7 +258,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                     val decodeStarted = SystemClock.elapsedRealtimeNanos()
                     val decoded = decoder.decodeProfiled(
                         YoloOutputTensor(shape, output),
-                        transform(frame.width, frame.height, frame.rotationDegrees),
+                        transform(frame.width, frame.height, frame.rotationDegrees, inputSize),
                     )
                     val detections = decoded.detections.take(MAX_DETECTIONS)
                     val decodeMs = elapsedMs(decodeStarted)
@@ -257,7 +270,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                         p3LockMs = 0.0
                         p3SampleMs = 0.0
                     } else {
-                        val points = samplePoints(detections, frame.width, frame.height, frame.rotationDegrees)
+                        val points = samplePoints(detections, frame.width, frame.height, frame.rotationDegrees, inputSize)
                         features = FloatArray(detections.size * 4 * channels)
                         val sampleStarted = SystemClock.elapsedRealtimeNanos()
                         val sampleReport = VulkanYuvPreprocessor.sampleP3Features(points, features)
@@ -280,7 +293,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                     )
                     val trackerMs = elapsedMs(trackedStarted)
 
-                    if (index >= WARMUP) {
+                    {
                         val checksum = frameChecksum(frame)
                         if (expectedChecksums != null) {
                             val expected = expectedChecksums[measuredFrame]
@@ -289,6 +302,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                             }
                         }
                         checksums += checksum
+                        ptsValues += frame.timestampNs
                         htpRunTimes += htpRunMs
                         decodeTimes += decodeMs
                         p3LockTimes += p3LockMs
@@ -311,8 +325,10 @@ internal object UltralyticsTrackerVideoBenchmark {
                             val label = Yolo11CocoLabels.names.getOrNull(item.classId) ?: "class-${item.classId}"
                             csvRows += listOf(
                                 modelName,
+                                inputSize.toString(),
                                 measuredFrame.toString(),
                                 frame.timestampNs.toString(),
+                                checksum.toString(),
                                 item.detectionIndex.toString(),
                                 item.trackId.toString(),
                                 item.classId.toString(),
@@ -332,18 +348,18 @@ internal object UltralyticsTrackerVideoBenchmark {
                         "detections=${detections.size} · tracks=${tracked.size} · P3=${features.size / 256}×256",
                         modelIndex,
                         2,
-                        index + 1,
-                        WARMUP + MEASURED,
+                        measuredFrame + 1,
+                        0,
                     )
                 } finally {
                     frame.close()
                 }
             }
-            check(checksums.size == MEASURED) { "$modelName incomplete: ${checksums.size}/$MEASURED measured frames" }
+            check(checksums.isNotEmpty()) { "$modelName decoded no frames" }
+            check(checksums.size == ptsValues.size && checksums.size == htpRunTimes.size) { "$modelName frame/timing count mismatch" }
             return PassResult(
-                modelName, checksums, csvRows, htpRunTimes, decodeTimes, p3LockTimes, p3SampleTimes,
-                trackerTimes, detectionTotal, trackedTotal, lives, maxActive, channels, initMs,
-                thermalStatus(power),
+                modelName, checksums, ptsValues, csvRows, inputSize, htpRunTimes, decodeTimes, p3LockTimes, p3SampleTimes,
+                trackerTimes, detectionTotal, trackedTotal, lives, maxActive, channels, initMs, thermalStatus(power),
             )
         } finally {
             tracker?.close()
@@ -352,17 +368,17 @@ internal object UltralyticsTrackerVideoBenchmark {
         }
     }
 
-    private fun samplePoints(detections: List<Detection>, width: Int, height: Int, rotationDegrees: Int): FloatArray {
+    private fun samplePoints(detections: List<Detection>, width: Int, height: Int, rotationDegrees: Int, inputSize: Int): FloatArray {
         val rotation = ((rotationDegrees % 360) + 360) % 360
         val sourceWidth = if (rotation == 90 || rotation == 270) height else width
         val sourceHeight = if (rotation == 90 || rotation == 270) width else height
-        val scale = minOf(INPUT_SIZE.toFloat() / sourceWidth, INPUT_SIZE.toFloat() / sourceHeight)
-        val resizedWidth = (sourceWidth * scale).roundToInt().coerceIn(1, INPUT_SIZE)
+        val scale = minOf(inputSize.toFloat() / sourceWidth, inputSize.toFloat() / sourceHeight)
+        val resizedWidth = (sourceWidth * scale).roundToInt().coerceIn(1, inputSize)
         val resizedHeight = (sourceHeight * scale).roundToInt().coerceIn(1, INPUT_SIZE)
         val scaleX = resizedWidth.toFloat() / sourceWidth
         val scaleY = resizedHeight.toFloat() / sourceHeight
-        val padLeft = ((INPUT_SIZE - resizedWidth) / 2).toFloat()
-        val padTop = ((INPUT_SIZE - resizedHeight) / 2).toFloat()
+        val padLeft = ((inputSize - resizedWidth) / 2).toFloat()
+        val padTop = ((inputSize - resizedHeight) / 2).toFloat()
         val points = FloatArray(detections.size * 8)
         detections.forEachIndexed { index, detection ->
             val left = padLeft + detection.box.left * sourceWidth * scaleX
@@ -414,7 +430,7 @@ internal object UltralyticsTrackerVideoBenchmark {
         }
     }
 
-    private fun transform(width: Int, height: Int, rotationDegrees: Int): LetterboxTransform {
+    private fun transform(width: Int, height: Int, rotationDegrees: Int, inputSize: Int): LetterboxTransform {
         val rotation = ((rotationDegrees % 360) + 360) % 360
         require(rotation == 0 || rotation == 90 || rotation == 180 || rotation == 270)
         val sourceWidth = if (rotation == 90 || rotation == 270) height else width
@@ -423,7 +439,7 @@ internal object UltralyticsTrackerVideoBenchmark {
         val resizedWidth = (sourceWidth * scale).roundToInt().coerceIn(1, INPUT_SIZE)
         val resizedHeight = (sourceHeight * scale).roundToInt().coerceIn(1, INPUT_SIZE)
         return LetterboxTransform(
-            sourceWidth, sourceHeight, INPUT_SIZE, INPUT_SIZE, resizedWidth, resizedHeight,
+            sourceWidth, sourceHeight, inputSize, inputSize, resizedWidth, resizedHeight,
             resizedWidth.toFloat() / sourceWidth, resizedHeight.toFloat() / sourceHeight,
             (INPUT_SIZE - resizedWidth) / 2, (INPUT_SIZE - resizedHeight) / 2,
         )
