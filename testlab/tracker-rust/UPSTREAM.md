@@ -1,6 +1,6 @@
 # Test Lab Ultralytics Tracker extraction
 
-This crate is isolated under Test Lab. It is not linked into the production DroneGCS app path.
+This crate and its JNI bridge are isolated under Test Lab. The native library is packaged only in the Test Lab APK and is not linked into the production DroneGCS app path.
 
 ## Upstream source
 
@@ -11,22 +11,32 @@ This crate is isolated under Test Lab. It is not linked into the production Dron
 
 Vendored algorithm files:
 - `src/ultralytics_tracker.rs`: upstream `src/tracker/ultralytics_tracker.rs`, retained as source.
-- `src/matching.rs`: upstream Jonker-Volgenant `assign`/ `lapjv` implementation, extracted from `src/tracker/matching.rs`.
+- `src/matching.rs`: upstream Jonker-Volgenant `assign`/`lapjv` implementation, extracted from `src/tracker/matching.rs`.
 
-The extraction intentionally excludes the general tracker dispatcher, other tracker families, model loading, ONNX Runtime, image/video I/O, and external ReID model support. Detector-native P3 descriptors are supplied by the existing LiteRT/HTP path.
+The extraction excludes the general tracker dispatcher, other tracker families, model loading, ONNX Runtime, image/video I/O, and external ReID model support.
 
-## Current adaptation boundary
+## Current integration
 
-- `UltralyticsTracker` core and assignment solver are upstream source.
-- Inputs are source-frame XYXY detections, classes, confidence values, and optional row-aligned 256-value P3 descriptors.
-- PTS is used to derive elapsed frame time. Non-increasing PTS resets the tracker epoch.
-- Camera-motion warp is currently identity. Upstream sparse optical-flow GMC is not yet ported; it will be added only after the Android Y-plane adaptation is validated.
+- Android JNI exports are exposed through `UltralyticsTrackerNative.java`; the Kotlin `UltralyticsTrackerSession` owns the native handle and serializes access.
+- The JNI library is built for `aarch64-linux-android` and staged into the Test Lab APK.
+- Inputs are source-frame XYXY detections, classes, confidence values, PTS nanoseconds, and optional row-aligned P3 descriptors.
+- Each descriptor is 256 FP32 values (four sampled P3 points × 64 channels). The upstream tracker normalizes the full descriptor and pools each group of four adjacent values to its 64-value scene-relative feature vector.
+- Timestamp deltas come from source PTS. Non-increasing PTS resets the tracking epoch.
+- The wrapper uses the upstream tracker thresholds `low=0.1`, `new=0.25`, `max_age=10s`; the detector confidence threshold is passed to the tracker.
 - No second detector inference and no separate ReID model are used.
-- This is a tracker-core extraction, not yet JNI-connected or wired into the visual comparison UI.
 
-## Build locally
+## Explicitly incomplete upstream behavior
+
+- Camera-motion warp is currently identity. Upstream sparse optical-flow GMC is not yet ported; its Y-plane adaptation must be validated before enabling it.
+- Pre-NMS recovery candidates are currently passed as `None`; recovery of detections removed by NMS is therefore not active.
+- Visual playback, YOLO11n-vs-YOLO26n tracker comparison and track-quality evaluation are not yet wired into Test Lab.
+- No production detector, preview, navigation, guidance or MAVLink behavior is changed.
+
+## Build and tests
 
 ```sh
 cargo test --manifest-path testlab/tracker-rust/Cargo.toml
-cargo test --manifest-path testlab/tracker-rust/Cargo.toml --release
+cargo build --manifest-path testlab/tracker-rust/Cargo.toml --release --target aarch64-linux-android
 ```
+
+CI runs the host Rust unit tests, builds the Android arm64 JNI library, and builds the Test Lab APK. A Fold 7 run is still required to validate the JNI smoke test on-device.
