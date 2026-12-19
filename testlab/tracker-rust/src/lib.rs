@@ -1,0 +1,188 @@
+//! Test Lab-only extraction of the upstream Ultralytics Tracker core.
+//!
+//! Upstream: ultralytics/inference 85c0149ec0231663b033a855d2bca3e4b1d1cc60 (AGPL-3.0).
+//! Sparse optical-flow GMC is deliberately disabled in this first extraction;
+//! frame-motion compensation is added only after the Y-plane adapter is validated.
+
+mod matching;
+mod ultralytics_tracker;
+
+const IDENTITY: [[f64; 3]; 2] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+const DESCRIPTOR_LEN: usize = 256;
+const DEFAULT_DT_SECONDS: f64 = 1.0 / 30.0;
+
+#[derive(Debug, Clone, Copy)]
+pub struct Detection {
+    pub xyxy: [f32; 4],
+    pub confidence: f32,
+    pub class_id: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TrackedDetection {
+    pub detection_index: usize,
+    pub xyxy: [f32; 4],
+    pub track_id: u64,
+    pub confidence: f32,
+    pub class_id: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrackerError {
+    InvalidFrameSize,
+    InvalidConfidenceThreshold,
+    InvalidDescriptorLength { expected: usize, actual: usize },
+}
+
+impl std::fmt::Display for TrackerError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidFrameSize => write!(f, "frame width and height must be positive"),
+            Self::InvalidConfidenceThreshold => write!(f, "confidence threshold must be finite and in [0, 1]"),
+            Self::InvalidDescriptorLength { expected, actual } => {
+                write!(f, "P3 descriptor length mismatch: expected {expected}, got {actual}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for TrackerError {}
+
+/// Stateful upstream Ultralytics Tracker core, without an external ReID model.
+///
+/// Input detections and P3 descriptor rows must have identical ordering. Each
+/// descriptor is the four-point, 64-channel P3 vector (256 FP32 values).
+/// Timestamp is source presentation time in nanoseconds, not processing time.
+pub struct Tracker {
+    inner: ultralytics_tracker::UltralyticsTracker,
+    last_pts_ns: Option<u64>,
+}
+
+impl Tracker {
+    pub fn new(confidence_threshold: f32) -> Result<Self, TrackerError> {
+        if !confidence_threshold.is_finite() || !(0.0..=1.0).contains(&confidence_threshold) {
+            return Err(TrackerError::InvalidConfidenceThreshold);
+        }
+        let mut inner = ultralytics_tracker::UltralyticsTracker::new();
+        inner.conf = f64::from(confidence_threshold);
+        Ok(Self { inner, last_pts_ns: None })
+    }
+
+    pub fn reset(&mut self) {
+        self.inner = ultralytics_tracker::UltralyticsTracker::new();
+        self.inner.conf = 0.25;
+        self.last_pts_ns = None;
+    }
+
+    /// Process one source frame. A non-increasing PTS starts a fresh track epoch.
+    pub fn update(
+        &mut self,
+        pts_ns: u64,
+        frame_width: usize,
+        frame_height: usize,
+        detections: &[Detection],
+        p3_descriptors: Option<&[f32]>,
+    ) -> Result<Vec<TrackedDetection>, TrackerError> {
+        if frame_width == 0 || frame_height == 0 {
+            return Err(TrackerError::InvalidFrameSize);
+        }
+
+        let features = if let Some(values) = p3_descriptors {
+            let expected = detections.len().saturating_mul(DESCRIPTOR_LEN);
+            if values.len() != expected {
+                return Err(TrackerError::InvalidDescriptorLength {
+                    expected,
+                    actual: values.len(),
+                });
+            }
+            Some(
+                ndarray::Array2::from_shape_vec(
+                    (detections.len(), DESCRIPTOR_LEN),
+                    values.to_vec(),
+                )
+                .expect("validated descriptor matrix shape"),
+            )
+        } else {
+            None
+        };
+
+        let dt = match self.last_pts_ns {
+            Some(previous) if pts_ns > previous => (pts_ns - previous) as f64 / 1_000_000_000.0,
+            Some(_) => {
+                self.inner = ultralytics_tracker::UltralyticsTracker::new();
+                self.inner.conf = 0.25;
+                DEFAULT_DT_SECONDS
+            }
+            None => DEFAULT_DT_SECONDS,
+        };
+        self.last_pts_ns = Some(pts_ns);
+
+        let boxes: Vec<[f32; 4]> = detections.iter().map(|d| d.xyxy).collect();
+        let confidence: Vec<f32> = detections.iter().map(|d| d.confidence).collect();
+        let classes: Vec<f32> = detections.iter().map(|d| d.class_id as f32).collect();
+
+        let hits = self.inner.update(
+            (&boxes, &confidence, &classes),
+            (frame_height, frame_width),
+            &IDENTITY,
+            dt,
+            (0.1, 0.25, 10.0),
+            features.as_ref().map(|f| (f, true)),
+            None,
+        );
+
+        Ok(hits
+            .into_iter()
+            .filter_map(|hit| {
+                let detection_index = hit.idx?;
+                Some(TrackedDetection {
+                    detection_index,
+                    xyxy: hit.xyxy,
+                    track_id: hit.id,
+                    confidence: hit.score,
+                    class_id: hit.cls as i32,
+                })
+            })
+            .collect())
+    }
+
+    #[cfg(test)]
+    fn last_pts_ns(&self) -> Option<u64> {
+        self.last_pts_ns
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_descriptor_rows_that_do_not_match_detections() {
+        let mut tracker = Tracker::new(0.25).unwrap();
+        let detection = Detection {
+            xyxy: [1.0, 1.0, 20.0, 20.0],
+            confidence: 0.9,
+            class_id: 0,
+        };
+        let error = tracker.update(1, 640, 480, &[detection], Some(&[0.0; 255])).unwrap_err();
+        assert_eq!(error, TrackerError::InvalidDescriptorLength { expected: 256, actual: 255 });
+        assert_eq!(tracker.last_pts_ns(), None);
+    }
+
+    #[test]
+    fn empty_frame_advances_source_timestamp() {
+        let mut tracker = Tracker::new(0.25).unwrap();
+        assert!(tracker.update(1_000_000_000, 640, 480, &[], Some(&[])).unwrap().is_empty());
+        assert!(tracker.update(1_033_333_333, 640, 480, &[], Some(&[])).unwrap().is_empty());
+        assert_eq!(tracker.last_pts_ns(), Some(1_033_333_333));
+    }
+
+    #[test]
+    fn non_monotonic_pts_starts_new_epoch() {
+        let mut tracker = Tracker::new(0.25).unwrap();
+        tracker.update(2_000, 640, 480, &[], None).unwrap();
+        tracker.update(1_000, 640, 480, &[], None).unwrap();
+        assert_eq!(tracker.last_pts_ns(), Some(1_000));
+        assert!(tracker.inner.is_empty());
+    }
+}
