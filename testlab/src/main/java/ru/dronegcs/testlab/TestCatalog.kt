@@ -36,7 +36,7 @@ internal object TestCatalog {
         LabTest(
             "ultralytics-tracker-video-benchmark",
             "AI tracking research",
-            "Real YOLO11n/YOLO26n HTP detections plus sampled P3 descriptors into Rust tracker on identical video frames/PTS; timing and track CSV",
+            "Full testvideo-v1.mp4 run: YOLO11n FP32 960, YOLO26n FP32 960 and YOLO26n W8A8 1280 with P3 descriptors, Rust tracker and per-observation CSV",
         ) { context, shouldStop ->
             UltralyticsTrackerVideoBenchmark.run(context, shouldStop)
         },
