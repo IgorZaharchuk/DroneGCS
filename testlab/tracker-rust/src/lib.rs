@@ -11,7 +11,6 @@ mod ultralytics_tracker;
 // Upstream tracker module expects this alias in its parent module.
 type Warp = [[f64; 3]; 2];
 
-const IDENTITY: [[f64; 3]; 2] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
 const DESCRIPTOR_LEN: usize = 256;
 const DEFAULT_DT_SECONDS: f64 = 1.0 / 30.0;
 
@@ -142,7 +141,8 @@ impl Tracker {
             recovery_boxes.as_slice(), recovery_confidence.as_slice(), recovery_classes.as_slice(),
         ));
 
-        let warp = self.gmc.apply_luma(luma, frame_width, frame_height, luma_stride, true);
+        let follow = !self.inner.is_empty();
+        let warp = self.gmc.apply_luma(luma, frame_width, frame_height, luma_stride, follow);
         let hits = self.inner.update(
             (&boxes, &confidence, &classes),
             (frame_height, frame_width),
