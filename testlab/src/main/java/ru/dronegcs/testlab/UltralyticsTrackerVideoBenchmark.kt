@@ -242,9 +242,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                     val plane = frame.planes.single()
                     val input = plane.buffer
                     check(input.isDirect) { "Tracker benchmark NV21 input must be direct" }
-                    val lumaBuffer = input.duplicate()
-                    val luma = ByteArray(plane.rowStride * frame.height)
-                    lumaBuffer.get(luma)
+                    val lumaBuffer = input.slice()
                     val nativeReport = VulkanYuvPreprocessor.runReducedCopyNv21Htp(
                         input = input,
                         inputOffset = input.position(),
@@ -297,7 +295,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                         ptsNs = frame.timestampNs,
                         frameWidth = frame.width,
                         frameHeight = frame.height,
-                        luma = luma,
+                        lumaBuffer = lumaBuffer,
                         lumaStride = plane.rowStride,
                         detections = detections,
                         recoveryCandidates = decoded.preNmsCandidates,
