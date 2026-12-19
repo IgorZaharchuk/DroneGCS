@@ -25,6 +25,7 @@ public final class UltralyticsTrackerNative {
             byte[] lumaRows,
             int lumaStride,
             float[] detectionRows,
+            float[] recoveryRows,
             float[] p3Descriptors,
             float[] outputRows,
             long[] outputIds);
