@@ -40,6 +40,8 @@ internal object UltralyticsTrackerVideoBenchmark {
         val firstFrame: Int,
         var lastFrame: Int,
         var observedFrames: Int,
+        var gapCount: Int,
+        var maxGapFrames: Int,
         val classId: Int,
     )
 
@@ -105,7 +107,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                 check(pass.ptsNs == results.first().ptsNs) { "${pass.model} source PTS mismatch" }
             }
             outputFile.bufferedWriter().use { writer ->
-                writer.appendLine("model,input_size,frame_index,pts_ns,frame_crc32,detection_index,track_id,class_id,class,confidence,left_px,top_px,right_px,bottom_px,htp_ms,decode_ms,p3_lock_ms,p3_sample_ms,tracker_ms")
+                writer.appendLine("model,input_size,row_type,frame_index,pts_ns,frame_crc32,detections_count,tracked_count,detection_index,track_id,class_id,class,confidence,left_px,top_px,right_px,bottom_px,htp_ms,decode_ms,p3_lock_ms,p3_sample_ms,tracker_ms")
                 results.forEach { pass -> pass.csvRows.forEach(writer::appendLine) }
             }
             val report = results.joinToString("\n") { pass ->
@@ -113,6 +115,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                 "model=${pass.model}; input=${pass.inputSize}; initMs=${fmt(pass.initMs)}; p3Channels=${pass.channels}; " +
                     "frames=${pass.checksums.size}; detections=${pass.detections}; trackedDetections=${pass.trackedDetections}; " +
                     "uniqueTrackIds=${pass.lives.size}; maxSimultaneousTracks=${pass.maxActive}; " +
+                    "trackGapCount=${pass.lives.values.sumOf { it.gapCount }}; maxTrackGapFrames=${pass.lives.values.maxOfOrNull { it.maxGapFrames } ?: 0}; " +
                     "trackSpanFrames[p50/p95/max]=${stats(durations.map(Int::toDouble))}; " +
                     "HTPRunMs[p50/p95/max]=${stats(pass.htpRunMs)}; " +
                     "YOLODecodeWallMs[p50/p95/max]=${stats(pass.decodeMs)}; " +
@@ -313,8 +316,13 @@ internal object UltralyticsTrackerVideoBenchmark {
                         tracked.forEach { item ->
                             val life = lives[item.trackId]
                             if (life == null) {
-                                lives[item.trackId] = TrackLife(measuredFrame, measuredFrame, 1, item.classId)
+                                lives[item.trackId] = TrackLife(measuredFrame, measuredFrame, 1, 0, 0, item.classId)
                             } else {
+                                val gap = measuredFrame - life.lastFrame - 1
+                                if (gap > 0) {
+                                    life.gapCount++
+                                    life.maxGapFrames = maxOf(life.maxGapFrames, gap)
+                                }
                                 life.lastFrame = measuredFrame
                                 life.observedFrames++
                                 check(life.classId == item.classId) {
@@ -323,11 +331,9 @@ internal object UltralyticsTrackerVideoBenchmark {
                             }
                             val label = Yolo11CocoLabels.names.getOrNull(item.classId) ?: "class-${item.classId}"
                             csvRows += listOf(
-                                modelName,
-                                inputSize.toString(),
-                                measuredFrame.toString(),
-                                frame.timestampNs.toString(),
-                                checksum.toString(),
+                                modelName, inputSize.toString(), "TRACK", measuredFrame.toString(),
+                                frame.timestampNs.toString(), checksum.toString(),
+                                detections.size.toString(), tracked.size.toString(),
                                 item.detectionIndex.toString(),
                                 item.trackId.toString(),
                                 item.classId.toString(),
@@ -344,6 +350,13 @@ internal object UltralyticsTrackerVideoBenchmark {
                                 fmt(trackerMs),
                             ).joinToString(",")
                         }
+                    csvRows += listOf(
+                        modelName, inputSize.toString(), "FRAME", measuredFrame.toString(),
+                        frame.timestampNs.toString(), checksum.toString(),
+                        detections.size.toString(), tracked.size.toString(),
+                        "", "", "", "", "", "", "", "", "",
+                        fmt(htpRunMs), fmt(decodeMs), fmt(p3LockMs), fmt(p3SampleMs), fmt(trackerMs),
+                    ).joinToString(",")
                     measuredFrame++
 
                     TestLabProgress.report(
