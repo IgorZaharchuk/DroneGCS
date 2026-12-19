@@ -293,8 +293,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                     )
                     val trackerMs = elapsedMs(trackedStarted)
 
-                    {
-                        val checksum = frameChecksum(frame)
+                    val checksum = frameChecksum(frame)
                         if (expectedChecksums != null) {
                             val expected = expectedChecksums[measuredFrame]
                             check(checksum == expected) {
@@ -338,17 +337,21 @@ internal object UltralyticsTrackerVideoBenchmark {
                                 fmt(item.top.toDouble()),
                                 fmt(item.right.toDouble()),
                                 fmt(item.bottom.toDouble()),
+                                fmt(htpRunMs),
+                                fmt(decodeMs),
+                                fmt(p3LockMs),
+                                fmt(p3SampleMs),
+                                fmt(trackerMs),
                             ).joinToString(",")
                         }
-                        measuredFrame++
-                    }
+                    measuredFrame++
 
                     TestLabProgress.report(
                         "$modelName · HTP + P3 + Tracker",
                         "detections=${detections.size} · tracks=${tracked.size} · P3=${features.size / 256}×256",
                         modelIndex,
-                        2,
-                        measuredFrame + 1,
+                        profiles.size,
+                        measuredFrame,
                         0,
                     )
                 } finally {
@@ -374,7 +377,7 @@ internal object UltralyticsTrackerVideoBenchmark {
         val sourceHeight = if (rotation == 90 || rotation == 270) width else height
         val scale = minOf(inputSize.toFloat() / sourceWidth, inputSize.toFloat() / sourceHeight)
         val resizedWidth = (sourceWidth * scale).roundToInt().coerceIn(1, inputSize)
-        val resizedHeight = (sourceHeight * scale).roundToInt().coerceIn(1, INPUT_SIZE)
+        val resizedHeight = (sourceHeight * scale).roundToInt().coerceIn(1, inputSize)
         val scaleX = resizedWidth.toFloat() / sourceWidth
         val scaleY = resizedHeight.toFloat() / sourceHeight
         val padLeft = ((inputSize - resizedWidth) / 2).toFloat()
@@ -435,13 +438,13 @@ internal object UltralyticsTrackerVideoBenchmark {
         require(rotation == 0 || rotation == 90 || rotation == 180 || rotation == 270)
         val sourceWidth = if (rotation == 90 || rotation == 270) height else width
         val sourceHeight = if (rotation == 90 || rotation == 270) width else height
-        val scale = minOf(INPUT_SIZE.toFloat() / sourceWidth, INPUT_SIZE.toFloat() / sourceHeight)
-        val resizedWidth = (sourceWidth * scale).roundToInt().coerceIn(1, INPUT_SIZE)
-        val resizedHeight = (sourceHeight * scale).roundToInt().coerceIn(1, INPUT_SIZE)
+        val scale = minOf(inputSize.toFloat() / sourceWidth, inputSize.toFloat() / sourceHeight)
+        val resizedWidth = (sourceWidth * scale).roundToInt().coerceIn(1, inputSize)
+        val resizedHeight = (sourceHeight * scale).roundToInt().coerceIn(1, inputSize)
         return LetterboxTransform(
             sourceWidth, sourceHeight, inputSize, inputSize, resizedWidth, resizedHeight,
             resizedWidth.toFloat() / sourceWidth, resizedHeight.toFloat() / sourceHeight,
-            (INPUT_SIZE - resizedWidth) / 2, (INPUT_SIZE - resizedHeight) / 2,
+            (inputSize - resizedWidth) / 2, (inputSize - resizedHeight) / 2,
         )
     }
 
