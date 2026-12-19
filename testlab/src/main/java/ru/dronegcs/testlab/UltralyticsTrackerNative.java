@@ -2,7 +2,7 @@ package ru.dronegcs.testlab;
 
 import java.nio.ByteBuffer;
 
-/** JNI entry points for the Test Lab-only Ultralytics tracker. */
+/** Test Lab JNI adapter for the shared native Ultralytics tracker core. */
 public final class UltralyticsTrackerNative {
     static {
         System.loadLibrary("dronegcs_ultralytics_tracker");
