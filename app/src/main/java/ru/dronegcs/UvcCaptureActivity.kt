@@ -43,6 +43,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.ArrayDeque
 import ru.dronegcs.ai.backend.litert.Yolo11nReducedCopyDetector
+import ru.dronegcs.ai.backend.litert.Yolo26nReducedCopyDetector
 import ru.dronegcs.ai.core.FramePlane
 import ru.dronegcs.ai.core.LatestFrameProcessor
 import ru.dronegcs.ai.core.PixelFormat
@@ -454,8 +455,12 @@ class UvcCaptureFragment : CameraFragment() {
     private lateinit var aiStatsText: TextView
     private lateinit var detectionOverlay: UvcDetectionOverlayView
     private lateinit var copyDiagnosticsButton: Button
+    private lateinit var modelSwitchButton: Button
     private var latestAiReport = "USB AI: waiting for frames…"
     @Volatile private var aiFrameProcessor: LatestFrameProcessor? = null
+    @Volatile private var aiModelGeneration = 0
+    @Volatile private var aiModelSwitching = false
+    private var activeAiModel = MODEL_YOLO11
     private val aiResultCount = AtomicLong(0)
     @Volatile private var aiLastResultAtMs = 0L
     @Volatile private var aiLastResultCount = 0L
@@ -600,6 +605,9 @@ class UvcCaptureFragment : CameraFragment() {
         val density = resources.displayMetrics.density
         fun dp(value: Int) = (value * density).toInt()
 
+        activeAiModel = preferences.getString(KEY_ACTIVE_AI_MODEL, MODEL_YOLO11) ?: MODEL_YOLO11
+        if (activeAiModel != MODEL_YOLO26) activeAiModel = MODEL_YOLO11
+
         val root = FrameLayout(context).apply {
             setBackgroundColor(Color.BLACK)
         }
@@ -668,6 +676,13 @@ class UvcCaptureFragment : CameraFragment() {
             typeface = Typeface.DEFAULT_BOLD
             layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
         }
+        modelSwitchButton = Button(context).apply {
+            text = activeAiModel
+            textSize = 11f
+            minHeight = dp(40)
+            setPadding(dp(7), 0, dp(7), 0)
+            setOnClickListener { toggleAiModel() }
+        }
         copyDiagnosticsButton = Button(context).apply {
             text = "Копировать"
             textSize = 11f
@@ -689,6 +704,7 @@ class UvcCaptureFragment : CameraFragment() {
             }
         }
         panelHeader.addView(panelTitle)
+        panelHeader.addView(modelSwitchButton)
         panelHeader.addView(copyDiagnosticsButton)
         panelHeader.addView(hideDiagnosticsButton)
         val panelContent = LinearLayout(context).apply {
@@ -859,17 +875,27 @@ class UvcCaptureFragment : CameraFragment() {
 
     private fun startUsbAiProcessor() {
         stopUsbAiProcessor()
+        val generation = aiModelGeneration
         aiResultCount.set(0)
         aiLastResultAtMs = SystemClock.elapsedRealtime()
         aiLastResultCount = 0
-        aiStatsText.text = "USB AI: initializing Qualcomm HTP…"
-        aiFrameProcessor = LatestFrameProcessor(
-            detector = Yolo11nReducedCopyDetector(
+        aiStatsText.text = "USB AI: initializing Qualcomm HTP / $activeAiModel…"
+        val detector = if (activeAiModel == MODEL_YOLO26) {
+            Yolo26nReducedCopyDetector(
+                context = requireContext(),
+                inputSize = 960,
+                htpVtcmSizeMb = -1,
+            )
+        } else {
+            Yolo11nReducedCopyDetector(
                 context = requireContext(),
                 inputSize = 960,
                 htpVtcmSizeMb = -1,
                 modelAsset = "yolo11n-960.tflite",
-            ),
+            )
+        }
+        aiFrameProcessor = LatestFrameProcessor(
+            detector = detector,
             onResult = { result ->
                 val count = aiResultCount.incrementAndGet()
                 val now = SystemClock.elapsedRealtime()
@@ -898,7 +924,7 @@ class UvcCaptureFragment : CameraFragment() {
                     append(result.diagnostics ?: "No backend diagnostics")
                 }
                 mainHandler.post {
-                    if (isAdded && ::aiStatsText.isInitialized) {
+                    if (isAdded && generation == aiModelGeneration && ::aiStatsText.isInitialized) {
                         ensureDetectionOverlayAttached()
                         detectionOverlay.setDetections(result.detections, result.sourceWidth, result.sourceHeight, result.sourceRotationDegrees)
                         val overlayState = "Overlay: attached=${detectionOverlay.parent === previewContainer} " +
@@ -910,7 +936,7 @@ class UvcCaptureFragment : CameraFragment() {
             },
             onError = { error ->
                 mainHandler.post {
-                    if (isAdded && ::aiStatsText.isInitialized) {
+                    if (isAdded && generation == aiModelGeneration && ::aiStatsText.isInitialized) {
                         aiStatsText.text = "USB AI error: ${error.message}"
                     }
                 }
@@ -933,10 +959,45 @@ class UvcCaptureFragment : CameraFragment() {
         Toast.makeText(requireContext(), "USB-диагностика скопирована", Toast.LENGTH_SHORT).show()
     }
 
+    private fun toggleAiModel() {
+        if (aiModelSwitching || !isAdded) return
+        activeAiModel = if (activeAiModel == MODEL_YOLO11) MODEL_YOLO26 else MODEL_YOLO11
+        preferences.edit().putString(KEY_ACTIVE_AI_MODEL, activeAiModel).apply()
+        val generation = ++aiModelGeneration
+        aiModelSwitching = true
+        modelSwitchButton.isEnabled = false
+        modelSwitchButton.text = "$activeAiModel…"
+        aiStatsText.text = "Switching to $activeAiModel: waiting for previous HTP session to close…"
+
+        val previous = aiFrameProcessor
+        aiFrameProcessor = null
+        if (previous == null) {
+            finishAiModelSwitch(generation)
+        } else {
+            previous.closeAsync {
+                mainHandler.post { finishAiModelSwitch(generation) }
+            }
+        }
+    }
+
+    private fun finishAiModelSwitch(generation: Int) {
+        if (!isAdded || generation != aiModelGeneration) return
+        aiModelSwitching = false
+        modelSwitchButton.isEnabled = true
+        modelSwitchButton.text = activeAiModel
+        startUsbAiProcessor()
+    }
+
     private fun stopUsbAiProcessor() {
         val processor = aiFrameProcessor
         aiFrameProcessor = null
         processor?.close()
+    }
+
+    private companion object {
+        const val MODEL_YOLO11 = "YOLO11"
+        const val MODEL_YOLO26 = "YOLO26"
+        const val KEY_ACTIVE_AI_MODEL = "active_ai_model"
     }
 
     private fun refreshSupportedModes() {
