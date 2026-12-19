@@ -11,6 +11,9 @@ mod ultralytics_tracker;
 // Upstream tracker module expects this alias in its parent module.
 type Warp = [[f64; 3]; 2];
 
+#[cfg(test)]
+const IDENTITY: Warp = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+
 const DESCRIPTOR_LEN: usize = 256;
 const DEFAULT_DT_SECONDS: f64 = 1.0 / 30.0;
 
