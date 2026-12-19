@@ -286,7 +286,7 @@ class YoloDecoder(
             boxMapMs = boxMapMs,
             nmsMs = nmsMs,
             candidatesScanned = tensor.candidateCount,
-            candidatesAboveThreshold = reportableCandidates.size,
+            candidatesAboveThreshold = acceptedCount,
         )
     }
 
