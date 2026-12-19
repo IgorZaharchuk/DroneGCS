@@ -54,7 +54,7 @@ class YoloDecoderTest {
 
         assertTrue(profile.detections.isEmpty())
         assertEquals(1, profile.trackerCandidates.size)
-        assertEquals(1, profile.preNmsCandidates.size)
+        assertEquals(1, profile.recoveryCandidates.size)
         assertEquals(0.10f, profile.trackerCandidates.single().confidence, 0.0001f)
     }
 
