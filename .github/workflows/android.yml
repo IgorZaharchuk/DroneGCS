@@ -79,6 +79,15 @@ jobs:
           python -m pip install "ultralytics[export-litert]==8.4.248" remotezip==0.12.3
           python testlab/scripts/prepare_yolo26.py
 
+      - name: Cache YOLO26n end-to-end FP32 LiteRT model
+        uses: actions/cache@v4
+        with:
+          path: testlab/src/main/assets/yolo26n-960-end2end.tflite
+          key: yolo26n-litert-end2end-fp32-960-v1-${{ hashFiles('testlab/scripts/prepare_yolo26_end2end.py', '.github/workflows/android.yml') }}
+
+      - name: Export and verify YOLO26n end-to-end COCO LiteRT model
+        run: python testlab/scripts/prepare_yolo26_end2end.py
+
       - name: Stage YOLO11n and YOLO26n models plus virtual video for Test Lab
         run: |
           set -euo pipefail
