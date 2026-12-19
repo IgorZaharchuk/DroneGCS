@@ -305,7 +305,14 @@ class LatestFrameProcessor(
         }
     }
 
-    override fun close() {
+    override fun close() = closeAsync()
+
+    /**
+     * Closes the detector after all in-flight work has stopped, then invokes
+     * [onClosed]. This is used when replacing a hardware-backed detector so
+     * two HTP sessions never overlap.
+     */
+    fun closeAsync(onClosed: (() -> Unit)? = null) {
         val abandoned = synchronized(lock) {
             if (closed) return
             closed = true
@@ -325,10 +332,13 @@ class LatestFrameProcessor(
                         detector.close()
                     } catch (error: Throwable) {
                         onErrorSafely(error)
+                    } finally {
+                        onClosed?.invoke()
                     }
                 }
             } catch (error: Throwable) {
                 onErrorSafely(error)
+                onClosed?.invoke()
             } finally {
                 executor.shutdown()
             }
@@ -348,11 +358,13 @@ class LatestFrameProcessor(
                     } catch (error: Throwable) {
                         onErrorSafely(error)
                     } finally {
+                        onClosed?.invoke()
                         executor.shutdown()
                     }
                 }
             } catch (error: Throwable) {
                 onErrorSafely(error)
+                onClosed?.invoke()
                 executor.shutdown()
             }
         }, "dronegcs-ai-pipeline-close").apply { isDaemon = true }.start()
