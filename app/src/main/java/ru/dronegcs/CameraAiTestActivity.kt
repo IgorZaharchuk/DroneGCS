@@ -67,7 +67,7 @@ class CameraAiTestActivity : ComponentActivity() {
     private var diagnosticsCollapsed = false
     private var activeAiModel = AiModelSelection.MODEL_YOLO11
     private var modelSwitching = false
-    private var aiModelGeneration = 0
+    @Volatile private var aiModelGeneration = 0
     private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var frameProcessor: LatestFrameProcessor? = null
     private var cameraProvider: ProcessCameraProvider? = null
