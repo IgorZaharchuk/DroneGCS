@@ -17,6 +17,29 @@ const IDENTITY: Warp = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
 const DESCRIPTOR_LEN: usize = 256;
 const DEFAULT_DT_SECONDS: f64 = 1.0 / 30.0;
 
+/// Optional tracker mechanisms controlled only by Test Lab ablation runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrackerFeatures {
+    pub p3_appearance: bool,
+    pub gmc: bool,
+    pub low_score_association: bool,
+    pub recovery: bool,
+}
+
+impl TrackerFeatures {
+    pub const FULL: Self = Self { p3_appearance: true, gmc: true, low_score_association: true, recovery: true };
+    pub const BASELINE: Self = Self { p3_appearance: false, gmc: false, low_score_association: false, recovery: false };
+
+    pub fn from_mask(mask: u32) -> Self {
+        Self {
+            p3_appearance: mask & 1 != 0,
+            gmc: mask & 2 != 0,
+            low_score_association: mask & 4 != 0,
+            recovery: mask & 8 != 0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Detection {
     pub xyxy: [f32; 4],
@@ -66,17 +89,22 @@ pub struct Tracker {
     confidence_threshold: f32,
     last_pts_ns: Option<u64>,
     gmc: gmc::Gmc,
+    features: TrackerFeatures,
 }
 
 impl Tracker {
     pub fn new(confidence_threshold: f32) -> Result<Self, TrackerError> {
+        Self::new_with_features(confidence_threshold, TrackerFeatures::FULL)
+    }
+
+    pub fn new_with_features(confidence_threshold: f32, features: TrackerFeatures) -> Result<Self, TrackerError> {
         if !confidence_threshold.is_finite() || !(0.0..=1.0).contains(&confidence_threshold) {
             return Err(TrackerError::InvalidConfidenceThreshold);
         }
         let mut inner = ultralytics_tracker::UltralyticsTracker::new();
         inner.conf = f64::from(confidence_threshold);
-        inner.nms = Some((0.45, 100));
-        Ok(Self { inner, confidence_threshold, last_pts_ns: None, gmc: gmc::Gmc::default() })
+        inner.nms = features.recovery.then_some((0.45, 100));
+        Ok(Self { inner, confidence_threshold, last_pts_ns: None, gmc: gmc::Gmc::default(), features })
     }
 
     pub fn reset(&mut self) {
@@ -105,7 +133,8 @@ impl Tracker {
             return Err(TrackerError::InvalidLumaFrame);
         }
 
-        let features = if let Some(values) = p3_descriptors {
+        let features = if self.features.p3_appearance {
+            if let Some(values) = p3_descriptors {
             let expected = detections.len().saturating_mul(DESCRIPTOR_LEN);
             if values.len() != expected {
                 return Err(TrackerError::InvalidDescriptorLength {
@@ -120,6 +149,9 @@ impl Tracker {
                 )
                 .expect("validated descriptor matrix shape"),
             )
+            } else {
+                None
+            }
         } else {
             None
         };
@@ -145,13 +177,19 @@ impl Tracker {
         ));
 
         let follow = !self.inner.is_empty();
-        let warp = self.gmc.apply_luma(luma, frame_width, frame_height, luma_stride, follow);
+        let warp = if self.features.gmc {
+            self.gmc.apply_luma(luma, frame_width, frame_height, luma_stride, follow)
+        } else {
+            gmc::IDENTITY
+        };
+        let low_score_threshold = if self.features.low_score_association { 0.1 } else { 0.25 };
+        let recovery = if self.features.recovery { recovery } else { None };
         let hits = self.inner.update(
             (&boxes, &confidence, &classes),
             (frame_height, frame_width),
             &warp,
             dt,
-            (0.1, 0.25, 10.0),
+            (low_score_threshold, 0.25, 10.0),
             features.as_ref().map(|f| (f, true)),
             recovery,
         );
