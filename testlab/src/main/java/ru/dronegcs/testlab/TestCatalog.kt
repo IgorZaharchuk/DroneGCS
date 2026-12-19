@@ -41,11 +41,11 @@ internal object TestCatalog {
             Yolo26ComparisonBenchmark.run(context, shouldStop)
         },
         LabTest(
-            "yolo26n-end2end",
-            "AI model comparison",
-            "YOLO26n FP32 one-to-many+NMS vs end2end head: same 300 frames, HTP BURST/VTCM MAX, FastRPC one-copy",
+            "yolo11n-allocator-ab",
+            "AI memory allocator",
+            "Production-compatible LiteRT allocator (SDK-selected FastRPC/DMA-BUF) vs strict FastRPC; same YOLO11n FP32 960 frames",
         ) { context, shouldStop ->
-            Yolo26EndToEndBenchmark.run(context, shouldStop)
+            Yolo11nAllocatorBenchmark.run(context, shouldStop)
         },
         LabTest(
             "yolo26n-quantization",
