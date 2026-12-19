@@ -184,7 +184,7 @@ mod tests {
         tracker.update(1_000, 640, 480, &[], None).unwrap();
         assert_eq!(tracker.last_pts_ns(), Some(1_000));
         assert!(tracker.inner.is_empty());
-        assert_eq!(tracker.inner.conf, 0.4);
+        assert!((tracker.inner.conf - f64::from(0.4_f32)).abs() < f64::EPSILON);
     }
 
     #[test]
