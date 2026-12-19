@@ -25,6 +25,7 @@ import kotlin.math.roundToInt
 internal object Yolo26EndToEndBenchmark {
     private const val INPUT_SIZE = 960
     private const val CLASS_COUNT = 80
+    private const val END2END_MAX_DETECTIONS = 1000
     private const val WARMUP = 30
     private const val MEASURED = 300
     private const val EVALUATION_START_US = 20_000_000L
@@ -94,7 +95,7 @@ internal object Yolo26EndToEndBenchmark {
             }
 
             runProfile(
-                context, end2endFile, "YOLO26n end2end", 300 * 6,
+                context, end2endFile, "YOLO26n end2end", END2END_MAX_DETECTIONS * 6,
                 shouldStop, power,
             ) { frame, output, nativeReport, wallMs, index ->
                 val started = SystemClock.elapsedRealtimeNanos()
@@ -122,7 +123,7 @@ internal object Yolo26EndToEndBenchmark {
                 append("benchmark=YOLO26n-one-to-many-vs-end2end; source=testvideo-v1.mp4; decodedFrame=$frameSize; ")
                 append("sameFrames=yes; frameChecksum=CRC32-matched; warmup=$WARMUP-per-profile; measured=$MEASURED-per-profile; input=960x960; ")
                 append("execution=sequential-single-HTP-session; backend=HTP-BURST-VTCM-MAX-FastRPC-one-copy; cpuFallback=forbidden; ")
-                append("rawOutput=[1,84,18900]; end2endOutput=[1,300,6]; end2endCoordinates=$outputCoordinateUnits; ")
+                append("rawOutput=[1,84,18900]; end2endOutput=[1,$END2END_MAX_DETECTIONS,6]; end2endCoordinates=$outputCoordinateUnits; ")
                 append("rawE2E[p50/p95/max]=${stats(rawE2e)}; end2endE2E[p50/p95/max]=${stats(end2endE2e)}; ")
                 append("rawHTP[p50/p95/max]=${stats(rawHtp)}; end2endHTP[p50/p95/max]=${stats(end2endHtp)}; ")
                 append("rawDecode[p50/p95/max]=${stats(rawDecode)}; end2endDecode[p50/p95/max]=${stats(end2endDecode)}; ")
@@ -232,7 +233,7 @@ internal object Yolo26EndToEndBenchmark {
     private val checksumsSink = ArrayList<Long>(MEASURED)
 
     private fun decodeEnd2End(values: FloatArray, transform: LetterboxTransform): Pair<List<Detection>, String> {
-        require(values.size == 1800) { "Expected 300x6 end2end output, got ${values.size}" }
+        require(values.size == END2END_MAX_DETECTIONS * 6) { "Expected ${END2END_MAX_DETECTIONS}x6 end2end output, got ${values.size}" }
         val maxCoordinate = values.asSequence().filterIndexed { index, _ -> index % 6 < 4 }.maxOfOrNull { it } ?: 0f
         val coordinateScale = if (maxCoordinate <= 1.5f) INPUT_SIZE.toFloat() else 1f
         val units = if (coordinateScale == 1f) "model-pixels" else "normalized-0..1"
@@ -240,8 +241,8 @@ internal object Yolo26EndToEndBenchmark {
         val contentTop = transform.padTop.toFloat()
         val contentRight = (transform.padLeft + transform.resizedWidth).toFloat()
         val contentBottom = (transform.padTop + transform.resizedHeight).toFloat()
-        val detections = ArrayList<Detection>(100)
-        for (index in 0 until 300) {
+        val detections = ArrayList<Detection>(END2END_MAX_DETECTIONS)
+        for (index in 0 until END2END_MAX_DETECTIONS) {
             val offset = index * 6
             val confidence = values[offset + 4]
             val classValue = values[offset + 5]
