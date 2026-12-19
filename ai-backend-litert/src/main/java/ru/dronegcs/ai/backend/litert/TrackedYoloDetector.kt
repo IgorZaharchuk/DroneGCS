@@ -195,7 +195,7 @@ class TrackedYoloDetector(
                 append("Tracked: ${tracked.size}/${detections.size} | P3 sample %.3f ms | tracker %.3f ms".format(
                     Locale.US, sampleMs, trackerMs,
                 ))
-                append("\nUltralytics Rust tracker; P3 4×64→256; cameraMotionWarp=identity; separateReID=false")
+                append("\nUltralytics Rust tracker; P3 4×64→256; cameraMotionWarp=sparseOptFlow-Y-plane; looseNmsRecovery=true; separateReID=false")
                 append("\nE2E ms: %.2f | cpuFallback=false".format(Locale.US, elapsedMs(startedNs)))
             },
         )
