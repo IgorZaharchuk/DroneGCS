@@ -4,6 +4,7 @@
 //! Sparse optical-flow GMC is deliberately disabled in this first extraction;
 //! frame-motion compensation is added only after the Y-plane adapter is validated.
 
+mod gmc;
 mod matching;
 mod ultralytics_tracker;
 
@@ -33,6 +34,7 @@ pub struct TrackedDetection {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrackerError {
     InvalidFrameSize,
+    InvalidLumaFrame,
     InvalidConfidenceThreshold,
     InvalidDescriptorLength { expected: usize, actual: usize },
 }
@@ -41,6 +43,7 @@ impl std::fmt::Display for TrackerError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InvalidFrameSize => write!(f, "frame width and height must be positive"),
+            Self::InvalidLumaFrame => write!(f, "luma plane must cover frame dimensions and row stride"),
             Self::InvalidConfidenceThreshold => write!(f, "confidence threshold must be finite and in [0, 1]"),
             Self::InvalidDescriptorLength { expected, actual } => {
                 write!(f, "P3 descriptor length mismatch: expected {expected}, got {actual}")
@@ -60,6 +63,7 @@ pub struct Tracker {
     inner: ultralytics_tracker::UltralyticsTracker,
     confidence_threshold: f32,
     last_pts_ns: Option<u64>,
+    gmc: gmc::Gmc,
 }
 
 impl Tracker {
@@ -69,13 +73,14 @@ impl Tracker {
         }
         let mut inner = ultralytics_tracker::UltralyticsTracker::new();
         inner.conf = f64::from(confidence_threshold);
-        Ok(Self { inner, confidence_threshold, last_pts_ns: None })
+        Ok(Self { inner, confidence_threshold, last_pts_ns: None, gmc: gmc::Gmc::default() })
     }
 
     pub fn reset(&mut self) {
         self.inner = ultralytics_tracker::UltralyticsTracker::new();
         self.inner.conf = f64::from(self.confidence_threshold);
         self.last_pts_ns = None;
+        self.gmc = gmc::Gmc::default();
     }
 
     /// Process one source frame. A non-increasing PTS starts a fresh track epoch.
@@ -84,11 +89,16 @@ impl Tracker {
         pts_ns: u64,
         frame_width: usize,
         frame_height: usize,
+        luma: &[u8],
+        luma_stride: usize,
         detections: &[Detection],
         p3_descriptors: Option<&[f32]>,
     ) -> Result<Vec<TrackedDetection>, TrackerError> {
         if frame_width == 0 || frame_height == 0 {
             return Err(TrackerError::InvalidFrameSize);
+        }
+        if luma_stride < frame_width || luma.len() < luma_stride.saturating_mul(frame_height) {
+            return Err(TrackerError::InvalidLumaFrame);
         }
 
         let features = if let Some(values) = p3_descriptors {
@@ -124,10 +134,11 @@ impl Tracker {
         let confidence: Vec<f32> = detections.iter().map(|d| d.confidence).collect();
         let classes: Vec<f32> = detections.iter().map(|d| d.class_id as f32).collect();
 
+        let warp = self.gmc.apply_luma(luma, frame_width, frame_height, luma_stride, true);
         let hits = self.inner.update(
             (&boxes, &confidence, &classes),
             (frame_height, frame_width),
-            &IDENTITY,
+            &warp,
             dt,
             (0.1, 0.25, 10.0),
             features.as_ref().map(|f| (f, true)),
@@ -167,7 +178,7 @@ mod tests {
             confidence: 0.9,
             class_id: 0,
         };
-        let error = tracker.update(1, 640, 480, &[detection], Some(&[0.0; 255])).unwrap_err();
+        let error = tracker.update(1, 640, 480, &[0; 640 * 480], 640, &[detection], Some(&[0.0; 255])).unwrap_err();
         assert_eq!(error, TrackerError::InvalidDescriptorLength { expected: 256, actual: 255 });
         assert_eq!(tracker.last_pts_ns(), None);
     }
@@ -175,16 +186,16 @@ mod tests {
     #[test]
     fn empty_frame_advances_source_timestamp() {
         let mut tracker = Tracker::new(0.25).unwrap();
-        assert!(tracker.update(1_000_000_000, 640, 480, &[], Some(&[])).unwrap().is_empty());
-        assert!(tracker.update(1_033_333_333, 640, 480, &[], Some(&[])).unwrap().is_empty());
+        assert!(tracker.update(1_000_000_000, 640, 480, &[0; 640 * 480], 640, &[], Some(&[])).unwrap().is_empty());
+        assert!(tracker.update(1_033_333_333, 640, 480, &[0; 640 * 480], 640, &[], Some(&[])).unwrap().is_empty());
         assert_eq!(tracker.last_pts_ns(), Some(1_033_333_333));
     }
 
     #[test]
     fn non_monotonic_pts_starts_new_epoch() {
         let mut tracker = Tracker::new(0.4).unwrap();
-        tracker.update(2_000, 640, 480, &[], None).unwrap();
-        tracker.update(1_000, 640, 480, &[], None).unwrap();
+        tracker.update(2_000, 640, 480, &[0; 640 * 480], 640, &[], None).unwrap();
+        tracker.update(1_000, 640, 480, &[0; 640 * 480], 640, &[], None).unwrap();
         assert_eq!(tracker.last_pts_ns(), Some(1_000));
         assert!(tracker.inner.is_empty());
         assert!((tracker.inner.conf - f64::from(0.4_f32)).abs() < f64::EPSILON);
@@ -251,6 +262,8 @@ pub extern "system" fn Java_ru_dronegcs_testlab_UltralyticsTrackerNative_nativeU
     pts_ns: jni::sys::jlong,
     frame_width: jni::sys::jint,
     frame_height: jni::sys::jint,
+    luma_rows: jni::objects::JByteArray<'_>,
+    luma_stride: jni::sys::jint,
     detection_rows: jni::objects::JFloatArray<'_>,
     p3_descriptors: jni::objects::JFloatArray<'_>,
     output_rows: jni::objects::JFloatArray<'_>,
@@ -266,9 +279,22 @@ pub extern "system" fn Java_ru_dronegcs_testlab_UltralyticsTrackerNative_nativeU
     if handle == 0 {
         return fail(&mut env, "tracker handle is closed");
     }
-    if pts_ns < 0 || frame_width <= 0 || frame_height <= 0 {
+    if pts_ns < 0 || frame_width <= 0 || frame_height <= 0 || luma_stride < frame_width {
         return fail(&mut env, "invalid source timestamp or frame dimensions");
     }
+
+    let luma_len = match env.get_array_length(&luma_rows) {
+        Ok(value) => value as usize,
+        Err(error) => return fail(&mut env, &error.to_string()),
+    };
+    if luma_len < (luma_stride as usize).saturating_mul(frame_height as usize) {
+        return fail(&mut env, "luma plane is shorter than rowStride * frameHeight");
+    }
+    let mut raw_luma = vec![0_i8; luma_len];
+    if let Err(error) = env.get_byte_array_region(&luma_rows, 0, &mut raw_luma) {
+        return fail(&mut env, &error.to_string());
+    }
+    let luma: Vec<u8> = raw_luma.into_iter().map(|value| value as u8).collect();
 
     let detection_len = match env.get_array_length(&detection_rows) {
         Ok(value) => value as usize,
@@ -321,6 +347,8 @@ pub extern "system" fn Java_ru_dronegcs_testlab_UltralyticsTrackerNative_nativeU
         pts_ns as u64,
         frame_width as usize,
         frame_height as usize,
+        &luma,
+        luma_stride as usize,
         &detections,
         features,
     ) {
