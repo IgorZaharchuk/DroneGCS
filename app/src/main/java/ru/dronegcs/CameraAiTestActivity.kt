@@ -109,7 +109,7 @@ class CameraAiTestActivity : ComponentActivity() {
             scaleType = PreviewView.ScaleType.FILL_CENTER
         }
         statusView = TextView(this).apply {
-            text = "Phone camera AI test\\nLoading YOLO11n COCO / LiteRT NPU-only diagnostic…"
+            text = "Phone camera AI test\\nLoading $activeAiModel COCO / LiteRT NPU-only diagnostic…"
             setTextColor(Color.WHITE)
             textSize = 10f
             typeface = Typeface.MONOSPACE
@@ -424,7 +424,7 @@ class CameraAiTestActivity : ComponentActivity() {
                 modelSwitchButton.isEnabled = true
                 modelSwitching = false
                 statusView.text =
-                    "Phone camera AI test\nLoading YOLO11n COCO / LiteRT NPU-only diagnostic…\n" +
+                    "Phone camera AI test\nLoading $activeAiModel COCO / LiteRT NPU-only diagnostic…\n" +
                     "Requested/negotiated: Preview 1920×1080, Analysis 1920×1080; AE FPS range: $requestedFpsRange."
             } catch (error: Exception) {
                 modelSwitching = false
