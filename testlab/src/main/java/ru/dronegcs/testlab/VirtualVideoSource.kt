@@ -84,7 +84,7 @@ internal class VirtualVideoSource(
                         if (info.size > 0 && info.presentationTimeUs >= startPositionUs) {
                             val image = decoder.getOutputImage(outputIndex)
                                 ?: error("MediaCodec decoder did not expose a YUV output image")
-                            frame = image.use { imageToNv21(it) }
+                            frame = image.use { imageToNv21(it, info.presentationTimeUs) }
                             decodedFrames++
                         }
                         if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
@@ -117,7 +117,7 @@ internal class VirtualVideoSource(
         }
     }
 
-    private fun imageToNv21(image: android.media.Image): VideoFrame {
+    private fun imageToNv21(image: android.media.Image, presentationTimeUs: Long): VideoFrame {
         val conversionStartNs = SystemClock.elapsedRealtimeNanos()
         val crop = image.cropRect
         val frameWidth = crop.width()
@@ -161,13 +161,14 @@ internal class VirtualVideoSource(
         output.position(0)
         output.limit(output.capacity())
         conversionWallNs += SystemClock.elapsedRealtimeNanos() - conversionStartNs
-        val timestamp = SystemClock.elapsedRealtimeNanos()
+        val timestamp = presentationTimeUs * 1_000L
+        val receivedAt = SystemClock.elapsedRealtimeNanos()
         return object : VideoFrame {
             override val width = frameWidth
             override val height = frameHeight
             override val pixelFormat = PixelFormat.NV21
             override val timestampNs = timestamp
-            override val receivedAtNs = timestamp
+            override val receivedAtNs = receivedAt
             override val planes = listOf(FramePlane(output, frameWidth, 1))
             override fun close() = Unit
         }
