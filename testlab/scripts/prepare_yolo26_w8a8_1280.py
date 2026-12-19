@@ -77,9 +77,26 @@ def verify_model() -> None:
     if p3_shape != expected_p3:
         raise RuntimeError(f"Unexpected P3 output {p3_shape}; expected {expected_p3}")
 
-    for label, detail in [("input", inputs[0]), ("detections", outputs[0]), ("P3", outputs[1])]:
+    for label, detail in [("input", inputs[0]), ("detections", outputs[0])]:
         if np.dtype(detail["dtype"]) != np.dtype(np.float32):
             raise RuntimeError(f"{label} graph tensor must remain FP32, got {detail['dtype']}")
+
+    p3_dtype = np.dtype(outputs[1]["dtype"])
+    if p3_dtype == np.dtype(np.float32):
+        p3_quantization = "FP32"
+    elif p3_dtype == np.dtype(np.int8):
+        quant = outputs[1].get("quantization_parameters", {})
+        scales = np.asarray(quant.get("scales", []), dtype=np.float64)
+        zero_points = np.asarray(quant.get("zero_points", []), dtype=np.int64)
+        if scales.size != 1 or zero_points.size != 1:
+            raise RuntimeError("INT8 P3 must use per-tensor quantization")
+        if not np.isfinite(scales[0]) or scales[0] <= 0:
+            raise RuntimeError(f"INT8 P3 has invalid scale: {scales}")
+        if zero_points[0] < -128 or zero_points[0] > 127:
+            raise RuntimeError(f"INT8 P3 zero point is outside int8 range: {zero_points[0]}")
+        p3_quantization = f"INT8(scale={scales[0]:.9g},zeroPoint={int(zero_points[0])})"
+    else:
+        raise RuntimeError(f"P3 graph tensor must be FP32 or INT8, got {outputs[1]['dtype']}")
 
     int8_tensors = []
     for detail in interpreter.get_tensor_details():
@@ -98,7 +115,7 @@ def verify_model() -> None:
     print(
         "Verified YOLO26n W8A8/P3: "
         f"input={input_shape} FP32; detections={detection_shape} FP32; "
-        f"P3={p3_shape} FP32; internalInt8Tensors={len(int8_tensors)}; "
+        f"P3={p3_shape} {p3_quantization}; internalInt8Tensors={len(int8_tensors)}; "
         f"bytes={DESTINATION.stat().st_size}; sha256={sha256(DESTINATION)}"
     )
 

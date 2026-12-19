@@ -816,6 +816,11 @@ struct ReducedCopyHtpSession {
     size_t outputElements = 0;
     size_t p3OutputElements = 0;
     size_t p3Channels = 0;
+    int p3GridWidth = 0;
+    int p3GridHeight = 0;
+    bool p3IsInt8 = false;
+    float p3Scale = 1.0f;
+    int64_t p3ZeroPoint = 0;
     bool includeP3 = false;
     std::string inputType;
     std::string outputType;
@@ -844,7 +849,12 @@ std::string initializeReducedCopyHtpSession(
             "; p3Enabled=" + (includeP3 ? "yes" : "no") +
             (includeP3 ? "; p3OutputType=" + gReducedCopySession->p3OutputType +
                 "; p3Elements=" + std::to_string(gReducedCopySession->p3OutputElements) +
-                "; p3Channels=" + std::to_string(gReducedCopySession->p3Channels) : std::string());
+                "; p3Channels=" + std::to_string(gReducedCopySession->p3Channels) +
+                "; p3Grid=" + std::to_string(gReducedCopySession->p3GridWidth) + "x" +
+                    std::to_string(gReducedCopySession->p3GridHeight) +
+                "; p3Quantization=" + (gReducedCopySession->p3IsInt8 ? "INT8" : "FP32") +
+                (gReducedCopySession->p3IsInt8 ? "; p3Scale=" + std::to_string(gReducedCopySession->p3Scale) +
+                    "; p3ZeroPoint=" + std::to_string(gReducedCopySession->p3ZeroPoint) : std::string()) : std::string());
     }
     gReducedCopySession.reset();
     auto session = std::make_unique<ReducedCopyHtpSession>();
@@ -898,16 +908,45 @@ std::string initializeReducedCopyHtpSession(
         auto p3OutputReq = session->model->GetOutputBufferRequirements(1);
         auto p3Type = session->model->GetOutputTensorType(0, 1);
         if (!p3OutputReq || !p3Type) return "UNSUPPORTED | HTP model does not expose a second P3 output";
-        if (p3Type->ElementType() != ElementType::Float32) {
-            return "UNSUPPORTED | P3 output must be FP32";
+        const auto p3ElementType = p3Type->ElementType();
+        const bool p3IsFloat32 = p3ElementType == ElementType::Float32;
+        const bool p3IsInt8 = p3ElementType == ElementType::Int8;
+        if (!p3IsFloat32 && !p3IsInt8) {
+            return "UNSUPPORTED | P3 output must be FP32 or INT8";
         }
+        const int expectedGrid = inputSize / 8;
+        const size_t expectedP3Elements = size_t(64) * expectedGrid * expectedGrid;
+        const size_t expectedP3Bytes = expectedP3Elements * (p3IsInt8 ? sizeof(int8_t) : sizeof(float));
+        const auto dimensions = p3Type->Layout().Dimensions();
         auto elements = p3Type->Layout().NumElements();
         auto bytes = p3Type->Bytes();
-        if (!elements || !bytes || *elements == 0 || (*elements % (120u * 120u)) != 0) {
-            return "FAIL | P3 output shape/size is invalid for stride-8 120x120 sampling";
+        if (dimensions.size() != 4 || dimensions[0] != 1 || dimensions[1] != 64 ||
+            dimensions[2] != expectedGrid || dimensions[3] != expectedGrid ||
+            !elements || !bytes || *elements != expectedP3Elements || *bytes != expectedP3Bytes) {
+            return "FAIL | P3 output shape/byte size does not match [1,64,inputSize/8,inputSize/8]";
+        }
+        float p3Scale = 1.0f;
+        int64_t p3ZeroPoint = 0;
+        if (p3IsInt8) {
+            auto qType = session->model->GetOutputTensorQTypeId(0, 1);
+            auto quantization = session->model->GetOutputTensorPerTensorQuantization(0, 1);
+            if (!qType || *qType != QuantizationTypeId::PerTensor || !quantization) {
+                return "UNSUPPORTED | INT8 P3 requires per-tensor quantization metadata";
+            }
+            p3Scale = quantization->scale;
+            p3ZeroPoint = quantization->zero_point;
+            if (!std::isfinite(p3Scale) || p3Scale <= 0.0f ||
+                p3ZeroPoint < -128 || p3ZeroPoint > 127) {
+                return "FAIL | INT8 P3 quantization scale/zero-point is invalid";
+            }
         }
         p3OutputElements = *elements;
         p3OutputBytes = *bytes;
+        session->p3GridWidth = expectedGrid;
+        session->p3GridHeight = expectedGrid;
+        session->p3IsInt8 = p3IsInt8;
+        session->p3Scale = p3Scale;
+        session->p3ZeroPoint = p3ZeroPoint;
         auto p3OutputBuffer = TensorBuffer::CreateManagedFromRequirements(
             *session->environment, *p3Type, *p3OutputReq);
         if (!p3OutputBuffer) return "UNSUPPORTED | HTP P3 output TensorBuffer allocation failed";
@@ -995,7 +1034,8 @@ std::string initializeReducedCopyHtpSession(
     session->inputElements = size_t(3) * inputSize * inputSize;
     session->outputElements = *outputElements;
     session->p3OutputElements = p3OutputElements;
-    session->p3Channels = includeP3 ? p3OutputElements / (120u * 120u) : 0;
+    session->p3Channels = includeP3 ? p3OutputElements /
+        (size_t(session->p3GridWidth) * session->p3GridHeight) : 0;
     session->inputs.emplace_back(std::move(*inputBuffer));
     session->outputs.emplace_back(std::move(*outputBuffer));
     if (includeP3) session->outputs.emplace_back(std::move(p3OutputBuffers[0]));
@@ -1040,7 +1080,12 @@ std::string initializeReducedCopyHtpSession(
         "; p3Enabled=" + (includeP3 ? "yes" : "no") +
         (includeP3 ? "; p3OutputType=" + gReducedCopySession->p3OutputType +
             "; p3Elements=" + std::to_string(gReducedCopySession->p3OutputElements) +
-            "; p3Channels=" + std::to_string(gReducedCopySession->p3Channels) : std::string()) +
+            "; p3Channels=" + std::to_string(gReducedCopySession->p3Channels) +
+            "; p3Grid=" + std::to_string(gReducedCopySession->p3GridWidth) + "x" +
+                std::to_string(gReducedCopySession->p3GridHeight) +
+            "; p3Quantization=" + (gReducedCopySession->p3IsInt8 ? "INT8" : "FP32") +
+            (gReducedCopySession->p3IsInt8 ? "; p3Scale=" + std::to_string(gReducedCopySession->p3Scale) +
+                "; p3ZeroPoint=" + std::to_string(gReducedCopySession->p3ZeroPoint) : std::string()) : std::string()) +
         "; sharedInputAddressMatch=yes; sharedInputFdValid=yes; inputBytes=" +
         std::to_string(gReducedCopySession->inputElements * sizeof(float)) +
         "; outputElements=" + std::to_string(gReducedCopySession->outputElements);
@@ -1153,11 +1198,21 @@ std::string sampleP3Features(JNIEnv* env, jfloatArray pointsArray, jfloatArray f
     const double lockMs = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - lockStart).count();
     if (!p3Lock || !*p3Lock) return "FAIL | HTP P3 output Lock(kRead) failed";
-    const auto* p3 = static_cast<const float*>(*p3Lock);
+    const auto* p3Bytes = static_cast<const uint8_t*>(*p3Lock);
+    const auto* p3Floats = static_cast<const float*>(*p3Lock);
     std::vector<jfloat> features(expectedFeatures);
-    constexpr int kWidth = 120;
-    constexpr int kHeight = 120;
-    constexpr size_t kPlane = static_cast<size_t>(kWidth) * kHeight;
+    const int kWidth = gReducedCopySession->p3GridWidth;
+    const int kHeight = gReducedCopySession->p3GridHeight;
+    const size_t kPlane = static_cast<size_t>(kWidth) * kHeight;
+    const auto readP3 = [&](size_t index) -> float {
+        if (gReducedCopySession->p3IsInt8) {
+            const int8_t q = reinterpret_cast<const int8_t*>(p3Bytes)[index];
+            return (static_cast<int32_t>(q) -
+                static_cast<int32_t>(gReducedCopySession->p3ZeroPoint)) *
+                gReducedCopySession->p3Scale;
+        }
+        return p3Floats[index];
+    };
     const auto sampleStart = std::chrono::steady_clock::now();
     for (size_t detection = 0; detection < detections; ++detection) {
         for (size_t point = 0; point < 4; ++point) {
@@ -1178,10 +1233,10 @@ std::string sampleP3Features(JNIEnv* env, jfloatArray pointsArray, jfloatArray f
             const size_t base = (detection * 4u + point) * channels;
             for (size_t channel = 0; channel < channels; ++channel) {
                 const size_t channelOffset = channel * kPlane;
-                const float v00 = p3[channelOffset + static_cast<size_t>(y0) * kWidth + x0];
-                const float v01 = p3[channelOffset + static_cast<size_t>(y0) * kWidth + x1];
-                const float v10 = p3[channelOffset + static_cast<size_t>(y1) * kWidth + x0];
-                const float v11 = p3[channelOffset + static_cast<size_t>(y1) * kWidth + x1];
+                const float v00 = readP3(channelOffset + static_cast<size_t>(y0) * kWidth + x0);
+                const float v01 = readP3(channelOffset + static_cast<size_t>(y0) * kWidth + x1);
+                const float v10 = readP3(channelOffset + static_cast<size_t>(y1) * kWidth + x0);
+                const float v11 = readP3(channelOffset + static_cast<size_t>(y1) * kWidth + x1);
                 const float top = v00 + wx * (v01 - v00);
                 const float bottom = v10 + wx * (v11 - v10);
                 const float value = top + wy * (bottom - top);
