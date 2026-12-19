@@ -299,7 +299,7 @@ pub extern "system" fn Java_ru_dronegcs_testlab_UltralyticsTrackerNative_nativeU
         Ok(value) => value,
         Err(error) => return fail(&mut env, &error.to_string()),
     };
-    if luma_capacity < required_luma as isize {
+    if luma_capacity < required_luma {
         return fail(&mut env, "direct luma buffer is shorter than rowStride * frameHeight");
     }
     let luma_ptr = match env.get_direct_buffer_address(&luma_buffer) {
