@@ -1,8 +1,7 @@
 //! Shared upstream Ultralytics Tracker core for Test Lab and Production.
 //!
 //! Upstream: ultralytics/inference 85c0149ec0231663b033a855d2bca3e4b1d1cc60 (AGPL-3.0).
-//! Sparse optical-flow GMC is deliberately disabled in this first extraction;
-//! frame-motion compensation is added only after the Y-plane adapter is validated.
+//! Test Lab exposes optional tracker mechanisms as isolated ablation flags; production defaults to all enabled.
 
 mod gmc;
 mod matching;
@@ -218,6 +217,19 @@ impl Tracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feature_configuration_survives_tracker_reset() {
+        let mut baseline = Tracker::new_with_features(0.25, TrackerFeatures::BASELINE).unwrap();
+        assert!(baseline.inner.nms.is_none());
+        baseline.reset();
+        assert!(baseline.inner.nms.is_none());
+
+        let mut full = Tracker::new_with_features(0.25, TrackerFeatures::FULL).unwrap();
+        assert_eq!(full.inner.nms, Some((0.45, 100)));
+        full.reset();
+        assert_eq!(full.inner.nms, Some((0.45, 100)));
+    }
 
     #[test]
     fn rejects_descriptor_rows_that_do_not_match_detections() {
