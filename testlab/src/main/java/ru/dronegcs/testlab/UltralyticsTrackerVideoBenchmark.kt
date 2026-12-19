@@ -45,7 +45,8 @@ internal object UltralyticsTrackerVideoBenchmark {
         val model: String,
         val checksums: List<Long>,
         val csvRows: List<String>,
-        val inferenceMs: List<Double>,
+        val htpRunMs: List<Double>,
+        val decodeMs: List<Double>,
         val p3LockMs: List<Double>,
         val p3SampleMs: List<Double>,
         val trackerMs: List<Double>,
@@ -121,7 +122,8 @@ internal object UltralyticsTrackerVideoBenchmark {
                     "frames=$MEASURED; detections=${pass.detections}; trackedDetections=${pass.trackedDetections}; " +
                     "uniqueTrackIds=${pass.lives.size}; maxSimultaneousTracks=${pass.maxActive}; " +
                     "trackSpanFrames[p50/p95/max]=${stats(durations.map(Int::toDouble))}; " +
-                    "HTPWallMs[p50/p95/max]=${stats(pass.inferenceMs)}; " +
+                    "HTPRunMs[p50/p95/max]=${stats(pass.htpRunMs)}; " +
+                    "YOLODecodeWallMs[p50/p95/max]=${stats(pass.decodeMs)}; " +
                     "P3LockMs[p50/p95/max]=${stats(pass.p3LockMs)}; " +
                     "P3SampleWallMs[p50/p95/max]=${stats(pass.p3SampleMs)}; " +
                     "TrackerUpdateMs[p50/p95/max]=${stats(pass.trackerMs)}; " +
@@ -203,7 +205,8 @@ internal object UltralyticsTrackerVideoBenchmark {
             val shape = intArrayOf(1, CLASS_COUNT + 4, CANDIDATES)
             val checksums = ArrayList<Long>(MEASURED)
             val csvRows = ArrayList<String>(MEASURED * 20)
-            val inferenceTimes = ArrayList<Double>(MEASURED)
+            val htpRunTimes = ArrayList<Double>(MEASURED)
+            val decodeTimes = ArrayList<Double>(MEASURED)
             val p3LockTimes = ArrayList<Double>(MEASURED)
             val p3SampleTimes = ArrayList<Double>(MEASURED)
             val trackerTimes = ArrayList<Double>(MEASURED)
@@ -225,7 +228,6 @@ internal object UltralyticsTrackerVideoBenchmark {
                     val plane = frame.planes.single()
                     val input = plane.buffer
                     check(input.isDirect) { "Tracker benchmark NV21 input must be direct" }
-                    val inferenceStarted = SystemClock.elapsedRealtimeNanos()
                     val nativeReport = VulkanYuvPreprocessor.runReducedCopyNv21Htp(
                         input = input,
                         inputOffset = input.position(),
@@ -244,12 +246,14 @@ internal object UltralyticsTrackerVideoBenchmark {
                             nativeReport.contains("copiesToHtpInput=1")
                     ) { "$modelName HTP inference failed: $nativeReport" }
 
+                    val htpRunMs = parseMetric(nativeReport, "run")
+                    val decodeStarted = SystemClock.elapsedRealtimeNanos()
                     val decoded = decoder.decodeProfiled(
                         YoloOutputTensor(shape, output),
                         transform(frame.width, frame.height, frame.rotationDegrees),
                     )
                     val detections = decoded.detections.take(MAX_DETECTIONS)
-                    val inferenceMs = elapsedMs(inferenceStarted)
+                    val decodeMs = elapsedMs(decodeStarted)
                     val features: FloatArray
                     val p3LockMs: Double
                     val p3SampleMs: Double
@@ -290,7 +294,8 @@ internal object UltralyticsTrackerVideoBenchmark {
                             }
                         }
                         checksums += checksum
-                        inferenceTimes += inferenceMs
+                        htpRunTimes += htpRunMs
+                        decodeTimes += decodeMs
                         p3LockTimes += p3LockMs
                         p3SampleTimes += p3SampleMs
                         trackerTimes += trackerMs
@@ -341,7 +346,7 @@ internal object UltralyticsTrackerVideoBenchmark {
             }
             check(checksums.size == MEASURED) { "$modelName incomplete: ${checksums.size}/$MEASURED measured frames" }
             return PassResult(
-                modelName, checksums, csvRows, inferenceTimes, p3LockTimes, p3SampleTimes,
+                modelName, checksums, csvRows, htpRunTimes, decodeTimes, p3LockTimes, p3SampleTimes,
                 trackerTimes, detectionTotal, trackedTotal, lives, maxActive, channels, initMs,
                 thermalStatus(power),
             )
