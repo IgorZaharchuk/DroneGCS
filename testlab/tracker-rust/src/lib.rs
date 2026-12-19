@@ -212,6 +212,20 @@ mod tests {
     }
 
     #[test]
+    fn upstream_lost_box_recovery_is_enabled_with_normal_nms_limits() {
+        let tracker = Tracker::new(0.25).unwrap();
+        assert_eq!(tracker.inner.nms, Some((0.45, 100)));
+    }
+
+    #[test]
+    fn rejects_short_luma_plane_without_advancing_epoch() {
+        let mut tracker = Tracker::new(0.25).unwrap();
+        let error = tracker.update(1, 640, 480, &[0; 128], 640, &[], &[], None).unwrap_err();
+        assert_eq!(error, TrackerError::InvalidLumaFrame);
+        assert_eq!(tracker.last_pts_ns(), None);
+    }
+
+    #[test]
     fn reset_preserves_detector_confidence_threshold() {
         let mut tracker = Tracker::new(0.4).unwrap();
         tracker.reset();
