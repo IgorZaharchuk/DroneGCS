@@ -150,6 +150,66 @@ internal object UltralyticsTrackerVideoBenchmark {
         }
     }
 
+    fun runAblation(context: Context, shouldStop: () -> Boolean): TestOutcome {
+        if (!VulkanYuvPreprocessor.deviceInfo().startsWith("READY | ")) {
+            return TestOutcome(TestStatus.SKIP, "Vulkan unavailable; tracker feature ablation requires the shared Vulkan preprocessor")
+        }
+        val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val profile = profiles.single { it.name == "YOLO26n-W8A8-1280" }
+        data class Variant(val name: String, val mask: Int)
+        val variants = listOf(
+            Variant("baseline", TrackerFeatureSet.BASELINE_MASK),
+            Variant("full", TrackerFeatureSet.FULL_MASK),
+            Variant("without-p3", TrackerFeatureSet.FULL_MASK and TrackerFeatureSet.P3_APPEARANCE.inv()),
+            Variant("without-gmc", TrackerFeatureSet.FULL_MASK and TrackerFeatureSet.GMC.inv()),
+            Variant("without-low-score", TrackerFeatureSet.FULL_MASK and TrackerFeatureSet.LOW_SCORE_ASSOCIATION.inv()),
+            Variant("without-recovery", TrackerFeatureSet.FULL_MASK and TrackerFeatureSet.RECOVERY.inv()),
+        )
+        val results = mutableListOf<PassResult>()
+        val expectedChecksums = mutableListOf<Long>()
+        val outputFile = File(context.filesDir, "tracker-feature-ablation.csv")
+        outputFile.delete()
+        try {
+            variants.forEachIndexed { index, variant ->
+                if (shouldStop()) throw BenchmarkStop("Cancelled before ${variant.name}")
+                val result = runModel(context, power, profile, index + 1,
+                    if (index == 0) null else expectedChecksums, shouldStop,
+                    variant.mask, variant.name, variants.size)
+                if (index == 0) expectedChecksums += result.checksums
+                results += result
+                if (result.finalThermal >= 3) throw BenchmarkStop("Thermal stop after ${variant.name}: ${thermalName(result.finalThermal)}")
+            }
+            check(results.size == variants.size)
+            results.drop(1).forEach { pass ->
+                check(pass.checksums == results.first().checksums) { "${pass.model} frame CRC32 mismatch" }
+                check(pass.ptsNs == results.first().ptsNs) { "${pass.model} source PTS mismatch" }
+            }
+            outputFile.bufferedWriter().use { writer ->
+                writer.appendLine("variant,input_size,row_type,frame_index,pts_ns,frame_crc32,detections_count,tracked_count,detection_index,track_id,class_id,class,confidence,left_px,top_px,right_px,bottom_px,htp_ms,decode_ms,p3_lock_ms,p3_sample_ms,tracker_ms")
+                results.forEach { pass -> pass.csvRows.forEach(writer::appendLine) }
+            }
+            val report = results.joinToString("\n") { pass ->
+                val durations = pass.lives.values.map { it.lastFrame - it.firstFrame + 1 }
+                "variant=${pass.model}; frames=${pass.checksums.size}; detections=${pass.detections}; tracked=${pass.trackedDetections}; " +
+                    "uniqueTrackIds=${pass.lives.size}; maxActive=${pass.maxActive}; gaps=${pass.lives.values.sumOf { it.gapCount }}; " +
+                    "trackSpan[p50/p95/max]=${stats(durations.map(Int::toDouble))}; HTP[p50/p95/max]=${stats(pass.htpRunMs)}; " +
+                    "decode=${stats(pass.decodeMs)}; P3sample=${stats(pass.p3SampleMs)}; tracker=${stats(pass.trackerMs)}; " +
+                    "thermalEnd=${thermalName(pass.finalThermal)}"
+            }
+            return TestOutcome(TestStatus.PASS,
+                "benchmark=tracker-feature-ablation; model=YOLO26n-W8A8-1280; source=testvideo-v1.mp4; " +
+                    "sameFrames=yes; samePTS=yes; CRC32=matched; transport=FastRPC-one-copy; detectorOutputs=unchanged; " +
+                    "warmup=none; variants=baseline|full|without-p3|without-gmc|without-low-score|without-recovery; " +
+                    "CSV=tracker-feature-ablation.csv (Test Lab files)\n$report")
+        } catch (stop: BenchmarkStop) {
+            return TestOutcome(TestStatus.SKIP, "${stop.message}\nCompleted variants=${results.size}")
+        } catch (error: Throwable) {
+            return TestOutcome(if (shouldStop()) TestStatus.SKIP else TestStatus.FAIL,
+                "${error.javaClass.simpleName}: ${error.message}\n" + error.stackTraceToString().take(5000))
+        } finally {
+            VulkanYuvPreprocessor.shutdown()
+        }
+    }
     private fun runModel(
         context: Context,
         power: PowerManager,
@@ -157,8 +217,11 @@ internal object UltralyticsTrackerVideoBenchmark {
         modelIndex: Int,
         expectedChecksums: List<Long>?,
         shouldStop: () -> Boolean,
+        featureMask: Int = TrackerFeatureSet.FULL_MASK,
+        runLabel: String = "full",
+        totalRuns: Int = profiles.size,
     ): PassResult {
-        val modelName = profile.name
+        val modelName = "${profile.name}-${runLabel}"
         val inputSize = profile.inputSize
         val candidates = profile.candidates
         val modelFile = File(context.cacheDir, profile.asset)
@@ -175,7 +238,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                 "$modelName · HTP + P3 + Tracker",
                 "FastRPC one-copy · HTP BURST · VTCM MAX · P3 ${profile.p3Type}",
                 modelIndex,
-                profiles.size,
+                totalRuns,
                 0,
                 0,
             )
@@ -213,7 +276,7 @@ internal object UltralyticsTrackerVideoBenchmark {
             check(channels == 64) { "Ultralytics tracker requires 64 P3 channels, got $channels" }
 
             source = VirtualVideoSource(context)
-            tracker = UltralyticsTrackerSession()
+            tracker = UltralyticsTrackerSession(featureMask = featureMask)
             val output = FloatArray((CLASS_COUNT + 4) * candidates)
             val shape = intArrayOf(1, CLASS_COUNT + 4, candidates)
             val checksums = ArrayList<Long>()
@@ -272,7 +335,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                     val features: FloatArray
                     val p3LockMs: Double
                     val p3SampleMs: Double
-                    if (detections.isEmpty()) {
+                    if (detections.isEmpty() || (featureMask and TrackerFeatureSet.P3_APPEARANCE) == 0) {
                         features = FloatArray(0)
                         p3LockMs = 0.0
                         p3SampleMs = 0.0
@@ -299,7 +362,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                         lumaStride = plane.rowStride,
                         detections = detections,
                         recoveryCandidates = decoded.recoveryCandidates,
-                        p3Descriptors = features,
+                        p3Descriptors = if ((featureMask and TrackerFeatureSet.P3_APPEARANCE) != 0) features else null,
                     )
                     val trackerMs = elapsedMs(trackedStarted)
 
