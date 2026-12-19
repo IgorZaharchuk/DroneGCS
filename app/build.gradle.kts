@@ -9,9 +9,6 @@ val qnnStage = layout.buildDirectory.dir("qnnJniLibs")
 val trackerRustDir = rootProject.layout.projectDirectory.dir("testlab/tracker-rust")
 val trackerRustTarget = layout.buildDirectory.dir("trackerRustTarget")
 val trackerJniStage = layout.buildDirectory.dir("trackerRustJniLibs")
-val trackerRustLinker = android.ndkDirectory.resolve(
-    "toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang",
-)
 
 android {
     namespace = "ru.dronegcs"
@@ -60,6 +57,10 @@ if (qnnLibsDir != null) {
     }
     tasks.named("preBuild") { dependsOn(stageQnnLibs) }
 }
+
+val trackerRustLinker = android.ndkDirectory.resolve(
+    "toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang",
+)
 
 val buildProductionUltralyticsTracker by tasks.registering(Exec::class) {
     group = "build"
