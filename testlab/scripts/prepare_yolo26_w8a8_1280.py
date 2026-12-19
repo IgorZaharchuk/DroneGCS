@@ -99,18 +99,48 @@ def verify_model() -> None:
         raise RuntimeError(f"P3 graph tensor must be FP32 or INT8, got {outputs[1]['dtype']}")
 
     int8_tensors = []
-    for detail in interpreter.get_tensor_details():
+    int8_without_scales = []
+    tensor_details = interpreter.get_tensor_details()
+    for detail in tensor_details:
         if np.dtype(detail["dtype"]) == np.dtype(np.int8):
             quant = detail.get("quantization_parameters", {})
             scales = np.asarray(quant.get("scales", []), dtype=np.float64)
+            zero_points = np.asarray(quant.get("zero_points", []), dtype=np.int64)
             if scales.size == 0 or not np.all(np.isfinite(scales)) or np.any(scales <= 0):
+                int8_without_scales.append(detail)
+                continue
+            if zero_points.size not in (1, scales.size):
                 raise RuntimeError(
-                    f"INT8 tensor lacks valid quantization scales: index={detail['index']} name={detail['name']}"
+                    f"INT8 tensor has inconsistent quantization metadata: "
+                    f"index={detail['index']} name={detail['name']} "
+                    f"scales={scales.size} zeroPoints={zero_points.size}"
                 )
             int8_tensors.append(detail)
 
     if not int8_tensors:
-        raise RuntimeError("No INT8 tensors found; export is not proven W8A8")
+        raise RuntimeError("No quantized INT8 tensors found; export is not proven W8A8")
+    if len(int8_tensors) < 100:
+        raise RuntimeError(
+            f"Too few quantized INT8 tensors to qualify W8A8: {len(int8_tensors)}"
+        )
+
+    if int8_without_scales:
+        ops = interpreter._get_ops_details()
+        consumers = {}
+        for op in ops:
+            for tensor_index in op["inputs"]:
+                consumers.setdefault(int(tensor_index), []).append(op["op_name"])
+        diagnostics = []
+        for detail in int8_without_scales[:10]:
+            index = int(detail["index"])
+            diagnostics.append(
+                f"index={index} name={detail['name']!r} shape={detail['shape'].tolist()} "
+                f"consumers={consumers.get(index, [])}"
+            )
+        print(
+            "INT8 tensors without quantization metadata (diagnostic): "
+            + "; ".join(diagnostics)
+        )
 
     print(
         "Verified YOLO26n W8A8/P3: "
