@@ -298,7 +298,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                         lumaBuffer = lumaBuffer,
                         lumaStride = plane.rowStride,
                         detections = detections,
-                        recoveryCandidates = decoded.preNmsCandidates,
+                        recoveryCandidates = decoded.recoveryCandidates,
                         p3Descriptors = features,
                     )
                     val trackerMs = elapsedMs(trackedStarted)
