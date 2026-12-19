@@ -34,6 +34,13 @@ internal object TestCatalog {
             else RootCoreCapabilityAudit.run(context)
         },
         LabTest(
+            "tracker-feature-ablation",
+            "AI tracking research",
+            "YOLO26n W8A8 1280 only: baseline, full tracker and one-at-a-time ablations of P3 appearance, GMC, low-score association and recovery on identical frames",
+        ) { context, shouldStop ->
+            UltralyticsTrackerVideoBenchmark.runAblation(context, shouldStop)
+        },
+        LabTest(
             "ultralytics-tracker-video-benchmark",
             "AI tracking research",
             "Full testvideo-v1.mp4 run: YOLO11n FP32 960 plus YOLO26n FP32/W8A8 at 960 and 1280 with P3 descriptors, Rust tracker and per-observation CSV",
