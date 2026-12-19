@@ -34,6 +34,13 @@ internal object TestCatalog {
             else RootCoreCapabilityAudit.run(context)
         },
         LabTest(
+            "ultralytics-p3-htp-audit",
+            "AI tracking research",
+            "YOLO11n/YOLO26n detector-native P3 outputs on HTP FastRPC; sampled descriptors, lock/readback and latency",
+        ) { context, shouldStop ->
+            UltralyticsP3HtpAudit.run(context, shouldStop)
+        },
+        LabTest(
             "yolo11n-vs-yolo26n",
             "AI model comparison",
             "Same 960 frames: per-frame YOLO11n vs YOLO26n object differences, class totals and CSV export; FP32 HTP BURST/VTCM MAX",
