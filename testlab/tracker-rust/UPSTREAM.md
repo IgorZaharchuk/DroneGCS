@@ -28,7 +28,7 @@ The extraction excludes the general tracker dispatcher, other tracker families, 
 ## Explicitly incomplete upstream behavior
 
 - Sparse optical-flow GMC is ported from the pinned upstream implementation and consumes the NV21/YUV luma plane directly (no RGB/Bitmap conversion). It estimates a similarity warp with pyramidal Lucas–Kanade flow and RANSAC; validation against synthetic motion and Fold 7 video remains required.
-- Pre-NMS candidates down to the upstream recovery floor are passed to the tracker together with the configured NMS IoU/max-detection limits, enabling upstream lost-box recovery.
+- Tracker association receives low-score NMS rows down to 0.065. A separate loose-NMS set (IoU 0.8, capped at 300) is passed to the upstream lost-box recovery path; the normal NMS contract remains IoU 0.45/max 100.
 - Visual playback, YOLO11n-vs-YOLO26n tracker comparison and track-quality evaluation remain pending.
 - No production detector, preview, navigation, guidance or MAVLink behavior is changed.
 
