@@ -1,5 +1,9 @@
 package ru.dronegcs.testlab
 
+import ru.dronegcs.ai.core.Detection
+import java.nio.ByteBuffer
+import java.io.Closeable
+
 /** Bit flags understood by the Test Lab-only native tracker constructor. */
 internal object TrackerFeatureSet {
     const val P3_APPEARANCE = 1
@@ -10,9 +14,6 @@ internal object TrackerFeatureSet {
     const val BASELINE_MASK = 0
 }
 
-import ru.dronegcs.ai.core.Detection
-import java.nio.ByteBuffer
-import java.io.Closeable
 
 internal data class NativeTrackedDetection(
     val detectionIndex: Int,
