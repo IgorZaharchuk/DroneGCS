@@ -79,6 +79,20 @@ jobs:
           python -m pip install "ultralytics[export-litert]==8.4.248" remotezip==0.12.3
           python testlab/scripts/prepare_yolo26.py
 
+      - name: Cache YOLO P3 LiteRT research models for Ultralytics Tracker
+        uses: actions/cache@v4
+        with:
+          path: |
+            testlab/src/main/assets/yolo11n-960-ultralytics-tracker.tflite
+            testlab/src/main/assets/yolo26n-960-ultralytics-tracker.tflite
+          key: yolo-p3-litert-fp32-960-v1-${{ hashFiles('testlab/scripts/prepare_ultralytics_tracker_models.py', '.github/workflows/android.yml') }}
+
+      - name: Export and verify YOLO11n/YOLO26n P3 outputs for Test Lab
+        shell: bash
+        run: |
+          set -euo pipefail
+          python testlab/scripts/prepare_ultralytics_tracker_models.py
+
       - name: Stage YOLO11n and YOLO26n models plus virtual video for Test Lab
         run: |
           set -euo pipefail
@@ -86,6 +100,8 @@ jobs:
           cp app/src/main/assets/yolo11n-960.tflite testlab/src/main/assets/yolo11n-960.tflite
           cp testlab/src/main/assets/yolo26n-960.tflite app/src/main/assets/yolo26n-960.tflite
           test -s app/src/main/assets/yolo26n-960.tflite
+          test -s testlab/src/main/assets/yolo11n-960-ultralytics-tracker.tflite
+          test -s testlab/src/main/assets/yolo26n-960-ultralytics-tracker.tflite
           mkdir -p testlab/src/main/assets/virtual-video
           ASSET_REV=191fd8f1acb04d7e752b690dc67994d70abb2fde
           curl -fL --retry 3 "https://github.com/IgorZaharchuk/DroneGCS/releases/download/Testvideo/Screen_Recording_20261217_111637_YouTube.mp4" -o testlab/src/main/assets/virtual-video/testvideo-v1.mp4
