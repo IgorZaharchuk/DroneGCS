@@ -39,6 +39,26 @@ class YoloDecoderTest {
     }
 
     @Test
+    fun keepsLowScoreRowsForTrackerWithoutShowingThemAsDetections() {
+        val output = tensor(
+            intArrayOf(1, 1, 5),
+            floatArrayOf(50f, 50f, 20f, 20f, 0.10f),
+        )
+        val profile = YoloDecoder(
+            YoloDecoderConfig(
+                classCount = 1,
+                confidenceThreshold = 0.25f,
+                candidateConfidenceThreshold = 0.065f,
+            ),
+        ).decodeProfiled(output, transform)
+
+        assertTrue(profile.detections.isEmpty())
+        assertEquals(1, profile.trackerCandidates.size)
+        assertEquals(1, profile.preNmsCandidates.size)
+        assertEquals(0.10f, profile.trackerCandidates.single().confidence, 0.0001f)
+    }
+
+    @Test
     fun decodesChannelsFirstOutput() {
         // [1, attributes, candidates]
         val output = tensor(
