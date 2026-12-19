@@ -840,7 +840,11 @@ std::string initializeReducedCopyHtpSession(
         (!requireFastRpc || gReducedCopySession->inputType == "FastRPC")) {
         return "PASS | persistentHtpSession=reused; htpPerformanceMode=BURST; vtcmSizeMb=" +
             vtcmLabel + "; requireFastRpc=" + (requireFastRpc ? "yes" : "no") + "; inputType=" +
-            gReducedCopySession->inputType + "; outputType=" + gReducedCopySession->outputType;
+            gReducedCopySession->inputType + "; outputType=" + gReducedCopySession->outputType +
+            "; p3Enabled=" + (includeP3 ? "yes" : "no") +
+            (includeP3 ? "; p3OutputType=" + gReducedCopySession->p3OutputType +
+                "; p3Elements=" + std::to_string(gReducedCopySession->p3OutputElements) +
+                "; p3Channels=" + std::to_string(gReducedCopySession->p3Channels) : std::string());
     }
     gReducedCopySession.reset();
     auto session = std::make_unique<ReducedCopyHtpSession>();
@@ -959,9 +963,15 @@ std::string initializeReducedCopyHtpSession(
     if (!outputBuffer) return "FAIL | HTP managed output TensorBuffer allocation failed";
     auto actualInputType = inputBuffer->BufferType();
     auto actualOutputType = outputBuffer->BufferType();
-    auto actualP3OutputType = includeP3
-        ? p3OutputBuffers[0].BufferType()
-        : decltype(p3OutputBuffers[0].BufferType()){};
+    std::string p3OutputName;
+    if (includeP3) {
+        auto actualP3OutputType = p3OutputBuffers[0].BufferType();
+        auto packedP3 = p3OutputBuffers[0].PackedSize();
+        if (!actualP3OutputType || !packedP3 || *packedP3 < p3OutputBytes) {
+            return "FAIL | HTP P3 output TensorBuffer does not satisfy the tensor contract";
+        }
+        p3OutputName = managedBufferTypeName(*actualP3OutputType);
+    }
     if (!actualInputType || !actualOutputType) {
         return "FAIL | HTP TensorBuffer type query failed";
     }
@@ -978,16 +988,9 @@ std::string initializeReducedCopyHtpSession(
         *packedOutput < *outputTensorBytes) {
         return "FAIL | HTP TensorBuffer packed sizes do not satisfy YOLO tensor contract";
     }
-    if (includeP3) {
-        auto packedP3 = p3OutputBuffers[0].PackedSize();
-        if (!actualP3OutputType || !packedP3 || *packedP3 < p3OutputBytes) {
-            return "FAIL | HTP P3 output TensorBuffer does not satisfy the tensor contract";
-        }
-    }
-
     session->inputType = managedBufferTypeName(*actualInputType);
     session->outputType = managedBufferTypeName(*actualOutputType);
-    session->p3OutputType = includeP3 ? managedBufferTypeName(*actualP3OutputType) : "";
+    session->p3OutputType = p3OutputName;
     session->inputSize = inputSize;
     session->inputElements = size_t(3) * inputSize * inputSize;
     session->outputElements = *outputElements;
