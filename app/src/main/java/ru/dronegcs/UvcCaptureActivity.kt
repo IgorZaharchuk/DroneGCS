@@ -42,8 +42,7 @@ import com.jiangdg.ausbc.widget.AspectRatioTextureView
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.ArrayDeque
-import ru.dronegcs.ai.backend.litert.Yolo11nReducedCopyDetector
-import ru.dronegcs.ai.backend.litert.Yolo26nReducedCopyDetector
+import ru.dronegcs.ai.backend.litert.TrackedYoloDetector
 import ru.dronegcs.ai.core.FramePlane
 import ru.dronegcs.ai.core.LatestFrameProcessor
 import ru.dronegcs.ai.core.PixelFormat
@@ -881,17 +880,16 @@ class UvcCaptureFragment : CameraFragment() {
         aiLastResultCount = 0
         aiStatsText.text = "USB AI: initializing Qualcomm HTP / $activeAiModel…"
         val detector = if (activeAiModel == MODEL_YOLO26) {
-            Yolo26nReducedCopyDetector(
+            TrackedYoloDetector(
                 context = requireContext(),
-                inputSize = 960,
-                htpVtcmSizeMb = -1,
+                inputSize = 1280,
+                modelAsset = "yolo26n-1280-w8a8-ultralytics-tracker.tflite",
             )
         } else {
-            Yolo11nReducedCopyDetector(
+            TrackedYoloDetector(
                 context = requireContext(),
                 inputSize = 960,
-                htpVtcmSizeMb = -1,
-                modelAsset = "yolo11n-960.tflite",
+                modelAsset = "yolo11n-960-ultralytics-tracker.tflite",
             )
         }
         aiFrameProcessor = LatestFrameProcessor(
@@ -907,7 +905,7 @@ class UvcCaptureFragment : CameraFragment() {
                     value
                 } else null
                 val detections = result.detections.take(5).joinToString(", ") {
-                    "${it.label} ${(it.confidence * 100).toInt()}%"
+                    "${it.label}#${it.trackId ?: "—"} ${(it.confidence * 100).toInt()}%"
                 }.ifEmpty { "none" }
                 val ageMs = (result.inferenceCompletedNs - result.frameTimestampNs)
                     .coerceAtLeast(0L) / 1_000_000.0
@@ -1023,8 +1021,8 @@ class UvcCaptureFragment : CameraFragment() {
     companion object {
         private const val PREFERENCES_NAME = "uvc_camera_settings"
         private const val KEY_LAST_GOOD_FORMAT = "last_good_format"
-        private const val MODEL_YOLO11 = "YOLO11"
-        private const val MODEL_YOLO26 = "YOLO26"
+        private const val MODEL_YOLO11 = "YOLO11 FP32 960"
+        private const val MODEL_YOLO26 = "YOLO26 W8A8 1280"
         private const val KEY_ACTIVE_AI_MODEL = "active_ai_model"
     }
 }
@@ -1078,7 +1076,8 @@ private class UvcDetectionOverlayView(context: Context) : View(context) {
             val bottom = box.bottom * height
             if (right <= left || bottom <= top) return@forEach
             canvas.drawRect(RectF(left, top, right, bottom), boxPaint)
-            val label = "${detection.label} ${(detection.confidence * 100).toInt()}%"
+            val trackLabel = detection.trackId?.let { "#$it " } ?: ""
+            val label = "$trackLabel${detection.label} ${(detection.confidence * 100).toInt()}%"
             val labelTop = (top - textPaint.textSize - 8f).coerceAtLeast(0f)
             canvas.drawRect(left, labelTop, left + textPaint.measureText(label) + 12f,
                 labelTop + textPaint.textSize + 8f, labelPaint)
