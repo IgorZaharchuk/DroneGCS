@@ -535,6 +535,7 @@ class TestLabActivity : Activity() {
                     report = buildReport(),
                     logFile = sessionLogFile,
                     telemetryFile = telemetryFile,
+                    detectionDiffFile = File(filesDir, "yolo11n-vs-yolo26n-diff.csv"),
                 )
                 runOnUiThread {
                     appendLog("INFO", "Diagnostic archive saved: $uri")
