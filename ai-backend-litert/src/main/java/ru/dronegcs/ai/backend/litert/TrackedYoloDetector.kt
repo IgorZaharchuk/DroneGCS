@@ -116,9 +116,7 @@ class TrackedYoloDetector(
         val plane = frame.planes.single()
         val input = plane.buffer
         require(input.isDirect) { "NV21 input must be a direct ByteBuffer" }
-        val lumaBuffer = input.duplicate()
-        val luma = ByteArray(plane.rowStride * frame.height)
-        lumaBuffer.get(luma)
+        val lumaBuffer = input.slice()
         val startedNs = SystemClock.elapsedRealtimeNanos()
         val tensor = checkNotNull(output)
         val nativeReport = VulkanYuvPreprocessor.runReducedCopyNv21Htp(
@@ -154,7 +152,7 @@ class TrackedYoloDetector(
             ptsNs = frame.timestampNs,
             frameWidth = frame.width,
             frameHeight = frame.height,
-            luma = luma,
+            lumaBuffer = lumaBuffer,
             lumaStride = plane.rowStride,
             detections = detections,
             recoveryCandidates = decoded.preNmsCandidates,
