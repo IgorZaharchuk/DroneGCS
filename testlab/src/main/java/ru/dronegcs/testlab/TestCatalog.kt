@@ -41,6 +41,13 @@ internal object TestCatalog {
             Yolo26ComparisonBenchmark.run(context, shouldStop)
         },
         LabTest(
+            "yolo26n-end2end",
+            "AI model comparison",
+            "YOLO26n FP32 one-to-many+NMS vs end2end head: same 300 frames, HTP BURST/VTCM MAX, FastRPC one-copy",
+        ) { context, shouldStop ->
+            Yolo26EndToEndBenchmark.run(context, shouldStop)
+        },
+        LabTest(
             "yolo26n-quantization",
             "AI quantization",
             "YOLO26n precision profiles plus INT8 class, size, confidence, geometry and temporal-loss diagnostics on held-out intersection video",
