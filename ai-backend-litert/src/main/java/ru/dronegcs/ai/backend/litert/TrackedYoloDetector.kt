@@ -155,7 +155,7 @@ class TrackedYoloDetector(
             lumaBuffer = lumaBuffer,
             lumaStride = plane.rowStride,
             detections = detections,
-            recoveryCandidates = decoded.preNmsCandidates,
+            recoveryCandidates = decoded.recoveryCandidates,
             p3Descriptors = features,
         )
         trackerMs = elapsedMs(trackerStarted)
