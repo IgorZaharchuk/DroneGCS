@@ -12,6 +12,7 @@ import ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor
 import ru.dronegcs.ai.yolo.YoloBoxFormat
 import ru.dronegcs.ai.yolo.YoloDecoder
 import ru.dronegcs.ai.yolo.YoloDecoderConfig
+import ru.dronegcs.ai.yolo.YoloCoordinateUnits
 import ru.dronegcs.ai.yolo.YoloOutputLayout
 import ru.dronegcs.ai.yolo.YoloOutputTensor
 import ru.dronegcs.ai.yolo.YoloScoreActivation
