@@ -59,7 +59,7 @@ data class YoloDecoderConfig(
     val scoreActivation: YoloScoreActivation = YoloScoreActivation.NONE,
     val coordinateUnits: YoloCoordinateUnits = YoloCoordinateUnits.MODEL_PIXELS,
     val confidenceThreshold: Float = 0.25f,
-    /** Lower score floor retained only for tracker pre-NMS recovery candidates. */
+    /** Lower score floor for tracker association and its loose-NMS recovery candidate set. */
     val candidateConfidenceThreshold: Float = confidenceThreshold,
     val recoveryIouThreshold: Float = 0.8f,
     val maxRecoveryCandidates: Int = 300,
