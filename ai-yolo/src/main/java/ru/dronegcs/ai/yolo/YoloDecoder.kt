@@ -59,6 +59,8 @@ data class YoloDecoderConfig(
     val scoreActivation: YoloScoreActivation = YoloScoreActivation.NONE,
     val coordinateUnits: YoloCoordinateUnits = YoloCoordinateUnits.MODEL_PIXELS,
     val confidenceThreshold: Float = 0.25f,
+    /** Lower score floor retained only for tracker pre-NMS recovery candidates. */
+    val candidateConfidenceThreshold: Float = confidenceThreshold,
     val iouThreshold: Float = 0.45f,
     val maxDetections: Int = 100,
     val classAwareNms: Boolean = true,
@@ -69,6 +71,7 @@ data class YoloDecoderConfig(
             "classNames must be empty or contain exactly classCount entries"
         }
         require(confidenceThreshold in 0f..1f)
+        require(candidateConfidenceThreshold in 0f..confidenceThreshold)
         require(iouThreshold in 0f..1f)
         require(maxDetections > 0)
     }
@@ -83,6 +86,8 @@ data class YoloDecoderConfig(
  */
 data class YoloDecodeProfile(
     val detections: List<Detection>,
+    /** All valid boxes above candidateConfidenceThreshold, before the normal confidence gate and NMS. */
+    val preNmsCandidates: List<Detection>,
     val scoreScanMs: Double,
     val boxMapMs: Double,
     val nmsMs: Double,
@@ -127,7 +132,7 @@ class YoloDecoder(
                 output.values,
                 tensor.candidateCount,
                 config.classCount,
-                config.confidenceThreshold,
+                config.candidateConfidenceThreshold,
                 candidateIndices,
                 bestClasses,
                 confidences,
@@ -159,7 +164,7 @@ class YoloDecoder(
                 }
 
                 val confidence = objectness * bestClassScore
-                if (bestClass >= 0 && confidence.isFinite() && confidence >= config.confidenceThreshold) {
+                if (bestClass >= 0 && confidence.isFinite() && confidence >= config.candidateConfidenceThreshold) {
                     candidateIndices[acceptedCount] = candidateIndex
                     bestClasses[acceptedCount] = bestClass
                     confidences[acceptedCount] = confidence.coerceIn(0f, 1f)
@@ -246,8 +251,9 @@ class YoloDecoder(
         val boxMapMs = (System.nanoTime() - boxStartedNs) / 1_000_000.0
 
         val nmsStartedNs = System.nanoTime()
+        val reportableCandidates = candidates.filter { it.confidence >= config.confidenceThreshold }
         val detections = NonMaximumSuppression.apply(
-            detections = candidates,
+            detections = reportableCandidates,
             iouThreshold = config.iouThreshold,
             maxDetections = config.maxDetections,
             classAware = config.classAwareNms,
@@ -256,11 +262,12 @@ class YoloDecoder(
 
         return YoloDecodeProfile(
             detections = detections,
+            preNmsCandidates = candidates,
             scoreScanMs = scoreScanMs,
             boxMapMs = boxMapMs,
             nmsMs = nmsMs,
             candidatesScanned = tensor.candidateCount,
-            candidatesAboveThreshold = acceptedCount,
+            candidatesAboveThreshold = reportableCandidates.size,
         )
     }
 
