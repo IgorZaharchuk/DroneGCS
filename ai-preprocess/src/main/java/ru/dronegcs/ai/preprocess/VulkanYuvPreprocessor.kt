@@ -173,6 +173,33 @@ object VulkanYuvPreprocessor {
     }
 
     /**
+     * Initializes a strict FastRPC HTP session for a research model with detection and P3 outputs.
+     * This is isolated from the production one-output detector session.
+     */
+    fun initializeFastRpcReducedCopyHtpSessionWithP3(
+        modelPath: String,
+        nativeLibraryDir: String,
+        inputSize: Int = 960,
+        vtcmSizeMb: Int = -1,
+    ): String {
+        require(vtcmSizeMb == -1 || vtcmSizeMb == 0 || vtcmSizeMb == 8) {
+            "Supported VTCM profiles are MAX, default or 8 MiB"
+        }
+        return if (NativeYuvPreprocessor.available) {
+            nativeInitFastRpcReducedCopyHtpSessionWithP3(modelPath, nativeLibraryDir, inputSize, vtcmSizeMb)
+        } else {
+            "UNSUPPORTED | Native preprocessing library unavailable"
+        }
+    }
+
+    /**
+     * Samples four P3 feature-map points per detection from the most recent HTP inference.
+     * Coordinates are in the 120x120 stride-8 feature grid; output is [detection, point, channel].
+     */
+    fun sampleP3Features(points: FloatArray, features: FloatArray): String =
+        nativeSampleP3Features(points, features)
+
+    /**
      * NV21 direct buffer -> Vulkan CHW FP32 -> one memcpy into persistent HTP shared input
      * -> HTP inference -> output tensor. The returned string contains native stage timings.
      */
@@ -198,6 +225,14 @@ object VulkanYuvPreprocessor {
 
     private external fun nativeInitFastRpcReducedCopyHtpSession(
         modelPath: String, nativeLibraryDir: String, inputSize: Int, vtcmSizeMb: Int,
+    ): String
+
+    private external fun nativeInitFastRpcReducedCopyHtpSessionWithP3(
+        modelPath: String, nativeLibraryDir: String, inputSize: Int, vtcmSizeMb: Int,
+    ): String
+
+    private external fun nativeSampleP3Features(
+        points: FloatArray, features: FloatArray,
     ): String
 
     private external fun nativeRunReducedCopyNv21Htp(
