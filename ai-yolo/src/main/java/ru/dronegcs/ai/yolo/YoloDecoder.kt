@@ -257,7 +257,6 @@ class YoloDecoder(
         val boxMapMs = (System.nanoTime() - boxStartedNs) / 1_000_000.0
 
         val nmsStartedNs = System.nanoTime()
-        val reportableCandidates = candidates.filter { it.confidence >= config.confidenceThreshold }
         val recoveryCandidates = NonMaximumSuppression.apply(
             detections = candidates,
             iouThreshold = config.recoveryIouThreshold,
@@ -270,12 +269,7 @@ class YoloDecoder(
             maxDetections = config.maxDetections,
             classAware = config.classAwareNms,
         )
-        val detections = NonMaximumSuppression.apply(
-            detections = reportableCandidates,
-            iouThreshold = config.iouThreshold,
-            maxDetections = config.maxDetections,
-            classAware = config.classAwareNms,
-        )
+        val detections = trackerCandidates.filter { it.confidence >= config.confidenceThreshold }
         val nmsMs = (System.nanoTime() - nmsStartedNs) / 1_000_000.0
 
         return YoloDecodeProfile(
