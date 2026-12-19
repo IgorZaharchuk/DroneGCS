@@ -10,7 +10,6 @@ import ru.dronegcs.ai.core.NormalizedBox
 import ru.dronegcs.ai.preprocess.LetterboxTransform
 import ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor
 import ru.dronegcs.ai.yolo.YoloBoxFormat
-import ru.droneggs.ai.yolo.YoloCoordinateUnits
 import ru.dronegcs.ai.yolo.YoloDecoder
 import ru.dronegcs.ai.yolo.YoloDecoderConfig
 import ru.dronegcs.ai.yolo.YoloOutputLayout
@@ -56,9 +55,8 @@ internal object Yolo26EndToEndBenchmark {
         val end2endFile = copyAsset(context, "yolo26n-960-end2end.tflite", "testlab-yolo26-end2end.tflite")
         val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         val thermalBefore = thermalStatus(power)
-        var source: VirtualVideoSource? = null
         try {
-            val checksums = ArrayList<Long>(MEASURED)
+            checksumsSink.clear()
             val rawDetections = ArrayList<List<Detection>>(MEASURED)
             val end2endDetections = ArrayList<List<Detection>>(MEASURED)
             val rawE2e = ArrayList<Double>(MEASURED)
@@ -104,7 +102,7 @@ internal object Yolo26EndToEndBenchmark {
                 if (outputCoordinateUnits == "undetermined") outputCoordinateUnits = decoded.second
                 if (index >= WARMUP) {
                     val checksum = frameChecksum(frame)
-                    check(checksum == checksums[index - WARMUP]) {
+                    check(checksum == checksumsSink[index - WARMUP]) {
                         "YOLO26 end2end frame mismatch at ${index - WARMUP}: CRC32 $checksum vs ${checksums[index - WARMUP]}"
                     }
                     end2endDetections += decoded.first
@@ -135,11 +133,10 @@ internal object Yolo26EndToEndBenchmark {
             return if (thermalAfter < 3) TestOutcome(TestStatus.PASS, report) else TestOutcome(TestStatus.SKIP, report)
         } catch (error: Throwable) {
             return TestOutcome(
-                if (shouldStop()) TestStatus.SKIP else TestStatus.FAIL,
+                if (shouldStop() || error.message.orEmpty().contains("Thermal stop")) TestStatus.SKIP else TestStatus.FAIL,
                 "${error.javaClass.simpleName}: ${error.message}\n" + error.stackTraceToString().take(8_000),
             )
         } finally {
-            source?.close()
             VulkanYuvPreprocessor.shutdown()
         }
     }
