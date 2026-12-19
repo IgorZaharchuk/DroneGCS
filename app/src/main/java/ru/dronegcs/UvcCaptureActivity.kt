@@ -605,8 +605,7 @@ class UvcCaptureFragment : CameraFragment() {
         val density = resources.displayMetrics.density
         fun dp(value: Int) = (value * density).toInt()
 
-        activeAiModel = preferences.getString(KEY_ACTIVE_AI_MODEL, MODEL_YOLO11) ?: MODEL_YOLO11
-        if (activeAiModel != MODEL_YOLO26) activeAiModel = MODEL_YOLO11
+        activeAiModel = AiModelSelection.load(context, preferences.getString(KEY_ACTIVE_AI_MODEL, MODEL_YOLO11))
 
         val root = FrameLayout(context).apply {
             setBackgroundColor(Color.BLACK)
@@ -913,7 +912,7 @@ class UvcCaptureFragment : CameraFragment() {
                     .coerceAtLeast(0L) / 1_000_000.0
                 val processor = aiFrameProcessor
                 val text = buildString {
-                    append("USB AI: ")
+                    append("USB AI / $activeAiModel: ")
                     append(if (fps == null) "warming up" else "%.1f FPS".format(fps))
                     append(" | callback→AI result age %.1f ms".format(ageMs))
                     append("\nTimestamp source: AUSBC callback arrival; UVC sensor timestamp unavailable")
@@ -963,6 +962,7 @@ class UvcCaptureFragment : CameraFragment() {
         if (aiModelSwitching || !isAdded) return
         activeAiModel = if (activeAiModel == MODEL_YOLO11) MODEL_YOLO26 else MODEL_YOLO11
         preferences.edit().putString(KEY_ACTIVE_AI_MODEL, activeAiModel).apply()
+        AiModelSelection.save(requireContext(), activeAiModel)
         val generation = ++aiModelGeneration
         aiModelSwitching = true
         modelSwitchButton.isEnabled = false

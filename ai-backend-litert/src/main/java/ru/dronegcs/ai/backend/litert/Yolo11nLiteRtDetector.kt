@@ -70,7 +70,11 @@ class Yolo11nLiteRtDetector(
     private val slotInUse = BooleanArray(tensorSlots.size)
     private val slotLock = Any()
 
-    override val backendName: String = "LiteRT Qualcomm HTP NPU-only / YOLO11n COCO ${inputSize}x${inputSize}"
+    private val modelFamily: String =
+        if (modelAsset?.startsWith("yolo26n-") == true) "YOLO26n" else "YOLO11n"
+
+    override val backendName: String =
+        "LiteRT Qualcomm HTP NPU-only / $modelFamily COCO ${inputSize}x${inputSize}"
 
     override fun initialize() {
         check(compiledModel == null) { "Detector is already initialized" }
