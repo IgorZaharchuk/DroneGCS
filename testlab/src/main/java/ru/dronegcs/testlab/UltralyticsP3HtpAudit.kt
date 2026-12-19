@@ -161,7 +161,7 @@ internal object UltralyticsP3HtpAudit {
                             "$modelName P3 sampling failed: $sampleReport"
                         }
                         check(features.all { it.isFinite() }) { "$modelName P3 descriptors contain non-finite values" }
-                        verifyUnitDescriptors(features, channels)
+                        normalizeUltralyticsFeatureVectors(features, channels)
 
                         if (index >= WARMUP) {
                             e2eTimes += inferenceMs
@@ -238,19 +238,49 @@ internal object UltralyticsP3HtpAudit {
         return points
     }
 
-    private fun verifyUnitDescriptors(features: FloatArray, channels: Int) {
-        val descriptorSize = channels
+    /**
+     * Match Ultralytics Inference's detector-native embed contract:
+     * normalize each of four 64-channel P3 samples, then L2-normalize
+     * the concatenated 4*C vector for each detection.
+     */
+    private fun normalizeUltralyticsFeatureVectors(features: FloatArray, channels: Int) {
+        require(channels == 64) { "Ultralytics Tracker expects 64 P3 channels, got $channels" }
+        val pointSize = channels
+        val vectorSize = pointSize * 4
+        require(features.size % vectorSize == 0) {
+            "P3 feature buffer is not a sequence of four-point descriptors"
+        }
         var offset = 0
         while (offset < features.size) {
-            var norm2 = 0.0
-            for (index in 0 until descriptorSize) {
-                val value = features[offset + index].toDouble()
-                norm2 += value * value
+            var vectorNorm2 = 0.0
+            for (point in 0 until 4) {
+                var pointNorm2 = 0.0
+                val pointOffset = offset + point * pointSize
+                for (channel in 0 until pointSize) {
+                    val value = features[pointOffset + channel].toDouble()
+                    check(value.isFinite()) { "P3 descriptor contains a non-finite value" }
+                    pointNorm2 += value * value
+                }
+                check(pointNorm2 == 0.0 || kotlin.math.abs(sqrt(pointNorm2) - 1.0) < 0.02) {
+                    "P3 point descriptor is not L2-normalized: norm=${sqrt(pointNorm2)}"
+                }
+                vectorNorm2 += pointNorm2
             }
-            check(norm2 == 0.0 || kotlin.math.abs(sqrt(norm2) - 1.0) < 0.02) {
-                "P3 sample descriptor is not L2-normalized: norm=${sqrt(norm2)}"
+            val vectorNorm = sqrt(vectorNorm2)
+            if (vectorNorm > 1e-12) {
+                for (index in 0 until vectorSize) {
+                    features[offset + index] = (features[offset + index] / vectorNorm).toFloat()
+                }
+                var normalizedNorm2 = 0.0
+                for (index in 0 until vectorSize) {
+                    val value = features[offset + index].toDouble()
+                    normalizedNorm2 += value * value
+                }
+                check(kotlin.math.abs(sqrt(normalizedNorm2) - 1.0) < 0.002) {
+                    "Ultralytics feature vector is not L2-normalized: norm=${sqrt(normalizedNorm2)}"
+                }
             }
-            offset += descriptorSize
+            offset += vectorSize
         }
     }
 
