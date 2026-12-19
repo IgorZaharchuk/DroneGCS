@@ -79,6 +79,7 @@ internal object UltralyticsTrackerVideoBenchmark {
             scoreActivation = YoloScoreActivation.NONE,
             coordinateUnits = YoloCoordinateUnits.NORMALIZED,
             confidenceThreshold = 0.25f,
+            candidateConfidenceThreshold = 0.065f,
             iouThreshold = 0.45f,
             maxDetections = MAX_DETECTIONS,
             classAwareNms = true,
@@ -132,7 +133,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                     "sameFrames=yes; samePTS=yes; frameCRC32=matched; warmup=none; " +
                     "profiles=YOLO11n-FP32-960|YOLO26n-FP32-960|YOLO26n-FP32-1280|YOLO26n-W8A8-960|YOLO26n-W8A8-1280; " +
                     "transport=FastRPC-one-copy; P3=four-point-256-f32-after-INT8-dequantization; " +
-                    "tracker=Ultralytics-pinned-Rust-no-separate-ReID; cameraMotionWarp=identity; " +
+                    "tracker=Ultralytics-pinned-Rust-no-separate-ReID; cameraMotionWarp=sparseOptFlow-Y-plane; " +
                     "csv=ultralytics-tracker-video.csv (Test Lab files)\n$report",
             )
         } catch (stop: BenchmarkStop) {
@@ -241,6 +242,9 @@ internal object UltralyticsTrackerVideoBenchmark {
                     val plane = frame.planes.single()
                     val input = plane.buffer
                     check(input.isDirect) { "Tracker benchmark NV21 input must be direct" }
+                    val lumaBuffer = input.duplicate()
+                    val luma = ByteArray(plane.rowStride * frame.height)
+                    lumaBuffer.get(luma)
                     val nativeReport = VulkanYuvPreprocessor.runReducedCopyNv21Htp(
                         input = input,
                         inputOffset = input.position(),
@@ -293,7 +297,10 @@ internal object UltralyticsTrackerVideoBenchmark {
                         ptsNs = frame.timestampNs,
                         frameWidth = frame.width,
                         frameHeight = frame.height,
+                        luma = luma,
+                        lumaStride = plane.rowStride,
                         detections = detections,
+                        recoveryCandidates = decoded.preNmsCandidates,
                         p3Descriptors = features,
                     )
                     val trackerMs = elapsedMs(trackedStarted)
