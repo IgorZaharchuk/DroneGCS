@@ -227,8 +227,6 @@ internal object UltralyticsTrackerVideoBenchmark {
         totalRuns: Int = profiles.size,
     ): PassResult {
         val modelName = "${profile.name}-${runLabel}"
-        val passWallStartedMs = SystemClock.elapsedRealtime()
-        val passCpuStartedMs = Process.getElapsedCpuTime()
         val inputSize = profile.inputSize
         val candidates = profile.candidates
         val modelFile = File(context.cacheDir, profile.asset)
@@ -299,6 +297,9 @@ internal object UltralyticsTrackerVideoBenchmark {
             var trackedTotal = 0L
             var maxActive = 0
             var measuredFrame = 0
+            // Exclude model/session initialization; measure the active video-processing interval only.
+            val passWallStartedMs = SystemClock.elapsedRealtime()
+            val passCpuStartedMs = Process.getElapsedCpuTime()
 
             while (true) {
                 if (shouldStop()) throw BenchmarkStop("Cancelled during $modelName at decoded frame ${checksums.size}")
