@@ -387,7 +387,7 @@ internal object Yolo26W8A81280HtpBenchmark {
     }
 
     private fun metric(report: String, key: String): Double {
-        val value = Regex("""\b${Regex.escape(key)}=([0-9]+(?:\.[0-9]+)?)""")
+        val value = Regex("""\b${Regex.escape(key)}=(-?[0-9]+(?:\.[0-9]+)?)""")
             .find(report)?.groupValues?.get(1)
             ?: error("Missing '$key' in native report: $report")
         return value.toDouble()
