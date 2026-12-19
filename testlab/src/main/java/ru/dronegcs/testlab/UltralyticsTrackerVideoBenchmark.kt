@@ -27,12 +27,14 @@ import kotlin.math.sqrt
  * Test Lab only: production detector, capture and guidance paths are not touched.
  */
 internal object UltralyticsTrackerVideoBenchmark {
-    private const val INPUT_SIZE = 960
     private const val CLASS_COUNT = 80
-    private const val CANDIDATES = 18_900
-    private const val WARMUP = 30
-    private const val MEASURED = 300
     private const val MAX_DETECTIONS = 100
+    private data class Profile(val name:String,val asset:String,val inputSize:Int,val candidates:Int,val p3Type:String)
+    private val profiles = listOf(
+        Profile("YOLO11n-FP32-960","yolo11n-960-ultralytics-tracker.tflite",960,18_900,"FP32"),
+        Profile("YOLO26n-FP32-960","yolo26n-960-ultralytics-tracker.tflite",960,18_900,"FP32"),
+        Profile("YOLO26n-W8A8-1280","yolo26n-1280-w8a8-ultralytics-tracker.tflite",1280,33_600,"INT8"),
+    )
 
     private data class TrackLife(
         val firstFrame: Int,
@@ -44,7 +46,9 @@ internal object UltralyticsTrackerVideoBenchmark {
     private data class PassResult(
         val model: String,
         val checksums: List<Long>,
+        val ptsNs: List<Long>,
         val csvRows: List<String>,
+        val inputSize: Int,
         val htpRunMs: List<Double>,
         val decodeMs: List<Double>,
         val p3LockMs: List<Double>,
@@ -87,39 +91,27 @@ internal object UltralyticsTrackerVideoBenchmark {
         val outputFile = File(context.filesDir, "ultralytics-tracker-video.csv")
         outputFile.delete()
         try {
-            for ((modelIndex, model) in listOf(
-                Triple("YOLO11n", "yolo11n-960-ultralytics-tracker.tflite", 1),
-                Triple("YOLO26n", "yolo26n-960-ultralytics-tracker.tflite", 2),
-            ).withIndex()) {
-                if (shouldStop()) throw BenchmarkStop("Cancelled before ${model.first}")
-                val result = runModel(
-                    context = context,
-                    power = power,
-                    modelName = model.first,
-                    assetName = model.second,
-                    modelIndex = modelIndex + 1,
-                    expectedChecksums = if (modelIndex == 0) null else expectedChecksums,
-                    shouldStop = shouldStop,
-                )
+            profiles.forEachIndexed { modelIndex, profile ->
+                if (shouldStop()) throw BenchmarkStop("Cancelled before ${profile.name}")
+                val result = runModel(context, power, profile, modelIndex + 1,
+                    if (modelIndex == 0) null else expectedChecksums, shouldStop)
                 if (modelIndex == 0) expectedChecksums += result.checksums
                 results += result
-                if (result.finalThermal >= 3) {
-                    throw BenchmarkStop("Thermal stop after ${model.first}: ${thermalName(result.finalThermal)}")
-                }
+                if (result.finalThermal >= 3) throw BenchmarkStop("Thermal stop after ${profile.name}: ${thermalName(result.finalThermal)}")
             }
-
-            check(results.size == 2)
-            check(results[0].checksums == results[1].checksums) {
-                "YOLO11n/YOLO26n measured frame CRC32 sequences differ"
+            check(results.size == profiles.size)
+            results.drop(1).forEach { pass ->
+                check(pass.checksums == results.first().checksums) { "${pass.model} frame CRC32 mismatch" }
+                check(pass.ptsNs == results.first().ptsNs) { "${pass.model} source PTS mismatch" }
             }
             outputFile.bufferedWriter().use { writer ->
-                writer.appendLine("model,frame_index,pts_ns,detection_index,track_id,class_id,class,confidence,left_px,top_px,right_px,bottom_px")
+                writer.appendLine("model,input_size,frame_index,pts_ns,frame_crc32,detection_index,track_id,class_id,class,confidence,left_px,top_px,right_px,bottom_px,htp_ms,decode_ms,p3_lock_ms,p3_sample_ms,tracker_ms")
                 results.forEach { pass -> pass.csvRows.forEach(writer::appendLine) }
             }
             val report = results.joinToString("\n") { pass ->
                 val durations = pass.lives.values.map { it.lastFrame - it.firstFrame + 1 }
-                "model=${pass.model}; initMs=${fmt(pass.initMs)}; p3Channels=${pass.channels}; " +
-                    "frames=$MEASURED; detections=${pass.detections}; trackedDetections=${pass.trackedDetections}; " +
+                "model=${pass.model}; input=${pass.inputSize}; initMs=${fmt(pass.initMs)}; p3Channels=${pass.channels}; " +
+                    "frames=${pass.checksums.size}; detections=${pass.detections}; trackedDetections=${pass.trackedDetections}; " +
                     "uniqueTrackIds=${pass.lives.size}; maxSimultaneousTracks=${pass.maxActive}; " +
                     "trackSpanFrames[p50/p95/max]=${stats(durations.map(Int::toDouble))}; " +
                     "HTPRunMs[p50/p95/max]=${stats(pass.htpRunMs)}; " +
@@ -131,9 +123,10 @@ internal object UltralyticsTrackerVideoBenchmark {
             }
             return TestOutcome(
                 TestStatus.PASS,
-                "benchmark=real-HTP-P3-UltralyticsTracker; source=testvideo-v1.mp4; sameFrames=yes; " +
-                    "frameCRC32=matched; warmup=$WARMUP; measured=$MEASURED; input=960; " +
-                    "transport=FastRPC-one-copy; p3=detector-native-four-point-256-f32; " +
+                "benchmark=full-video-three-profile-HTP-P3-UltralyticsTracker; source=testvideo-v1.mp4; " +
+                    "sameFrames=yes; samePTS=yes; frameCRC32=matched; warmup=none; " +
+                    "profiles=YOLO11n-FP32-960|YOLO26n-FP32-960|YOLO26n-W8A8-1280; " +
+                    "transport=FastRPC-one-copy; P3=four-point-256-f32-after-INT8-dequantization; " +
                     "tracker=Ultralytics-pinned-Rust-no-separate-ReID; cameraMotionWarp=identity; " +
                     "csv=ultralytics-tracker-video.csv (Test Lab files)\n$report",
             )
@@ -154,13 +147,15 @@ internal object UltralyticsTrackerVideoBenchmark {
     private fun runModel(
         context: Context,
         power: PowerManager,
-        modelName: String,
-        assetName: String,
+        profile: Profile,
         modelIndex: Int,
         expectedChecksums: List<Long>?,
         shouldStop: () -> Boolean,
     ): PassResult {
-        val modelFile = File(context.cacheDir, assetName)
+        val modelName = profile.name
+        val inputSize = profile.inputSize
+        val candidates = profile.candidates
+        val modelFile = File(context.cacheDir, profile.asset)
         if (!modelFile.isFile || modelFile.length() == 0L) {
             context.assets.open(assetName).use { input ->
                 modelFile.outputStream().use { output -> input.copyTo(output) }
