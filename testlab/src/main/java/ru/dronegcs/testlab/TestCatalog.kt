@@ -93,13 +93,8 @@ internal object TestCatalog {
 
                     UltralyticsTrackerSession().use { tracker ->
                         val first = tracker.update(
-                            2_000_000_000L,
-                            640,
-                            480,
-                            listOf(
-                                detection(100f, 100f, 150f, 200f),
-                                detection(300f, 180f, 360f, 280f),
-                            ),
+                            2_000_000_000L, 640, 480,
+                            listOf(detection(100f, 100f, 150f, 200f), detection(300f, 180f, 360f, 280f)),
                             descriptors(),
                         )
                         check(first.size == 2) { "Expected two tracked detections on first frame, got ${first.size}" }
@@ -110,13 +105,8 @@ internal object TestCatalog {
                         }
 
                         val second = tracker.update(
-                            2_033_333_333L,
-                            640,
-                            480,
-                            listOf(
-                                detection(104f, 100f, 154f, 200f),
-                                detection(304f, 180f, 364f, 280f),
-                            ),
+                            2_033_333_333L, 640, 480,
+                            listOf(detection(104f, 100f, 154f, 200f), detection(304f, 180f, 364f, 280f)),
                             descriptors(),
                         )
                         val secondIds = second.associate { it.detectionIndex to it.trackId }
@@ -127,9 +117,7 @@ internal object TestCatalog {
 
                         val malformedRejected = runCatching {
                             tracker.update(
-                                2_066_666_666L,
-                                640,
-                                480,
+                                2_066_666_666L, 640, 480,
                                 listOf(detection(108f, 100f, 158f, 200f)),
                                 FloatArray(255),
                             )
@@ -137,15 +125,7 @@ internal object TestCatalog {
                         check(malformedRejected) { "Malformed 255-value descriptor row was not rejected" }
 
                         tracker.reset()
-                        check(
-                            tracker.update(
-                                3_000_000_000L,
-                                640,
-                                480,
-                                emptyList(),
-                                FloatArray(0),
-                            ).isEmpty()
-                        )
+                        check(tracker.update(3_000_000_000L, 640, 480, emptyList(), FloatArray(0)).isEmpty())
                         "firstIds=$firstIds; secondIds=$secondIds; malformedP3=rejected; reset=passed"
                     }
                 }.fold(
@@ -153,6 +133,13 @@ internal object TestCatalog {
                     onFailure = { TestOutcome(TestStatus.FAIL, "JNI native-input test failed: ${it.message ?: it.javaClass.simpleName}") },
                 )
             }
+        },
+        LabTest(
+            "ultralytics-tracker-video-benchmark",
+            "AI tracking research",
+            "Real YOLO11n/YOLO26n HTP detections plus sampled P3 descriptors into Rust tracker on identical video frames/PTS; timing and track CSV",
+        ) { context, shouldStop ->
+            UltralyticsTrackerVideoBenchmark.run(context, shouldStop)
         },
         LabTest(
             "ultralytics-p3-htp-audit",
