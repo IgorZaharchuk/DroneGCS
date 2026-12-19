@@ -66,16 +66,6 @@ internal object TestLabArchiveExporter {
         }
     }
 
-    private fun addDirectory(zip: ZipOutputStream, entryRoot: String, directory: File) {
-        if (!directory.isDirectory) return
-        directory.walkTopDown().filter { it.isFile }.sortedBy { it.absolutePath }.forEach { file ->
-            val relative = file.relativeTo(directory).invariantSeparatorsPath
-            zip.putNextEntry(ZipEntry("$entryRoot/$relative"))
-            FileInputStream(file).use { input -> input.copyTo(zip) }
-            zip.closeEntry()
-        }
-    }
-
     private fun addFile(zip: ZipOutputStream, name: String, file: File) {
         zip.putNextEntry(ZipEntry(name))
         if (file.isFile) {
