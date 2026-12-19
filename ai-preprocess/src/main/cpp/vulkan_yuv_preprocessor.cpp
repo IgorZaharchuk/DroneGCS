@@ -889,7 +889,7 @@ std::string initializeReducedCopyHtpSession(
     if (!inputReq || !outputReq) return "FAIL | HTP input/output requirements unavailable";
     size_t p3OutputElements = 0;
     size_t p3OutputBytes = 0;
-    std::optional<TensorBuffer> p3OutputBuffer;
+    std::vector<TensorBuffer> p3OutputBuffers;
     if (includeP3) {
         auto p3OutputReq = session->model->GetOutputBufferRequirements(1);
         auto p3Type = session->model->GetOutputTensorType(0, 1);
@@ -904,9 +904,10 @@ std::string initializeReducedCopyHtpSession(
         }
         p3OutputElements = *elements;
         p3OutputBytes = *bytes;
-        p3OutputBuffer = TensorBuffer::CreateManagedFromRequirements(
+        auto p3OutputBuffer = TensorBuffer::CreateManagedFromRequirements(
             *session->environment, *p3Type, *p3OutputReq);
         if (!p3OutputBuffer) return "UNSUPPORTED | HTP P3 output TensorBuffer allocation failed";
+        p3OutputBuffers.emplace_back(std::move(*p3OutputBuffer));
     }
     auto inputTypes = inputReq->SupportedTypes();
     if (!inputTypes) return "FAIL | HTP input supported buffer types unavailable";
@@ -958,7 +959,9 @@ std::string initializeReducedCopyHtpSession(
     if (!outputBuffer) return "FAIL | HTP managed output TensorBuffer allocation failed";
     auto actualInputType = inputBuffer->BufferType();
     auto actualOutputType = outputBuffer->BufferType();
-    auto actualP3OutputType = p3OutputBuffer ? p3OutputBuffer->BufferType() : decltype(p3OutputBuffer->BufferType()){};
+    auto actualP3OutputType = includeP3
+        ? p3OutputBuffers[0].BufferType()
+        : decltype(p3OutputBuffers[0].BufferType()){};
     if (!actualInputType || !actualOutputType) {
         return "FAIL | HTP TensorBuffer type query failed";
     }
@@ -976,7 +979,7 @@ std::string initializeReducedCopyHtpSession(
         return "FAIL | HTP TensorBuffer packed sizes do not satisfy YOLO tensor contract";
     }
     if (includeP3) {
-        auto packedP3 = p3OutputBuffer->PackedSize();
+        auto packedP3 = p3OutputBuffers[0].PackedSize();
         if (!actualP3OutputType || !packedP3 || *packedP3 < p3OutputBytes) {
             return "FAIL | HTP P3 output TensorBuffer does not satisfy the tensor contract";
         }
@@ -992,7 +995,7 @@ std::string initializeReducedCopyHtpSession(
     session->p3Channels = includeP3 ? p3OutputElements / (120u * 120u) : 0;
     session->inputs.emplace_back(std::move(*inputBuffer));
     session->outputs.emplace_back(std::move(*outputBuffer));
-    if (includeP3) session->outputs.emplace_back(std::move(*p3OutputBuffer));
+    if (includeP3) session->outputs.emplace_back(std::move(p3OutputBuffers[0]));
 
     // Verify that the shared allocation exposes the same address through Lock
     // and the corresponding Qualcomm shared-buffer API before accepting frames.
