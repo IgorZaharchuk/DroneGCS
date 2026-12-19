@@ -25,7 +25,7 @@ import kotlin.math.sqrt
 /**
  * Production UVC profiles qualified in Test Lab. Both use the same NV21 -> Vulkan ->
  * FastRPC one-copy -> HTP path and detector-native P3 descriptors for Ultralytics tracking.
- * Sparse optical-flow GMC and pre-NMS recovery are shared with Test Lab.
+ * Sparse optical-flow GMC and loose-NMS recovery are shared with Test Lab.
  */
 class TrackedYoloDetector(
     context: Context,
