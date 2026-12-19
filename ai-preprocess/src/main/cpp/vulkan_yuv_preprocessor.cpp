@@ -958,7 +958,7 @@ std::string initializeReducedCopyHtpSession(
     if (!outputBuffer) return "FAIL | HTP managed output TensorBuffer allocation failed";
     auto actualInputType = inputBuffer->BufferType();
     auto actualOutputType = outputBuffer->BufferType();
-    auto actualP3OutputType = includeP3 ? p3OutputBuffer->BufferType() : std::optional<TensorBufferType>();
+    auto actualP3OutputType = p3OutputBuffer ? p3OutputBuffer->BufferType() : decltype(p3OutputBuffer->BufferType()){};
     if (!actualInputType || !actualOutputType) {
         return "FAIL | HTP TensorBuffer type query failed";
     }
@@ -1156,6 +1156,10 @@ std::string sampleP3Features(JNIEnv* env, jfloatArray pointsArray, jfloatArray f
     for (size_t detection = 0; detection < detections; ++detection) {
         for (size_t point = 0; point < 4; ++point) {
             const size_t pointIndex = detection * 8u + point * 2u;
+            if (!std::isfinite(points[pointIndex]) || !std::isfinite(points[pointIndex + 1])) {
+                gReducedCopySession->outputs[1].Unlock();
+                return "FAIL | P3 sample coordinate is not finite";
+            }
             const float x = std::clamp(points[pointIndex], 0.0f, float(kWidth - 1));
             const float y = std::clamp(points[pointIndex + 1], 0.0f, float(kHeight - 1));
             const int x0 = static_cast<int>(std::floor(x));
