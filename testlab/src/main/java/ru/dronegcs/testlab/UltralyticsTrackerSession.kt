@@ -1,6 +1,7 @@
 package ru.dronegcs.testlab
 
 import ru.dronegcs.ai.core.Detection
+import ru.dronegcs.ai.backend.litert.UltralyticsTrackerNative
 import java.io.Closeable
 
 internal data class NativeTrackedDetection(
