@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""Export and qualify YOLO26n W8A8 1280 with detector-native P3 for Test Lab.
-
-This is a research-only asset. It is not a production model profile.
-Calibration uses the 128-image COCO128 validation set; this is sufficient for
-an initial compatibility/performance qualification, not deployment calibration.
-"""
-
+"""Export and verify YOLO26n LiteRT W8A8 P3 research models at 960 and 1280."""
 from __future__ import annotations
 
 import hashlib
@@ -17,9 +11,15 @@ from ultralytics import YOLO
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSET_DIR = ROOT / "src" / "main" / "assets"
-INPUT_SIZE = 1280
-CANDIDATES = sum((INPUT_SIZE // stride) ** 2 for stride in (8, 16, 32))
-DESTINATION = ASSET_DIR / "yolo26n-1280-w8a8-ultralytics-tracker.tflite"
+INPUT_SIZES = (960, 1280)
+
+
+def destination_for(input_size: int) -> Path:
+    return ASSET_DIR / f"yolo26n-{input_size}-w8a8-ultralytics-tracker.tflite"
+
+
+def candidates_for(input_size: int) -> int:
+    return sum((input_size // stride) ** 2 for stride in (8, 16, 32))
 
 
 def sha256(path: Path) -> str:
@@ -30,13 +30,13 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def export_model() -> None:
-    print("Exporting YOLO26n LiteRT W8A8 at 1280 with P3 embed=1...")
+def export_model(input_size: int, destination: Path) -> None:
+    print(f"Exporting YOLO26n LiteRT W8A8 at {input_size} with P3 embed=1...")
     model = YOLO("yolo26n.pt")
     exported = Path(
         model.export(
             format="litert",
-            imgsz=INPUT_SIZE,
+            imgsz=input_size,
             batch=1,
             embed=1,
             end2end=False,
@@ -48,14 +48,15 @@ def export_model() -> None:
     )
     if not exported.is_file() or exported.stat().st_size == 0:
         raise FileNotFoundError(f"Ultralytics did not produce a model file: {exported}")
-    DESTINATION.write_bytes(exported.read_bytes())
+    destination.write_bytes(exported.read_bytes())
 
 
-def verify_model() -> None:
-    if not DESTINATION.is_file() or DESTINATION.stat().st_size == 0:
-        export_model()
+def verify_model(input_size: int) -> None:
+    destination = destination_for(input_size)
+    if not destination.is_file() or destination.stat().st_size == 0:
+        export_model(input_size, destination)
 
-    interpreter = Interpreter(model_path=str(DESTINATION))
+    interpreter = Interpreter(model_path=str(destination))
     interpreter.allocate_tensors()
     inputs = interpreter.get_input_details()
     outputs = interpreter.get_output_details()
@@ -64,12 +65,13 @@ def verify_model() -> None:
             f"Expected one input and two outputs (detections, P3), got {len(inputs)} and {len(outputs)}"
         )
 
+    candidates = candidates_for(input_size)
     input_shape = tuple(int(v) for v in inputs[0]["shape"])
     detection_shape = tuple(int(v) for v in outputs[0]["shape"])
     p3_shape = tuple(int(v) for v in outputs[1]["shape"])
-    expected_input = (1, 3, INPUT_SIZE, INPUT_SIZE)
-    expected_detection = (1, 84, CANDIDATES)
-    expected_p3 = (1, 64, INPUT_SIZE // 8, INPUT_SIZE // 8)
+    expected_input = (1, 3, input_size, input_size)
+    expected_detection = (1, 84, candidates)
+    expected_p3 = (1, 64, input_size // 8, input_size // 8)
     if input_shape != expected_input:
         raise RuntimeError(f"Unexpected input shape {input_shape}; expected {expected_input}")
     if detection_shape != expected_detection:
@@ -100,8 +102,7 @@ def verify_model() -> None:
 
     int8_tensors = []
     int8_without_scales = []
-    tensor_details = interpreter.get_tensor_details()
-    for detail in tensor_details:
+    for detail in interpreter.get_tensor_details():
         if np.dtype(detail["dtype"]) == np.dtype(np.int8):
             quant = detail.get("quantization_parameters", {})
             scales = np.asarray(quant.get("scales", []), dtype=np.float64)
@@ -117,13 +118,8 @@ def verify_model() -> None:
                 )
             int8_tensors.append(detail)
 
-    if not int8_tensors:
-        raise RuntimeError("No quantized INT8 tensors found; export is not proven W8A8")
     if len(int8_tensors) < 100:
-        raise RuntimeError(
-            f"Too few quantized INT8 tensors to qualify W8A8: {len(int8_tensors)}"
-        )
-
+        raise RuntimeError(f"Too few quantized INT8 tensors to qualify W8A8: {len(int8_tensors)}")
     if int8_without_scales:
         ops = interpreter._get_ops_details()
         consumers = {}
@@ -137,19 +133,21 @@ def verify_model() -> None:
                 f"index={index} name={detail['name']!r} shape={detail['shape'].tolist()} "
                 f"consumers={consumers.get(index, [])}"
             )
-        print(
-            "INT8 tensors without quantization metadata (diagnostic): "
-            + "; ".join(diagnostics)
-        )
+        print("INT8 tensors without quantization metadata (diagnostic): " + "; ".join(diagnostics))
 
     print(
-        "Verified YOLO26n W8A8/P3: "
+        f"Verified YOLO26n W8A8/P3 at {input_size}: "
         f"input={input_shape} FP32; detections={detection_shape} FP32; "
         f"P3={p3_shape} {p3_quantization}; internalInt8Tensors={len(int8_tensors)}; "
-        f"bytes={DESTINATION.stat().st_size}; sha256={sha256(DESTINATION)}"
+        f"bytes={destination.stat().st_size}; sha256={sha256(destination)}"
     )
 
 
-if __name__ == "__main__":
+def main() -> None:
     ASSET_DIR.mkdir(parents=True, exist_ok=True)
-    verify_model()
+    for input_size in INPUT_SIZES:
+        verify_model(input_size)
+
+
+if __name__ == "__main__":
+    main()

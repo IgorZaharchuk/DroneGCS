@@ -76,7 +76,8 @@ jobs:
           path: |
             testlab/src/main/assets/yolo11n-960-ultralytics-tracker.tflite
             testlab/src/main/assets/yolo26n-960-ultralytics-tracker.tflite
-          key: yolo-p3-litert-fp32-960-v1-${{ hashFiles('testlab/scripts/prepare_ultralytics_tracker_models.py', '.github/workflows/android.yml') }}
+            testlab/src/main/assets/yolo26n-1280-ultralytics-tracker.tflite
+          key: yolo-p3-litert-fp32-960-1280-v2-${{ hashFiles('testlab/scripts/prepare_ultralytics_tracker_models.py', '.github/workflows/android.yml') }}
 
       - name: Export and verify YOLO11n/YOLO26n P3 outputs for Test Lab
         shell: bash
@@ -87,8 +88,10 @@ jobs:
       - name: Cache YOLO26n W8A8 1280 P3 LiteRT research model
         uses: actions/cache@v4
         with:
-          path: testlab/src/main/assets/yolo26n-1280-w8a8-ultralytics-tracker.tflite
-          key: yolo26n-litert-w8a8-p3-1280-v1-${{ hashFiles('testlab/scripts/prepare_yolo26_w8a8_1280.py', '.github/workflows/android.yml') }}
+          path: |
+            testlab/src/main/assets/yolo26n-960-w8a8-ultralytics-tracker.tflite
+            testlab/src/main/assets/yolo26n-1280-w8a8-ultralytics-tracker.tflite
+          key: yolo26n-litert-w8a8-p3-960-1280-v2-${{ hashFiles('testlab/scripts/prepare_yolo26_w8a8_1280.py', '.github/workflows/android.yml') }}
 
       - name: Export and verify YOLO26n W8A8 1280 P3 model
         shell: bash
@@ -103,6 +106,8 @@ jobs:
           cp app/src/main/assets/yolo11n-960.tflite testlab/src/main/assets/yolo11n-960.tflite
           test -s testlab/src/main/assets/yolo11n-960-ultralytics-tracker.tflite
           test -s testlab/src/main/assets/yolo26n-960-ultralytics-tracker.tflite
+          test -s testlab/src/main/assets/yolo26n-1280-ultralytics-tracker.tflite
+          test -s testlab/src/main/assets/yolo26n-960-w8a8-ultralytics-tracker.tflite
           test -s testlab/src/main/assets/yolo26n-1280-w8a8-ultralytics-tracker.tflite
           mkdir -p testlab/src/main/assets/virtual-video
           ASSET_REV=191fd8f1acb04d7e752b690dc67994d70abb2fde

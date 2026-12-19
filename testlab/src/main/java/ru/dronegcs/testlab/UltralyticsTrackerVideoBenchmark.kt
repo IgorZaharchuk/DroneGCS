@@ -33,6 +33,8 @@ internal object UltralyticsTrackerVideoBenchmark {
     private val profiles = listOf(
         Profile("YOLO11n-FP32-960","yolo11n-960-ultralytics-tracker.tflite",960,18_900,"FP32"),
         Profile("YOLO26n-FP32-960","yolo26n-960-ultralytics-tracker.tflite",960,18_900,"FP32"),
+        Profile("YOLO26n-FP32-1280","yolo26n-1280-ultralytics-tracker.tflite",1280,33_600,"FP32"),
+        Profile("YOLO26n-W8A8-960","yolo26n-960-w8a8-ultralytics-tracker.tflite",960,18_900,"INT8"),
         Profile("YOLO26n-W8A8-1280","yolo26n-1280-w8a8-ultralytics-tracker.tflite",1280,33_600,"INT8"),
     )
 
@@ -126,9 +128,9 @@ internal object UltralyticsTrackerVideoBenchmark {
             }
             return TestOutcome(
                 TestStatus.PASS,
-                "benchmark=full-video-three-profile-HTP-P3-UltralyticsTracker; source=testvideo-v1.mp4; " +
+                "benchmark=full-video-five-profile-HTP-P3-UltralyticsTracker; source=testvideo-v1.mp4; " +
                     "sameFrames=yes; samePTS=yes; frameCRC32=matched; warmup=none; " +
-                    "profiles=YOLO11n-FP32-960|YOLO26n-FP32-960|YOLO26n-W8A8-1280; " +
+                    "profiles=YOLO11n-FP32-960|YOLO26n-FP32-960|YOLO26n-FP32-1280|YOLO26n-W8A8-960|YOLO26n-W8A8-1280; " +
                     "transport=FastRPC-one-copy; P3=four-point-256-f32-after-INT8-dequantization; " +
                     "tracker=Ultralytics-pinned-Rust-no-separate-ReID; cameraMotionWarp=identity; " +
                     "csv=ultralytics-tracker-video.csv (Test Lab files)\n$report",
