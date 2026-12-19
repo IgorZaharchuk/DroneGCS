@@ -61,8 +61,9 @@ internal class UltralyticsTrackerSession(
             rows[base + 4] = detection.confidence
             rows[base + 5] = detection.classId.toFloat()
         }
-        val recoveryRows = FloatArray(recoveryCandidates.size * 6)
-        recoveryCandidates.forEachIndexed { index, detection ->
+        val activeRecoveryCandidates = if ((featureMask and TrackerFeatureSet.RECOVERY) != 0) recoveryCandidates else emptyList()
+        val recoveryRows = FloatArray(activeRecoveryCandidates.size * 6)
+        activeRecoveryCandidates.forEachIndexed { index, detection ->
             val base = index * 6
             recoveryRows[base] = detection.box.left * frameWidth
             recoveryRows[base + 1] = detection.box.top * frameHeight
