@@ -70,9 +70,17 @@ internal class VirtualVideoSource(
     }
 
     fun nextFrame(): VideoFrame {
+        while (true) {
+            nextFrameOrNull()?.let { return it }
+            restartAtBeginning()
+        }
+    }
+
+    /** Returns null at the end of the current clip instead of silently looping. */
+    fun nextFrameOrNull(): VideoFrame? {
         val nextFrameStartNs = SystemClock.elapsedRealtimeNanos()
         while (true) {
-            if (outputEos) restartAtBeginning()
+            if (outputEos) return null
             if (!inputEos) feedDecoder()
             val outputIndex = decoder.dequeueOutputBuffer(info, 10_000)
             when {
@@ -87,9 +95,7 @@ internal class VirtualVideoSource(
                             frame = image.use { imageToNv21(it, info.presentationTimeUs) }
                             decodedFrames++
                         }
-                        if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-                            outputEos = true
-                        }
+                        if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outputEos = true
                     } finally {
                         decoder.releaseOutputBuffer(outputIndex, false)
                     }
