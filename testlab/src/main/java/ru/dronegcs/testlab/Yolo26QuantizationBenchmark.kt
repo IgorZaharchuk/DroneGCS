@@ -356,14 +356,14 @@ internal object Yolo26QuantizationBenchmark {
         val lowThresholdMatches = baseline.getValue(0.05f).indices.flatMap { index ->
             match(baseline.getValue(0.05f)[index], candidate.getValue(0.05f)[index], MATCH_IOU)
         }
-        val confidenceDelta = lowThresholdMatches.map { it.test.confidence - it.ref.confidence }
+        val confidenceDelta = lowThresholdMatches.map { (it.test.confidence - it.ref.confidence).toDouble() }
         val overlaps = lowThresholdMatches.map { it.iou }
         val centerShifts = lowThresholdMatches.map { pair ->
             val dx = ((pair.test.box.left + pair.test.box.right) -
                 (pair.ref.box.left + pair.ref.box.right)) * 0.5 * width
             val dy = ((pair.test.box.top + pair.test.box.bottom) -
                 (pair.ref.box.top + pair.ref.box.bottom)) * 0.5 * height
-            kotlin.math.sqrt(dx * dx + dy * dy)
+            kotlin.math.sqrt(dx.toDouble() * dx.toDouble() + dy.toDouble() * dy.toDouble())
         }
         val temporal = temporalLoss(refs, tests)
         return ";diagnostics={thresholds[precision/recall%]=$thresholdStats;" +
@@ -527,11 +527,6 @@ internal object Yolo26QuantizationBenchmark {
     private fun statsShort(values: List<Double>) =
         "${fmt(percentile(values, .50))}/${fmt(percentile(values, .95))}"
 
-    private fun percentile(values: List<Double>, fraction: Double): Double {
-        if (values.isEmpty()) return 0.0
-        val sorted = values.sorted()
-        return sorted[((sorted.size - 1) * fraction).roundToInt().coerceIn(0, sorted.lastIndex)]
-    }
 
     private fun thermalStatus(power: PowerManager) =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) power.currentThermalStatus else -1
