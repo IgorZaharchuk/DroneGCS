@@ -133,7 +133,7 @@ class TrackedYoloDetector(
             YoloOutputTensor(intArrayOf(1, CLASS_COUNT + 4, candidateCount), tensor),
             transform(frame.width, frame.height, frame.rotationDegrees),
         )
-        val detections = decoded.detections.take(MAX_DETECTIONS)
+        val detections = decoded.trackerCandidates.take(MAX_DETECTIONS)
         var sampleMs = 0.0
         var trackerMs = 0.0
         val features = if (detections.isEmpty()) FloatArray(0) else FloatArray(detections.size * 256)
