@@ -228,7 +228,7 @@ internal object Yolo26W8A81280HtpBenchmark {
                             detectionTotal += detections.size
                             descriptorTotal += descriptorCount
                             nonZeroDescriptorTotal += nonZeroDescriptors
-                            csv.append(index - WARMUP).append(',')
+                            csv.append((index - WARMUP).toString()).append(',')
                                 .append(frame.timestampNs.toString()).append(',')
                                 .append(checksum.toString()).append(',')
                                 .append(detections.size.toString()).append(',')
