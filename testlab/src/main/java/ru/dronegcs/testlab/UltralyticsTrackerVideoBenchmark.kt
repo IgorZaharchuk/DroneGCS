@@ -227,7 +227,7 @@ internal object UltralyticsTrackerVideoBenchmark {
             while (true) {
                 if (shouldStop()) throw BenchmarkStop("Cancelled during $modelName at decoded frame ${checksums.size}")
                 val thermal = thermalStatus(power)
-                if (thermal >= 3) throw BenchmarkStop("Thermal stop during $modelName at frame $index: ${thermalName(thermal)}")
+                if (thermal >= 3) throw BenchmarkStop("Thermal stop during $modelName at frame ${checksums.size}: ${thermalName(thermal)}")
                 val frame = source.nextFrameOrNull() ?: break
                 try {
                     check(frame.pixelFormat == ru.dronegcs.ai.core.PixelFormat.NV21 && frame.planes.size == 1) {
