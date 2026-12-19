@@ -59,6 +59,31 @@ class YoloDecoderTest {
     }
 
     @Test
+    fun keepsNmsSuppressedRowsOnlyInLooseRecoveryCandidates() {
+        val output = tensor(
+            intArrayOf(1, 2, 5),
+            floatArrayOf(
+                50f, 50f, 40f, 40f, 0.95f,
+                60f, 50f, 40f, 40f, 0.30f,
+            ),
+        )
+        val profile = YoloDecoder(
+            YoloDecoderConfig(
+                classCount = 1,
+                confidenceThreshold = 0.25f,
+                candidateConfidenceThreshold = 0.065f,
+                iouThreshold = 0.45f,
+                recoveryIouThreshold = 0.8f,
+            ),
+        ).decodeProfiled(output, transform)
+
+        assertEquals(1, profile.detections.size)
+        assertEquals(1, profile.trackerCandidates.size)
+        assertEquals(2, profile.recoveryCandidates.size)
+        assertEquals(0.30f, profile.recoveryCandidates.last().confidence, 0.0001f)
+    }
+
+    @Test
     fun decodesChannelsFirstOutput() {
         // [1, attributes, candidates]
         val output = tensor(
