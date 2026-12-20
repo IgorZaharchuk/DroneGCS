@@ -1,8 +1,8 @@
 //! Shared upstream Ultralytics Tracker core for Test Lab and Production.
 //!
 //! Upstream: ultralytics/inference 85c0149ec0231663b033a855d2bca3e4b1d1cc60 (AGPL-3.0).
-//! Sparse optical-flow GMC is deliberately disabled in this first extraction;
-//! frame-motion compensation is added only after the Y-plane adapter is validated.
+//! CPU luma GMC remains the reference/fallback. Test Lab may provide Vulkan-produced
+//! sparse LK correspondences; similarity fitting and tracker state remain on CPU.
 
 mod gmc;
 mod matching;
