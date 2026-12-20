@@ -1,0 +1,150 @@
+#version 450
+// Sparse pyramidal Lucas-Kanade, one invocation per previous-frame corner.
+// The CPU reference uses a 21x21 window, up to 4 pyramid levels, 30 iterations,
+// and epsilon 0.01. This float implementation preserves the algorithm and
+// coordinate convention; exact fixed-point/OpenCV rounding parity is not claimed.
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+layout(set=0,binding=0,std430) readonly buffer PreviousPyramid { uint pixels[]; } prevImage;
+layout(set=0,binding=1,std430) readonly buffer CurrentPyramid { uint pixels[]; } currImage;
+layout(set=0,binding=2,std430) readonly buffer PreviousScharr { uint packed[]; } prevGrad;
+layout(set=0,binding=3,std430) readonly buffer PreviousPoints { float xy[]; } points;
+layout(set=0,binding=4,std430) buffer FlowOutput { float values[]; } flow;
+layout(push_constant) uniform Params {
+    int widths[4];
+    int heights[4];
+    int offsets[4];
+    int levels;
+    int pointCount;
+} p;
+
+const int WIN=21;
+const int HALF=10;
+const int ITERS=30;
+const float EPS=0.01;
+const float FS=1.0/1048576.0;
+
+int reflect101(int v,int n) {
+    if(n<=1)return 0;
+    while(v<0||v>=n){if(v<0)v=-v;else v=2*n-2-v;}
+    return v;
+}
+
+float grayAt(bool current,int level,int x,int y) {
+    int w=p.widths[level],h=p.heights[level],off=p.offsets[level];
+    x=reflect101(x,w); y=reflect101(y,h);
+    uint v=current?currImage.pixels[off+y*w+x]:prevImage.pixels[off+y*w+x];
+    return float(v&255u);
+}
+float grayBilinear(bool current,int level,vec2 pos) {
+    ivec2 base=ivec2(floor(pos));
+    vec2 f=pos-vec2(base);
+    float a=grayAt(current,level,base.x,base.y);
+    float b=grayAt(current,level,base.x+1,base.y);
+    float c=grayAt(current,level,base.x,base.y+1);
+    float d=grayAt(current,level,base.x+1,base.y+1);
+    return mix(mix(a,b,f.x),mix(c,d,f.x),f.y);
+}
+vec2 gradAt(int level,int x,int y) {
+    int w=p.widths[level],h=p.heights[level];
+    if(x<0||y<0||x>=w||y>=h)return vec2(0.0);
+    uint v=prevGrad.packed[p.offsets[level]+y*w+x];
+    int gx=int(v<<16)>>16;
+    int gy=int(v)>>16;
+    return vec2(float(gx),float(gy));
+}
+vec2 gradBilinear(int level,vec2 pos) {
+    ivec2 base=ivec2(floor(pos));
+    vec2 f=pos-vec2(base);
+    vec2 a=gradAt(level,base.x,base.y);
+    vec2 b=gradAt(level,base.x+1,base.y);
+    vec2 c=gradAt(level,base.x,base.y+1);
+    vec2 d=gradAt(level,base.x+1,base.y+1);
+    return mix(mix(a,b,f.x),mix(c,d,f.x),f.y);
+}
+bool outside(vec2 topLeft,int level) {
+    return topLeft.x < -float(WIN) || topLeft.x >= float(p.widths[level]) ||
+           topLeft.y < -float(WIN) || topLeft.y >= float(p.heights[level]);
+}
+
+bool trackLevel(int level,vec2 previousPoint,vec2 startPoint,out vec2 result) {
+    vec2 previousTop=previousPoint-vec2(float(HALF));
+    if(outside(previousTop,level))return false;
+
+    float patchI[WIN*WIN];
+    vec2 patchG[WIN*WIN];
+    float a11=0.0,a12=0.0,a22=0.0;
+    for(int y=0;y<WIN;y++) {
+        for(int x=0;x<WIN;x++) {
+            int i=y*WIN+x;
+            vec2 pos=previousTop+vec2(float(x),float(y));
+            patchI[i]=grayBilinear(false,level,pos)*32.0;
+            vec2 g=gradBilinear(level,pos);
+            patchG[i]=g;
+            a11+=g.x*g.x*FS;
+            a12+=g.x*g.y*FS;
+            a22+=g.y*g.y*FS;
+        }
+    }
+    float det=a11*a22-a12*a12;
+    float minEig=(a22+a11-sqrt(max(0.0,(a11-a22)*(a11-a22)+4.0*a12*a12)))/
+        (2.0*float(WIN*WIN));
+    if(minEig<1e-4||det<1.1920929e-7)return false;
+    float inv=1.0/det;
+
+    vec2 pt=startPoint-vec2(float(HALF));
+    vec2 nextPoint=startPoint;
+    vec2 previousDelta=vec2(0.0);
+    for(int iter=0;iter<ITERS;iter++) {
+        if(outside(pt,level)) {
+            if(level>0){result=nextPoint;return true;}
+            return false;
+        }
+        float b1=0.0,b2=0.0;
+        for(int y=0;y<WIN;y++) {
+            for(int x=0;x<WIN;x++) {
+                int i=y*WIN+x;
+                float currentI=grayBilinear(true,level,pt+vec2(float(x),float(y)))*32.0;
+                float diff=currentI-patchI[i];
+                b1+=diff*patchG[i].x*FS;
+                b2+=diff*patchG[i].y*FS;
+            }
+        }
+        vec2 delta=vec2((a12*b2-a22*b1)*inv,(a12*b1-a11*b2)*inv);
+        pt+=delta;
+        nextPoint=pt+vec2(float(HALF));
+        if(dot(delta,delta)<=EPS*EPS)break;
+        if(iter>0&&abs(delta.x+previousDelta.x)<EPS&&abs(delta.y+previousDelta.y)<EPS) {
+            nextPoint-=delta*0.5;
+            break;
+        }
+        previousDelta=delta;
+    }
+    if(level>0||!outside(nextPoint-vec2(float(HALF)),level)){
+        result=nextPoint;return true;
+    }
+    return false;
+}
+
+void main() {
+    uint index=gl_GlobalInvocationID.x;
+    if(index>=uint(p.pointCount))return;
+    vec2 original=vec2(points.xy[index*2u],points.xy[index*2u+1u]);
+    vec2 nextPoint=vec2(0.0);
+    bool valid=true;
+    int maxLevel=p.levels-1;
+    for(int level=maxLevel;level>=0;level--) {
+        float scale=1.0/float(1<<level);
+        vec2 previousPoint=original*scale;
+        vec2 startPoint=level==maxLevel?previousPoint:nextPoint*2.0;
+        vec2 moved;
+        bool ok=trackLevel(level,previousPoint,startPoint,moved);
+        if(ok)nextPoint=moved;
+        else if(level==0)valid=false;
+    }
+    uint outBase=index*5u;
+    flow.values[outBase]=original.x;
+    flow.values[outBase+1u]=original.y;
+    flow.values[outBase+2u]=nextPoint.x;
+    flow.values[outBase+3u]=nextPoint.y;
+    flow.values[outBase+4u]=valid?1.0:0.0;
+}
