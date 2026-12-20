@@ -23,9 +23,8 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * Production UVC profiles qualified in Test Lab. Both use the same NV21 -> Vulkan ->
- * FastRPC one-copy -> HTP path and detector-native P3 descriptors for Ultralytics tracking.
- * Sparse optical-flow GMC and loose-NMS recovery are shared with Test Lab.
+ * Production UVC detector: YOLO26n W8A8 1280 on FastRPC one-copy HTP, with
+ * detector-native P3 descriptors and Vulkan GPU sparse-flow GMC.
  */
 class TrackedYoloDetector(context: Context) : Detector {
     private val inputSize = 1280
