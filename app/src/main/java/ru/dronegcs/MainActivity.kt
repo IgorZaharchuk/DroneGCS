@@ -14,17 +14,21 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.weight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -43,9 +47,11 @@ class MainActivity : ComponentActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var usbReceiverRegistered = false
     private val usbDevices = androidx.compose.runtime.mutableStateOf<List<UsbDevice>>(emptyList())
+    private val fileLoggingEnabled = androidx.compose.runtime.mutableStateOf(false)
 
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
+            AppFileLogger.log(context, "usb_broadcast", "action=${intent.action}")
             // Android may update deviceList slightly after delivering the USB broadcast.
             refreshUsbDevices()
             mainHandler.postDelayed({ refreshUsbDevices() }, 350)
@@ -55,16 +61,25 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        fileLoggingEnabled.value = AppFileLogger.isEnabled(this)
+        AppFileLogger.log(this, "app_created", "version=0.1.0; device=${Build.MODEL}")
         refreshUsbDevices()
         setContent {
             MaterialTheme {
                 UsbDiagnosticsScreen(
                     devices = usbDevices.value,
+                    fileLoggingEnabled = fileLoggingEnabled.value,
+                    onFileLoggingChanged = { enabled ->
+                        AppFileLogger.setEnabled(this, enabled)
+                        fileLoggingEnabled.value = enabled
+                    },
                     onRefresh = ::refreshUsbDevices,
                     onOpenPhoneCamera = {
+                        AppFileLogger.log(this, "diagnostic_activity_open", "activity=phone_camera_ai")
                         startActivity(Intent(this, CameraAiTestActivity::class.java))
                     },
                     onOpenCamera = {
+                        AppFileLogger.log(this, "diagnostic_activity_open", "activity=usb_uvc_camera")
                         startActivity(Intent(this, UvcCaptureActivity::class.java))
                     }
                 )
@@ -74,6 +89,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        AppFileLogger.log(this, "app_lifecycle", "state=started")
         if (!usbReceiverRegistered) {
             val filter = IntentFilter().apply {
                 addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
@@ -96,6 +112,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        AppFileLogger.log(this, "app_lifecycle", "state=stopped")
         if (usbReceiverRegistered) {
             unregisterReceiver(usbReceiver)
             usbReceiverRegistered = false
@@ -105,12 +122,15 @@ class MainActivity : ComponentActivity() {
 
     private fun refreshUsbDevices() {
         usbDevices.value = readUsbDevices(this)
+        AppFileLogger.log(this, "usb_devices_snapshot", "count=${usbDevices.value.size}; devices=${usbDevices.value.joinToString { "%04X:%04X".format(it.vendorId, it.productId) }}")
     }
 }
 
 @Composable
 private fun UsbDiagnosticsScreen(
     devices: List<UsbDevice>,
+    fileLoggingEnabled: Boolean,
+    onFileLoggingChanged: (Boolean) -> Unit,
     onRefresh: () -> Unit,
     onOpenPhoneCamera: () -> Unit,
     onOpenCamera: () -> Unit
@@ -128,6 +148,22 @@ private fun UsbDiagnosticsScreen(
             Text("DroneGCS", style = MaterialTheme.typography.headlineMedium)
             Text("USB / UVC diagnostics", style = MaterialTheme.typography.titleMedium)
             Text("USB Host: ${if (usbHostSupported) "supported" else "not reported"}")
+
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Save diagnostic log")
+                            Text("Download/DroneGCS", style = MaterialTheme.typography.bodySmall)
+                        }
+                        Switch(checked = fileLoggingEnabled, onCheckedChange = onFileLoggingChanged)
+                    }
+                    Text(
+                        if (fileLoggingEnabled) "Recording app, USB/UVC and AI diagnostic events" else "Logging is off",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
 
             Button(onClick = onRefresh) {
                 Text("Refresh USB devices")
