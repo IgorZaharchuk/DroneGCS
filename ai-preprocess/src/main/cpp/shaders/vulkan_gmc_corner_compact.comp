@@ -9,16 +9,6 @@ layout(set=0,binding=3,std430) buffer CandidateCount { uint count; } counter;
 layout(push_constant) uniform Params { int width; int height; int stride; } p;
 const uint MAX_COMPACT_CANDIDATES = 32768u;
 
-int reflect101(int v,int n) {
-    if(n<=1)return 0;
-    while(v<0||v>=n){if(v<0)v=-v;else v=2*n-2-v;}
-    return v;
-}
-uint scoreAt(int x,int y) {
-    x=reflect101(x,p.width); y=reflect101(y,p.height);
-    return src.scores[y*p.stride+x];
-}
-
 void main() {
     ivec2 q = ivec2(gl_GlobalInvocationID.xy);
     if (q.x <= 0 || q.y <= 0 || q.x >= p.width - 1 || q.y >= p.height - 1) return;
