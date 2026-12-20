@@ -24,18 +24,20 @@ GPU output must preserve the same coordinate convention: point pairs are in half
 
 ## Planned GPU stages
 
-Shader sources currently prepared (not yet wired into the Vulkan Runtime):
-- `vulkan_gmc_half_gray.comp`: luma-plane resampling to the CPU reference's half-size grayscale image, including row stride and round-to-even fixed-point weights.
+Implemented in the Test Lab-only lazy pipelines of the existing Vulkan YUV Runtime (same VkInstance/VkDevice/queue):
+- `vulkan_gmc_half_gray.comp`: luma-plane resampling to CPU-reference half-size grayscale, including row stride and round-to-even fixed-point weights.
 - `vulkan_gmc_corner_response.comp`: Sobel structure-tensor minimum-eigenvalue response.
-- `vulkan_gmc_corner_compact.comp`: 1%-of-maximum threshold and 3x3 local-maximum candidate compaction.
+- `vulkan_gmc_corner_compact.comp`: 1%-of-maximum threshold and 3x3 local-maximum candidate compaction; bounded 4096-candidate scratch list, then strongest 400 selected on CPU.
+- `vulkan_gmc_pyrdown.comp`: 5x5 Gaussian pyramid reduction.
+- `vulkan_gmc_scharr.comp`: packed signed-int16 Scharr derivatives for each pyramid level.
 
-The next implementation step is to integrate these as additional pipelines/resources inside the existing Vulkan YUV Runtime in `vulkan_yuv_preprocessor.cpp`; do not create another VkInstance/VkDevice/queue.
+The Kotlin/JNI direct-luma API runs these stages and retains double-buffered pyramid/derivative resources for the next frame. The GMC pipelines initialize lazily, so the existing production YUV path does not create these pipelines unless the Test Lab GMC API is called.
 
 1. Upload/copy the visible luma plane with its row stride.
-2. Build the half-resolution grayscale frame and Gaussian pyramid on GPU.
-3. Compute corner scores, threshold at 1% of the frame maximum, perform 3x3 local-maximum suppression and select the strongest 400 points.
-4. Run sparse pyramidal Lucas-Kanade on GPU using the existing 21x21 / 3-level / 30-iteration settings.
-5. Read back only bounded compact point correspondences/statuses (at most 400 pairs) after GPU selection.
+2. Build the half-resolution grayscale frame, Gaussian pyramid and Scharr derivatives on GPU (implemented).
+3. Compute corner scores, threshold at 1% of the frame maximum, perform 3x3 local-maximum suppression and select the strongest 400 points (implemented; candidate overflow fails closed for CPU fallback).
+4. Run sparse pyramidal Lucas-Kanade on GPU using the existing 21x21 / 3-level / 30-iteration settings (pending).
+5. Read back only bounded compact point correspondences/statuses (at most 400 pairs) after GPU LK (pending).
 6. Keep CPU RANSAC, similarity fitting, Kalman filtering, association, lifecycle and track IDs unchanged.
 
 The previous frame pyramid and selected corners should remain in persistent GPU buffers between calls. A reset or frame-size change clears GMC history.
