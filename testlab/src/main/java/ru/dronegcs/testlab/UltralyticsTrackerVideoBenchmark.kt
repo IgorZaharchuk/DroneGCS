@@ -57,6 +57,9 @@ internal object UltralyticsTrackerVideoBenchmark {
         val p3LockMs: List<Double>,
         val p3SampleMs: List<Double>,
         val trackerMs: List<Double>,
+        val gmcMs: List<Double>,
+        val gmcValidFlow: List<Double>,
+        val gmcFallbackFrames: Int,
         val detections: Long,
         val trackedDetections: Long,
         val lives: Map<Long, TrackLife>,
@@ -109,7 +112,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                 check(pass.ptsNs == results.first().ptsNs) { "${pass.model} source PTS mismatch" }
             }
             outputFile.bufferedWriter().use { writer ->
-                writer.appendLine("model,input_size,row_type,frame_index,pts_ns,frame_crc32,detections_count,tracked_count,detection_index,track_id,class_id,class,confidence,left_px,top_px,right_px,bottom_px,htp_ms,decode_ms,p3_lock_ms,p3_sample_ms,tracker_ms")
+                writer.appendLine("model,input_size,row_type,frame_index,pts_ns,frame_crc32,detections_count,tracked_count,detection_index,track_id,class_id,class,confidence,left_px,top_px,right_px,bottom_px,htp_ms,decode_ms,p3_lock_ms,p3_sample_ms,tracker_ms,gmc_ms,gmc_valid_flow,gmc_gpu_stage_ms")
                 results.forEach { pass -> pass.csvRows.forEach(writer::appendLine) }
             }
             val report = results.joinToString("\n") { pass ->
@@ -124,6 +127,8 @@ internal object UltralyticsTrackerVideoBenchmark {
                     "P3LockMs[p50/p95/max]=${stats(pass.p3LockMs)}; " +
                     "P3SampleWallMs[p50/p95/max]=${stats(pass.p3SampleMs)}; " +
                     "TrackerUpdateMs[p50/p95/max]=${stats(pass.trackerMs)}; " +
+                    "VulkanGmcMs[p50/p95/max]=${stats(pass.gmcMs)}; " +
+                    "GmcValidLK[p50/p95/max]=${stats(pass.gmcValidFlow)}; gmcCpuFallbackFrames=${pass.gmcFallbackFrames}; " +
                     "thermalEnd=${thermalName(pass.finalThermal)}"
             }
             return TestOutcome(
@@ -132,7 +137,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                     "sameFrames=yes; samePTS=yes; frameCRC32=matched; warmup=none; " +
                     "profiles=YOLO26n-FP32-960|YOLO26n-FP32-1280|YOLO26n-W8A8-960|YOLO26n-W8A8-1280; " +
                     "transport=FastRPC-one-copy; P3=four-point-256-f32-after-INT8-dequantization; " +
-                    "tracker=Ultralytics-pinned-Rust-no-separate-ReID; cameraMotionWarp=sparseOptFlow-Y-plane; lowScoreNms=0.065; recoveryNms=0.8/max300; " +
+                    "tracker=Ultralytics-pinned-Rust-no-separate-ReID; cameraMotionWarp=Vulkan-GPU-pyramid+corners+LK-to-CPU-RANSAC; CPU-GMC-fallback-on-GPU-error; lowScoreNms=0.065; recoveryNms=0.8/max300; " +
                     "csv=ultralytics-tracker-video.csv (Test Lab files)\n$report",
             )
         } catch (stop: BenchmarkStop) {
@@ -223,6 +228,11 @@ internal object UltralyticsTrackerVideoBenchmark {
             val p3LockTimes = ArrayList<Double>()
             val p3SampleTimes = ArrayList<Double>()
             val trackerTimes = ArrayList<Double>()
+            val gmcTimes = ArrayList<Double>()
+            val gmcFlowCounts = ArrayList<Double>()
+            var gmcFallbackFrames = 0
+            var gmcHistoryPrimed = false
+            val gmcFlowOutput = FloatArray(2000)
             val lives = linkedMapOf<Long, TrackLife>()
             var detectionTotal = 0L
             var trackedTotal = 0L
@@ -289,6 +299,36 @@ internal object UltralyticsTrackerVideoBenchmark {
                         p3LockMs = parseMetric(sampleReport, "p3LockMs")
                     }
 
+                    val gmcStarted = SystemClock.elapsedRealtimeNanos()
+                    val gmcResult = VulkanYuvPreprocessor.processGmcFrameDirect(
+                        luma = lumaBuffer,
+                        offset = lumaBuffer.position(),
+                        limit = lumaBuffer.limit(),
+                        rowStride = plane.rowStride,
+                        width = frame.width,
+                        height = frame.height,
+                        flowOutput = gmcFlowOutput,
+                    )
+                    val gmcMs = elapsedMs(gmcStarted)
+                    val gmcGpuStages = VulkanYuvPreprocessor.gmcTimingInfo().replace(',', '|')
+                    val gmcValidFlowCount = if (gmcResult >= 0) {
+                        (0 until 400).count { gmcFlowOutput[it * 5 + 4] > 0.5f }
+                    } else 0
+                    val gmcNeedsFallback = gmcResult < 0 || (gmcHistoryPrimed && gmcValidFlowCount <= 4)
+                    val gmcFlowForTracker = when {
+                        gmcNeedsFallback -> {
+                            gmcFallbackFrames++
+                            VulkanYuvPreprocessor.resetGmcHistory()
+                            gmcHistoryPrimed = false
+                            null
+                        }
+                        !gmcHistoryPrimed -> {
+                            gmcHistoryPrimed = true
+                            null
+                        }
+                        else -> gmcFlowOutput
+                    }
+
                     val trackedStarted = SystemClock.elapsedRealtimeNanos()
                     val tracked = checkNotNull(tracker).update(
                         ptsNs = frame.timestampNs,
@@ -299,6 +339,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                         detections = detections,
                         recoveryCandidates = decoded.recoveryCandidates,
                         p3Descriptors = features,
+                        gmcFlow = gmcFlowForTracker,
                     )
                     val trackerMs = elapsedMs(trackedStarted)
 
@@ -316,6 +357,8 @@ internal object UltralyticsTrackerVideoBenchmark {
                         p3LockTimes += p3LockMs
                         p3SampleTimes += p3SampleMs
                         trackerTimes += trackerMs
+                        gmcTimes += gmcMs
+                        gmcFlowCounts += gmcValidFlowCount.toDouble()
                         detectionTotal += detections.size
                         trackedTotal += tracked.size
                         maxActive = maxOf(maxActive, tracked.size)
@@ -354,6 +397,9 @@ internal object UltralyticsTrackerVideoBenchmark {
                                 fmt(p3LockMs),
                                 fmt(p3SampleMs),
                                 fmt(trackerMs),
+                                fmt(gmcMs),
+                                gmcValidFlowCount.toString(),
+                                gmcGpuStages,
                             ).joinToString(",")
                         }
                     csvRows += listOf(
@@ -362,6 +408,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                         detections.size.toString(), tracked.size.toString(),
                         "", "", "", "", "", "", "", "", "",
                         fmt(htpRunMs), fmt(decodeMs), fmt(p3LockMs), fmt(p3SampleMs), fmt(trackerMs),
+                        fmt(gmcMs), gmcValidFlowCount.toString(), gmcGpuStages,
                     ).joinToString(",")
                     measuredFrame++
 
@@ -381,7 +428,8 @@ internal object UltralyticsTrackerVideoBenchmark {
             check(checksums.size == ptsValues.size && checksums.size == htpRunTimes.size) { "$modelName frame/timing count mismatch" }
             return PassResult(
                 modelName, checksums, ptsValues, csvRows, inputSize, htpRunTimes, decodeTimes, p3LockTimes, p3SampleTimes,
-                trackerTimes, detectionTotal, trackedTotal, lives, maxActive, channels, initMs, thermalStatus(power),
+                trackerTimes, gmcTimes, gmcFlowCounts, gmcFallbackFrames,
+                detectionTotal, trackedTotal, lives, maxActive, channels, initMs, thermalStatus(power),
             )
         } finally {
             tracker?.close()
