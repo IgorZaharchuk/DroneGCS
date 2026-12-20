@@ -106,7 +106,7 @@ class CameraAiTestActivity : ComponentActivity() {
             scaleType = PreviewView.ScaleType.FILL_CENTER
         }
         statusView = TextView(this).apply {
-            text = "Phone camera AI test\\nLoading YOLO26n W8A8 1280 / HTP BURST diagnostic…"
+            text = "Phone camera AI test\nLoading YOLO26n W8A8 1280 / HTP BURST diagnostic…"
             setTextColor(Color.WHITE)
             textSize = 10f
             typeface = Typeface.MONOSPACE
@@ -214,7 +214,7 @@ class CameraAiTestActivity : ComponentActivity() {
                 val provider = providerFuture.get()
                 cameraProvider = provider
 
-                // Select a real Camera2-supported 60 FPS range; never invent one.
+                // Prefer an exact 60 FPS AE range; otherwise use the highest range Camera2 advertises.
                 val backCameraInfo = provider.availableCameraInfos.firstOrNull {
                     it.lensFacing == CameraSelector.LENS_FACING_BACK
                 } ?: error("Back camera is unavailable")
@@ -231,7 +231,8 @@ class CameraAiTestActivity : ComponentActivity() {
                     .getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
                     .orEmpty()
                 val requestedFpsRange = supportedFpsRanges
-                    .maxByOrNull { it.upper * 1000 + it.lower }
+                    .firstOrNull { it.lower == 60 && it.upper == 60 }
+                    ?: supportedFpsRanges.maxByOrNull { it.upper * 1000 + it.lower }
                     ?: error("Camera does not advertise an AE FPS range")
 
                 // Prefer Full HD, but allow CameraX to select a supported lower mode.
@@ -453,7 +454,7 @@ class CameraAiTestActivity : ComponentActivity() {
                 val width = crop.width()
                 val height = crop.height()
                 if (width <= 0 || height <= 0 || width % 2 != 0 || height % 2 != 0 ||
-                    image.planes.size != 3
+                    crop.left % 2 != 0 || crop.top % 2 != 0 || image.planes.size != 3
                 ) return null
                 val size = width * height * 3 / 2
                 val output = PhoneCameraNv21Pool.acquire(size) ?: return null
