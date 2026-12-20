@@ -21,15 +21,15 @@ uint scoreAt(int x,int y) {
 
 void main() {
     ivec2 q = ivec2(gl_GlobalInvocationID.xy);
-    if (q.x < 0 || q.y < 0 || q.x >= p.width || q.y >= p.height) return;
-    uint scoreBits = scoreAt(q.x,q.y);
+    if (q.x <= 0 || q.y <= 0 || q.x >= p.width - 1 || q.y >= p.height - 1) return;
+    uint scoreBits = src.scores[q.y * p.stride + q.x];
     float score = uintBitsToFloat(scoreBits);
     float floorScore = uintBitsToFloat(maximum.maximumBits) * 0.01;
     if (!(score > floorScore)) return;
     for (int dy = -1; dy <= 1; ++dy) {
         for (int dx = -1; dx <= 1; ++dx) {
             if (dx == 0 && dy == 0) continue;
-            uint neighborBits = scoreAt(q.x + dx,q.y + dy);
+            uint neighborBits = src.scores[(q.y + dy) * p.stride + q.x + dx];
             if (uintBitsToFloat(neighborBits) > score) return;
         }
     }
