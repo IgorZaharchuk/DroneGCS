@@ -166,7 +166,7 @@ internal object GmcLkAblationBenchmark {
             return TestOutcome(
                 TestStatus.PASS,
                 "benchmark=gmc-lk-ablation; source=testvideo-v1.mp4; sameFrameCRC=yes; " +
-                    "modes=shared-tree|subgroup-arithmetic; subgroupSize=${VulkanYuvPreprocessor.gmcStatus()}; " +
+                    "modes=shared-tree|subgroup-arithmetic; subgroupStatus=${VulkanYuvPreprocessor.gmcStatus()}; " +
                     "flowParity=PASS; validMismatch=$validMismatch; meanFlowDeltaPx=${fmt(meanDelta)}; " +
                     "maxFlowDeltaPx=${fmt(maxDelta)}; comparedPoints=$comparedPoints; " +
                     "csv=${csv.name} (included in diagnostic ZIP)\n$report",
