@@ -21,7 +21,7 @@ object AppFileLogger {
     private const val TAG = "DroneGCSFileLog"
     private const val PREFS = "app_diagnostics"
     private const val PREF_ENABLED = "file_logging_enabled"
-    private const val RELATIVE_DIR = "${Environment.DIRECTORY_DOWNLOADS}/DroneGCS/"
+    private val RELATIVE_DIR = "${Environment.DIRECTORY_DOWNLOADS}/DroneGCS/"
     private const val MAX_FILE_BYTES = 4L * 1024L * 1024L
     private const val RETENTION_DAYS = 7L
     private val executor = Executors.newSingleThreadExecutor { runnable ->
