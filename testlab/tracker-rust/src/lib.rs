@@ -36,7 +36,6 @@ pub struct TrackedDetection {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrackerError {
     InvalidFrameSize,
-    InvalidLumaFrame,
     InvalidConfidenceThreshold,
     InvalidDescriptorLength { expected: usize, actual: usize },
 }
@@ -45,7 +44,6 @@ impl std::fmt::Display for TrackerError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InvalidFrameSize => write!(f, "frame width and height must be positive"),
-            Self::InvalidLumaFrame => write!(f, "luma plane must cover frame dimensions and row stride"),
             Self::InvalidConfidenceThreshold => write!(f, "confidence threshold must be finite and in [0, 1]"),
             Self::InvalidDescriptorLength { expected, actual } => {
                 write!(f, "P3 descriptor length mismatch: expected {expected}, got {actual}")
