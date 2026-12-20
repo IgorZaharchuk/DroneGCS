@@ -347,7 +347,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
        !ensureBuffer(r,&r->gmcHalf,pixels*sizeof(uint32_t))||
        !ensureBuffer(r,&r->gmcScores,pixels*sizeof(uint32_t))||
        !ensureBuffer(r,&r->gmcMaximum,sizeof(uint32_t))||
-       !ensureBuffer(r,&r->gmcCandidates,pixels*sizeof(uint32_t)*2u)||
+       !ensureBuffer(r,&r->gmcCandidates,std::min<size_t>(pixels,4096u)*sizeof(uint32_t)*2u)||
        !ensureBuffer(r,&r->gmcCandidateCount,sizeof(uint32_t))) return false;
     std::memcpy(r->gmcLuma.mapped,luma,required);
     *static_cast<uint32_t*>(r->gmcMaximum.mapped)=0u;
@@ -471,7 +471,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     if(!invalidate(r,r->gmcCandidates)||!invalidate(r,r->gmcCandidateCount))return false;
 
     const uint32_t candidateCount=*static_cast<const uint32_t*>(r->gmcCandidateCount.mapped);
-    if(candidateCount>pixels){r->error="GMC candidate counter exceeded its bounded buffer";return false;}
+    if(candidateCount>std::min<size_t>(pixels,4096u)){r->error="GMC compact candidate capacity exceeded; use CPU GMC fallback";return false;}
     struct Candidate { uint32_t scoreBits,index; };
     const auto* raw=static_cast<const Candidate*>(r->gmcCandidates.mapped);
     std::vector<Candidate> selected(raw,raw+candidateCount);
