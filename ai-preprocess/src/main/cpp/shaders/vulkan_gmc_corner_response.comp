@@ -1,37 +1,73 @@
 #version 450
-// GMC corner response stage. Input is the half-resolution grayscale image
-// produced by the preceding GPU pyramid/downsample stage.
+// GMC corner-response stage. Input is a tightly packed, half-resolution
+// grayscale image. Scores use the same Sobel + 3x3 structure tensor as
+// testlab/tracker-rust/src/gmc.rs::Gray::corners.
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 layout(set=0,binding=0,std430) readonly buffer GrayImage { uint pixels[]; } src;
 layout(set=0,binding=1,std430) buffer CornerScores { uint scores[]; } dst;
 layout(set=0,binding=2,std430) buffer GlobalMaximum { uint maximumBits; } maximum;
 layout(push_constant) uniform Params { int width; int height; int stride; } p;
-float sampleGray(int x,int y) {
-    x=clamp(x,0,p.width-1); y=clamp(y,0,p.height-1);
-    uint word=src.pixels[(y*p.stride+x)>>2];
-    return float((word>>uint(((y*p.stride+x)&3)*8))&255u);
-}
-void main() {
-    ivec2 q=ivec2(gl_GlobalInvocationID.xy);
-    if(q.x<=0||q.y<=0||q.x>=p.width-1||q.y>=p.height-1)return;
-    // Scharr derivatives, matching the CPU reference's 3x3 derivative kernel.
-    float a=0.0,b=0.0,c=0.0;
-    for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++){
-        float x=3.0*(sampleGray(q.x+dx+1,q.y+dy-1)-sampleGray(q.x+dx-1,q.y+dy-1))
-               +10.0*(sampleGray(q.x+dx+1,q.y+dy)-sampleGray(q.x+dx-1,q.y+dy))
-               +3.0*(sampleGray(q.x+dx+1,q.y+dy+1)-sampleGray(q.x+dx-1,q.y+dy+1));
-        float y=3.0*(sampleGray(q.x+dx-1,q.y+dy+1)-sampleGray(q.x+dx-1,q.y+dy-1))
-               +10.0*(sampleGray(q.x+dx,q.y+dy+1)-sampleGray(q.x+dx,q.y+dy-1))
-               +3.0*(sampleGray(q.x+dx+1,q.y+dy+1)-sampleGray(q.x+dx+1,q.y+dy-1));
-        a+=x*x;b+=x*y;c+=y*y;
+
+int reflect101(int v, int n) {
+    if (n <= 1) return 0;
+    while (v < 0 || v >= n) {
+        if (v < 0) v = -v;
+        else v = 2 * n - 2 - v;
     }
-    const float derivativeScale=1.0/(12.0*255.0);
-    a*=derivativeScale*derivativeScale;
-    b*=derivativeScale*derivativeScale;
-    c*=derivativeScale*derivativeScale;
-    float halfA=0.5*a, halfC=0.5*c;
-    float score=(halfA+halfC)-sqrt(max(0.0,b*b+(halfA-halfC)*(halfA-halfC)));
-    uint bits=floatBitsToUint(max(score,0.0));
-    dst.scores[q.y*p.stride+q.x]=bits;
-    atomicMax(maximum.maximumBits,bits);
+    return v;
+}
+
+float sampleGray(int x, int y) {
+    x = reflect101(x, p.width);
+    y = reflect101(y, p.height);
+    int index = y * p.stride + x;
+    uint word = src.pixels[index >> 2];
+    return float((word >> uint((index & 3) * 8)) & 255u);
+}
+
+// CPU reference uses a 3x3 Sobel derivative scaled by 1/(12*255).
+vec2 sobelAt(int x, int y) {
+    float a0 = sampleGray(x - 1, y - 1);
+    float a1 = sampleGray(x,     y - 1);
+    float a2 = sampleGray(x + 1, y - 1);
+    float b0 = sampleGray(x - 1, y);
+    float b2 = sampleGray(x + 1, y);
+    float c0 = sampleGray(x - 1, y + 1);
+    float c1 = sampleGray(x,     y + 1);
+    float c2 = sampleGray(x + 1, y + 1);
+    const float scale = 1.0 / (12.0 * 255.0);
+    float gx = ((a2 - a0) + 2.0 * (b2 - b0) + (c2 - c0)) * scale;
+    float gy = ((c0 + 2.0 * c1 + c2) - (a0 + 2.0 * a1 + a2)) * scale;
+    return vec2(gx, gy);
+}
+
+void main() {
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if (q.x >= p.width || q.y >= p.height) return;
+
+    // First 3x3 box filter of the Sobel products (CPU cov[]), then the
+    // second 3x3 box filter used by the minimum-eigenvalue response.
+    float xx = 0.0;
+    float xy = 0.0;
+    float yy = 0.0;
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            vec2 g = sobelAt(q.x + dx, q.y + dy);
+            xx += g.x * g.x;
+            xy += g.x * g.y;
+            yy += g.y * g.y;
+        }
+    }
+
+    // The Rust reference sums the 3x3 covariance in f64, then converts to
+    // f32 and halves the diagonal terms before evaluating lambda_min.
+    // This stage stores the score; local-max/NMS and top-400 compaction are
+    // deliberately separate dispatches.
+    float halfA = 0.5 * xx;
+    float halfC = 0.5 * yy;
+    float score = (halfA + halfC) -
+        sqrt(max(0.0, xy * xy + (halfA - halfC) * (halfA - halfC)));
+    uint bits = floatBitsToUint(max(score, 0.0));
+    dst.scores[q.y * p.stride + q.x] = bits;
+    atomicMax(maximum.maximumBits, bits);
 }
