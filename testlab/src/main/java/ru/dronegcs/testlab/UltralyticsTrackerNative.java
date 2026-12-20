@@ -29,6 +29,7 @@ public final class UltralyticsTrackerNative {
             float[] detectionRows,
             float[] recoveryRows,
             float[] p3Descriptors,
+            float[] gmcFlow,
             float[] outputRows,
             long[] outputIds);
 }
