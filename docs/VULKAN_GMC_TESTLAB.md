@@ -1,0 +1,66 @@
+# Vulkan GMC Test Lab
+
+## Scope
+
+This experiment adds an optional Vulkan implementation of the image-processing part of sparse optical-flow GMC for Test Lab only. The existing Rust CPU implementation remains the correctness reference and fallback.
+
+Out of scope:
+- USB Capture and its frame path;
+- FastRPC one-copy and HTP tensor transport;
+- YOLO preprocessing and detector outputs;
+- production tracker behavior or defaults;
+- zero-copy transport.
+
+## CPU reference contract
+
+The reference is `testlab/tracker-rust/src/gmc.rs`:
+- luma is reduced to half resolution;
+- up to 400 corners are selected with quality level 0.01 and 3x3 structure-tensor response;
+- pyramidal LK uses a 21x21 window, up to 3 pyramid levels, 30 iterations and epsilon 0.01;
+- a similarity transform is estimated from valid point pairs by the existing CPU RANSAC;
+- translation is scaled back to full-resolution coordinates.
+
+GPU output must preserve the same coordinate convention: point pairs are in half-resolution image coordinates. CPU RANSAC and warp scaling remain unchanged.
+
+## Planned GPU stages
+
+A persistent GMC pipeline is added to the existing Vulkan YUV Runtime in `vulkan_yuv_preprocessor.cpp`; do not create another VkInstance/VkDevice/queue.
+
+1. Upload/copy the visible luma plane with its row stride.
+2. Build the half-resolution grayscale frame and Gaussian pyramid on GPU.
+3. Compute the existing corner score (minimum eigenvalue of the 3x3 structure tensor), threshold at 1% of the frame maximum, perform 3x3 local-maximum suppression and select at most 400 points.
+4. Run sparse pyramidal Lucas-Kanade on GPU using the existing 21x21 / 3-level / 30-iteration settings.
+5. Read back only a bounded header and compact point correspondences/statuses (at most 400 pairs).
+6. Keep CPU RANSAC, similarity fitting, Kalman filtering, association, lifecycle and track IDs unchanged.
+
+The previous frame pyramid and selected corners should remain in persistent GPU buffers between calls. A reset or frame-size change clears GMC history.
+
+## Feature switches
+
+The Test Lab benchmark should independently switch:
+- GPU pyramid;
+- GPU corner detection;
+- GPU LK.
+
+CPU stages remain available as reference. The initial comparison must include CPU reference, full GPU GMC, and one-stage-at-a-time GPU ablations. The default production path must not change.
+
+## Correctness and performance gates
+
+Before considering the GPU path useful:
+- compare GPU corner count/locations against CPU reference (report match rate and displacement);
+- compare LK valid-point mask and point displacement;
+- compare resulting 2x3 warp matrix against CPU reference;
+- validate synthetic translations, rotations, scale changes, low-texture frames, borders, stride padding and frame-size resets;
+- compare track ID persistence on moving-camera footage, not only a fixed-camera video;
+- report GPU stage wall time, synchronization/readback time, tracker update time, process CPU core equivalents and thermal state separately.
+
+No performance claim is accepted from shader timing alone. End-to-end CPU savings and total frame latency on the Galaxy Z Fold 7 are required.
+
+## Vulkan implementation constraints
+
+- Reuse the current YUV Runtime/device/queue and serialize access with its existing mutex.
+- Keep GPU intermediate images, pyramids, corner scores and LK scratch buffers device-resident.
+- Use explicit compute-to-compute and compute-to-host barriers.
+- Flush/invalidate mapped memory when memory is non-coherent; do not assume UMA implies coherence.
+- Keep readback bounded to compact correspondences; never read back full pyramid or response maps.
+- Retain CPU fallback on Vulkan initialization, dispatch or validation failure.
