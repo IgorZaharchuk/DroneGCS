@@ -909,10 +909,13 @@ class UvcCaptureFragment : CameraFragment() {
             onError = { error ->
                 mainHandler.post {
                     if (isAdded && generation == aiModelGeneration && ::aiStatsText.isInitialized) {
-                        aiStatsText.text = "USB AI error: ${error.message}"
+                        detectionOverlay.setDetections(emptyList(), 0, 0, 0)
+                        latestAiReport = "USB AI stopped after accelerator failure: ${error.message}\nReconnect or reopen the UVC session to reinitialize the same HTP/Vulkan path."
+                        aiStatsText.text = latestAiReport
                     }
                 }
             },
+            stopOnError = true,
         )
     }
 
