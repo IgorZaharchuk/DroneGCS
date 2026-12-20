@@ -1950,7 +1950,11 @@ JNIEnv* env,jobject,jobject input,jint offset,jint limit,jint rowStride,jint wid
     if(!r)return -1;
     int selectedCount=0;
     if(!runGmcCornerPipeline(r,source+offset,static_cast<size_t>(limit-offset),
-        width,height,rowStride,output,env,&selectedCount))return -1;
+        width,height,rowStride,output,env,&selectedCount)) {
+        r->gmcPreviousSlot=-1; r->gmcPointCounts[0]=r->gmcPointCounts[1]=0;
+        r->gmcLevelCounts[0]=r->gmcLevelCounts[1]=0;
+        return -1;
+    }
     return selectedCount;
 }
 
@@ -1969,7 +1973,11 @@ jfloatArray corners,jfloatArray flow) {
     if(!r)return -1;
     int selectedCount=0;
     if(!runGmcCornerPipeline(r,source+offset,static_cast<size_t>(limit-offset),
-        width,height,rowStride,corners,env,&selectedCount,flow))return -1;
+        width,height,rowStride,corners,env,&selectedCount,flow)) {
+        r->gmcPreviousSlot=-1; r->gmcPointCounts[0]=r->gmcPointCounts[1]=0;
+        r->gmcLevelCounts[0]=r->gmcLevelCounts[1]=0;
+        return -1;
+    }
     return selectedCount;
 }
 
