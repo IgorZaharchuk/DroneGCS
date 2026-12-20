@@ -74,7 +74,8 @@ internal object GmcVulkanVideoBenchmark {
                             flowOutput = flow,
                         )
                         val elapsed = (SystemClock.elapsedRealtimeNanos() - started) / 1_000_000.0
-                        val cpuElapsed = (Debug.threadCpuTimeNanos() - cpuStarted) / 1_000_000.0
+                        val cpuEnded = Debug.threadCpuTimeNanos()
+                        val cpuElapsed = if (cpuStarted >= 0L && cpuEnded >= cpuStarted) (cpuEnded - cpuStarted) / 1_000_000.0 else 0.0
                         check(count in 0..400) {
                             "GPU GMC frame failed (count=$count): ${VulkanYuvPreprocessor.gmcStatus()}"
                         }
