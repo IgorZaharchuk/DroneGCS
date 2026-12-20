@@ -146,10 +146,16 @@ On failure of a required stage:
    from them. Never present stale results as current.
 3. Invalidate/reset temporal GMC and tracker state as appropriate.
 4. Keep camera preview, diagnostics and app responsiveness alive.
-5. Attempt recovery only by reinitializing the SAME selected accelerator path
-   with bounded, observable retries and resource checks.
-6. Resume AI output only after successful reinitialization and valid fresh
-   frames. No CPU or alternate-model detour.
+5. Stop the production AI frame processor after an accelerator/runtime error,
+   release the detector session and keep the UVC preview alive. Do not retry
+   every frame in an unbounded loop.
+6. Recovery requires restarting/reopening the UVC AI session, which
+   reinitializes the SAME selected HTP/Vulkan path. Resume output only after
+   successful initialization and fresh valid frames. No CPU or alternate-model
+   detour.
+7. If GPU GMC runs successfully but produces too few valid LK pairs, suppress
+   that frame's tracking output, reset temporal state and re-prime the same GPU
+   GMC path on the next fresh frame. Do not switch to CPU GMC.
 
 This policy does not move flight-critical responsibilities to the phone.
 ArduPilot remains responsible for stabilization, EKF, motor outputs and its
