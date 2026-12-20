@@ -105,7 +105,7 @@ struct Runtime {
     int gmcLkTileMode=1; // 1 = full refresh; 2 = same-origin reuse; 3 = incremental one-pixel shift
     int gmcLkWorkgroupSize=64;
     int gmcLkVectorizedLoads=0;
-    int gmcLkEarlyExit=1; // 1 = refresh every iteration; 2 = reuse while integer tile origin is unchanged
+    int gmcLkEarlyExit=1; // 1 = convergence exit; 0 = full 30-iteration reference
     uint32_t gmcSubgroupSize=0;
     bool gmcSubgroupArithmetic=false;
     bool gmcInitialized=false,gmcInitAttempted=false;
@@ -2286,7 +2286,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcStatus(JNIEnv* env
     else if(!gRuntime->gmcInitAttempted) status="NOT_INITIALIZED | GMC pipelines are lazy and have not been requested";
     else if(!gRuntime->gmcInitialized) status="FAILED | "+gRuntime->error;
     else if(!gRuntime->error.empty()) status="FAILED | "+gRuntime->error;
-    else status="READY | Vulkan GMC half-gray + GPU NMS + "+std::string(gRuntime->gmcSortMode==0?"reference bitonic":"fused-workgroup bitonic")+" top-400 + GPU pyramidal LK "+std::string(gRuntime->gmcLkMode==1?"subgroup arithmetic reductions":"shared-tree reductions")+" with shared 22x22 current-patch tile cache | subgroupSize="+std::to_string(gRuntime->gmcSubgroupSize)+" | no intermediate readback; flow-only readback | maxCandidates=32768 | maxSelected=400";
+    else status="READY | Vulkan GMC half-gray + GPU NMS + "+std::string(gRuntime->gmcSortMode==0?"reference bitonic":"fused-workgroup bitonic")+" top-400 + GPU pyramidal LK "+std::string(gRuntime->gmcLkMode==1?"subgroup arithmetic reductions":"shared-tree reductions")+" with shared 22x22 current-patch tile cache | lkWorkgroup="+std::to_string(gRuntime->gmcLkWorkgroupSize)+" | tileMode="+std::to_string(gRuntime->gmcLkTileMode)+" | vectorizedLoads="+std::to_string(gRuntime->gmcLkVectorizedLoads)+" | convergenceEarlyExit="+std::to_string(gRuntime->gmcLkEarlyExit)+" | subgroupSize="+std::to_string(gRuntime->gmcSubgroupSize)+" | no intermediate readback; compact flow plus optional Test Lab iteration counters | maxCandidates=32768 | maxSelected=400";
     return env->NewStringUTF(status.c_str());
 }
 
