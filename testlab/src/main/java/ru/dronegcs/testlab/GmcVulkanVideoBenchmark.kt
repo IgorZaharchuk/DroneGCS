@@ -40,6 +40,7 @@ internal object GmcVulkanVideoBenchmark {
         csv.delete()
         var frames = 0
         var syntheticSummary = "not-run"
+        var lastGpuStages = "gpuTimestamp=not-run"
         try {
             syntheticSummary = runSyntheticTranslation()
             VulkanYuvPreprocessor.resetGmcHistory()
@@ -71,7 +72,7 @@ internal object GmcVulkanVideoBenchmark {
                             flowOutput = flow,
                         )
                         val elapsed = (SystemClock.elapsedRealtimeNanos() - started) / 1_000_000.0
-                        val gpuStages = VulkanYuvPreprocessor.gmcTimingInfo().replace(',', '|')
+                        lastGpuStages = VulkanYuvPreprocessor.gmcTimingInfo().replace(',', '|')
                         val cpuEnded = Debug.threadCpuTimeNanos()
                         val cpuElapsed = if (cpuStarted >= 0L && cpuEnded >= cpuStarted) (cpuEnded - cpuStarted) / 1_000_000.0 else 0.0
                         check(count in 0..400) {
@@ -98,7 +99,7 @@ internal object GmcVulkanVideoBenchmark {
                         writer.appendLine(
                             listOf(
                                 frames.toString(), frame.timestampNs.toString(), checksum.toString(),
-                                fmt(elapsed), fmt(cpuElapsed), validFlow.toString(), fmt(meanFlow), gpuStages,
+                                fmt(elapsed), fmt(cpuElapsed), validFlow.toString(), fmt(meanFlow), lastGpuStages,
                             ).joinToString(","),
                         )
                         timings += elapsed
@@ -127,7 +128,7 @@ internal object GmcVulkanVideoBenchmark {
                     "gmcWallMs[p50/p95/max]=${stats(timings)}; " +
                     "validLK[p50/p95/max]=${stats(flowCounts)}; " +
                     "meanFlowPx[p50/p95/max]=${stats(displacements)}; " +
-                    "callerCpuMs[p50/p95/max]=${stats(cpuTimings)}; lastGpuStages=$gpuStages; thermalStart=${thermalName(thermalStart)}; thermalEnd=${thermalName(thermalEnd)}; " +
+                    "callerCpuMs[p50/p95/max]=${stats(cpuTimings)}; lastGpuStages=$lastGpuStages; thermalStart=${thermalName(thermalStart)}; thermalEnd=${thermalName(thermalEnd)}; " +
                     "csv=vulkan-gmc-video.csv (Test Lab files)",
             )
         } catch (stop: Stop) {
