@@ -329,6 +329,7 @@ pub extern "system" fn Java_ru_dronegcs_testlab_UltralyticsTrackerNative_nativeU
     detection_rows: jni::objects::JFloatArray<'_>,
     recovery_rows: jni::objects::JFloatArray<'_>,
     p3_descriptors: jni::objects::JFloatArray<'_>,
+    gmc_flow_rows: jni::objects::JFloatArray<'_>,
     output_rows: jni::objects::JFloatArray<'_>,
     output_ids: jni::objects::JLongArray<'_>,
 ) -> jni::sys::jint {
@@ -381,6 +382,13 @@ pub extern "system" fn Java_ru_dronegcs_testlab_UltralyticsTrackerNative_nativeU
         Ok(value) => value as usize,
         Err(error) => return fail(&mut env, &error.to_string()),
     };
+    let flow_len = match env.get_array_length(&gmc_flow_rows) {
+        Ok(value) => value as usize,
+        Err(error) => return fail(&mut env, &error.to_string()),
+    };
+    if flow_len > 2000 || flow_len % 5 != 0 {
+        return fail(&mut env, "GPU GMC flow array must contain up to 400 five-float records");
+    }
     let output_len = match env.get_array_length(&output_rows) {
         Ok(value) => value as usize,
         Err(error) => return fail(&mut env, &error.to_string()),
@@ -405,6 +413,22 @@ pub extern "system" fn Java_ru_dronegcs_testlab_UltralyticsTrackerNative_nativeU
     let mut raw_features = vec![0.0_f32; feature_len];
     if let Err(error) = env.get_float_array_region(&p3_descriptors, 0, &mut raw_features) {
         return fail(&mut env, &error.to_string());
+    }
+    let mut raw_flow = vec![0.0_f32; flow_len];
+    if let Err(error) = env.get_float_array_region(&gmc_flow_rows, 0, &mut raw_flow) {
+        return fail(&mut env, &error.to_string());
+    }
+    let mut gmc_pairs = Vec::with_capacity(flow_len / 5);
+    for row in raw_flow.chunks_exact(5) {
+        if !row[4].is_finite() {
+            return fail(&mut env, "GPU GMC flow validity flag is not finite");
+        }
+        if row[4] > 0.5 {
+            if !row[..4].iter().all(|value| value.is_finite()) {
+                return fail(&mut env, "GPU GMC correspondence contains non-finite coordinates");
+            }
+            gmc_pairs.push([row[0], row[1], row[2], row[3]]);
+        }
     }
 
     let mut detections = Vec::with_capacity(detection_count);
@@ -433,16 +457,18 @@ pub extern "system" fn Java_ru_dronegcs_testlab_UltralyticsTrackerNative_nativeU
 
     let features = if raw_features.is_empty() { None } else { Some(raw_features.as_slice()) };
     let tracker = unsafe { &mut *(handle as *mut Tracker) };
-    let hits = match tracker.update(
-        pts_ns as u64,
-        frame_width as usize,
-        frame_height as usize,
-        luma,
-        luma_stride as usize,
-        &detections,
-        &recovery_candidates,
-        features,
-    ) {
+    let update_result = if flow_len == 0 {
+        tracker.update(
+            pts_ns as u64, frame_width as usize, frame_height as usize, luma,
+            luma_stride as usize, &detections, &recovery_candidates, features,
+        )
+    } else {
+        tracker.update_with_gmc_flow(
+            pts_ns as u64, frame_width as usize, frame_height as usize, luma,
+            luma_stride as usize, &detections, &recovery_candidates, features, &gmc_pairs,
+        )
+    };
+    let hits = match update_result {
         Ok(value) => value,
         Err(error) => return fail(&mut env, &error.to_string()),
     };
