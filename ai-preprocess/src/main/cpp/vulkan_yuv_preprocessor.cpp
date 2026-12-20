@@ -372,6 +372,7 @@ static_assert(sizeof(GmcHalfParams)==24 && sizeof(GmcCornerParams)==16 &&
 bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     int width,int height,int rowStride,jfloatArray output,JNIEnv* env,int* selectedCount,jfloatArray flowOutput=nullptr) {
     if(!initGmc(r))return false;
+    r->error.clear();
     const int halfWidth=width/2,halfHeight=height/2;
     if(!luma||width<6||height<6||rowStride<width||halfWidth<3||halfHeight<3||
        uint64_t(halfWidth)*uint64_t(halfHeight)>2000000ull) {
@@ -1965,6 +1966,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcStatus(JNIEnv* env
     if(!gRuntime) status="NOT_INITIALIZED | Vulkan YUV Runtime has not been created";
     else if(!gRuntime->gmcInitAttempted) status="NOT_INITIALIZED | GMC pipelines are lazy and have not been requested";
     else if(!gRuntime->gmcInitialized) status="FAILED | "+gRuntime->error;
+    else if(!gRuntime->error.empty()) status="FAILED | "+gRuntime->error;
     else status="READY | Vulkan GMC half-gray + corners + Gaussian pyramid + Scharr + pyramidal LK | maxCandidates=4096 | maxSelected=400";
     return env->NewStringUTF(status.c_str());
 }
