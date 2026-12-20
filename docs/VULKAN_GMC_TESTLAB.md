@@ -30,7 +30,7 @@ Implemented in the Test Lab-only lazy pipelines of the existing Vulkan YUV Runti
 - `vulkan_gmc_corner_compact.comp`: 1%-of-maximum threshold and 3x3 local-maximum candidate compaction; bounded 32768-candidate scratch list, then strongest 400 selected on CPU.
 - `vulkan_gmc_pyrdown.comp`: 5x5 Gaussian pyramid reduction.
 - `vulkan_gmc_scharr.comp`: packed signed-int16 Scharr derivatives for each pyramid level.
-- `vulkan_gmc_lk.comp`: sparse pyramidal LK, one invocation per previous-frame corner, using the CPU reference's 21x21 window, up to 4 levels and 30 iterations. It uses FP32 interpolation/accumulation rather than the CPU's fixed-point rounding, so numerical parity must be measured.
+- `vulkan_gmc_lk.comp`: sparse pyramidal LK, one cooperative 64-lane workgroup per previous-frame corner, using the CPU reference's 21x21 window, up to 4 image levels and 30 iterations. It uses FP32 interpolation/accumulation rather than the CPU's fixed-point rounding, so numerical parity must be measured.
 
 The Kotlin/JNI direct-luma API runs these stages, retains double-buffered pyramid/derivative resources and previous-frame corners, and returns compact LK correspondences. On a GPU-stage failure the Test Lab caller explicitly resets temporal GPU history before falling back to CPU GMC, preventing stale two-frame LK pairs. The GMC pipelines initialize lazily, so the existing production YUV path does not create these pipelines unless the Test Lab GMC API is called. A dedicated Test Lab video benchmark exercises the full frame-to-frame path.
 
@@ -40,7 +40,7 @@ The Kotlin/JNI direct-luma API runs these stages, retains double-buffered pyrami
 4. Run sparse pyramidal Lucas-Kanade on GPU using the existing 21x21 / up-to-3-level / 30-iteration settings (implemented with FP32 arithmetic; fixed-point parity still requires validation).
 5. Read back at most 400 compact point correspondences/statuses (implemented).
 6. Pass valid pairs into the existing Rust similarity RANSAC; keep the warp fit and tracker state on CPU (implemented for Test Lab).
-6. Keep CPU RANSAC, similarity fitting, Kalman filtering, association, lifecycle and track IDs unchanged. GPU flow is passed through a Test Lab-only tracker API; CPU luma GMC remains the fallback/reference when GPU processing fails.
+6. Keep CPU RANSAC, similarity fitting, Kalman filtering, association, lifecycle and track IDs unchanged. GPU flow is passed through a Test Lab-only tracker API; CPU luma GMC remains the fallback/reference when GPU processing fails or fewer than five valid LK pairs remain. The Test Lab resets GPU temporal history before CPU fallback.
 
 The previous frame pyramid and selected corners should remain in persistent GPU buffers between calls. A reset or frame-size change clears GMC history.
 
