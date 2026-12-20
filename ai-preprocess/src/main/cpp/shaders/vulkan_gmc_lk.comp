@@ -48,8 +48,10 @@ vec2 gradAt(int level,int x,int y) {
     int w=p.widths[level],h=p.heights[level];
     if(x<0||y<0||x>=w||y>=h)return vec2(0.0);
     uint v=prevGrad.packed[p.offsets[level]+y*w+x];
-    int gx=int(v<<16)>>16;
-    int gy=int(v)>>16;
+    int gx=int(v&65535u);
+    int gy=int(v>>16u);
+    if(gx>=32768)gx-=65536;
+    if(gy>=32768)gy-=65536;
     return vec2(float(gx),float(gy));
 }
 vec2 gradBilinear(int level,vec2 pos) {
