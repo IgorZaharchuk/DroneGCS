@@ -1,6 +1,5 @@
 package ru.dronegcs.ai.backend.litert;
 
-import java.nio.ByteBuffer;
 
 /** JNI entry points for the pinned Ultralytics tracker used by production AI profiles. */
 public final class UltralyticsTrackerNative {
