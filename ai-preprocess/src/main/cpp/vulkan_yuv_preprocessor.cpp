@@ -74,6 +74,7 @@ struct Runtime {
     VkDevice device=VK_NULL_HANDLE;
     VkQueue queue=VK_NULL_HANDLE;
     uint32_t queueFamily=0;
+    uint32_t apiVersion=VK_API_VERSION_1_0;
     VkCommandPool commandPool=VK_NULL_HANDLE;
     VkCommandBuffer command=VK_NULL_HANDLE;
     VkFence fence=VK_NULL_HANDLE;
@@ -258,6 +259,7 @@ bool init(Runtime* r) {
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName="DroneGCS Vulkan YUV";
     app.apiVersion=std::min(loaderApiVersion,VK_API_VERSION_1_1);
+    r->apiVersion=app.apiVersion;
     VkInstanceCreateInfo ii{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ii.pApplicationInfo=&app;
     VkResult vr=vkCreateInstance(&ii,nullptr,&r->instance);
@@ -335,7 +337,7 @@ bool initGmc(Runtime* r) {
     r->gmcInitAttempted=true;
     VkPhysicalDeviceProperties properties{};
     vkGetPhysicalDeviceProperties(r->physical,&properties);
-    if(properties.apiVersion>=VK_API_VERSION_1_1) {
+    if(r->apiVersion>=VK_API_VERSION_1_1 && properties.apiVersion>=VK_API_VERSION_1_1) {
         VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
         VkPhysicalDeviceProperties2 properties2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
         properties2.pNext=&subgroup;
