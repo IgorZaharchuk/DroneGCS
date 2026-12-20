@@ -374,7 +374,7 @@ class CameraAiTestActivity : ComponentActivity() {
                             if (now - lastFileLogAtMs >= 5_000L) {
                                 lastFileLogAtMs = now
                                 AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_ai_metrics",
-                                    "capture_fps=%.1f; ai_fps=%.1f; inference_ms=%.1f; preprocess_ms=%s; frame_age_ms=%s; submitted=$submitted; replaced=$dropped; detections=${detections.size}; frame=${result.sourceWidth}x${result.sourceHeight}".format(Locale.US, captureFps, fps, aiWorkMs, preprocessMs.formatOrNA(), frameAgeMs.formatOrNA()))
+                                    "capture_fps=%.1f; ai_fps=%.1f; inference_ms=%.1f; preprocess_ms=%s; frame_age_ms=%s; submitted=$submitted; replaced=$dropped; detections=${detections.size}; frame=${result.sourceWidth}x${result.sourceHeight}; backend=${result.diagnostics ?: "n/a"}".format(Locale.US, captureFps, fps, aiWorkMs, preprocessMs.formatOrNA(), frameAgeMs.formatOrNA()))
                             }
                             runOnUiThread {
                                 detectionOverlay.setDetections(
