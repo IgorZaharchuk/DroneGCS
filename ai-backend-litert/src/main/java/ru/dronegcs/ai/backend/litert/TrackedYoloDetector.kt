@@ -98,7 +98,9 @@ class TrackedYoloDetector(context: Context) : Detector {
                 ?: error("P3 INT8 scale missing")
             val zero = Regex("p3ZeroPoint=(-?\\d+)").find(initReport)?.groupValues?.get(1)?.toIntOrNull()
                 ?: error("P3 INT8 zero point missing")
-            check(scale > 0.0 && scale.isFinite() && zero in -128..127)
+            check(scale.isFinite() && kotlin.math.abs(scale - 0.020) < 0.0005 && zero == -114) {
+                "Unexpected YOLO26n W8A8 P3 quantization: scale=$scale zeroPoint=$zero"
+            }
         }
         check(VulkanYuvPreprocessor.setGmcSortMode(1)) { "GPU GMC fused bitonic selector initialization failed" }
         check(VulkanYuvPreprocessor.setGmcLkTileMode(3)) { "GPU GMC tile-reuse mode initialization failed" }
