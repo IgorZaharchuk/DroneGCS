@@ -160,14 +160,20 @@ class TrackedYoloDetector(context: Context) : Detector {
             YoloOutputTensor(intArrayOf(1, CLASS_COUNT + 4, candidateCount), tensor),
             transform(frame.width, frame.height, frame.rotationDegrees),
         )
-        val detections = decoded.trackerCandidates.take(MAX_DETECTIONS)
+        // YOLO boxes and P3 sample points use the upright, rotated inference image.
+        // GMC and Ultralytics tracker use the original sensor-frame luma coordinates.
+        val modelDetections = decoded.trackerCandidates.take(MAX_DETECTIONS)
+        val detections = modelDetections.map { it.copy(box = rotateBoxToSensor(it.box, frame.rotationDegrees)) }
+        val recoveryCandidates = decoded.recoveryCandidates.map {
+            it.copy(box = rotateBoxToSensor(it.box, frame.rotationDegrees))
+        }
         var sampleMs = 0.0
         var trackerMs = 0.0
-        val features = if (detections.isEmpty()) FloatArray(0) else FloatArray(detections.size * 256)
-        if (detections.isNotEmpty()) {
+        val features = if (modelDetections.isEmpty()) FloatArray(0) else FloatArray(modelDetections.size * 256)
+        if (modelDetections.isNotEmpty()) {
             val sampleStarted = SystemClock.elapsedRealtimeNanos()
             val sampleReport = VulkanYuvPreprocessor.sampleP3Features(
-                samplePoints(detections, frame.width, frame.height, frame.rotationDegrees),
+                samplePoints(modelDetections, frame.width, frame.height, frame.rotationDegrees),
                 features,
             )
             sampleMs = elapsedMs(sampleStarted)
@@ -211,7 +217,7 @@ class TrackedYoloDetector(context: Context) : Detector {
                 frameWidth = frame.width,
                 frameHeight = frame.height,
                 detections = detections,
-                recoveryCandidates = decoded.recoveryCandidates,
+                recoveryCandidates = recoveryCandidates,
                 p3Descriptors = features,
                 gmcFlowRows = compactFlowForTracker,
             )
@@ -250,7 +256,7 @@ class TrackedYoloDetector(context: Context) : Detector {
             diagnostics = buildString {
                 append("Backend: ${if (frame.pixelFormat == PixelFormat.NV21) "NV21" else "YUV_420_888"} → Vulkan CHW FP32 → one FastRPC copy → Qualcomm HTP\n")
                 append("HTP/P3: $initReport\nStages: $nativeReport\n")
-                append("Tracked: ${tracked.size}/${detections.size} | P3 sample %.3f ms | tracker %.3f ms".format(
+                append("Tracked: ${tracked.size}/${modelDetections.size} | P3 sample %.3f ms | tracker %.3f ms".format(
                     Locale.US, sampleMs, trackerMs,
                 ))
                 append("\nUltralytics Rust tracker; P3 4×64→256; cameraMotionWarp=Vulkan GPU LK → Rust RANSAC; cpuGmcFallback=false; looseNmsRecovery=true; separateReID=false")
@@ -279,6 +285,15 @@ class TrackedYoloDetector(context: Context) : Detector {
     }
 
     private fun failGmc(message: String): Nothing = error(message)
+
+    /** Convert an upright/display-space normalized box back to sensor-frame coordinates. */
+    private fun rotateBoxToSensor(box: NormalizedBox, rotationDegrees: Int): NormalizedBox =
+        when (((rotationDegrees % 360) + 360) % 360) {
+            90 -> NormalizedBox(box.top, 1f - box.right, box.bottom, 1f - box.left)
+            180 -> NormalizedBox(1f - box.right, 1f - box.bottom, 1f - box.left, 1f - box.top)
+            270 -> NormalizedBox(1f - box.bottom, box.left, 1f - box.top, box.right)
+            else -> box
+        }
 
     private fun transform(width: Int, height: Int, rotationDegrees: Int): LetterboxTransform {
         val rotation = ((rotationDegrees % 360) + 360) % 360
