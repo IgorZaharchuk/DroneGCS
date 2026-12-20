@@ -105,48 +105,20 @@ object VulkanYuvPreprocessor {
     private external fun nativeGmcStatus(): String
 
     /**
-     * Test Lab GMC frame path. Returns up to 400 current corners and LK
-     * correspondences for the previous frame. flowOutput stores 400 records
-     * of (previousX, previousY, currentX, currentY, valid).
+     * GPU-only corner top-400 and pyramidal LK. CPU receives only the final
+     * compact flow records required by Rust similarity RANSAC.
+     * Returns valid flow count, or -1 on failure.
      */
     fun processGmcFrameDirect(
-        luma: ByteBuffer,
-        offset: Int,
-        limit: Int,
-        rowStride: Int,
-        width: Int,
-        height: Int,
-        cornersOutput: FloatArray,
-        flowOutput: FloatArray,
-    ): Int = if (NativeYuvPreprocessor.available && luma.isDirect &&
-        cornersOutput.size >= 1200 && flowOutput.size >= 2000) {
-        nativeProcessGmcFrameDirect(luma, offset, limit, rowStride, width, height, cornersOutput, flowOutput)
-    } else {
-        -1
-    }
+        luma: ByteBuffer, offset: Int, limit: Int, rowStride: Int,
+        width: Int, height: Int, flowOutput: FloatArray,
+    ): Int = if (NativeYuvPreprocessor.available && luma.isDirect && flowOutput.size >= 2000) {
+        nativeProcessGmcFrameDirect(luma, offset, limit, rowStride, width, height, flowOutput)
+    } else -1
 
     private external fun nativeProcessGmcFrameDirect(
         input: ByteBuffer, offset: Int, limit: Int, rowStride: Int,
-        width: Int, height: Int, cornersOutput: FloatArray, flowOutput: FloatArray,
-    ): Int
-
-    fun detectGmcCornersDirect(
-        luma: ByteBuffer,
-        offset: Int,
-        limit: Int,
-        rowStride: Int,
-        width: Int,
-        height: Int,
-        output: FloatArray,
-    ): Int = if (NativeYuvPreprocessor.available && luma.isDirect && output.size >= 1200) {
-        nativeDetectGmcCornersDirect(luma, offset, limit, rowStride, width, height, output)
-    } else {
-        -1
-    }
-
-    private external fun nativeDetectGmcCornersDirect(
-        input: ByteBuffer, offset: Int, limit: Int, rowStride: Int,
-        width: Int, height: Int, output: FloatArray,
+        width: Int, height: Int, flowOutput: FloatArray,
     ): Int
 
     private external fun nativeProcessNv21Direct(

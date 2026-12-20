@@ -182,6 +182,10 @@ void main() {
     if(pointIndex>=uint(p.pointCount))return;
     if(lane==0u)originalPoint=vec2(points.xy[pointIndex*2u],points.xy[pointIndex*2u+1u]);
     barrier();
+    if(any(isnan(originalPoint))||any(isinf(originalPoint))){
+        if(lane==0u){uint b=pointIndex*5u;flow.values[b]=0.0;flow.values[b+1u]=0.0;flow.values[b+2u]=0.0;flow.values[b+3u]=0.0;flow.values[b+4u]=0.0;}
+        return;
+    }
     if(lane==0u)nextPoint=vec2(0.0);
     barrier();
     bool valid=true;

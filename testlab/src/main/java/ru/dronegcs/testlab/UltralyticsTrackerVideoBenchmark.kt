@@ -59,7 +59,6 @@ internal object UltralyticsTrackerVideoBenchmark {
         val p3SampleMs: List<Double>,
         val trackerMs: List<Double>,
         val gmcMs: List<Double>,
-        val gmcCorners: List<Double>,
         val gmcValidFlow: List<Double>,
         val gmcFallbackFrames: Int,
         val detections: Long,
@@ -114,7 +113,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                 check(pass.ptsNs == results.first().ptsNs) { "${pass.model} source PTS mismatch" }
             }
             outputFile.bufferedWriter().use { writer ->
-                writer.appendLine("model,input_size,row_type,frame_index,pts_ns,frame_crc32,detections_count,tracked_count,detection_index,track_id,class_id,class,confidence,left_px,top_px,right_px,bottom_px,htp_ms,decode_ms,p3_lock_ms,p3_sample_ms,tracker_ms,gmc_ms,gmc_corners,gmc_valid_flow")
+                writer.appendLine("model,input_size,row_type,frame_index,pts_ns,frame_crc32,detections_count,tracked_count,detection_index,track_id,class_id,class,confidence,left_px,top_px,right_px,bottom_px,htp_ms,decode_ms,p3_lock_ms,p3_sample_ms,tracker_ms,gmc_ms,gmc_valid_flow")
                 results.forEach { pass -> pass.csvRows.forEach(writer::appendLine) }
             }
             val report = results.joinToString("\n") { pass ->
@@ -130,7 +129,6 @@ internal object UltralyticsTrackerVideoBenchmark {
                     "P3SampleWallMs[p50/p95/max]=${stats(pass.p3SampleMs)}; " +
                     "TrackerUpdateMs[p50/p95/max]=${stats(pass.trackerMs)}; " +
                     "VulkanGmcMs[p50/p95/max]=${stats(pass.gmcMs)}; " +
-                    "GmcCorners[p50/p95/max]=${stats(pass.gmcCorners)}; " +
                     "GmcValidLK[p50/p95/max]=${stats(pass.gmcValidFlow)}; gmcCpuFallbackFrames=${pass.gmcFallbackFrames}; " +
                     "thermalEnd=${thermalName(pass.finalThermal)}"
             }
@@ -232,11 +230,9 @@ internal object UltralyticsTrackerVideoBenchmark {
             val p3SampleTimes = ArrayList<Double>()
             val trackerTimes = ArrayList<Double>()
             val gmcTimes = ArrayList<Double>()
-            val gmcCornerCounts = ArrayList<Double>()
             val gmcFlowCounts = ArrayList<Double>()
             var gmcFallbackFrames = 0
             var gmcHistoryPrimed = false
-            val gmcCornersOutput = FloatArray(1200)
             val gmcFlowOutput = FloatArray(2000)
             val lives = linkedMapOf<Long, TrackLife>()
             var detectionTotal = 0L
@@ -305,21 +301,20 @@ internal object UltralyticsTrackerVideoBenchmark {
                     }
 
                     val gmcStarted = SystemClock.elapsedRealtimeNanos()
-                    val gmcCornerCount = VulkanYuvPreprocessor.processGmcFrameDirect(
+                    val gmcResult = VulkanYuvPreprocessor.processGmcFrameDirect(
                         luma = lumaBuffer,
                         offset = lumaBuffer.position(),
                         limit = lumaBuffer.limit(),
                         rowStride = plane.rowStride,
                         width = frame.width,
                         height = frame.height,
-                        cornersOutput = gmcCornersOutput,
                         flowOutput = gmcFlowOutput,
                     )
                     val gmcMs = elapsedMs(gmcStarted)
-                    val gmcValidFlowCount = if (gmcCornerCount >= 0) {
+                    val gmcValidFlowCount = if (gmcResult >= 0) {
                         (0 until 400).count { gmcFlowOutput[it * 5 + 4] > 0.5f }
                     } else 0
-                    val gmcNeedsFallback = gmcCornerCount < 0 || (gmcHistoryPrimed && gmcValidFlowCount <= 4)
+                    val gmcNeedsFallback = gmcResult < 0 || (gmcHistoryPrimed && gmcValidFlowCount <= 4)
                     val gmcFlowForTracker = when {
                         gmcNeedsFallback -> {
                             gmcFallbackFrames++
@@ -363,7 +358,6 @@ internal object UltralyticsTrackerVideoBenchmark {
                         p3SampleTimes += p3SampleMs
                         trackerTimes += trackerMs
                         gmcTimes += gmcMs
-                        gmcCornerCounts += gmcCornerCount.coerceAtLeast(0).toDouble()
                         gmcFlowCounts += gmcValidFlowCount.toDouble()
                         detectionTotal += detections.size
                         trackedTotal += tracked.size
@@ -404,7 +398,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                                 fmt(p3SampleMs),
                                 fmt(trackerMs),
                                 fmt(gmcMs),
-                                gmcCornerCount.coerceAtLeast(0).toString(),
+                                gmcValidFlowCount.toString(),
                                 gmcValidFlowCount.toString(),
                             ).joinToString(",")
                         }
@@ -414,7 +408,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                         detections.size.toString(), tracked.size.toString(),
                         "", "", "", "", "", "", "", "", "",
                         fmt(htpRunMs), fmt(decodeMs), fmt(p3LockMs), fmt(p3SampleMs), fmt(trackerMs),
-                        fmt(gmcMs), gmcCornerCount.coerceAtLeast(0).toString(), gmcValidFlowCount.toString(),
+                        fmt(gmcMs), gmcValidFlowCount.toString(),
                     ).joinToString(",")
                     measuredFrame++
 
@@ -434,7 +428,7 @@ internal object UltralyticsTrackerVideoBenchmark {
             check(checksums.size == ptsValues.size && checksums.size == htpRunTimes.size) { "$modelName frame/timing count mismatch" }
             return PassResult(
                 modelName, checksums, ptsValues, csvRows, inputSize, htpRunTimes, decodeTimes, p3LockTimes, p3SampleTimes,
-                trackerTimes, gmcTimes, gmcCornerCounts, gmcFlowCounts, gmcFallbackFrames,
+                trackerTimes, gmcTimes, gmcFlowCounts, gmcFallbackFrames,
                 detectionTotal, trackedTotal, lives, maxActive, channels, initMs, thermalStatus(power),
             )
         } finally {

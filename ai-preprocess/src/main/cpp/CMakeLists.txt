@@ -81,6 +81,22 @@ add_custom_command(
     DEPENDS ${VULKAN_GMC_SCHARR_SHADER} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py
     VERBATIM
 )
+
+set(VULKAN_GMC_SORT_SHADER ${CMAKE_CURRENT_SOURCE_DIR}/shaders/vulkan_gmc_candidate_sort.comp)
+set(VULKAN_GMC_SORT_SPV ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_candidate_sort.comp.spv)
+set(VULKAN_GMC_SORT_HEADER ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_candidate_sort_spv.h)
+add_custom_command(OUTPUT ${VULKAN_GMC_SORT_HEADER}
+    COMMAND ${GLSLC_EXECUTABLE} --target-env=vulkan1.0 -O ${VULKAN_GMC_SORT_SHADER} -o ${VULKAN_GMC_SORT_SPV}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py ${VULKAN_GMC_SORT_SPV} ${VULKAN_GMC_SORT_HEADER} VulkanGmcCandidateSortSpirv
+    DEPENDS ${VULKAN_GMC_SORT_SHADER} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py VERBATIM)
+set(VULKAN_GMC_SELECT_SHADER ${CMAKE_CURRENT_SOURCE_DIR}/shaders/vulkan_gmc_candidate_select.comp)
+set(VULKAN_GMC_SELECT_SPV ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_candidate_select.comp.spv)
+set(VULKAN_GMC_SELECT_HEADER ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_candidate_select_spv.h)
+add_custom_command(OUTPUT ${VULKAN_GMC_SELECT_HEADER}
+    COMMAND ${GLSLC_EXECUTABLE} --target-env=vulkan1.0 -O ${VULKAN_GMC_SELECT_SHADER} -o ${VULKAN_GMC_SELECT_SPV}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py ${VULKAN_GMC_SELECT_SPV} ${VULKAN_GMC_SELECT_HEADER} VulkanGmcCandidateSelectSpirv
+    DEPENDS ${VULKAN_GMC_SELECT_SHADER} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py VERBATIM)
+
 set(VULKAN_GMC_LK_SHADER ${CMAKE_CURRENT_SOURCE_DIR}/shaders/vulkan_gmc_lk.comp)
 set(VULKAN_GMC_LK_SPV ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_lk.comp.spv)
 set(VULKAN_GMC_LK_HEADER ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_lk_spv.h)
@@ -92,7 +108,7 @@ add_custom_command(
     DEPENDS ${VULKAN_GMC_LK_SHADER} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py
     VERBATIM
 )
-add_custom_target(dronegcs_vulkan_shaders DEPENDS ${VULKAN_SMOKE_HEADER} ${VULKAN_YUV_HEADER} ${VULKAN_GMC_CORNER_HEADER} ${VULKAN_GMC_HALF_HEADER} ${VULKAN_GMC_COMPACT_HEADER} ${VULKAN_GMC_PYRDOWN_HEADER} ${VULKAN_GMC_SCHARR_HEADER} ${VULKAN_GMC_LK_HEADER})
+add_custom_target(dronegcs_vulkan_shaders DEPENDS ${VULKAN_SMOKE_HEADER} ${VULKAN_YUV_HEADER} ${VULKAN_GMC_CORNER_HEADER} ${VULKAN_GMC_HALF_HEADER} ${VULKAN_GMC_COMPACT_HEADER} ${VULKAN_GMC_SORT_HEADER} ${VULKAN_GMC_SELECT_HEADER} ${VULKAN_GMC_PYRDOWN_HEADER} ${VULKAN_GMC_SCHARR_HEADER} ${VULKAN_GMC_LK_HEADER})
 
 add_library(dronegcs_yuv_preprocess SHARED yuv_preprocessor.cpp nv21_preprocessor.cpp yolo_score_reducer.cpp vulkan_compute_backend.cpp vulkan_yuv_preprocessor.cpp)
 add_dependencies(dronegcs_yuv_preprocess dronegcs_vulkan_shaders)

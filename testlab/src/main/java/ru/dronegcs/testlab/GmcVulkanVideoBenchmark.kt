@@ -29,10 +29,8 @@ internal object GmcVulkanVideoBenchmark {
         }
         val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
         var source: VirtualVideoSource? = null
-        val corners = FloatArray(1200)
         val flow = FloatArray(2000)
         val timings = ArrayList<Double>()
-        val cornerCounts = ArrayList<Double>()
         val flowCounts = ArrayList<Double>()
         val displacements = ArrayList<Double>()
         val cpuTimings = ArrayList<Double>()
@@ -47,7 +45,7 @@ internal object GmcVulkanVideoBenchmark {
             VulkanYuvPreprocessor.resetGmcHistory()
             source = VirtualVideoSource(context)
             csv.bufferedWriter().use { writer ->
-                writer.appendLine("frame,pts_ns,frame_crc32,gmc_wall_ms,caller_cpu_ms,corners,valid_flow,mean_flow_px")
+                writer.appendLine("frame,pts_ns,frame_crc32,gmc_wall_ms,caller_cpu_ms,valid_flow,mean_flow_px")
                 while (true) {
                     if (shouldStop()) throw Stop("Cancelled at frame $frames")
                     val thermal = thermalStatus(power)
@@ -70,7 +68,6 @@ internal object GmcVulkanVideoBenchmark {
                             rowStride = plane.rowStride,
                             width = frame.width,
                             height = frame.height,
-                            cornersOutput = corners,
                             flowOutput = flow,
                         )
                         val elapsed = (SystemClock.elapsedRealtimeNanos() - started) / 1_000_000.0
@@ -78,17 +75,6 @@ internal object GmcVulkanVideoBenchmark {
                         val cpuElapsed = if (cpuStarted >= 0L && cpuEnded >= cpuStarted) (cpuEnded - cpuStarted) / 1_000_000.0 else 0.0
                         check(count in 0..400) {
                             "GPU GMC frame failed (count=$count): ${VulkanYuvPreprocessor.gmcStatus()}"
-                        }
-                        val halfWidth = frame.width / 2
-                        val halfHeight = frame.height / 2
-                        for (i in 0 until count) {
-                            val x = corners[i * 3]
-                            val y = corners[i * 3 + 1]
-                            val score = corners[i * 3 + 2]
-                            check(x.isFinite() && y.isFinite() && score.isFinite() &&
-                                x >= 0f && x < halfWidth && y >= 0f && y < halfHeight && score > 0f) {
-                                "Invalid GPU corner at frame=$frames index=$i: ($x,$y,$score)"
-                            }
                         }
                         var validFlow = 0
                         var displacementSum = 0.0
@@ -111,18 +97,17 @@ internal object GmcVulkanVideoBenchmark {
                         writer.appendLine(
                             listOf(
                                 frames.toString(), frame.timestampNs.toString(), checksum.toString(),
-                                fmt(elapsed), fmt(cpuElapsed), count.toString(), validFlow.toString(), fmt(meanFlow),
+                                fmt(elapsed), fmt(cpuElapsed), validFlow.toString(), fmt(meanFlow),
                             ).joinToString(","),
                         )
                         timings += elapsed
                         cpuTimings += cpuElapsed
-                        cornerCounts += count.toDouble()
                         flowCounts += validFlow.toDouble()
                         if (validFlow > 0) displacements += meanFlow
                         frames++
                         TestLabProgress.report(
-                            "Vulkan GMC · pyramid + corners + LK",
-                            "corners=$count · LK=$validFlow · ${fmt(elapsed)} ms",
+                            "Vulkan GMC · GPU top-400 + LK",
+                            "validLK=$validFlow · ${fmt(elapsed)} ms",
                             1, 1, frames, 0,
                         )
                     } finally {
@@ -139,7 +124,6 @@ internal object GmcVulkanVideoBenchmark {
                 "benchmark=vulkan-gmc-video; source=testvideo-v1.mp4; frames=$frames; " +
                     "gmcStatus=$status; syntheticShift=$syntheticSummary; " +
                     "gmcWallMs[p50/p95/max]=${stats(timings)}; " +
-                    "corners[p50/p95/max]=${stats(cornerCounts)}; " +
                     "validLK[p50/p95/max]=${stats(flowCounts)}; " +
                     "meanFlowPx[p50/p95/max]=${stats(displacements)}; " +
                     "callerCpuMs[p50/p95/max]=${stats(cpuTimings)}; thermalStart=${thermalName(thermalStart)}; thermalEnd=${thermalName(thermalEnd)}; " +
@@ -174,18 +158,17 @@ internal object GmcVulkanVideoBenchmark {
             buffer.flip()
             return buffer
         }
-        val corners = FloatArray(1200)
         val flow = FloatArray(2000)
         val first = frame(0)
         val firstCount = VulkanYuvPreprocessor.processGmcFrameDirect(
-            first, 0, first.limit(), width, width, height, corners, flow,
+            first, 0, first.limit(), width, width, height, flow,
         )
-        check(firstCount > 4) { "Synthetic GMC frame produced too few corners: $firstCount" }
+        check(firstCount >= 0) { "Synthetic first GMC frame failed: $firstCount" }
         val moved = frame(6)
         val secondCount = VulkanYuvPreprocessor.processGmcFrameDirect(
-            moved, 0, moved.limit(), width, width, height, corners, flow,
+            moved, 0, moved.limit(), width, width, height, flow,
         )
-        check(secondCount > 4) { "Shifted synthetic GMC frame produced too few corners: $secondCount" }
+        check(secondCount > 4) { "Shifted synthetic GMC frame produced too few valid LK correspondences: $secondCount" }
         val dx = ArrayList<Double>()
         val dy = ArrayList<Double>()
         for (i in 0 until 400) {
@@ -205,7 +188,7 @@ internal object GmcVulkanVideoBenchmark {
         check(abs(medianDx - 3.0) < 1.0 && abs(medianDy) < 1.0) {
             "Synthetic +6px luma shift should produce about +3px half-res flow; observed dx=$medianDx dy=$medianDy"
         }
-        return "corners=$firstCount/$secondCount,validLK=${dx.size},medianHalfFlow=${fmt(medianDx)}/${fmt(medianDy)}"
+        return "validLK=${dx.size},medianHalfFlow=${fmt(medianDx)}/${fmt(medianDy)}"
     }
 
     private fun frameChecksum(frame: ru.dronegcs.ai.core.VideoFrame): Long {
