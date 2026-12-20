@@ -59,7 +59,18 @@ add_custom_command(
     DEPENDS ${VULKAN_GMC_COMPACT_SHADER} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py
     VERBATIM
 )
-add_custom_target(dronegcs_vulkan_shaders DEPENDS ${VULKAN_SMOKE_HEADER} ${VULKAN_YUV_HEADER} ${VULKAN_GMC_CORNER_HEADER} ${VULKAN_GMC_HALF_HEADER} ${VULKAN_GMC_COMPACT_HEADER})
+set(VULKAN_GMC_PYRDOWN_SHADER ${CMAKE_CURRENT_SOURCE_DIR}/shaders/vulkan_gmc_pyrdown.comp)
+set(VULKAN_GMC_PYRDOWN_SPV ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_pyrdown.comp.spv)
+set(VULKAN_GMC_PYRDOWN_HEADER ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_pyrdown_spv.h)
+add_custom_command(
+    OUTPUT ${VULKAN_GMC_PYRDOWN_HEADER}
+    COMMAND ${GLSLC_EXECUTABLE} --target-env=vulkan1.0 -O ${VULKAN_GMC_PYRDOWN_SHADER} -o ${VULKAN_GMC_PYRDOWN_SPV}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py
+            ${VULKAN_GMC_PYRDOWN_SPV} ${VULKAN_GMC_PYRDOWN_HEADER} VulkanGmcPyrdownSpirv
+    DEPENDS ${VULKAN_GMC_PYRDOWN_SHADER} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py
+    VERBATIM
+)
+add_custom_target(dronegcs_vulkan_shaders DEPENDS ${VULKAN_SMOKE_HEADER} ${VULKAN_YUV_HEADER} ${VULKAN_GMC_CORNER_HEADER} ${VULKAN_GMC_HALF_HEADER} ${VULKAN_GMC_COMPACT_HEADER} ${VULKAN_GMC_PYRDOWN_HEADER})
 
 add_library(dronegcs_yuv_preprocess SHARED yuv_preprocessor.cpp nv21_preprocessor.cpp yolo_score_reducer.cpp vulkan_compute_backend.cpp vulkan_yuv_preprocessor.cpp)
 add_dependencies(dronegcs_yuv_preprocess dronegcs_vulkan_shaders)
