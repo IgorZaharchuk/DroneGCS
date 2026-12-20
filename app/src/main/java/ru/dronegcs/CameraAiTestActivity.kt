@@ -301,8 +301,10 @@ class CameraAiTestActivity : ComponentActivity() {
                 }
                 val analysisBuilder = ImageAnalysis.Builder()
                     .setResolutionSelector(fullHdSelector)
-                    // Keep the analysis buffer in the camera sensor's native orientation.
-                    // GPU GMC and the tracker then share one unrotated coordinate space.
+                    // CameraX 1.5+ emits NV21-formatted YUV_420_888 planes.
+                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_NV21)
+                    // Keep analysis in sensor-native orientation so GPU GMC and tracker
+                    // share one unrotated coordinate system.
                     .setTargetRotation(sensorTargetRotation)
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 // ImageAnalysis.Builder has no target-FPS API. The Preview use case
@@ -501,37 +503,30 @@ class CameraAiTestActivity : ComponentActivity() {
                 val output = PhoneCameraNv21Pool.acquire(size) ?: return null
                 try {
                     val yPlane = image.planes[0]
-                    val uPlane = image.planes[1]
-                    val vPlane = image.planes[2]
+                    val vuPlane = image.planes[2]
+                    require(yPlane.pixelStride == 1 && vuPlane.pixelStride == 2) {
+                        "CameraX NV21 output has unexpected plane strides: Y=${yPlane.pixelStride}, VU=${vuPlane.pixelStride}"
+                    }
                     val y = yPlane.buffer.duplicate()
-                    val u = uPlane.buffer.duplicate()
-                    val v = vPlane.buffer.duplicate()
+                    val vu = vuPlane.buffer.duplicate()
                     val yBase = y.position()
-                    val uBase = u.position()
-                    val vBase = v.position()
+                    val vuBase = vu.position()
+                    val yRow = ByteArray(width)
+                    val vuRow = ByteArray(width)
                     output.clear()
                     output.limit(size)
 
-                    // CameraX exposes YUV_420_888; repack only the camera-format
-                    // layout into the NV21 contract consumed by the shared GPU path.
+                    // CameraX documents plane[2] as the interleaved VU byte stream.
+                    // Copy visible rows into one packed direct NV21 buffer; no RGB or Bitmap path.
                     for (row in 0 until height) {
-                        val sourceRow = (crop.top + row) * yPlane.rowStride
-                        for (column in 0 until width) {
-                            val index = yBase + sourceRow + (crop.left + column) * yPlane.pixelStride
-                            output.put(y.get(index))
-                        }
+                        y.position(yBase + (crop.top + row) * yPlane.rowStride + crop.left)
+                        y.get(yRow)
+                        output.put(yRow)
                     }
-                    val chromaWidth = width / 2
-                    val chromaHeight = height / 2
-                    for (row in 0 until chromaHeight) {
-                        val sourceRowU = (crop.top / 2 + row) * uPlane.rowStride
-                        val sourceRowV = (crop.top / 2 + row) * vPlane.rowStride
-                        for (column in 0 until chromaWidth) {
-                            val sourceColumnU = (crop.left / 2 + column) * uPlane.pixelStride
-                            val sourceColumnV = (crop.left / 2 + column) * vPlane.pixelStride
-                            output.put(v.get(vBase + sourceRowV + sourceColumnV))
-                            output.put(u.get(uBase + sourceRowU + sourceColumnU))
-                        }
+                    for (row in 0 until height / 2) {
+                        vu.position(vuBase + (crop.top / 2 + row) * vuPlane.rowStride + crop.left)
+                        vu.get(vuRow)
+                        output.put(vuRow)
                     }
                     output.flip()
                     return CameraXVideoFrame(image, output, width, height)
