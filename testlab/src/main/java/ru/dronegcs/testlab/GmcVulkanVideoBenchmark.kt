@@ -2,6 +2,7 @@ package ru.dronegcs.testlab
 
 import android.content.Context
 import android.os.Build
+import android.os.Debug
 import android.os.PowerManager
 import android.os.SystemClock
 import ru.dronegcs.ai.core.PixelFormat
@@ -34,6 +35,9 @@ internal object GmcVulkanVideoBenchmark {
         val cornerCounts = ArrayList<Double>()
         val flowCounts = ArrayList<Double>()
         val displacements = ArrayList<Double>()
+        val cpuTimings = ArrayList<Double>()
+        val thermalStart = thermalStatus(power)
+        var thermalEnd = thermalStart
         val csv = File(context.filesDir, "vulkan-gmc-video.csv")
         csv.delete()
         var frames = 0
@@ -47,6 +51,7 @@ internal object GmcVulkanVideoBenchmark {
                 while (true) {
                     if (shouldStop()) throw Stop("Cancelled at frame $frames")
                     val thermal = thermalStatus(power)
+                    thermalEnd = thermal
                     if (thermal >= 3) throw Stop("Thermal stop at frame $frames: ${thermalName(thermal)}")
                     val frame = checkNotNull(source).nextFrameOrNull() ?: break
                     try {
@@ -56,6 +61,7 @@ internal object GmcVulkanVideoBenchmark {
                         val plane = frame.planes.single()
                         val input = plane.buffer
                         check(input.isDirect) { "GMC luma input must be a direct buffer" }
+                        val cpuStarted = Debug.threadCpuTimeNanos()
                         val started = SystemClock.elapsedRealtimeNanos()
                         val count = VulkanYuvPreprocessor.processGmcFrameDirect(
                             luma = input,
@@ -68,6 +74,7 @@ internal object GmcVulkanVideoBenchmark {
                             flowOutput = flow,
                         )
                         val elapsed = (SystemClock.elapsedRealtimeNanos() - started) / 1_000_000.0
+                        val cpuElapsed = (Debug.threadCpuTimeNanos() - cpuStarted) / 1_000_000.0
                         check(count in 0..400) {
                             "GPU GMC frame failed (count=$count): ${VulkanYuvPreprocessor.gmcStatus()}"
                         }
@@ -107,6 +114,7 @@ internal object GmcVulkanVideoBenchmark {
                             ).joinToString(","),
                         )
                         timings += elapsed
+                        cpuTimings += cpuElapsed
                         cornerCounts += count.toDouble()
                         flowCounts += validFlow.toDouble()
                         if (validFlow > 0) displacements += meanFlow
@@ -133,6 +141,7 @@ internal object GmcVulkanVideoBenchmark {
                     "corners[p50/p95/max]=${stats(cornerCounts)}; " +
                     "validLK[p50/p95/max]=${stats(flowCounts)}; " +
                     "meanFlowPx[p50/p95/max]=${stats(displacements)}; " +
+                    "callerCpuMs[p50/p95/max]=${stats(cpuTimings)}; thermalStart=${thermalName(thermalStart)}; thermalEnd=${thermalName(thermalEnd)}; " +
                     "csv=vulkan-gmc-video.csv (Test Lab files)",
             )
         } catch (stop: Stop) {
