@@ -1734,6 +1734,29 @@ jfloatArray output,jint tw,jint th,jfloat pad) {
     if(!dispatch(r,p,bytes,output,env))return JNI_FALSE;
     return JNI_TRUE;
 }
+extern "C" JNIEXPORT jint JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeDetectGmcCornersDirect(
+JNIEnv* env,jobject,jobject input,jint offset,jint limit,jint rowStride,jint width,jint height,jfloatArray output) {
+    if(!input||!output||width<6||height<6||rowStride<width||offset<0||limit<offset)return -1;
+    auto* source=static_cast<const uint8_t*>(env->GetDirectBufferAddress(input));
+    const jlong capacity=env->GetDirectBufferCapacity(input);
+    const uint64_t required=uint64_t(height-1)*uint64_t(rowStride)+uint64_t(width);
+    if(!source||capacity<0||limit>capacity||required>uint64_t(limit-offset)||required>UINT32_MAX||
+       env->GetArrayLength(output)<1200)return -1;
+    std::lock_guard<std::mutex> lock(gMutex);
+    Runtime* r=runtime();
+    if(!r)return -1;
+    if(!runGmcCornerPipeline(r,source+offset,static_cast<size_t>(limit-offset),
+        width,height,rowStride,output,env))return -1;
+    // The result count is the number of non-zero score triplets in the fixed-size output.
+    jfloat values[1200];
+    env->GetFloatArrayRegion(output,0,1200,values);
+    if(env->ExceptionCheck())return -1;
+    jint count=0;
+    for(int i=0;i<400;i++)if(values[i*3+2]>0.0f)count++;
+    return count;
+}
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInfo(JNIEnv* env,jobject) {
     std::lock_guard<std::mutex> lock(gMutex);Runtime* r=runtime();
