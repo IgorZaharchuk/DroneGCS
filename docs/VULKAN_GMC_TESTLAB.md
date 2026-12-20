@@ -63,6 +63,10 @@ Add Vulkan timestamp-query instrumentation around:
 
 Record timestamp support and valid timestamp bits. Keep full-call wall time and caller-thread CPU time separate. Retrieve all query results after the existing submission fence; do not add a per-stage wait or extra submission merely for profiling.
 
+### Sort comparison test
+
+Test Lab menu entry `gmc-sort-ablation` runs the reference per-pass bitonic network and fused-workgroup bitonic network over the same source video. It verifies matching frame CRC32 and PTS sequences, records wall time, caller-thread CPU time, GPU sort+select timestamps, valid LK counts and thermal end state in `gmc-sort-ablation.csv`. The native mode switch resets temporal GMC history between passes. The full tracker benchmark uses fused-workgroup bitonic by default on this branch.
+
 ### Candidate-selection alternatives
 
 The first code optimization is a fused-workgroup bitonic network: each 256-lane workgroup performs the initial 2..256 local network in shared memory, while only cross-workgroup compare distances remain separate dispatches; the <=128 merge tail is fused into one local dispatch per global stage. This reduces the command sequence from 136 compare dispatches to 36 for 32,768 candidates (1 initial local + 28 cross-workgroup + 7 local merge-tail dispatches), preserving the bitonic comparator and score/pixel tie-break. A host-side algorithm simulation was checked against the original network for 512, 1,024, 2,048 and 32,768 keys; shader compilation and Adreno runtime parity still require validation.
