@@ -269,6 +269,7 @@ class CameraAiTestActivity : ComponentActivity() {
 
                 val previewBuilder = Preview.Builder()
                     .setResolutionSelector(fullHdSelector)
+                    .setTargetRotation(displayRotation)
                 Camera2Interop.Extender(previewBuilder).setSessionCaptureCallback(
                     object : CameraCaptureSession.CaptureCallback() {
                         override fun onCaptureCompleted(
