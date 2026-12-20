@@ -53,6 +53,8 @@ class TrackedYoloDetector(
     )
     private var output: FloatArray? = null
     private var tracker: UltralyticsTrackerSession? = null
+    private val gmcFlowOutput = FloatArray(2000)
+    private var gmcHistoryPrimed = false
     private var initReport = "Not initialized"
     private var closed = false
 
@@ -61,10 +63,9 @@ class TrackedYoloDetector(
 
     override fun initialize() {
         check(!closed && initReport == "Not initialized")
-        require(
-            (inputSize == 960 && modelAsset == "yolo11n-960-ultralytics-tracker.tflite") ||
-                (inputSize == 1280 && modelAsset == "yolo26n-1280-w8a8-ultralytics-tracker.tflite")
-        ) { "Unsupported production tracker profile: $modelAsset @ $inputSize" }
+        require(inputSize == 1280 && modelAsset == "yolo26n-1280-w8a8-ultralytics-tracker.tflite") {
+            "Production supports only YOLO26n W8A8 1280"
+        }
         check(VulkanYuvPreprocessor.deviceInfo().startsWith("READY | ")) {
             "Vulkan unavailable: ${VulkanYuvPreprocessor.deviceInfo()}"
         }
@@ -105,7 +106,13 @@ class TrackedYoloDetector(
                 ?: error("P3 INT8 zero point missing")
             check(scale > 0.0 && scale.isFinite() && zero in -128..127)
         }
+        check(VulkanYuvPreprocessor.setGmcSortMode(1)) { "GPU GMC fused bitonic selector initialization failed" }
+        check(VulkanYuvPreprocessor.setGmcLkTileMode(3)) { "GPU GMC tile-reuse mode initialization failed" }
+        check(VulkanYuvPreprocessor.setGmcLkWorkgroupSize(128)) { "GPU GMC 128-lane LK initialization failed" }
+        check(VulkanYuvPreprocessor.setGmcLkVectorizedLoads(false)) { "GPU GMC scalar tile-load configuration failed" }
+        check(VulkanYuvPreprocessor.setGmcLkEarlyExit(false)) { "GPU GMC full-iteration LK configuration failed" }
         tracker = UltralyticsTrackerSession()
+        gmcHistoryPrimed = false
     }
 
     override fun detect(frame: VideoFrame): InferenceResult {
@@ -116,7 +123,6 @@ class TrackedYoloDetector(
         val plane = frame.planes.single()
         val input = plane.buffer
         require(input.isDirect) { "NV21 input must be a direct ByteBuffer" }
-        val lumaBuffer = input.slice()
         val startedNs = SystemClock.elapsedRealtimeNanos()
         val tensor = checkNotNull(output)
         val nativeReport = VulkanYuvPreprocessor.runReducedCopyNv21Htp(
@@ -147,16 +153,37 @@ class TrackedYoloDetector(
             }
             normalizeFeatures(features)
         }
+        val gmcStarted = SystemClock.elapsedRealtimeNanos()
+        val gmcResult = VulkanYuvPreprocessor.processGmcFrameDirect(
+            luma = input,
+            offset = input.position(),
+            limit = input.limit(),
+            rowStride = plane.rowStride,
+            width = frame.width,
+            height = frame.height,
+            flowOutput = gmcFlowOutput,
+        )
+        val gmcMs = elapsedMs(gmcStarted)
+        if (gmcResult < 0) {
+            failGmc("Vulkan GPU GMC dispatch failed: ${VulkanYuvPreprocessor.gmcStatus()}")
+        }
+        val gmcValidFlowCount = (0 until 400).count { gmcFlowOutput[it * 5 + 4] > 0.5f }
+        val hadGmcHistory = gmcHistoryPrimed
+        if (hadGmcHistory && gmcValidFlowCount <= 4) {
+            failGmc("Vulkan GPU GMC produced only $gmcValidFlowCount valid LK pairs")
+        }
+        gmcHistoryPrimed = true
+        val compactFlowForTracker = if (hadGmcHistory) gmcFlowOutput else FloatArray(0)
+
         val trackerStarted = SystemClock.elapsedRealtimeNanos()
         val tracks = checkNotNull(tracker).update(
             ptsNs = frame.timestampNs,
             frameWidth = frame.width,
             frameHeight = frame.height,
-            lumaBuffer = lumaBuffer,
-            lumaStride = plane.rowStride,
             detections = detections,
             recoveryCandidates = decoded.recoveryCandidates,
             p3Descriptors = features,
+            gmcFlowRows = compactFlowForTracker,
         )
         trackerMs = elapsedMs(trackerStarted)
         val tracked = tracks.map { item ->
@@ -195,7 +222,8 @@ class TrackedYoloDetector(
                 append("Tracked: ${tracked.size}/${detections.size} | P3 sample %.3f ms | tracker %.3f ms".format(
                     Locale.US, sampleMs, trackerMs,
                 ))
-                append("\nUltralytics Rust tracker; P3 4×64→256; cameraMotionWarp=sparseOptFlow-Y-plane; looseNmsRecovery=true; separateReID=false")
+                append("\nUltralytics Rust tracker; P3 4×64→256; cameraMotionWarp=Vulkan GPU LK → Rust RANSAC; cpuGmcFallback=false; looseNmsRecovery=true; separateReID=false")
+                append("\nGPU GMC: %.3f ms | valid LK pairs=%d | %s".format(Locale.US, gmcMs, gmcValidFlowCount, VulkanYuvPreprocessor.gmcTimingInfo()))
                 append("\nE2E ms: %.2f | cpuFallback=false".format(Locale.US, elapsedMs(startedNs)))
             },
         )
@@ -208,7 +236,16 @@ class TrackedYoloDetector(
         output = null
         tracker?.close()
         tracker = null
+        gmcHistoryPrimed = false
+        VulkanYuvPreprocessor.resetGmcHistory()
         VulkanYuvPreprocessor.shutdown()
+    }
+
+    private fun failGmc(message: String): Nothing {
+        gmcHistoryPrimed = false
+        VulkanYuvPreprocessor.resetGmcHistory()
+        tracker?.reset()
+        error(message)
     }
 
     private fun transform(width: Int, height: Int, rotationDegrees: Int): LetterboxTransform {
