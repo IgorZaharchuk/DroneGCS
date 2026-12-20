@@ -379,6 +379,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     }
     const size_t required=size_t(height-1)*size_t(rowStride)+size_t(width);
     if(inputBytes<required||required>UINT32_MAX){r->error="GMC luma plane bounds or allocation overflow";return false;}
+    if(flowOutput&&env->GetArrayLength(flowOutput)<2000){r->error="GMC flow output must contain at least 2000 floats";return false;}
 
     int widths[4]={halfWidth,0,0,0},heights[4]={halfHeight,0,0,0},offsets[4]={0,0,0,0};
     int levels=1;
@@ -396,14 +397,27 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     }
     if(totalPixels>SIZE_MAX/sizeof(uint32_t)){r->error="GMC pyramid allocation overflow";return false;}
     const size_t pixels=size_t(halfWidth)*size_t(halfHeight);
-    const int slot=r->gmcPreviousSlot<0?0:1-r->gmcPreviousSlot;
+    const int previousSlot=r->gmcPreviousSlot;
+    const int slot=previousSlot<0?0:1-previousSlot;
     if(!ensureBuffer(r,&r->gmcLuma,required)||
        !ensureBuffer(r,&r->gmcScores,pixels*sizeof(uint32_t))||
        !ensureBuffer(r,&r->gmcMaximum,sizeof(uint32_t))||
        !ensureBuffer(r,&r->gmcCandidates,std::min<size_t>(pixels,4096u)*sizeof(uint32_t)*2u)||
        !ensureBuffer(r,&r->gmcCandidateCount,sizeof(uint32_t))||
        !ensureBuffer(r,&r->gmcPyramid[slot],totalPixels*sizeof(uint32_t))||
-       !ensureBuffer(r,&r->gmcGradients[slot],totalPixels*sizeof(uint32_t)))return false;
+       !ensureBuffer(r,&r->gmcGradients[slot],totalPixels*sizeof(uint32_t))||
+       !ensureBuffer(r,&r->gmcPoints[slot],400u*2u*sizeof(float))||
+       !ensureBuffer(r,&r->gmcFlow,400u*5u*sizeof(float)))return false;
+
+    bool runLk=flowOutput&&previousSlot>=0&&r->gmcPointCounts[previousSlot]>0;
+    if(runLk){
+        runLk=r->gmcLevelCounts[previousSlot]==levels;
+        for(int level=0;runLk&&level<levels;level++){
+            runLk=r->gmcPyramidWidths[previousSlot][level]==widths[level]&&
+                  r->gmcPyramidHeights[previousSlot][level]==heights[level];
+        }
+        if(runLk&&!ensureBuffer(r,&r->gmcPoints[previousSlot],400u*2u*sizeof(float)))return false;
+    }
 
     std::memcpy(r->gmcLuma.mapped,luma,required);
     *static_cast<uint32_t*>(r->gmcMaximum.mapped)=0u;
@@ -420,7 +434,15 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
         {r->gmcCandidateCount.handle,0,r->gmcCandidateCount.size}};
     VkDescriptorBufferInfo pyrdownInfos[2]={{pyramid.handle,0,pyramid.size},{pyramid.handle,0,pyramid.size}};
     VkDescriptorBufferInfo scharrInfos[2]={{pyramid.handle,0,pyramid.size},{gradients.handle,0,gradients.size}};
-    VkWriteDescriptorSet writes[13]{};
+    VkDescriptorBufferInfo lkInfos[5]{};
+    if(runLk){
+        lkInfos[0]={r->gmcPyramid[previousSlot].handle,0,r->gmcPyramid[previousSlot].size};
+        lkInfos[1]={pyramid.handle,0,pyramid.size};
+        lkInfos[2]={r->gmcGradients[previousSlot].handle,0,r->gmcGradients[previousSlot].size};
+        lkInfos[3]={r->gmcPoints[previousSlot].handle,0,r->gmcPoints[previousSlot].size};
+        lkInfos[4]={r->gmcFlow.handle,0,r->gmcFlow.size};
+    }
+    VkWriteDescriptorSet writes[18]{};
     auto addWrites=[&](VkDescriptorSet set,VkDescriptorBufferInfo* infos,uint32_t count,uint32_t first){
         for(uint32_t i=0;i<count;i++){
             auto& w=writes[first+i]; w.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -433,7 +455,8 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     addWrites(r->gmcCompactDescriptorSet,compactInfos,4,5);
     addWrites(r->gmcPyrdownDescriptorSet,pyrdownInfos,2,9);
     addWrites(r->gmcScharrDescriptorSet,scharrInfos,2,11);
-    vkUpdateDescriptorSets(r->device,13,writes,0,nullptr);
+    if(runLk)addWrites(r->gmcLkDescriptorSet,lkInfos,5,13);
+    vkUpdateDescriptorSets(r->device,runLk?18:13,writes,0,nullptr);
 
     VkResult vr=vkWaitForFences(r->device,1,&r->fence,VK_TRUE,UINT64_MAX);
     if(vr!=VK_SUCCESS){r->error=vkError("vkWaitForFences(GMC)",vr);return false;}
@@ -446,9 +469,11 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     vr=vkBeginCommandBuffer(r->command,&begin);
     if(vr!=VK_SUCCESS){r->error=vkError("vkBeginCommandBuffer(GMC)",vr);return false;}
 
-    VkBufferMemoryBarrier hostBarriers[3]{};
-    Buffer* hostBuffers[3]={&r->gmcLuma,&r->gmcMaximum,&r->gmcCandidateCount};
-    for(int i=0;i<3;i++){
+    VkBufferMemoryBarrier hostBarriers[4]{};
+    Buffer* hostBuffers[4]={&r->gmcLuma,&r->gmcMaximum,&r->gmcCandidateCount,
+        runLk?&r->gmcPoints[previousSlot]:nullptr};
+    const uint32_t hostCount=runLk?4u:3u;
+    for(uint32_t i=0;i<hostCount;i++){
         auto& barrier=hostBarriers[i]; barrier.sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
         barrier.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT;
         barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
@@ -456,11 +481,11 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
         barrier.buffer=hostBuffers[i]->handle; barrier.offset=0; barrier.size=hostBuffers[i]->size;
     }
     vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-        0,0,nullptr,3,hostBarriers,0,nullptr);
+        0,0,nullptr,hostCount,hostBarriers,0,nullptr);
 
-    VkBufferMemoryBarrier reuseBarriers[4]{};
-    Buffer* reuseBuffers[4]={&pyramid,&gradients,&r->gmcScores,&r->gmcCandidates};
-    for(int i=0;i<4;i++){
+    VkBufferMemoryBarrier reuseBarriers[5]{};
+    Buffer* reuseBuffers[5]={&pyramid,&gradients,&r->gmcScores,&r->gmcCandidates,&r->gmcFlow};
+    for(int i=0;i<5;i++){
         auto& barrier=reuseBarriers[i]; barrier.sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
         barrier.srcAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_HOST_READ_BIT;
         barrier.dstAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
@@ -468,7 +493,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
         barrier.buffer=reuseBuffers[i]->handle; barrier.offset=0; barrier.size=reuseBuffers[i]->size;
     }
     vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_HOST_BIT,
-        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,4,reuseBarriers,0,nullptr);
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,5,reuseBarriers,0,nullptr);
 
     GmcHalfParams hp{width,height,rowStride,halfWidth,halfHeight,offsets[0]};
     vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcHalfPipeline);
@@ -530,16 +555,46 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
         vkCmdDispatch(r->command,(widths[level]+15)/16,(heights[level]+15)/16,1);
     }
 
-    VkBufferMemoryBarrier hostRead[2]{};
-    Buffer* readBuffers[2]={&r->gmcCandidates,&r->gmcCandidateCount};
-    for(int i=0;i<2;i++){
+    if(runLk){
+        VkBufferMemoryBarrier previousBarriers[2]{};
+        Buffer* previousBuffers[2]={&r->gmcPyramid[previousSlot],&r->gmcGradients[previousSlot]};
+        for(int i=0;i<2;i++){
+            auto& barrier=previousBarriers[i]; barrier.sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+            barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT; barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
+            barrier.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+            barrier.buffer=previousBuffers[i]->handle; barrier.offset=0; barrier.size=previousBuffers[i]->size;
+        }
+        vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            0,0,nullptr,2,previousBarriers,0,nullptr);
+        GmcLkParams lp{};
+        for(int level=0;level<levels;level++){
+            lp.widths[level]=widths[level]; lp.heights[level]=heights[level]; lp.offsets[level]=offsets[level];
+        }
+        lp.levels=levels; lp.pointCount=r->gmcPointCounts[previousSlot];
+        vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcLkPipeline);
+        vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcLkPipelineLayout,0,1,
+            &r->gmcLkDescriptorSet,0,nullptr);
+        vkCmdPushConstants(r->command,r->gmcLkPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(lp),&lp);
+        vkCmdDispatch(r->command,(lp.pointCount+63)/64,1,1);
+        VkBufferMemoryBarrier flowReady{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+        flowReady.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT; flowReady.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+        flowReady.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; flowReady.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+        flowReady.buffer=r->gmcFlow.handle; flowReady.offset=0; flowReady.size=r->gmcFlow.size;
+        vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
+            0,0,nullptr,1,&flowReady,0,nullptr);
+    }
+
+    VkBufferMemoryBarrier hostRead[3]{};
+    Buffer* readBuffers[3]={&r->gmcCandidates,&r->gmcCandidateCount,&r->gmcFlow};
+    const uint32_t readCount=runLk?3u:2u;
+    for(uint32_t i=0;i<readCount;i++){
         auto& barrier=hostRead[i]; barrier.sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
         barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT; barrier.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
         barrier.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
         barrier.buffer=readBuffers[i]->handle; barrier.offset=0; barrier.size=readBuffers[i]->size;
     }
     vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
-        0,0,nullptr,2,hostRead,0,nullptr);
+        0,0,nullptr,readCount,hostRead,0,nullptr);
     vr=vkEndCommandBuffer(r->command);
     if(vr!=VK_SUCCESS){r->error=vkError("vkEndCommandBuffer(GMC)",vr);return false;}
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO}; submit.commandBufferCount=1; submit.pCommandBuffers=&r->command;
@@ -547,7 +602,8 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     if(vr!=VK_SUCCESS){r->error=vkError("vkQueueSubmit(GMC)",vr);return false;}
     vr=vkWaitForFences(r->device,1,&r->fence,VK_TRUE,UINT64_MAX);
     if(vr!=VK_SUCCESS){r->error=vkError("vkWaitForFences(GMC compute)",vr);return false;}
-    if(!invalidate(r,r->gmcCandidates)||!invalidate(r,r->gmcCandidateCount))return false;
+    if(!invalidate(r,r->gmcCandidates)||!invalidate(r,r->gmcCandidateCount)||
+       (runLk&&!invalidate(r,r->gmcFlow)))return false;
 
     const uint32_t candidateCount=*static_cast<const uint32_t*>(r->gmcCandidateCount.mapped);
     if(candidateCount>std::min<size_t>(pixels,4096u)){
@@ -565,14 +621,29 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     }
     std::sort(selected.begin(),selected.end(),stronger);
     if(!output||env->GetArrayLength(output)<1200){r->error="GMC corner output must contain at least 1200 floats";return false;}
-    std::array<jfloat,1200> points{};
+    std::array<jfloat,1200> pointsOut{};
     for(size_t i=0;i<selected.size();i++){
-        points[i*3]=static_cast<jfloat>(selected[i].index%uint32_t(halfWidth));
-        points[i*3+1]=static_cast<jfloat>(selected[i].index/uint32_t(halfWidth));
-        float score=0.0f; std::memcpy(&score,&selected[i].scoreBits,sizeof(score)); points[i*3+2]=score;
+        const float x=static_cast<float>(selected[i].index%uint32_t(halfWidth));
+        const float y=static_cast<float>(selected[i].index/uint32_t(halfWidth));
+        pointsOut[i*3]=x; pointsOut[i*3+1]=y;
+        float score=0.0f; std::memcpy(&score,&selected[i].scoreBits,sizeof(score)); pointsOut[i*3+2]=score;
+        static_cast<float*>(r->gmcPoints[slot].mapped)[i*2]=x;
+        static_cast<float*>(r->gmcPoints[slot].mapped)[i*2+1]=y;
     }
-    env->SetFloatArrayRegion(output,0,static_cast<jsize>(points.size()),points.data());
+    for(size_t i=selected.size();i<400;i++){
+        static_cast<float*>(r->gmcPoints[slot].mapped)[i*2]=0.0f;
+        static_cast<float*>(r->gmcPoints[slot].mapped)[i*2+1]=0.0f;
+    }
+    if(!flush(r,r->gmcPoints[slot]))return false;
+    env->SetFloatArrayRegion(output,0,static_cast<jsize>(pointsOut.size()),pointsOut.data());
     if(env->ExceptionCheck())return false;
+    if(flowOutput){
+        std::array<jfloat,2000> flowValues{};
+        if(runLk)std::memcpy(flowValues.data(),r->gmcFlow.mapped,sizeof(flowValues));
+        env->SetFloatArrayRegion(flowOutput,0,static_cast<jsize>(flowValues.size()),flowValues.data());
+        if(env->ExceptionCheck())return false;
+    }
+    r->gmcPointCounts[slot]=static_cast<int>(selected.size());
     r->gmcLevelCounts[slot]=levels;
     for(int level=0;level<levels;level++){
         r->gmcPyramidWidths[slot][level]=widths[level];
