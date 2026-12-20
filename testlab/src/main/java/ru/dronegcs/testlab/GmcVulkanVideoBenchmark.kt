@@ -47,7 +47,7 @@ internal object GmcVulkanVideoBenchmark {
             VulkanYuvPreprocessor.resetGmcHistory()
             source = VirtualVideoSource(context)
             csv.bufferedWriter().use { writer ->
-                writer.appendLine("frame,pts_ns,frame_crc32,gpu_gmc_ms,corners,valid_flow,mean_flow_px")
+                writer.appendLine("frame,pts_ns,frame_crc32,gpu_gmc_ms,caller_cpu_ms,corners,valid_flow,mean_flow_px")
                 while (true) {
                     if (shouldStop()) throw Stop("Cancelled at frame $frames")
                     val thermal = thermalStatus(power)
@@ -111,7 +111,7 @@ internal object GmcVulkanVideoBenchmark {
                         writer.appendLine(
                             listOf(
                                 frames.toString(), frame.timestampNs.toString(), checksum.toString(),
-                                fmt(elapsed), count.toString(), validFlow.toString(), fmt(meanFlow),
+                                fmt(elapsed), fmt(cpuElapsed), count.toString(), validFlow.toString(), fmt(meanFlow),
                             ).joinToString(","),
                         )
                         timings += elapsed
