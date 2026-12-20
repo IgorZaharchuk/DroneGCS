@@ -376,7 +376,7 @@ class UvcCaptureActivity : FragmentActivity() {
             return
         }
         activeUsbDeviceId = expectedDeviceId
-        AppFileLogger.log(this, "uvc_session_open_requested", "device_id=$expectedDeviceId; format=$requestedFormat; target=1920x1080@60")
+        AppFileLogger.log(this, "uvc_session_open_requested", "device_id=$expectedDeviceId; format=$FORMAT_MJPEG; target=1920x1080@60")
         statusOverlay.visibility = View.GONE
         // Start with MJPEG, then retry YUY2/YUYV if no frames arrive.
         // AUSBC may silently fall back internally; do not persist an unverified transport format.
