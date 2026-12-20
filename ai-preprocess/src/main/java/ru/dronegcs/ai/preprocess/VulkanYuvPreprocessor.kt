@@ -91,6 +91,30 @@ object VulkanYuvPreprocessor {
         output,targetWidth,targetHeight,padValue,
     )
 
+    /**
+     * Test Lab GMC corner detector: direct luma plane -> Vulkan half-gray,
+     * structure-tensor response and 3x3 NMS. Writes up to 400 (x,y,score)
+     * triplets in half-resolution coordinates; returns -1 on failure.
+     */
+    fun detectGmcCornersDirect(
+        luma: ByteBuffer,
+        offset: Int,
+        limit: Int,
+        rowStride: Int,
+        width: Int,
+        height: Int,
+        output: FloatArray,
+    ): Int = if (NativeYuvPreprocessor.available && luma.isDirect && output.size >= 1200) {
+        nativeDetectGmcCornersDirect(luma, offset, limit, rowStride, width, height, output)
+    } else {
+        -1
+    }
+
+    private external fun nativeDetectGmcCornersDirect(
+        input: ByteBuffer, offset: Int, limit: Int, rowStride: Int,
+        width: Int, height: Int, output: FloatArray,
+    ): Int
+
     private external fun nativeProcessNv21Direct(
         input: ByteBuffer, inputOffset: Int, inputLimit: Int, rowStride: Int,
         width: Int, height: Int, rotationDegrees: Int,
