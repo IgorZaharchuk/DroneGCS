@@ -185,3 +185,14 @@ Before calling this configuration production-ready:
 - Run production build/tests and on-device tests with moving-camera footage,
   including thermal/load and recovery tests.
 - Do not treat the static CCTV benchmark as full UAV operational validation.
+
+
+PHONE CAMERA AI TEST (DIAGNOSTIC INPUT)
+-------------------------------------
+- The main screen exposes "Open phone camera AI test".
+- Uses the rear CameraX camera for live preview and latest-frame-only analysis.
+- Detector is the same production TrackedYoloDetector: YOLO26n W8A8 1280, FastRPC one-copy, HTP BURST, VTCM MAX, P3 INT8 and Vulkan GPU GMC. No YOLO11n profile or CPU compute fallback is present.
+- CameraX YUV_420_888 is repacked into a bounded, pooled direct NV21 buffer because the production detector input contract is packed NV21. This is camera pixel-format packing only; model preprocessing remains on Vulkan and inference remains on HTP.
+- The camera test requests 1920x1080 where supported, permits CameraX's closest supported lower resolution, and selects the highest AE FPS range advertised by Camera2. Actual negotiated preview/analysis sizes and FPS range are shown in diagnostics; 60 FPS is not assumed.
+- Accelerator/runtime errors stop the diagnostic AI processor (fail-closed). The camera preview remains available; restart the phone-camera test to reinitialize the same HTP/Vulkan path.
+- This diagnostic does not alter the USB/UVC capture path or flight guidance.
