@@ -321,7 +321,14 @@ class CameraAiTestActivity : ComponentActivity() {
                 cameraAnalysisUseCase = analysis
 
                 frameProcessor = LatestFrameProcessor(
-                    detector = TrackedYoloDetector(this),
+                    detector = TrackedYoloDetector(this) { stage ->
+                        AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_ai_init_stage", "stage=$stage")
+                        runOnUiThread {
+                            statusView.text = "Phone camera AI test\\n$stage…\\n" +
+                                "$cameraModeDiagnostics\\n" +
+                                "Captured frames: ${captureFrameCount.get()} | AI results: $receivedFrames"
+                        }
+                    },
                     onResult = { result ->
                         receivedFrames++
                         val now = SystemClock.elapsedRealtime()
