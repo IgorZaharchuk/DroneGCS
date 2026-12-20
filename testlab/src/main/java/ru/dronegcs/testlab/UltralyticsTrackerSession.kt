@@ -33,6 +33,7 @@ internal class UltralyticsTrackerSession(
         detections: List<Detection>,
         recoveryCandidates: List<Detection> = emptyList(),
         p3Descriptors: FloatArray? = null,
+        gmcFlow: FloatArray? = null,
     ): List<NativeTrackedDetection> {
         check(handle != 0L) { "Tracker session is closed" }
         require(frameWidth > 0 && frameHeight > 0 && lumaStride >= frameWidth)
@@ -71,6 +72,7 @@ internal class UltralyticsTrackerSession(
             rows,
             recoveryRows,
             features,
+            gmcFlow ?: FloatArray(0),
             outputRows,
             outputIds,
         )
