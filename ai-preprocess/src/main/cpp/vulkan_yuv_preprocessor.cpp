@@ -667,6 +667,17 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     }
     vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
         0,0,nullptr,2,candidateInit,0,nullptr);
+    vkCmdFillBuffer(r->command,r->gmcFlow.handle,2000u*sizeof(float),1600u*sizeof(float),0u);
+    VkBufferMemoryBarrier flowMetricsInit{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+    flowMetricsInit.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+    flowMetricsInit.dstAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
+    flowMetricsInit.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+    flowMetricsInit.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+    flowMetricsInit.buffer=r->gmcFlow.handle;
+    flowMetricsInit.offset=2000u*sizeof(float);
+    flowMetricsInit.size=1600u*sizeof(float);
+    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        0,0,nullptr,1,&flowMetricsInit,0,nullptr);
 
     GmcHalfParams hp{width,height,rowStride,halfWidth,halfHeight,offsets[0]};
     vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcHalfPipeline);
@@ -859,12 +870,14 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     }else r->lastGmcGpuTimings="gpuTimestamp=unsupported";
     if(runLk&&!invalidate(r,r->gmcFlow))return false;
     int validFlowCount=0;
-    std::array<jfloat,2000> flowValues{};
+    std::array<jfloat,3600> flowValues{};
     if(runLk){
         std::memcpy(flowValues.data(),r->gmcFlow.mapped,size_t(r->gmcPointCounts[previousSlot])*5u*sizeof(jfloat));
+        if(env->GetArrayLength(flowOutput)>=3600)
+            std::memcpy(flowValues.data()+2000,static_cast<const jfloat*>(r->gmcFlow.mapped)+2000,1600u*sizeof(jfloat));
         for(int i=0;i<r->gmcPointCounts[previousSlot];i++) if(flowValues[size_t(i)*5u+4u]>0.5f) validFlowCount++;
     }
-    env->SetFloatArrayRegion(flowOutput,0,static_cast<jsize>(flowValues.size()),flowValues.data());
+    env->SetFloatArrayRegion(flowOutput,0,env->GetArrayLength(flowOutput)>=3600?3600:2000,flowValues.data());
     if(env->ExceptionCheck())return false;
     r->gmcPointCounts[slot]=400;
     r->gmcLevelCounts[slot]=levels;
