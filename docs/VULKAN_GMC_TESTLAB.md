@@ -84,12 +84,10 @@ Assess spatial coverage, not just score ordering: report occupied image-grid cel
 
 The standalone `gmc-lk-ablation` and `gmc-sort-ablation` entries are replaced by one Test Lab entry: `gmc-lk-optimization-benchmark`. The current shared-tree LK reduction remains the baseline; subgroup arithmetic is disabled and is not part of the selected path.
 
-The suite compares these independent variants against the matching baseline:
-- tile reuse: skip the 22x22 current-image tile reload when the integer LK window origin is unchanged;
-- workgroup size: 32, 64 and 128 lanes per point, using shared-tree reductions;
-- vectorized loads: aligned `uvec4` reads when loading four adjacent current-image tile pixels;
-- incremental tile update: for a one-pixel integer-origin shift, copy the overlapping tile through shared scratch and load only the newly exposed strip; larger shifts fall back to a full load;
-- convergence profiling: record iteration counts for each of the four pyramid levels and compare the existing convergence early-exit against a full 30-iteration reference.
+The focused suite compares the baseline against one combined candidate, selected from the preceding independent measurements:
+- combined candidate: 128-lane shared-tree workgroup plus tile reuse (skip reload when the integer LK window origin is unchanged) and incremental update (for a one-pixel shift, preserve the overlap and load only the newly exposed strip). The combined mode uses tileCache=4; larger shifts still trigger a full refresh.
+- workgroup-size selection: the combined candidate uses the existing 128-lane shader; the reference remains 64 lanes. The rejected 32-lane candidate is not rerun.
+- convergence profiling remains enabled in the CSV; early-exit behavior is held constant between reference and candidate so the combined tile/workgroup effect is isolated.
 
 The A/B runner decodes two identical source streams and alternates reference/candidate block order (AB/BA) in eight-frame blocks. Each pair is checked for matching source PTS and CRC32. The CSV records per-frame wall time, caller CPU time, GPU LK timestamp, valid-flow count, flow CRC32, per-level iteration averages, flow endpoint deltas, source-corner displacement, 4x4 corner coverage, thermal state and Rust CPU RANSAC warp deltas.
 
@@ -130,3 +128,8 @@ No performance claim is accepted from shader timing alone. End-to-end CPU saving
 - Flush/invalidate mapped memory when memory is non-coherent; do not assume UMA implies coherence.
 - Keep readback bounded to compact correspondences; never read back full pyramid or response maps.
 - Retain CPU fallback on Vulkan initialization, dispatch or validation failure.
+
+
+### Combined LK candidate retest
+
+The focused A/B run contains exactly one candidate: combined-tile-reuse-incremental-workgroup-128 (tileCache=4, workgroup=128, vectorized loads disabled, existing convergence early-exit unchanged). The reference is baseline-shared-tree (tileCache=1, workgroup=64). It retains the existing AB/BA eight-frame block interleave, matching PTS/source CRC checks, flow endpoint and valid-mask gates, 4x4 corner coverage, per-level iteration counters, thermal telemetry and Rust RANSAC warp comparison. No production path, subgroup reduction, FastRPC transport or zero-copy behavior changes.

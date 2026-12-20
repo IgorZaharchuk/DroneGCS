@@ -1,5 +1,5 @@
 #version 450
-// Cooperative sparse pyramidal Lucas-Kanade: one 64-lane workgroup per point.
+// Cooperative sparse pyramidal Lucas-Kanade: one 32/64/128-lane workgroup per point.
 // The 21x21 template is held in shared memory rather than per-invocation
 // private arrays. Arithmetic is FP32 (CPU reference uses fixed-point rounding).
 #ifndef GMC_LK_LOCAL_SIZE
@@ -164,7 +164,7 @@ bool trackLevel(int level,vec2 previousPoint,vec2 startPoint,uint lane,uint poin
                 bool onePixelShift=all(lessThanEqual(abs(currentTileDelta),ivec2(1))) &&
                     any(notEqual(currentTileDelta,ivec2(0)));
                 currentTileLoadNeeded=(p.tileCache==1 || currentTileValid==0)?1:
-                    (sameBase?0:((p.tileCache==3 && onePixelShift)?2:1));
+                    (sameBase?0:(((p.tileCache==3 || p.tileCache==4) && onePixelShift)?2:1));
                 if(currentTileLoadNeeded!=0)currentTileBase=requestedBase;
             }
             barrier();

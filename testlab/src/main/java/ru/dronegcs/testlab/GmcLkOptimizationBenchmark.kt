@@ -17,7 +17,7 @@ import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
-/** Test Lab-only interleaved A/B of the five shared-tree LK optimization families. */
+/** Test Lab-only interleaved A/B of the combined tile-cache and 128-lane LK configuration. */
 internal object GmcLkOptimizationBenchmark {
     private const val FLOW_FLOATS = 2000
     private const val METRIC_FLOATS = 1600
@@ -71,12 +71,11 @@ internal object GmcLkOptimizationBenchmark {
         val csv = File(context.filesDir, "gmc-lk-optimization-$stamp.csv")
         val baseline = Config("baseline-shared-tree")
         val variants = listOf(
-            baseline to Config("tile-reuse", tileMode = 2),
-            baseline to Config("workgroup-32", workgroup = 32),
-            baseline to Config("workgroup-128", workgroup = 128),
-            baseline to Config("vectorized-loads", vectorizedLoads = true),
-            baseline to Config("incremental-tile", tileMode = 3),
-            Config("full-30-iterations", earlyExit = false) to Config("convergence-early-exit"),
+            baseline to Config(
+                "combined-tile-reuse-incremental-workgroup-128",
+                workgroup = 128,
+                tileMode = 4,
+            ),
         )
         val summaries = ArrayList<String>()
         var totalFrames = 0

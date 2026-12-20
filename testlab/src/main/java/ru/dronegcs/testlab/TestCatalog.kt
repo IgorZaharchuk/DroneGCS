@@ -43,7 +43,7 @@ internal object TestCatalog {
         LabTest(
             "gmc-lk-optimization-benchmark",
             "AI tracking research",
-            "Interleaved A/B of LK tile reuse, incremental updates, 32/64/128 workgroups, vectorized loads and convergence early-exit; checks flow parity and Rust RANSAC camera motion",
+            "Interleaved A/B: baseline 64-lane full tile refresh versus combined same-origin reuse + incremental one-pixel tile updates + 128-lane workgroup; checks flow parity, spatial coverage and Rust RANSAC camera motion",
         ) { context, shouldStop ->
             GmcLkOptimizationBenchmark.run(context, shouldStop)
         },
