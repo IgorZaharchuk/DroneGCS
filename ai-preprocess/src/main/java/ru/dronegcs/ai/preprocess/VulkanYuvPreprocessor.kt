@@ -114,9 +114,9 @@ object VulkanYuvPreprocessor {
 
     private external fun nativeSetGmcLkMode(mode: Int): Boolean
 
-    /** Test Lab only: 1 = refresh the tile every LK iteration; 2 = reuse while its integer origin is unchanged. */
+    /** Test Lab only: 1 = refresh every iteration; 2 = reuse at the same integer origin; 3 = update a one-pixel shift by loading only the exposed strip. */
     fun setGmcLkTileMode(mode: Int): Boolean =
-        mode in 1..2 && NativeYuvPreprocessor.available && nativeSetGmcLkTileMode(mode)
+        mode in 1..3 && NativeYuvPreprocessor.available && nativeSetGmcLkTileMode(mode)
 
     private external fun nativeSetGmcLkTileMode(mode: Int): Boolean
 

@@ -25,6 +25,9 @@ const float FS=1.0/1048576.0;
 
 shared float patchI[WIN*WIN];
 shared uint currentTile[22*22];
+shared uint currentTileScratch[22*22];
+shared ivec2 currentTileDelta;
+shared int currentTileIncremental;
 shared ivec2 currentTileBase;
 shared vec2 currentTileFrac;
 shared int currentTileValid;
@@ -144,17 +147,36 @@ bool trackLevel(int level,vec2 previousPoint,vec2 startPoint,uint lane) {
             if(lane==0u) {
                 ivec2 requestedBase=ivec2(floor(currentTopLeft));
                 currentTileFrac=fract(currentTopLeft);
-                currentTileLoadNeeded=(p.tileCache==1 || currentTileValid==0 ||
-                    any(notEqual(requestedBase,currentTileBase)))?1:0;
+                currentTileDelta=requestedBase-currentTileBase;
+                bool sameBase=all(equal(requestedBase,currentTileBase));
+                bool onePixelShift=all(lessThanEqual(abs(currentTileDelta),ivec2(1))) &&
+                    any(notEqual(currentTileDelta,ivec2(0)));
+                currentTileLoadNeeded=(p.tileCache==1 || currentTileValid==0)?1:
+                    (sameBase?0:((p.tileCache==3 && onePixelShift)?2:1));
+                currentTileIncremental=currentTileLoadNeeded==2?1:0;
                 if(currentTileLoadNeeded!=0)currentTileBase=requestedBase;
             }
             barrier();
-            if(currentTileLoadNeeded!=0) {
+            if(currentTileLoadNeeded==2) {
+                for(uint t=lane;t<uint(22*22);t+=64u) {
+                    int tx=int(t)%22, ty=int(t)/22;
+                    int oldX=tx+currentTileDelta.x;
+                    int oldY=ty+currentTileDelta.y;
+                    currentTileScratch[t]=(oldX>=0 && oldX<22 && oldY>=0 && oldY<22)
+                        ?currentTile[oldY*22+oldX]
+                        :uint(grayAt(true,level,currentTileBase.x+tx,currentTileBase.y+ty));
+                }
+                barrier();
+                for(uint t=lane;t<uint(22*22);t+=64u)currentTile[t]=currentTileScratch[t];
+                barrier();
+            } else if(currentTileLoadNeeded==1) {
                 for(uint t=lane;t<uint(22*22);t+=64u) {
                     int tx=int(t)%22, ty=int(t)/22;
                     currentTile[t]=uint(grayAt(true,level,currentTileBase.x+tx,currentTileBase.y+ty));
                 }
                 barrier();
+            }
+            if(currentTileLoadNeeded!=0) {
                 if(lane==0u)currentTileValid=1;
                 barrier();
             }

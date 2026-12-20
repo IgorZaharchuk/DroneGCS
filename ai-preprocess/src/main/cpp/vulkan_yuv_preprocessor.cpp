@@ -351,7 +351,7 @@ bool initGmc(Runtime* r) {
     if(properties.limits.maxPerStageDescriptorStorageBuffers<5 ||
        properties.limits.maxDescriptorSetStorageBuffers<5 ||
        properties.limits.maxPushConstantsSize<60 ||
-       properties.limits.maxComputeSharedMemorySize<9000 ||
+       properties.limits.maxComputeSharedMemorySize<12000 ||
        properties.limits.maxComputeWorkGroupInvocations<256 ||
        properties.limits.maxComputeWorkGroupSize[0]<256 ||
        properties.limits.maxComputeWorkGroupSize[1]<16) {
@@ -2179,7 +2179,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkMode(JNIEnv*,
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkTileMode(JNIEnv*,jobject,jint mode) {
-    if(mode<1||mode>2)return JNI_FALSE;
+    if(mode<1||mode>3)return JNI_FALSE;
     std::lock_guard<std::mutex> lock(gMutex);
     Runtime* r=runtime();
     if(!r||!initGmc(r))return JNI_FALSE;
