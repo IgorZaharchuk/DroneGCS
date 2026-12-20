@@ -1939,6 +1939,25 @@ JNIEnv* env,jobject,jobject input,jint offset,jint limit,jint rowStride,jint wid
     return selectedCount;
 }
 
+extern "C" JNIEXPORT jint JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeProcessGmcFrameDirect(
+JNIEnv* env,jobject,jobject input,jint offset,jint limit,jint rowStride,jint width,jint height,
+jfloatArray corners,jfloatArray flow) {
+    if(!input||!corners||!flow||width<6||height<6||rowStride<width||offset<0||limit<offset||
+       env->GetArrayLength(corners)<1200||env->GetArrayLength(flow)<2000)return -1;
+    auto* source=static_cast<const uint8_t*>(env->GetDirectBufferAddress(input));
+    const jlong capacity=env->GetDirectBufferCapacity(input);
+    const uint64_t required=uint64_t(height-1)*uint64_t(rowStride)+uint64_t(width);
+    if(!source||capacity<0||limit>capacity||required>uint64_t(limit-offset)||required>UINT32_MAX)return -1;
+    std::lock_guard<std::mutex> lock(gMutex);
+    Runtime* r=runtime();
+    if(!r)return -1;
+    int selectedCount=0;
+    if(!runGmcCornerPipeline(r,source+offset,static_cast<size_t>(limit-offset),
+        width,height,rowStride,corners,env,&selectedCount,flow))return -1;
+    return selectedCount;
+}
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcStatus(JNIEnv* env,jobject) {
     std::lock_guard<std::mutex> lock(gMutex);
@@ -1946,7 +1965,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcStatus(JNIEnv* env
     if(!gRuntime) status="NOT_INITIALIZED | Vulkan YUV Runtime has not been created";
     else if(!gRuntime->gmcInitAttempted) status="NOT_INITIALIZED | GMC pipelines are lazy and have not been requested";
     else if(!gRuntime->gmcInitialized) status="FAILED | "+gRuntime->error;
-    else status="READY | Vulkan GMC half-gray + corner response + NMS + Gaussian pyramid + Scharr | maxCandidates=4096 | maxSelected=400";
+    else status="READY | Vulkan GMC half-gray + corners + Gaussian pyramid + Scharr + pyramidal LK | maxCandidates=4096 | maxSelected=400";
     return env->NewStringUTF(status.c_str());
 }
 
