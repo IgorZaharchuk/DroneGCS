@@ -21,8 +21,7 @@ float sampleGray(int x, int y) {
     x = reflect101(x, p.width);
     y = reflect101(y, p.height);
     int index = y * p.stride + x;
-    uint word = src.pixels[index >> 2];
-    return float((word >> uint((index & 3) * 8)) & 255u);
+    return float(src.pixels[index] & 255u);
 }
 
 // Exact Sobel scale used by the CPU reference: 1 / (4 * 3 * 255).
