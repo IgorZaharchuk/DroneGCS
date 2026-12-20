@@ -86,6 +86,9 @@ struct Runtime {
     VkDescriptorPool gmcDescriptorPool=VK_NULL_HANDLE;
     VkDescriptorSet gmcHalfDescriptorSet=VK_NULL_HANDLE,gmcCornerDescriptorSet=VK_NULL_HANDLE,gmcCompactDescriptorSet=VK_NULL_HANDLE,gmcPyrdownDescriptorSet=VK_NULL_HANDLE,gmcScharrDescriptorSet=VK_NULL_HANDLE;
     Buffer gmcLuma,gmcHalf,gmcScores,gmcMaximum,gmcCandidates,gmcCandidateCount;
+    Buffer gmcPyramid[2],gmcGradients[2];
+    int gmcPyramidWidths[2][4]{},gmcPyramidHeights[2][4]{},gmcPyramidOffsets[2][4]{},gmcLevelCounts[2]{};
+    int gmcPreviousSlot=-1;
     bool gmcInitialized=false,gmcInitAttempted=false;
     std::string error;
     ~Runtime() {
@@ -124,6 +127,7 @@ struct Runtime {
             };
             release(input); release(output);
             release(gmcLuma); release(gmcHalf); release(gmcScores); release(gmcMaximum); release(gmcCandidates); release(gmcCandidateCount);
+            release(gmcPyramid[0]); release(gmcPyramid[1]); release(gmcGradients[0]); release(gmcGradients[1]);
             if(fence) vkDestroyFence(device,fence,nullptr);
             if(commandPool) vkDestroyCommandPool(device,commandPool,nullptr);
             vkDestroyDevice(device,nullptr);
@@ -294,19 +298,19 @@ bool initGmc(Runtime* r) {
     r->gmcInitAttempted=true;
     VkResult vr=VK_SUCCESS;
     if(!createGmcComputeStage(r,dronegcs::vulkan::VulkanGmcHalfGraySpirv,
-        sizeof(dronegcs::vulkan::VulkanGmcHalfGraySpirv),2,20,
+        sizeof(dronegcs::vulkan::VulkanGmcHalfGraySpirv),2,24,
         &r->gmcHalfShader,&r->gmcHalfDescriptorLayout,&r->gmcHalfPipelineLayout,&r->gmcHalfPipeline) ||
        !createGmcComputeStage(r,dronegcs::vulkan::VulkanGmcCornerResponseSpirv,
-        sizeof(dronegcs::vulkan::VulkanGmcCornerResponseSpirv),3,12,
+        sizeof(dronegcs::vulkan::VulkanGmcCornerResponseSpirv),3,16,
         &r->gmcCornerShader,&r->gmcCornerDescriptorLayout,&r->gmcCornerPipelineLayout,&r->gmcCornerPipeline) ||
        !createGmcComputeStage(r,dronegcs::vulkan::VulkanGmcCornerCompactSpirv,
         sizeof(dronegcs::vulkan::VulkanGmcCornerCompactSpirv),4,12,
         &r->gmcCompactShader,&r->gmcCompactDescriptorLayout,&r->gmcCompactPipelineLayout,&r->gmcCompactPipeline) ||
        !createGmcComputeStage(r,dronegcs::vulkan::VulkanGmcPyrdownSpirv,
-        sizeof(dronegcs::vulkan::VulkanGmcPyrdownSpirv),2,16,
+        sizeof(dronegcs::vulkan::VulkanGmcPyrdownSpirv),2,24,
         &r->gmcPyrdownShader,&r->gmcPyrdownDescriptorLayout,&r->gmcPyrdownPipelineLayout,&r->gmcPyrdownPipeline) ||
        !createGmcComputeStage(r,dronegcs::vulkan::VulkanGmcScharrSpirv,
-        sizeof(dronegcs::vulkan::VulkanGmcScharrSpirv),2,8,
+        sizeof(dronegcs::vulkan::VulkanGmcScharrSpirv),2,16,
         &r->gmcScharrShader,&r->gmcScharrDescriptorLayout,&r->gmcScharrPipelineLayout,&r->gmcScharrPipeline)) return false;
 
     VkDescriptorPoolSize gmcPoolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,13};
