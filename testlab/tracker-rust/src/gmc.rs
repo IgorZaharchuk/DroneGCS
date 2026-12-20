@@ -510,6 +510,32 @@ pub(super) struct Gmc {
 }
 
 impl Gmc {
+    /// Estimate camera motion from GPU-produced sparse LK pairs in half-resolution coordinates.
+    /// CPU RANSAC and the full-resolution warp convention remain identical to the CPU path.
+    pub(super) fn apply_external_flow(&mut self, pairs: &[[f32; 4]], follow: bool) -> Warp {
+        self.prev = None;
+        if !follow {
+            return IDENTITY;
+        }
+        let mut src = Vec::with_capacity(pairs.len());
+        let mut dst = Vec::with_capacity(pairs.len());
+        for pair in pairs {
+            if pair.iter().all(|value| value.is_finite()) {
+                src.push([pair[0], pair[1]]);
+                dst.push([pair[2], pair[3]]);
+            }
+        }
+        if src.len() <= 4 {
+            return IDENTITY;
+        }
+        let Some(mut warp) = similarity(&src, &dst) else {
+            return IDENTITY;
+        };
+        warp[0][2] *= 2.0;
+        warp[1][2] *= 2.0;
+        warp
+    }
+
     /// Estimate frame-to-frame camera motion from a luma plane (Y of NV21/YUV_420_888).
     /// The luma buffer is borrowed for this call; it is not retained after pyramid creation.
     pub(super) fn apply_luma(
@@ -580,6 +606,22 @@ mod tests {
     }
 
     #[test]
+    fn external_half_resolution_flow_uses_cpu_ransac_and_full_resolution_translation() {
+        let mut gmc = Gmc::default();
+        let pairs = [
+            [10.0, 10.0, 13.0, 10.0],
+            [30.0, 10.0, 33.0, 10.0],
+            [10.0, 30.0, 13.0, 30.0],
+            [30.0, 30.0, 33.0, 30.0],
+            [20.0, 20.0, 23.0, 20.0],
+        ];
+        let warp = gmc.apply_external_flow(&pairs, true);
+        assert!((warp[0][2] - 6.0).abs() < 0.1, "{warp:?}");
+        assert!(warp[1][2].abs() < 0.1, "{warp:?}");
+        assert_eq!(gmc.apply_external_flow(&pairs, false), IDENTITY);
+    }
+
+    #[test]
     fn invalid_luma_resets_gmc_history() {
         let (w, h) = (320, 240);
         let mut gmc = Gmc::default();
@@ -588,4 +630,11 @@ mod tests {
         assert_eq!(gmc.apply_luma(&frame, w, h, w - 1, true), IDENTITY);
         assert_eq!(gmc.apply_luma(&frame, w, h, w, true), IDENTITY);
     }
+}
+
+
+/// Fit the same partial-affine RANSAC used by the tracker to externally supplied sparse flow.
+/// Coordinates are half-resolution; the returned warp uses full-resolution translation.
+pub(super) fn estimate_external_flow(pairs: &[[f32; 4]]) -> Warp {
+    Gmc::default().apply_external_flow(pairs, true)
 }
