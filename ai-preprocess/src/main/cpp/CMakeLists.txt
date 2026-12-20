@@ -36,7 +36,30 @@ add_custom_command(
     DEPENDS ${VULKAN_GMC_CORNER_SHADER} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py
     VERBATIM
 )
-add_custom_target(dronegcs_vulkan_shaders DEPENDS ${VULKAN_SMOKE_HEADER} ${VULKAN_YUV_HEADER} ${VULKAN_GMC_CORNER_HEADER})
+
+set(VULKAN_GMC_HALF_SHADER ${CMAKE_CURRENT_SOURCE_DIR}/shaders/vulkan_gmc_half_gray.comp)
+set(VULKAN_GMC_HALF_SPV ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_half_gray.comp.spv)
+set(VULKAN_GMC_HALF_HEADER ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_half_gray_spv.h)
+add_custom_command(
+    OUTPUT ${VULKAN_GMC_HALF_HEADER}
+    COMMAND ${GLSLC_EXECUTABLE} --target-env=vulkan1.0 -O ${VULKAN_GMC_HALF_SHADER} -o ${VULKAN_GMC_HALF_SPV}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py
+            ${VULKAN_GMC_HALF_SPV} ${VULKAN_GMC_HALF_HEADER} VulkanGmcHalfGraySpirv
+    DEPENDS ${VULKAN_GMC_HALF_SHADER} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py
+    VERBATIM
+)
+set(VULKAN_GMC_COMPACT_SHADER ${CMAKE_CURRENT_SOURCE_DIR}/shaders/vulkan_gmc_corner_compact.comp)
+set(VULKAN_GMC_COMPACT_SPV ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_corner_compact.comp.spv)
+set(VULKAN_GMC_COMPACT_HEADER ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_corner_compact_spv.h)
+add_custom_command(
+    OUTPUT ${VULKAN_GMC_COMPACT_HEADER}
+    COMMAND ${GLSLC_EXECUTABLE} --target-env=vulkan1.0 -O ${VULKAN_GMC_COMPACT_SHADER} -o ${VULKAN_GMC_COMPACT_SPV}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py
+            ${VULKAN_GMC_COMPACT_SPV} ${VULKAN_GMC_COMPACT_HEADER} VulkanGmcCornerCompactSpirv
+    DEPENDS ${VULKAN_GMC_COMPACT_SHADER} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py
+    VERBATIM
+)
+add_custom_target(dronegcs_vulkan_shaders DEPENDS ${VULKAN_SMOKE_HEADER} ${VULKAN_YUV_HEADER} ${VULKAN_GMC_CORNER_HEADER} ${VULKAN_GMC_HALF_HEADER} ${VULKAN_GMC_COMPACT_HEADER})
 
 add_library(dronegcs_yuv_preprocess SHARED yuv_preprocessor.cpp nv21_preprocessor.cpp yolo_score_reducer.cpp vulkan_compute_backend.cpp vulkan_yuv_preprocessor.cpp)
 add_dependencies(dronegcs_yuv_preprocess dronegcs_vulkan_shaders)
