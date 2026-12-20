@@ -6,8 +6,13 @@ layout(set=0,binding=0,std430) readonly buffer SourceGray { uint pixels[]; } src
 layout(set=0,binding=1,std430) writeonly buffer ScharrDerivatives { uint packed[]; } dst;
 layout(push_constant) uniform Params { int width; int height; } p;
 
+int reflect101(int v,int n) {
+    if(n<=1)return 0;
+    while(v<0||v>=n){if(v<0)v=-v;else v=2*n-2-v;}
+    return v;
+}
 int sampleGray(int x, int y) {
-    if (x < 0 || y < 0 || x >= p.width || y >= p.height) return 0;
+    x=reflect101(x,p.width); y=reflect101(y,p.height);
     return int(src.pixels[y * p.width + x] & 255u);
 }
 
