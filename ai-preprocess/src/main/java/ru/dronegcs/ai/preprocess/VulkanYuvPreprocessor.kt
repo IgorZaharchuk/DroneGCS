@@ -91,11 +91,6 @@ object VulkanYuvPreprocessor {
         output,targetWidth,targetHeight,padValue,
     )
 
-    /**
-     * Test Lab GMC corner detector: direct luma plane -> Vulkan half-gray,
-     * structure-tensor response and 3x3 NMS. Writes up to 400 (x,y,score)
-     * triplets in half-resolution coordinates; returns -1 on failure.
-     */
     fun resetGmcHistory() { if (NativeYuvPreprocessor.available) nativeResetGmcHistory() }
 
     private external fun nativeResetGmcHistory()

@@ -399,7 +399,6 @@ internal object UltralyticsTrackerVideoBenchmark {
                                 fmt(trackerMs),
                                 fmt(gmcMs),
                                 gmcValidFlowCount.toString(),
-                                gmcValidFlowCount.toString(),
                             ).joinToString(",")
                         }
                     csvRows += listOf(
