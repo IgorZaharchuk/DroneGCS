@@ -394,7 +394,7 @@ internal object GmcLkOptimizationBenchmark {
             label, mode, frame.toString(), sample.ptsNs.toString(), sample.frameCrc.toString(), sample.flowCrc.toString(),
             fmt(sample.wallMs), fmt(sample.cpuMs), fmt(sample.lkMs), sample.valid.toString(), sample.thermal.toString(),
             *sample.iterations.map { fmt(it.toDouble()) }.toTypedArray(),
-            fmt(q.meanFlowDelta), fmt(q.maxFlowDelta), fmt(q.maxSourceDelta), sample.coverage.toString(),
+            fmt(q.meanFlowDelta), fmt(q.maxFlowDelta), fmt(q.maxSourceDelta), Integer.bitCount(sample.coverage).toString(),
             *sample.warp.map { fmt(it.toDouble()) }.toTypedArray(),
             fmt(q.warpLinearDelta), fmt(q.warpTranslationDelta), if (q.accepted) "PASS" else "REJECTED",
         ).joinToString(",")
@@ -462,14 +462,16 @@ internal object GmcLkOptimizationBenchmark {
     }
 
     private fun cornerCoverage(flow: FloatArray, width: Int, height: Int): Int {
-        val cells = BooleanArray(16)
+        var occupiedMask = 0
+        val halfWidth = (width / 2f).coerceAtLeast(1f)
+        val halfHeight = (height / 2f).coerceAtLeast(1f)
         for (i in 0 until 400) {
             val p = i * 5
-            val x = (flow[p] / width * 4f).toInt().coerceIn(0, 3)
-            val y = (flow[p + 1] / height * 4f).toInt().coerceIn(0, 3)
-            cells[y * 4 + x] = true
+            val x = (flow[p] / halfWidth * 4f).toInt().coerceIn(0, 3)
+            val y = (flow[p + 1] / halfHeight * 4f).toInt().coerceIn(0, 3)
+            occupiedMask = occupiedMask or (1 shl (y * 4 + x))
         }
-        return cells.count { it }
+        return occupiedMask
     }
 
     private fun commonValidCount(a: FloatArray, b: FloatArray): Int =
