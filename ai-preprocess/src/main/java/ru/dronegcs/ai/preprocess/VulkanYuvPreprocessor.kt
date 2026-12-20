@@ -283,6 +283,22 @@ object VulkanYuvPreprocessor {
         rotationDegrees, outputSize, padValue, output,
     )
 
+    /** Three CameraX YUV420 planes -> Vulkan CHW FP32 -> one FastRPC HTP input copy. */
+    fun runReducedCopyYuv420Htp(
+        yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
+        uBuffer: ByteBuffer, uPosition: Int, uLimit: Int, uRowStride: Int, uPixelStride: Int,
+        vBuffer: ByteBuffer, vPosition: Int, vLimit: Int, vRowStride: Int, vPixelStride: Int,
+        width: Int, height: Int, rotationDegrees: Int, outputSize: Int, output: FloatArray,
+        padValue: Float = 114f / 255f,
+    ): String = if (listOf(yBuffer, uBuffer, vBuffer).all { it.isDirect }) {
+        nativeRunReducedCopyYuv420Htp(
+            yBuffer,yPosition,yLimit,yRowStride,yPixelStride,
+            uBuffer,uPosition,uLimit,uRowStride,uPixelStride,
+            vBuffer,vPosition,vLimit,vRowStride,vPixelStride,
+            width,height,rotationDegrees,outputSize,padValue,output,
+        )
+    } else "FAIL | YUV420 planes must be direct ByteBuffers"
+
     private external fun nativeInitReducedCopyHtpSession(
         modelPath: String, nativeLibraryDir: String, inputSize: Int, vtcmSizeMb: Int,
     ): String
@@ -301,6 +317,14 @@ object VulkanYuvPreprocessor {
 
     private external fun nativeRunReducedCopyNv21Htp(
         input: ByteBuffer, inputOffset: Int, inputLimit: Int, rowStride: Int,
+        width: Int, height: Int, rotationDegrees: Int, inputSize: Int,
+        padValue: Float, output: FloatArray,
+    ): String
+
+    private external fun nativeRunReducedCopyYuv420Htp(
+        yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
+        uBuffer: ByteBuffer, uPosition: Int, uLimit: Int, uRowStride: Int, uPixelStride: Int,
+        vBuffer: ByteBuffer, vPosition: Int, vLimit: Int, vRowStride: Int, vPixelStride: Int,
         width: Int, height: Int, rotationDegrees: Int, inputSize: Int,
         padValue: Float, output: FloatArray,
     ): String
