@@ -205,8 +205,8 @@ object AppFileLogger {
         resolver.query(
             MediaStore.Downloads.EXTERNAL_CONTENT_URI,
             projection,
-            "${MediaStore.MediaColumns.RELATIVE_PATH}=?",
-            arrayOf(RELATIVE_DIR),
+            "${MediaStore.MediaColumns.RELATIVE_PATH}=? AND ${MediaStore.MediaColumns.DISPLAY_NAME} LIKE ?",
+            arrayOf(RELATIVE_DIR, "dronegcs-%"),
             null,
         )?.use { cursor ->
             val idColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
