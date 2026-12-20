@@ -2045,6 +2045,7 @@ jfloatArray flow) {
         width,height,rowStride,env,&selectedCount,flow)) {
         r->gmcPreviousSlot=-1; r->gmcPointCounts[0]=r->gmcPointCounts[1]=0;
         r->gmcLevelCounts[0]=r->gmcLevelCounts[1]=0;
+        r->lastGmcGpuTimings="gpuTimestamp=failed";
         return -1;
     }
     return selectedCount;
