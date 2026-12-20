@@ -21,7 +21,7 @@ object AppFileLogger {
     private const val TAG = "DroneGCSFileLog"
     private const val PREFS = "app_diagnostics"
     private const val PREF_ENABLED = "file_logging_enabled"
-    private const val RELATIVE_DIR = "Download/DroneGCS/"
+    private const val RELATIVE_DIR = "${Environment.DIRECTORY_DOWNLOADS}/DroneGCS/"
     private const val MAX_FILE_BYTES = 4L * 1024L * 1024L
     private const val RETENTION_DAYS = 7L
     private val executor = Executors.newSingleThreadExecutor { runnable ->
@@ -75,7 +75,6 @@ object AppFileLogger {
         val safeEvent = sanitize(event)
         val safeDetails = sanitize(details)
         executor.execute {
-            if (!enabled) return@execute
             writeLine(level.uppercase(), safeEvent, safeDetails)
         }
     }
@@ -83,7 +82,7 @@ object AppFileLogger {
     private fun writeLine(level: String, event: String, details: String) {
         try {
             openWriterIfNeeded()
-            val out = writer ?: return
+            if (writer == null) return
             val date = LocalDate.now()
             val line = "${java.time.Instant.now()} ${level} ${event}" +
                 if (details.isBlank()) "" else " | ${details}"
