@@ -69,7 +69,7 @@ Test Lab menu entry `gmc-sort-ablation` runs the reference per-pass bitonic netw
 
 ### Candidate-selection alternatives
 
-The first code optimization is a fused-workgroup bitonic network: each 256-lane workgroup performs the initial 2..256 local network in shared memory, while only cross-workgroup compare distances remain separate dispatches; the <=128 merge tail is fused into one local dispatch per global stage. This reduces the command sequence from 136 compare dispatches to 36 for 32,768 candidates (1 initial local + 28 cross-workgroup + 7 local merge-tail dispatches), preserving the bitonic comparator and score/pixel tie-break. A host-side algorithm simulation was checked against the original network for 512, 1,024, 2,048 and 32,768 keys; shader compilation and Adreno runtime parity still require validation.
+The first code optimization is a fused-workgroup bitonic network: each 256-lane workgroup performs the initial 2..256 local network in shared memory, while only cross-workgroup compare distances remain separate dispatches; the <=128 merge tail is fused into one local dispatch per global stage. This reduces the command sequence from 120 compare dispatches to 36 for 32,768 candidates (1 initial local + 28 cross-workgroup + 7 local merge-tail dispatches), preserving the bitonic comparator and score/pixel tie-break. A host-side algorithm simulation was checked against the original network for 512, 1,024, 2,048 and 32,768 keys; shader compilation and Adreno runtime parity still require validation.
 
 Keep GPU bitonic as the correctness/performance baseline. Add independent Test Lab variants:
 - hierarchical local top-K: each tile emits a bounded local winner set, followed by a small global merge;
