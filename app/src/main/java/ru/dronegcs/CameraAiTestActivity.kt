@@ -472,6 +472,7 @@ class CameraAiTestActivity : ComponentActivity() {
                             }
                         } catch (error: Throwable) {
                             rejectedFrameCount.incrementAndGet()
+                            image.close()
                             processor.close()
                             frameProcessor = null
                             AppFileLogger.log(
