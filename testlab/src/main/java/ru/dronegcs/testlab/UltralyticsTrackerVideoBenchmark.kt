@@ -4,7 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
-import ru.dronegcs.ai.backend.litert.Yolo11CocoLabels
+import ru.dronegcs.ai.backend.litert.CocoLabels
 import ru.dronegcs.ai.core.Detection
 import ru.dronegcs.ai.preprocess.LetterboxTransform
 import ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor
@@ -71,7 +71,7 @@ internal object UltralyticsTrackerVideoBenchmark {
     private val decoder = YoloDecoder(
         YoloDecoderConfig(
             classCount = CLASS_COUNT,
-            classNames = Yolo11CocoLabels.names,
+            classNames = CocoLabels.names,
             outputLayout = YoloOutputLayout.CHANNELS_FIRST,
             boxFormat = YoloBoxFormat.CENTER_XY_WIDTH_HEIGHT,
             scoreFormat = YoloScoreFormat.CLASS_SCORES_ONLY,
@@ -335,7 +335,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                                     "Track ${item.trackId} changed class ${life.classId}->${item.classId}"
                                 }
                             }
-                            val label = Yolo11CocoLabels.names.getOrNull(item.classId) ?: "class-${item.classId}"
+                            val label = CocoLabels.names.getOrNull(item.classId) ?: "class-${item.classId}"
                             csvRows += listOf(
                                 modelName, inputSize.toString(), "TRACK", measuredFrame.toString(),
                                 frame.timestampNs.toString(), checksum.toString(),
