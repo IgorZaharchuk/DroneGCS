@@ -251,8 +251,13 @@ bool createGmcComputeStage(
     return true;
 }
 bool init(Runtime* r) {
+    uint32_t loaderApiVersion=VK_API_VERSION_1_0;
+    auto enumerateInstanceVersion=reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
+        vkGetInstanceProcAddr(VK_NULL_HANDLE,"vkEnumerateInstanceVersion"));
+    if(enumerateInstanceVersion) enumerateInstanceVersion(&loaderApiVersion);
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
-    app.pApplicationName="DroneGCS Vulkan YUV"; app.apiVersion=VK_API_VERSION_1_1;
+    app.pApplicationName="DroneGCS Vulkan YUV";
+    app.apiVersion=std::min(loaderApiVersion,VK_API_VERSION_1_1);
     VkInstanceCreateInfo ii{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ii.pApplicationInfo=&app;
     VkResult vr=vkCreateInstance(&ii,nullptr,&r->instance);
