@@ -1959,6 +1959,17 @@ jfloatArray corners,jfloatArray flow) {
     return selectedCount;
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeResetGmcHistory(JNIEnv*,jobject) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    if(!gRuntime)return;
+    gRuntime->gmcPreviousSlot=-1;
+    gRuntime->gmcPointCounts[0]=0;
+    gRuntime->gmcPointCounts[1]=0;
+    gRuntime->gmcLevelCounts[0]=0;
+    gRuntime->gmcLevelCounts[1]=0;
+}
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcStatus(JNIEnv* env,jobject) {
     std::lock_guard<std::mutex> lock(gMutex);
