@@ -2112,11 +2112,12 @@ extern "C" JNIEXPORT jboolean JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcSortMode(JNIEnv*,jobject,jint mode) {
     if(mode<0||mode>1)return JNI_FALSE;
     std::lock_guard<std::mutex> lock(gMutex);
-    if(!gRuntime||!gRuntime->gmcInitialized)return JNI_FALSE;
-    gRuntime->gmcSortMode=mode;
-    gRuntime->gmcPreviousSlot=-1;
-    gRuntime->gmcPointCounts[0]=gRuntime->gmcPointCounts[1]=0;
-    gRuntime->gmcLevelCounts[0]=gRuntime->gmcLevelCounts[1]=0;
+    Runtime* r=runtime();
+    if(!r||!initGmc(r))return JNI_FALSE;
+    r->gmcSortMode=mode;
+    r->gmcPreviousSlot=-1;
+    r->gmcPointCounts[0]=r->gmcPointCounts[1]=0;
+    r->gmcLevelCounts[0]=r->gmcLevelCounts[1]=0;
     return JNI_TRUE;
 }
 
