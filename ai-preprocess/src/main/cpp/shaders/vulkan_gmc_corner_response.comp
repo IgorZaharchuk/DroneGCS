@@ -1,7 +1,7 @@
 #version 450
 // GMC corner-response stage. Input is a tightly packed, half-resolution
 // grayscale image. This mirrors Gray::corners() in testlab/tracker-rust/src/gmc.rs:
-// Sobel products are box-filtered 3x3, then the covariance is box-filtered 3x3.
+// Sobel products are summed over a 3x3 neighborhood (horizontal then vertical).
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 layout(set=0,binding=0,std430) readonly buffer GrayImage { uint pixels[]; } src;
 layout(set=0,binding=1,std430) buffer CornerScores { uint scores[]; } dst;
@@ -44,21 +44,18 @@ void main() {
     ivec2 q = ivec2(gl_GlobalInvocationID.xy);
     if (q.x >= p.width || q.y >= p.height) return;
 
-    // Convolution of two 3x3 box filters is [1,2,3,2,1] in each axis.
-    // The CPU accumulates the first box in f64 and rounds to f32 before
-    // applying the second; this shader keeps the equivalent weighted sum
-    // in FP32, so parity is numerical rather than bit-exact.
-    const int kernel[5] = int[5](1, 2, 3, 2, 1);
+    // The CPU accumulates a horizontal 3-tap sum for each row, then a
+    // vertical 3-tap sum. The equivalent direct 3x3 sum is used here.
+    // FP32 accumulation is numerically close, not bit-identical to CPU f64.
     float xx = 0.0;
     float xy = 0.0;
     float yy = 0.0;
-    for (int dy = -2; dy <= 2; ++dy) {
-        for (int dx = -2; dx <= 2; ++dx) {
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
             vec2 g = sobelAt(q.x + dx, q.y + dy);
-            float weight = float(kernel[dx + 2] * kernel[dy + 2]);
-            xx += weight * g.x * g.x;
-            xy += weight * g.x * g.y;
-            yy += weight * g.y * g.y;
+            xx += g.x * g.x;
+            xy += g.x * g.y;
+            yy += g.y * g.y;
         }
     }
 
