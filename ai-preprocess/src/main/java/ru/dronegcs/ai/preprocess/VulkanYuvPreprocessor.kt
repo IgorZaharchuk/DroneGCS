@@ -114,6 +114,12 @@ object VulkanYuvPreprocessor {
 
     private external fun nativeSetGmcLkMode(mode: Int): Boolean
 
+    /** Test Lab only: 1 = refresh the tile every LK iteration; 2 = reuse while its integer origin is unchanged. */
+    fun setGmcLkTileMode(mode: Int): Boolean =
+        mode in 1..2 && NativeYuvPreprocessor.available && nativeSetGmcLkTileMode(mode)
+
+    private external fun nativeSetGmcLkTileMode(mode: Int): Boolean
+
     /**
      * GPU-only corner top-400 and pyramidal LK. CPU receives only the final
      * compact flow records required by Rust similarity RANSAC.

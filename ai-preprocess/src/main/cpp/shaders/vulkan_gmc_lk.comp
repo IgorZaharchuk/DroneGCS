@@ -27,6 +27,8 @@ shared float patchI[WIN*WIN];
 shared uint currentTile[22*22];
 shared ivec2 currentTileBase;
 shared vec2 currentTileFrac;
+shared int currentTileValid;
+shared int currentTileLoadNeeded;
 shared vec2 patchG[WIN*WIN];
 shared vec3 reductionA[64];
 shared vec2 reductionB[64];
@@ -94,6 +96,8 @@ bool trackLevel(int level,vec2 previousPoint,vec2 startPoint,uint lane) {
         currentTopLeft=startPoint-vec2(float(HALF));
         nextPoint=startPoint;
         previousDelta=vec2(0.0);
+        currentTileValid=0;
+        currentTileLoadNeeded=1;
         done=0;
     }
     barrier();
@@ -138,15 +142,22 @@ bool trackLevel(int level,vec2 previousPoint,vec2 startPoint,uint lane) {
 
         if(p.tileCache!=0) {
             if(lane==0u) {
-                currentTileBase=ivec2(floor(currentTopLeft));
+                ivec2 requestedBase=ivec2(floor(currentTopLeft));
                 currentTileFrac=fract(currentTopLeft);
+                currentTileLoadNeeded=(p.tileCache==1 || currentTileValid==0 ||
+                    any(notEqual(requestedBase,currentTileBase)))?1:0;
+                if(currentTileLoadNeeded!=0)currentTileBase=requestedBase;
             }
             barrier();
-            for(uint t=lane;t<uint(22*22);t+=64u) {
-                int tx=int(t)%22, ty=int(t)/22;
-                currentTile[t]=uint(grayAt(true,level,currentTileBase.x+tx,currentTileBase.y+ty));
+            if(currentTileLoadNeeded!=0) {
+                for(uint t=lane;t<uint(22*22);t+=64u) {
+                    int tx=int(t)%22, ty=int(t)/22;
+                    currentTile[t]=uint(grayAt(true,level,currentTileBase.x+tx,currentTileBase.y+ty));
+                }
+                barrier();
+                if(lane==0u)currentTileValid=1;
+                barrier();
             }
-            barrier();
         }
         vec2 localB=vec2(0.0);
         for(uint i=lane;i<uint(WIN*WIN);i+=64u) {

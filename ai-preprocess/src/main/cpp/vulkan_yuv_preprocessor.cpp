@@ -98,6 +98,7 @@ struct Runtime {
     int gmcPreviousSlot=-1,gmcPointCounts[2]{};
     int gmcSortMode=1; // 0 = original per-pass bitonic; 1 = fused 256-lane workgroup bitonic
     int gmcLkMode=0; // 0 = shared-tree reference; 1 = subgroup arithmetic reductions
+    int gmcLkTileMode=1; // 1 = refresh every iteration; 2 = reuse while integer tile origin is unchanged
     uint32_t gmcSubgroupSize=0;
     bool gmcSubgroupArithmetic=false;
     bool gmcInitialized=false,gmcInitAttempted=false;
@@ -777,7 +778,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
         for(int level=0;level<levels;level++){
             lp.widths[level]=widths[level]; lp.heights[level]=heights[level]; lp.offsets[level]=offsets[level];
         }
-        lp.levels=levels; lp.pointCount=r->gmcPointCounts[previousSlot]; lp.tileCache=1;
+        lp.levels=levels; lp.pointCount=r->gmcPointCounts[previousSlot]; lp.tileCache=r->gmcLkTileMode;
         vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,
             r->gmcLkMode==1?r->gmcLkSubgroupPipeline:r->gmcLkPipeline);
         vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcLkPipelineLayout,0,1,
@@ -2170,6 +2171,19 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkMode(JNIEnv*,
     if(!r||!initGmc(r))return JNI_FALSE;
     if(mode==1 && (!r->gmcSubgroupArithmetic || !r->gmcLkSubgroupPipeline))return JNI_FALSE;
     r->gmcLkMode=mode;
+    r->gmcPreviousSlot=-1;
+    r->gmcPointCounts[0]=r->gmcPointCounts[1]=0;
+    r->gmcLevelCounts[0]=r->gmcLevelCounts[1]=0;
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkTileMode(JNIEnv*,jobject,jint mode) {
+    if(mode<1||mode>2)return JNI_FALSE;
+    std::lock_guard<std::mutex> lock(gMutex);
+    Runtime* r=runtime();
+    if(!r||!initGmc(r))return JNI_FALSE;
+    r->gmcLkTileMode=mode;
     r->gmcPreviousSlot=-1;
     r->gmcPointCounts[0]=r->gmcPointCounts[1]=0;
     r->gmcLevelCounts[0]=r->gmcLevelCounts[1]=0;
