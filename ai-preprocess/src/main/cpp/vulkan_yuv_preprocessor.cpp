@@ -306,8 +306,9 @@ bool initGmc(Runtime* r) {
     vkGetPhysicalDeviceProperties(r->physical,&properties);
     if(properties.limits.maxPerStageDescriptorStorageBuffers<5 ||
        properties.limits.maxPushConstantsSize<56 ||
-       properties.limits.maxComputeWorkGroupInvocations<64 ||
-       properties.limits.maxComputeWorkGroupSize[0]<64) {
+       properties.limits.maxComputeWorkGroupInvocations<256 ||
+       properties.limits.maxComputeWorkGroupSize[0]<64 ||
+       properties.limits.maxComputeWorkGroupSize[1]<16) {
         r->error="Vulkan device limits do not support the Test Lab GMC LK pipeline";
         return false;
     }
