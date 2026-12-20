@@ -374,7 +374,7 @@ class CameraAiTestActivity : ComponentActivity() {
                                     detections = detections,
                                     sourceWidth = result.sourceWidth,
                                     sourceHeight = result.sourceHeight,
-                                    rotationDegrees = cameraDisplayRotationDegrees,
+                                    rotationDegrees = result.sourceRotationDegrees,
                                 )
                             }
                             val previewText = detections.take(5).joinToString(", ") {
@@ -396,7 +396,7 @@ class CameraAiTestActivity : ComponentActivity() {
                                         aiWorkMs.formatOrNA(),
                                     ) +
                                     "Camera timestamp source: $cameraTimestampSource\n" +
-                                    "Frame: ${result.sourceWidth}×${result.sourceHeight}\n" +
+                                    "Frame: ${result.sourceWidth}×${result.sourceHeight} | rotation=${result.sourceRotationDegrees}°\n" +
                                     "$cameraModeDiagnostics\n" +
                                     "YOLO26n W8A8 1280 / HTP: %.1f ms\n".format(inferenceMs) +
                                     "Objects: ${detections.size}\n$previewText\n" +

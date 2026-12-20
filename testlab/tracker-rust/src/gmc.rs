@@ -524,10 +524,15 @@ impl Gmc {
                 dst.push([pair[2], pair[3]]);
             }
         }
+        // Missing or unreliable sparse flow is not a reason to drop detections or
+        // reset the track epoch. Use a neutral warp for this frame; this is not a
+        // CPU optical-flow fallback and does not fabricate camera motion.
         if src.len() <= 4 {
-            return None;
+            return Some(IDENTITY);
         }
-        let mut warp = similarity(&src, &dst)?;
+        let Some(mut warp) = similarity(&src, &dst) else {
+            return Some(IDENTITY);
+        };
         warp[0][2] *= 2.0;
         warp[1][2] *= 2.0;
         Some(warp)
@@ -616,6 +621,24 @@ mod tests {
         assert!((warp[0][2] - 6.0).abs() < 0.1, "{warp:?}");
         assert!(warp[1][2].abs() < 0.1, "{warp:?}");
         assert_eq!(gmc.apply_external_flow(&pairs, false), Some(IDENTITY));
+    }
+
+    #[test]
+    fn insufficient_or_unfit_external_flow_uses_identity_without_resetting_tracks() {
+        let mut gmc = Gmc::default();
+        assert_eq!(gmc.apply_external_flow(&[], true), Some(IDENTITY));
+        assert_eq!(
+            gmc.apply_external_flow(
+                &[
+                    [10.0, 10.0, 10.0, 10.0],
+                    [20.0, 10.0, 20.0, 10.0],
+                    [10.0, 20.0, 10.0, 20.0],
+                    [20.0, 20.0, 20.0, 20.0],
+                ],
+                true,
+            ),
+            Some(IDENTITY),
+        );
     }
 
     #[test]

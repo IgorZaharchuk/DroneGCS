@@ -198,30 +198,24 @@ class TrackedYoloDetector(context: Context) : Detector {
         }
         val gmcValidFlowCount = (0 until 400).count { gmcFlowOutput[it * 5 + 4] > 0.5f }
         val hadGmcHistory = gmcHistoryPrimed
-        val gmcSuppressed = hadGmcHistory && gmcValidFlowCount <= 4
-        if (gmcSuppressed) {
-            // No algorithm fallback: discard this frame's tracking result and re-prime
-            // the same GPU GMC path on the next fresh frame.
-            resetTemporalState()
-        } else {
-            gmcHistoryPrimed = true
-        }
-        val compactFlowForTracker = if (hadGmcHistory && !gmcSuppressed) gmcFlowOutput else FloatArray(0)
+        // Sparse LK can temporarily lose texture or valid correspondences. Keep the
+        // detections and tracker epoch; Rust GMC uses an identity warp for this frame
+        // when there are too few pairs or RANSAC cannot fit a reliable transform.
+        val gmcIdentityFallback = hadGmcHistory && gmcValidFlowCount <= 4
+        gmcHistoryPrimed = true
+        val compactFlowForTracker =
+            if (hadGmcHistory && !gmcIdentityFallback) gmcFlowOutput else FloatArray(0)
 
         val trackerStarted = SystemClock.elapsedRealtimeNanos()
-        val tracks = if (gmcSuppressed) {
-            emptyList()
-        } else {
-            checkNotNull(tracker).update(
-                ptsNs = frame.timestampNs,
-                frameWidth = frame.width,
-                frameHeight = frame.height,
-                detections = detections,
-                recoveryCandidates = recoveryCandidates,
-                p3Descriptors = features,
-                gmcFlowRows = compactFlowForTracker,
-            )
-        }
+        val tracks = checkNotNull(tracker).update(
+            ptsNs = frame.timestampNs,
+            frameWidth = frame.width,
+            frameHeight = frame.height,
+            detections = detections,
+            recoveryCandidates = recoveryCandidates,
+            p3Descriptors = features,
+            gmcFlowRows = compactFlowForTracker,
+        )
         trackerMs = elapsedMs(trackerStarted)
         val tracked = tracks.map { item ->
             val box = NormalizedBox(
@@ -260,7 +254,7 @@ class TrackedYoloDetector(context: Context) : Detector {
                     Locale.US, sampleMs, trackerMs,
                 ))
                 append("\nUltralytics Rust tracker; P3 4×64→256; cameraMotionWarp=Vulkan GPU LK → Rust RANSAC; cpuGmcFallback=false; looseNmsRecovery=true; separateReID=false")
-                append("\nGPU GMC: %.3f ms | valid LK pairs=%d | suppressed=%s | %s".format(Locale.US, gmcMs, gmcValidFlowCount, gmcSuppressed, VulkanYuvPreprocessor.gmcTimingInfo()))
+                append("\nGPU GMC: %.3f ms | valid LK pairs=%d | identityFallback=%s | %s".format(Locale.US, gmcMs, gmcValidFlowCount, gmcIdentityFallback, VulkanYuvPreprocessor.gmcTimingInfo()))
                 append("\nE2E ms: %.2f | cpuFallback=false".format(Locale.US, elapsedMs(startedNs)))
             },
         )
