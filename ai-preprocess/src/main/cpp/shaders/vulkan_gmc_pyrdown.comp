@@ -1,0 +1,32 @@
+#version 450
+// cv2.pyrDown-compatible 5x5 Gaussian reduction for one uint-per-pixel
+// half-gray images. Output dimensions are ceil(input/2).
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+layout(set=0,binding=0,std430) readonly buffer SourceGray { uint pixels[]; } src;
+layout(set=0,binding=1,std430) writeonly buffer ReducedGray { uint pixels[]; } dst;
+layout(push_constant) uniform Params { int width; int height; int outputWidth; int outputHeight; int srcOffset; int dstOffset; } p;
+const int K[5] = int[5](1, 4, 6, 4, 1);
+
+int reflect101(int v, int n) {
+    if (n <= 1) return 0;
+    while (v < 0 || v >= n) {
+        if (v < 0) v = -v;
+        else v = 2 * n - 2 - v;
+    }
+    return v;
+}
+
+void main() {
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if (q.x >= p.outputWidth || q.y >= p.outputHeight) return;
+    int sum = 0;
+    for (int dy = -2; dy <= 2; ++dy) {
+        int sy = reflect101(2 * q.y + dy, p.height);
+        for (int dx = -2; dx <= 2; ++dx) {
+            int sx = reflect101(2 * q.x + dx, p.width);
+            uint pixel = src.pixels[p.srcOffset + sy * p.width + sx] & 255u;
+            sum += K[dx + 2] * K[dy + 2] * int(pixel);
+        }
+    }
+    dst.pixels[p.dstOffset + q.y * p.outputWidth + q.x] = uint(clamp((sum + 128) >> 8, 0, 255));
+}
