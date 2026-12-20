@@ -512,10 +512,10 @@ pub(super) struct Gmc {
 impl Gmc {
     /// Estimate camera motion from GPU-produced sparse LK pairs in half-resolution coordinates.
     /// CPU RANSAC and the full-resolution warp convention remain identical to the CPU path.
-    pub(super) fn apply_external_flow(&mut self, pairs: &[[f32; 4]], follow: bool) -> Warp {
+    pub(super) fn apply_external_flow(&mut self, pairs: &[[f32; 4]], follow: bool) -> Option<Warp> {
         self.prev = None;
         if !follow {
-            return IDENTITY;
+            return Some(IDENTITY);
         }
         let mut src = Vec::with_capacity(pairs.len());
         let mut dst = Vec::with_capacity(pairs.len());
@@ -526,14 +526,12 @@ impl Gmc {
             }
         }
         if src.len() <= 4 {
-            return IDENTITY;
+            return None;
         }
-        let Some(mut warp) = similarity(&src, &dst) else {
-            return IDENTITY;
-        };
+        let mut warp = similarity(&src, &dst)?;
         warp[0][2] *= 2.0;
         warp[1][2] *= 2.0;
-        warp
+        Some(warp)
     }
 
     /// Estimate frame-to-frame camera motion from a luma plane (Y of NV21/YUV_420_888).
@@ -615,10 +613,17 @@ mod tests {
             [30.0, 30.0, 33.0, 30.0],
             [20.0, 20.0, 23.0, 20.0],
         ];
-        let warp = gmc.apply_external_flow(&pairs, true);
+        let warp = gmc.apply_external_flow(&pairs, true).unwrap();
         assert!((warp[0][2] - 6.0).abs() < 0.1, "{warp:?}");
         assert!(warp[1][2].abs() < 0.1, "{warp:?}");
-        assert_eq!(gmc.apply_external_flow(&pairs, false), IDENTITY);
+        assert_eq!(gmc.apply_external_flow(&pairs, false), Some(IDENTITY));
+    }
+
+    #[test]
+    fn external_flow_rejects_insufficient_pairs_when_tracking() {
+        let mut gmc = Gmc::default();
+        let pairs = [[1.0, 1.0, 2.0, 2.0]; 4];
+        assert_eq!(gmc.apply_external_flow(&pairs, true), None);
     }
 
     #[test]
