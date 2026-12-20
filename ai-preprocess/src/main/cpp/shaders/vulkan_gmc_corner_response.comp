@@ -6,7 +6,7 @@ layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 layout(set=0,binding=0,std430) readonly buffer GrayImage { uint pixels[]; } src;
 layout(set=0,binding=1,std430) buffer CornerScores { uint scores[]; } dst;
 layout(set=0,binding=2,std430) buffer GlobalMaximum { uint maximumBits; } maximum;
-layout(push_constant) uniform Params { int width; int height; int stride; } p;
+layout(push_constant) uniform Params { int width; int height; int stride; int srcOffset; } p;
 
 int reflect101(int v, int n) {
     if (n <= 1) return 0;
@@ -20,7 +20,7 @@ int reflect101(int v, int n) {
 float sampleGray(int x, int y) {
     x = reflect101(x, p.width);
     y = reflect101(y, p.height);
-    int index = y * p.stride + x;
+    int index = p.srcOffset + y * p.stride + x;
     return float(src.pixels[index] & 255u);
 }
 
