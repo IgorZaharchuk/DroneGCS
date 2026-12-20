@@ -231,13 +231,6 @@ class CameraAiTestActivity : ComponentActivity() {
                 val sensorOrientation = camera2Info.getCameraCharacteristic(
                     CameraCharacteristics.SENSOR_ORIENTATION
                 ) ?: error("Camera sensor orientation is unavailable")
-                val sensorTargetRotation = when (sensorOrientation) {
-                    0 -> Surface.ROTATION_0
-                    90 -> Surface.ROTATION_90
-                    180 -> Surface.ROTATION_180
-                    270 -> Surface.ROTATION_270
-                    else -> error("Unsupported camera sensor orientation: $sensorOrientation")
-                }
                 @Suppress("DEPRECATION")
                 val displayRotation = windowManager.defaultDisplay.rotation
                 val displayRotationDegrees = when (displayRotation) {
@@ -309,9 +302,9 @@ class CameraAiTestActivity : ComponentActivity() {
                     .setResolutionSelector(fullHdSelector)
                     // Keep native three-plane YUV_420_888 buffers; do not repack to NV21.
                     .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
-                    // Keep analysis in sensor-native orientation so GPU GMC and tracker
-                    // share one unrotated coordinate system.
-                    .setTargetRotation(sensorTargetRotation)
+                    // Match analysis rotation to PreviewView. Vulkan rotates YUV on-GPU;
+                    // GMC/tracker coordinates are mapped back to the sensor frame.
+                    .setTargetRotation(displayRotation)
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 // ImageAnalysis.Builder has no target-FPS API. The Preview use case
                 // requests the session frame rate; ImageAnalysis receives frames from
@@ -496,7 +489,7 @@ class CameraAiTestActivity : ComponentActivity() {
         override val pixelFormat: PixelFormat = PixelFormat.YUV_420_888
         override val timestampNs: Long get() = image.imageInfo.timestamp
         override val receivedAtNs: Long = SystemClock.elapsedRealtimeNanos()
-        override val rotationDegrees: Int = 0
+        override val rotationDegrees: Int get() = image.imageInfo.rotationDegrees
 
         override fun close() {
             if (released.compareAndSet(false, true)) image.close()
