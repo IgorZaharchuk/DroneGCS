@@ -205,6 +205,13 @@ internal object GmcLkAblationBenchmark {
         return max
     }
 
+    private fun checksum(frame: ru.dronegcs.ai.core.VideoFrame): Long {
+        val buffer = frame.planes.single().buffer.duplicate()
+        val bytes = ByteArray(buffer.remaining())
+        buffer.get(bytes)
+        return CRC32().apply { update(bytes) }.value
+    }
+
     private fun flowChecksum(flow: FloatArray): Long {
         val bytes = ByteBuffer.allocate(flow.size * 4).order(ByteOrder.LITTLE_ENDIAN)
         flow.forEach { bytes.putInt(java.lang.Float.floatToIntBits(it)) }
