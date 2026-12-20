@@ -1781,6 +1781,17 @@ JNIEnv* env,jobject,jobject input,jint offset,jint limit,jint rowStride,jint wid
 }
 
 extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcStatus(JNIEnv* env,jobject) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    std::string status;
+    if(!gRuntime) status="NOT_INITIALIZED | Vulkan YUV Runtime has not been created";
+    else if(!gRuntime->gmcInitAttempted) status="NOT_INITIALIZED | GMC pipelines are lazy and have not been requested";
+    else if(!gRuntime->gmcInitialized) status="FAILED | "+gRuntime->error;
+    else status="READY | Vulkan GMC half-gray + corner response + NMS | maxCandidates=4096 | maxSelected=400";
+    return env->NewStringUTF(status.c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInfo(JNIEnv* env,jobject) {
     std::lock_guard<std::mutex> lock(gMutex);Runtime* r=runtime();
     std::string s;
