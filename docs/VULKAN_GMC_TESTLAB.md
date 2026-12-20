@@ -24,13 +24,18 @@ GPU output must preserve the same coordinate convention: point pairs are in half
 
 ## Planned GPU stages
 
-A persistent GMC pipeline is added to the existing Vulkan YUV Runtime in `vulkan_yuv_preprocessor.cpp`; do not create another VkInstance/VkDevice/queue.
+Shader sources currently prepared (not yet wired into the Vulkan Runtime):
+- `vulkan_gmc_half_gray.comp`: luma-plane resampling to the CPU reference's half-size grayscale image, including row stride and round-to-even fixed-point weights.
+- `vulkan_gmc_corner_response.comp`: Sobel structure-tensor minimum-eigenvalue response.
+- `vulkan_gmc_corner_compact.comp`: 1%-of-maximum threshold and 3x3 local-maximum candidate compaction.
+
+The next implementation step is to integrate these as additional pipelines/resources inside the existing Vulkan YUV Runtime in `vulkan_yuv_preprocessor.cpp`; do not create another VkInstance/VkDevice/queue.
 
 1. Upload/copy the visible luma plane with its row stride.
 2. Build the half-resolution grayscale frame and Gaussian pyramid on GPU.
-3. Compute the existing corner score (minimum eigenvalue of the 3x3 structure tensor), threshold at 1% of the frame maximum, perform 3x3 local-maximum suppression and select at most 400 points.
+3. Compute corner scores, threshold at 1% of the frame maximum, perform 3x3 local-maximum suppression and select the strongest 400 points.
 4. Run sparse pyramidal Lucas-Kanade on GPU using the existing 21x21 / 3-level / 30-iteration settings.
-5. Read back only a bounded header and compact point correspondences/statuses (at most 400 pairs).
+5. Read back only bounded compact point correspondences/statuses (at most 400 pairs) after GPU selection.
 6. Keep CPU RANSAC, similarity fitting, Kalman filtering, association, lifecycle and track IDs unchanged.
 
 The previous frame pyramid and selected corners should remain in persistent GPU buffers between calls. A reset or frame-size change clears GMC history.
