@@ -1,7 +1,7 @@
 #version 450
 // GMC corner-response stage. Input is a tightly packed, half-resolution
-// grayscale image. Scores use the same Sobel + 3x3 structure tensor as
-// testlab/tracker-rust/src/gmc.rs::Gray::corners.
+// grayscale image. This mirrors Gray::corners() in testlab/tracker-rust/src/gmc.rs:
+// Sobel products are box-filtered 3x3, then the covariance is box-filtered 3x3.
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 layout(set=0,binding=0,std430) readonly buffer GrayImage { uint pixels[]; } src;
 layout(set=0,binding=1,std430) buffer CornerScores { uint scores[]; } dst;
@@ -25,7 +25,7 @@ float sampleGray(int x, int y) {
     return float((word >> uint((index & 3) * 8)) & 255u);
 }
 
-// CPU reference uses a 3x3 Sobel derivative scaled by 1/(12*255).
+// Exact Sobel scale used by the CPU reference: 1 / (4 * 3 * 255).
 vec2 sobelAt(int x, int y) {
     float a0 = sampleGray(x - 1, y - 1);
     float a1 = sampleGray(x,     y - 1);
@@ -45,28 +45,28 @@ void main() {
     ivec2 q = ivec2(gl_GlobalInvocationID.xy);
     if (q.x >= p.width || q.y >= p.height) return;
 
-    // First 3x3 box filter of the Sobel products (CPU cov[]), then the
-    // second 3x3 box filter used by the minimum-eigenvalue response.
+    // Convolution of two 3x3 box filters is [1,2,3,2,1] in each axis.
+    // The CPU accumulates the first box in f64 and rounds to f32 before
+    // applying the second; this shader keeps the equivalent weighted sum
+    // in FP32, so parity is numerical rather than bit-exact.
+    const int kernel[5] = int[5](1, 2, 3, 2, 1);
     float xx = 0.0;
     float xy = 0.0;
     float yy = 0.0;
-    for (int dy = -1; dy <= 1; ++dy) {
-        for (int dx = -1; dx <= 1; ++dx) {
+    for (int dy = -2; dy <= 2; ++dy) {
+        for (int dx = -2; dx <= 2; ++dx) {
             vec2 g = sobelAt(q.x + dx, q.y + dy);
-            xx += g.x * g.x;
-            xy += g.x * g.y;
-            yy += g.y * g.y;
+            float weight = float(kernel[dx + 2] * kernel[dy + 2]);
+            xx += weight * g.x * g.x;
+            xy += weight * g.x * g.y;
+            yy += weight * g.y * g.y;
         }
     }
 
-    // The Rust reference sums the 3x3 covariance in f64, then converts to
-    // f32 and halves the diagonal terms before evaluating lambda_min.
-    // This stage stores the score; local-max/NMS and top-400 compaction are
-    // deliberately separate dispatches.
-    float halfA = 0.5 * xx;
-    float halfC = 0.5 * yy;
-    float score = (halfA + halfC) -
-        sqrt(max(0.0, xy * xy + (halfA - halfC) * (halfA - halfC)));
+    float a = 0.5 * xx;
+    float b = xy;
+    float c = 0.5 * yy;
+    float score = (a + c) - sqrt(max(0.0, b * b + (a - c) * (a - c)));
     uint bits = floatBitsToUint(max(score, 0.0));
     dst.scores[q.y * p.stride + q.x] = bits;
     atomicMax(maximum.maximumBits, bits);
