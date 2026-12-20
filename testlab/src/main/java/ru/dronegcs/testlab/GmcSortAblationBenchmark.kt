@@ -35,8 +35,9 @@ internal object GmcSortAblationBenchmark {
             return TestOutcome(TestStatus.SKIP, "Vulkan unavailable: $device")
         }
         val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-        val csv = File(context.filesDir, "gmc-sort-ablation.csv")
-        csv.delete()
+        val runStamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss-SSS", Locale.US)
+            .format(java.util.Date())
+        val csv = File(context.filesDir, "gmc-sort-ablation-$runStamp.csv")
         val results = ArrayList<Result>()
         val flow = FloatArray(2000)
         try {
@@ -103,6 +104,7 @@ internal object GmcSortAblationBenchmark {
                                         thermalEnd.toString(), lastStages.replace(',', '|'),
                                     ).joinToString(","),
                                 )
+                                writer.flush()
                             } finally {
                                 frame.close()
                             }
@@ -132,7 +134,7 @@ internal object GmcSortAblationBenchmark {
                 TestStatus.PASS,
                 "benchmark=gmc-sort-ablation; source=testvideo-v1.mp4; sameFrameCRC=yes; " +
                     "modes=reference-bitonic|fused-workgroup-bitonic; gpuOnlySelection=yes; " +
-                    "csv=gmc-sort-ablation.csv (Test Lab files)\n$report",
+                    "csv=${csv.name} (Test Lab files; retained across runs and included in diagnostic ZIP)\n$report",
             )
         } catch (error: Throwable) {
             return TestOutcome(
