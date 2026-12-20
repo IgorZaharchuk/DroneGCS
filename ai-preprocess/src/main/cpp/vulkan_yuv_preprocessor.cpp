@@ -317,21 +317,24 @@ bool initGmc(Runtime* r) {
         &r->gmcPyrdownShader,&r->gmcPyrdownDescriptorLayout,&r->gmcPyrdownPipelineLayout,&r->gmcPyrdownPipeline) ||
        !createGmcComputeStage(r,dronegcs::vulkan::VulkanGmcScharrSpirv,
         sizeof(dronegcs::vulkan::VulkanGmcScharrSpirv),2,16,
-        &r->gmcScharrShader,&r->gmcScharrDescriptorLayout,&r->gmcScharrPipelineLayout,&r->gmcScharrPipeline)) return false;
+        &r->gmcScharrShader,&r->gmcScharrDescriptorLayout,&r->gmcScharrPipelineLayout,&r->gmcScharrPipeline) ||
+       !createGmcComputeStage(r,dronegcs::vulkan::VulkanGmcLkSpirv,
+        sizeof(dronegcs::vulkan::VulkanGmcLkSpirv),5,56,
+        &r->gmcLkShader,&r->gmcLkDescriptorLayout,&r->gmcLkPipelineLayout,&r->gmcLkPipeline)) return false;
 
-    VkDescriptorPoolSize gmcPoolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,13};
+    VkDescriptorPoolSize gmcPoolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,18};
     VkDescriptorPoolCreateInfo gmcPoolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    gmcPoolInfo.maxSets=5; gmcPoolInfo.poolSizeCount=1; gmcPoolInfo.pPoolSizes=&gmcPoolSize;
+    gmcPoolInfo.maxSets=6; gmcPoolInfo.poolSizeCount=1; gmcPoolInfo.pPoolSizes=&gmcPoolSize;
     vr=vkCreateDescriptorPool(r->device,&gmcPoolInfo,nullptr,&r->gmcDescriptorPool);
     if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDescriptorPool(GMC)",vr);return false;}
-    VkDescriptorSetLayout gmcLayouts[5]={r->gmcHalfDescriptorLayout,r->gmcCornerDescriptorLayout,r->gmcCompactDescriptorLayout,r->gmcPyrdownDescriptorLayout,r->gmcScharrDescriptorLayout};
-    VkDescriptorSet gmcSets[5]{};
+    VkDescriptorSetLayout gmcLayouts[6]={r->gmcHalfDescriptorLayout,r->gmcCornerDescriptorLayout,r->gmcCompactDescriptorLayout,r->gmcPyrdownDescriptorLayout,r->gmcScharrDescriptorLayout,r->gmcLkDescriptorLayout};
+    VkDescriptorSet gmcSets[6]{};
     VkDescriptorSetAllocateInfo gmcSetInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    gmcSetInfo.descriptorPool=r->gmcDescriptorPool; gmcSetInfo.descriptorSetCount=5; gmcSetInfo.pSetLayouts=gmcLayouts;
+    gmcSetInfo.descriptorPool=r->gmcDescriptorPool; gmcSetInfo.descriptorSetCount=6; gmcSetInfo.pSetLayouts=gmcLayouts;
     vr=vkAllocateDescriptorSets(r->device,&gmcSetInfo,gmcSets);
     if(vr!=VK_SUCCESS){r->error=vkError("vkAllocateDescriptorSets(GMC)",vr);return false;}
     r->gmcHalfDescriptorSet=gmcSets[0]; r->gmcCornerDescriptorSet=gmcSets[1]; r->gmcCompactDescriptorSet=gmcSets[2];
-    r->gmcPyrdownDescriptorSet=gmcSets[3]; r->gmcScharrDescriptorSet=gmcSets[4];
+    r->gmcPyrdownDescriptorSet=gmcSets[3]; r->gmcScharrDescriptorSet=gmcSets[4]; r->gmcLkDescriptorSet=gmcSets[5];
     r->gmcInitialized=true;
     return true;
 }
