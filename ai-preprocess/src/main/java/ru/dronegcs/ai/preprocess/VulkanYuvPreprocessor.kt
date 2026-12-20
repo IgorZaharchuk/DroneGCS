@@ -109,6 +109,11 @@ object VulkanYuvPreprocessor {
 
     private external fun nativeSetGmcSortMode(mode: Int): Boolean
 
+    /** Test Lab only: 0 = shared-tree reduction reference; 1 = Vulkan subgroup arithmetic reduction. */
+    fun setGmcLkMode(mode: Int): Boolean = mode in 0..1 && NativeYuvPreprocessor.available && nativeSetGmcLkMode(mode)
+
+    private external fun nativeSetGmcLkMode(mode: Int): Boolean
+
     /**
      * GPU-only corner top-400 and pyramidal LK. CPU receives only the final
      * compact flow records required by Rust similarity RANSAC.
