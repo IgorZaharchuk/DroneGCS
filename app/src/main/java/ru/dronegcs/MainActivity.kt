@@ -61,6 +61,9 @@ class MainActivity : ComponentActivity() {
                 UsbDiagnosticsScreen(
                     devices = usbDevices.value,
                     onRefresh = ::refreshUsbDevices,
+                    onOpenPhoneCamera = {
+                        startActivity(Intent(this, CameraAiTestActivity::class.java))
+                    },
                     onOpenCamera = {
                         startActivity(Intent(this, UvcCaptureActivity::class.java))
                     }
@@ -109,6 +112,7 @@ class MainActivity : ComponentActivity() {
 private fun UsbDiagnosticsScreen(
     devices: List<UsbDevice>,
     onRefresh: () -> Unit,
+    onOpenPhoneCamera: () -> Unit,
     onOpenCamera: () -> Unit
 ) {
     val context = LocalContext.current
@@ -127,6 +131,10 @@ private fun UsbDiagnosticsScreen(
 
             Button(onClick = onRefresh) {
                 Text("Refresh USB devices")
+            }
+
+            Button(onClick = onOpenPhoneCamera) {
+                Text("Open phone camera AI test")
             }
 
             Button(
