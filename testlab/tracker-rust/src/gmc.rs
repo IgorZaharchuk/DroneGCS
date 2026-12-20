@@ -631,10 +631,9 @@ mod tests {
             gmc.apply_external_flow(
                 &[
                     [10.0, 10.0, 10.0, 10.0],
-                    [10.0, 10.0, 10.0, 10.0],
-                    [10.0, 10.0, 10.0, 10.0],
-                    [10.0, 10.0, 10.0, 10.0],
-                    [10.0, 10.0, 10.0, 10.0],
+                    [20.0, 10.0, 20.0, 10.0],
+                    [10.0, 20.0, 10.0, 20.0],
+                    [20.0, 20.0, 20.0, 20.0],
                 ],
                 true,
             ),
@@ -643,10 +642,10 @@ mod tests {
     }
 
     #[test]
-    fn external_flow_uses_identity_when_tracking_with_insufficient_pairs() {
+    fn external_flow_rejects_insufficient_pairs_when_tracking() {
         let mut gmc = Gmc::default();
         let pairs = [[1.0, 1.0, 2.0, 2.0]; 4];
-        assert_eq!(gmc.apply_external_flow(&pairs, true), Some(IDENTITY));
+        assert_eq!(gmc.apply_external_flow(&pairs, true), None);
     }
 
     #[test]

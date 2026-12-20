@@ -12,8 +12,10 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.content.res.Configuration
 import android.os.SystemClock
 import android.util.Size
+import android.util.Rational
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -37,6 +39,8 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.UseCaseGroup
+import androidx.camera.core.ViewPort
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -70,6 +74,10 @@ class CameraAiTestActivity : ComponentActivity() {
     private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var frameProcessor: LatestFrameProcessor? = null
     private var cameraProvider: ProcessCameraProvider? = null
+    private var cameraPreviewUseCase: Preview? = null
+    private var cameraAnalysisUseCase: ImageAnalysis? = null
+    private var cameraSensorOrientation = 0
+    private var cameraUseCasesBound = false
     private var receivedFrames = 0L
     private var lastUpdateMs = 0L
     private var lastCount = 0L
@@ -240,8 +248,8 @@ class CameraAiTestActivity : ComponentActivity() {
                     Surface.ROTATION_270 -> 270
                     else -> 0
                 }
-                cameraDisplayRotationDegrees =
-                    ((sensorOrientation - displayRotationDegrees) % 360 + 360) % 360
+                cameraSensorOrientation = sensorOrientation
+                cameraDisplayRotationDegrees = relativeCameraRotation(sensorOrientation, displayRotationDegrees)
                 val timestampSource = camera2Info.getCameraCharacteristic(
                     CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE
                 )
@@ -310,6 +318,8 @@ class CameraAiTestActivity : ComponentActivity() {
                 // requests the session frame rate; ImageAnalysis receives frames from
                 // that same camera session and keeps only the latest pending frame.
                 val analysis = analysisBuilder.build()
+                cameraPreviewUseCase = preview
+                cameraAnalysisUseCase = analysis
 
                 frameProcessor = LatestFrameProcessor(
                     detector = TrackedYoloDetector(this),
@@ -438,31 +448,46 @@ class CameraAiTestActivity : ComponentActivity() {
                     }
                 }
 
-                provider.unbindAll()
                 lastUpdateMs = SystemClock.elapsedRealtime()
                 lastCount = receivedFrames
                 lastCaptureCount = captureFrameCount.get()
-                provider.bindToLifecycle(
-                    this,
-                    CameraSelector.DEFAULT_BACK_CAMERA,
-                    preview,
-                    analysis,
-                )
-                val actualPreviewSize = preview.resolutionInfo?.resolution
-                    ?: error("CameraX did not report the negotiated Preview resolution")
-                val actualAnalysisSize = analysis.resolutionInfo?.resolution
-                    ?: error("CameraX did not report the negotiated Analysis resolution")
-                check(actualPreviewSize.width > 0 && actualPreviewSize.height > 0 &&
-                    actualAnalysisSize.width > 0 && actualAnalysisSize.height > 0) {
-                    "CameraX returned an invalid negotiated resolution"
+                previewView.post {
+                    try {
+                        bindCameraUseCases(
+                            provider = provider,
+                            preview = preview,
+                            analysis = analysis,
+                            displayRotation = displayRotation,
+                            unbindAll = true,
+                        )
+                        cameraUseCasesBound = true
+                        val actualPreviewSize = preview.resolutionInfo?.resolution
+                            ?: error("CameraX did not report the negotiated Preview resolution")
+                        val actualAnalysisSize = analysis.resolutionInfo?.resolution
+                            ?: error("CameraX did not report the negotiated Analysis resolution")
+                        check(actualPreviewSize.width > 0 && actualPreviewSize.height > 0 &&
+                            actualAnalysisSize.width > 0 && actualAnalysisSize.height > 0) {
+                            "CameraX returned an invalid negotiated resolution"
+                        }
+                        cameraModeDiagnostics =
+                            "Preview=$actualPreviewSize | Analysis=$actualAnalysisSize | " +
+                                "viewport=${previewView.width}×${previewView.height} FILL_CENTER | " +
+                                "AE FPS=$requestedFpsRange | rotation=$cameraDisplayRotationDegrees°"
+                        AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_mode",
+                            "preview=$actualPreviewSize; analysis=$actualAnalysisSize; " +
+                                "viewport=${previewView.width}x${previewView.height}; ae_fps=$requestedFpsRange; " +
+                                "timestamp_source=$cameraTimestampSource; rotation=$cameraDisplayRotationDegrees")
+                        statusView.text =
+                            "Phone camera AI test\nLoading YOLO26n W8A8 1280 / HTP BURST diagnostic…\n" +
+                            "Requested 1920×1080; negotiated Preview=$actualPreviewSize, " +
+                            "Analysis=$actualAnalysisSize; AE FPS range=$requestedFpsRange."
+                    } catch (error: Exception) {
+                        cameraUseCasesBound = false
+                        AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_bind_failed",
+                            "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
+                        statusView.text = "Camera bind failed: ${error.message}"
+                    }
                 }
-                cameraModeDiagnostics =
-                    "Preview=$actualPreviewSize | Analysis=$actualAnalysisSize | AE FPS=$requestedFpsRange | displayRotation=$cameraDisplayRotationDegrees°"
-                AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_mode",
-                    "preview=$actualPreviewSize; analysis=$actualAnalysisSize; ae_fps=$requestedFpsRange; timestamp_source=$cameraTimestampSource; rotation=$cameraDisplayRotationDegrees")
-                statusView.text =
-                    "Phone camera AI test\nLoading YOLO26n W8A8 1280 / HTP BURST diagnostic…\n" +
-                    "Requested 1920×1080; negotiated Preview=$actualPreviewSize, Analysis=$actualAnalysisSize; AE FPS range=$requestedFpsRange."
             } catch (error: Exception) {
                 AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_start_failed", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
                 statusView.text = "Camera start failed: ${error.message}"
@@ -470,8 +495,88 @@ class CameraAiTestActivity : ComponentActivity() {
         }, ContextCompat.getMainExecutor(this))
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val provider = cameraProvider ?: return
+        val preview = cameraPreviewUseCase ?: return
+        val analysis = cameraAnalysisUseCase ?: return
+        @Suppress("DEPRECATION")
+        val rotation = previewView.display?.rotation ?: windowManager.defaultDisplay.rotation
+        previewView.post {
+            try {
+                preview.targetRotation = rotation
+                analysis.targetRotation = rotation
+                bindCameraUseCases(
+                    provider = provider,
+                    preview = preview,
+                    analysis = analysis,
+                    displayRotation = rotation,
+                    unbindAll = false,
+                )
+                cameraUseCasesBound = true
+                val rotationDegrees = surfaceRotationDegrees(rotation)
+                cameraDisplayRotationDegrees = relativeCameraRotation(cameraSensorOrientation, rotationDegrees)
+                cameraModeDiagnostics =
+                    "Preview=${preview.resolutionInfo?.resolution} | Analysis=${analysis.resolutionInfo?.resolution} | " +
+                        "viewport=${previewView.width}×${previewView.height} FILL_CENTER | rotation=$cameraDisplayRotationDegrees°"
+                AppFileLogger.log(this, "phone_camera_rotation",
+                    "display_rotation=$rotationDegrees; sensor_orientation=$cameraSensorOrientation; " +
+                        "frame_rotation=$cameraDisplayRotationDegrees; viewport=${previewView.width}x${previewView.height}")
+            } catch (error: Exception) {
+                cameraUseCasesBound = false
+                AppFileLogger.log(this, "phone_camera_rotation_failed",
+                    "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
+                runOnUiThread {
+                    statusView.text = "Camera rotation update failed: ${error.message}"
+                }
+            }
+        }
+    }
+
+    private fun bindCameraUseCases(
+        provider: ProcessCameraProvider,
+        preview: Preview,
+        analysis: ImageAnalysis,
+        displayRotation: Int,
+        unbindAll: Boolean,
+    ) {
+        val viewportWidth = previewView.width
+        val viewportHeight = previewView.height
+        check(viewportWidth > 0 && viewportHeight > 0) {
+            "PreviewView has no laid-out size: ${viewportWidth}×${viewportHeight}"
+        }
+        // One shared CameraX ViewPort gives Preview and ImageAnalysis the same
+        // FILL_CENTER crop. This makes source-frame boxes directly comparable to
+        // the visible preview after the per-frame rotation is applied.
+        val viewPort = ViewPort.Builder(
+            Rational(viewportWidth, viewportHeight),
+            displayRotation,
+        ).setScaleType(ViewPort.FILL_CENTER).build()
+        val group = UseCaseGroup.Builder()
+            .setViewPort(viewPort)
+            .addUseCase(preview)
+            .addUseCase(analysis)
+            .build()
+        if (unbindAll) provider.unbindAll() else provider.unbind(preview, analysis)
+        provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, group)
+    }
+
+    private fun surfaceRotationDegrees(rotation: Int): Int = when (rotation) {
+        Surface.ROTATION_0 -> 0
+        Surface.ROTATION_90 -> 90
+        Surface.ROTATION_180 -> 180
+        Surface.ROTATION_270 -> 270
+        else -> 0
+    }
+
+    private fun relativeCameraRotation(sensorOrientation: Int, displayRotationDegrees: Int): Int =
+        ((sensorOrientation - displayRotationDegrees) % 360 + 360) % 360
+
     override fun onDestroy() {
         AppFileLogger.log(this, "phone_camera_ai_lifecycle", "state=destroyed; captured_frames=${captureFrameCount.get()}; ai_frames=$receivedFrames")
+        cameraUseCasesBound = false
+        cameraPreviewUseCase = null
+        cameraAnalysisUseCase = null
         cameraProvider?.unbindAll()
         frameProcessor?.close()
         frameProcessor = null
