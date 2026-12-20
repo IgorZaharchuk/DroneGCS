@@ -362,7 +362,7 @@ bool initGmc(Runtime* r) {
     if(properties.limits.maxPerStageDescriptorStorageBuffers<5 ||
        properties.limits.maxDescriptorSetStorageBuffers<5 ||
        properties.limits.maxPushConstantsSize<72 ||
-       properties.limits.maxComputeSharedMemorySize<12000 ||
+       properties.limits.maxComputeSharedMemorySize<13000 ||
        properties.limits.maxComputeWorkGroupInvocations<256 ||
        properties.limits.maxComputeWorkGroupSize[0]<256 ||
        properties.limits.maxComputeWorkGroupSize[1]<16) {
@@ -545,7 +545,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
        !ensureBuffer(r,&r->gmcPyramid[slot],((totalPixels+3u)&~size_t(3u))*sizeof(uint32_t))||
        !ensureBuffer(r,&r->gmcGradients[slot],totalPixels*sizeof(uint32_t))||
        !ensureBuffer(r,&r->gmcPoints[slot],400u*2u*sizeof(float))||
-       !ensureBuffer(r,&r->gmcFlow,400u*9u*sizeof(float)))return false;
+       !ensureBuffer(r,&r->gmcFlow,400u*9u*sizeof(float),VK_BUFFER_USAGE_TRANSFER_DST_BIT))return false;
 
     bool runLk=flowOutput&&previousSlot>=0&&r->gmcPointCounts[previousSlot]>0;
     if(runLk){
