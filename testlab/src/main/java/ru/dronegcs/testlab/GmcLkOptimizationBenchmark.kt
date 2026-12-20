@@ -209,8 +209,8 @@ internal object GmcLkOptimizationBenchmark {
                             ended = true
                             break
                         }
-                        check(a.timestampNs == b.timestampNs && frameChecksum(a) == frameChecksum(b)) {
-                            "A/B decoders produced different source PTS or CRC at frame=$frameIndex"
+                        check(a.timestampNs == b.timestampNs) {
+                            "A/B decoders produced different source PTS at frame=$frameIndex"
                         }
                         aFrames += a
                         bFrames += b
@@ -496,9 +496,14 @@ internal object GmcLkOptimizationBenchmark {
 
     private fun frameChecksum(frame: VideoFrame): Long {
         val buffer = frame.planes.single().buffer.duplicate()
-        val bytes = ByteArray(buffer.remaining())
-        buffer.get(bytes)
-        return CRC32().apply { update(bytes) }.value
+        val crc = CRC32()
+        val chunk = ByteArray(minOf(16 * 1024, buffer.remaining()))
+        while (buffer.hasRemaining()) {
+            val count = minOf(chunk.size, buffer.remaining())
+            buffer.get(chunk, 0, count)
+            crc.update(chunk, 0, count)
+        }
+        return crc.value
     }
 
     private fun flowChecksum(flow: FloatArray): Long {

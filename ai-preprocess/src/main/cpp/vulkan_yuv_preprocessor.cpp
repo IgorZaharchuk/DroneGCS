@@ -826,19 +826,19 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
         vkCmdPushConstants(r->command,r->gmcLkPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(lp),&lp);
         vkCmdDispatch(r->command,lp.pointCount,1,1);
         VkBufferMemoryBarrier flowReady{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
-        flowReady.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT; flowReady.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+        flowReady.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT; flowReady.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
         flowReady.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; flowReady.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
         flowReady.buffer=r->gmcFlow.handle; flowReady.offset=0; flowReady.size=r->gmcFlow.size;
-        vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
+        vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
             0,0,nullptr,1,&flowReady,0,nullptr);
     }
 
     if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,7);
     VkBufferMemoryBarrier hostRead{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
-    hostRead.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT; hostRead.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+    hostRead.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT; hostRead.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
     hostRead.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; hostRead.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
     hostRead.buffer=r->gmcFlow.handle; hostRead.offset=0; hostRead.size=r->gmcFlow.size;
-    if(runLk) vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,1,&hostRead,0,nullptr);
+    if(runLk) vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,1,&hostRead,0,nullptr);
     vr=vkEndCommandBuffer(r->command);
     if(vr!=VK_SUCCESS){r->error=vkError("vkEndCommandBuffer(GMC)",vr);return false;}
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO}; submit.commandBufferCount=1; submit.pCommandBuffers=&r->command;

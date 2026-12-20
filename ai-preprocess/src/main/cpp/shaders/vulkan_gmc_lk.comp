@@ -113,7 +113,10 @@ bool trackLevel(int level,vec2 previousPoint,vec2 startPoint,uint lane,uint poin
         done=0;
     }
     barrier();
-    if(trackOk==0)return false;
+    if(trackOk==0) {
+        if(lane==0u && p.metricsEnabled!=0)flow.values[2000u+pointIndex*4u+uint(level)]=0.0;
+        return false;
+    }
 
     vec3 localA=vec3(0.0);
     for(uint i=lane;i<uint(WIN*WIN);i+=gl_WorkGroupSize.x) {
