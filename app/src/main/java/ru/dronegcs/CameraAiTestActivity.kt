@@ -452,11 +452,20 @@ class CameraAiTestActivity : ComponentActivity() {
                 lastCaptureCount = captureFrameCount.get()
                 previewView.post {
                     try {
+                        // The display may rotate while CameraX is being initialized.
+                        // Read the settled rotation after PreviewView has been laid out.
+                        val bindRotation = previewView.display?.rotation ?: displayRotation
+                        preview.targetRotation = bindRotation
+                        analysis.targetRotation = bindRotation
+                        cameraDisplayRotationDegrees = relativeCameraRotation(
+                            cameraSensorOrientation,
+                            surfaceRotationDegrees(bindRotation),
+                        )
                         bindCameraUseCases(
                             provider = provider,
                             preview = preview,
                             analysis = analysis,
-                            displayRotation = displayRotation,
+                            displayRotation = bindRotation,
                             unbindAll = true,
                         )
                         val actualPreviewSize = preview.resolutionInfo?.resolution
