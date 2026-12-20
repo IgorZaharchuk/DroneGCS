@@ -89,7 +89,7 @@ struct Runtime {
     Buffer gmcLuma,gmcHalf,gmcScores,gmcMaximum,gmcCandidates,gmcCandidateCount;
     Buffer gmcPyramid[2],gmcGradients[2],gmcPoints[2],gmcFlow;
     int gmcPyramidWidths[2][4]{},gmcPyramidHeights[2][4]{},gmcPyramidOffsets[2][4]{},gmcLevelCounts[2]{};
-    int gmcPreviousSlot=-1;
+    int gmcPreviousSlot=-1,gmcPointCounts[2]{};
     bool gmcInitialized=false,gmcInitAttempted=false;
     std::string error;
     ~Runtime() {
@@ -364,12 +364,13 @@ struct GmcHalfParams { int32_t width,height,rowStride,halfWidth,halfHeight,dstOf
 struct GmcCornerParams { int32_t width,height,stride,srcOffset; };
 struct GmcPyrdownParams { int32_t width,height,outputWidth,outputHeight,srcOffset,dstOffset; };
 struct GmcScharrParams { int32_t width,height,srcOffset,dstOffset; };
+struct GmcLkParams { int32_t widths[4],heights[4],offsets[4],levels,pointCount; };
 static_assert(sizeof(GmcHalfParams)==24 && sizeof(GmcCornerParams)==16 &&
-    sizeof(GmcPyrdownParams)==24 && sizeof(GmcScharrParams)==16,
+    sizeof(GmcPyrdownParams)==24 && sizeof(GmcScharrParams)==16 && sizeof(GmcLkParams)==56,
     "GMC push constant layout mismatch");
 
 bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
-    int width,int height,int rowStride,jfloatArray output,JNIEnv* env,int* selectedCount) {
+    int width,int height,int rowStride,jfloatArray output,JNIEnv* env,int* selectedCount,jfloatArray flowOutput=nullptr) {
     if(!initGmc(r))return false;
     const int halfWidth=width/2,halfHeight=height/2;
     if(!luma||width<6||height<6||rowStride<width||halfWidth<3||halfHeight<3||
