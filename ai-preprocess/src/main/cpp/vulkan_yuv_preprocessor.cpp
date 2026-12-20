@@ -9,6 +9,8 @@
 #include "vulkan_gmc_half_gray_spv.h"
 #include "vulkan_gmc_corner_response_spv.h"
 #include "vulkan_gmc_corner_compact_spv.h"
+#include "vulkan_gmc_pyrdown_spv.h"
+#include "vulkan_gmc_scharr_spv.h"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -77,12 +79,12 @@ struct Runtime {
     VkDescriptorSet descriptorSet=VK_NULL_HANDLE;
     Buffer input,output;
     // GMC resources share this Runtime's device, queue, command buffer and fence.
-    VkShaderModule gmcHalfShader=VK_NULL_HANDLE,gmcCornerShader=VK_NULL_HANDLE,gmcCompactShader=VK_NULL_HANDLE;
-    VkDescriptorSetLayout gmcHalfDescriptorLayout=VK_NULL_HANDLE,gmcCornerDescriptorLayout=VK_NULL_HANDLE,gmcCompactDescriptorLayout=VK_NULL_HANDLE;
-    VkPipelineLayout gmcHalfPipelineLayout=VK_NULL_HANDLE,gmcCornerPipelineLayout=VK_NULL_HANDLE,gmcCompactPipelineLayout=VK_NULL_HANDLE;
-    VkPipeline gmcHalfPipeline=VK_NULL_HANDLE,gmcCornerPipeline=VK_NULL_HANDLE,gmcCompactPipeline=VK_NULL_HANDLE;
+    VkShaderModule gmcHalfShader=VK_NULL_HANDLE,gmcCornerShader=VK_NULL_HANDLE,gmcCompactShader=VK_NULL_HANDLE,gmcPyrdownShader=VK_NULL_HANDLE,gmcScharrShader=VK_NULL_HANDLE;
+    VkDescriptorSetLayout gmcHalfDescriptorLayout=VK_NULL_HANDLE,gmcCornerDescriptorLayout=VK_NULL_HANDLE,gmcCompactDescriptorLayout=VK_NULL_HANDLE,gmcPyrdownDescriptorLayout=VK_NULL_HANDLE,gmcScharrDescriptorLayout=VK_NULL_HANDLE;
+    VkPipelineLayout gmcHalfPipelineLayout=VK_NULL_HANDLE,gmcCornerPipelineLayout=VK_NULL_HANDLE,gmcCompactPipelineLayout=VK_NULL_HANDLE,gmcPyrdownPipelineLayout=VK_NULL_HANDLE,gmcScharrPipelineLayout=VK_NULL_HANDLE;
+    VkPipeline gmcHalfPipeline=VK_NULL_HANDLE,gmcCornerPipeline=VK_NULL_HANDLE,gmcCompactPipeline=VK_NULL_HANDLE,gmcPyrdownPipeline=VK_NULL_HANDLE,gmcScharrPipeline=VK_NULL_HANDLE;
     VkDescriptorPool gmcDescriptorPool=VK_NULL_HANDLE;
-    VkDescriptorSet gmcHalfDescriptorSet=VK_NULL_HANDLE,gmcCornerDescriptorSet=VK_NULL_HANDLE,gmcCompactDescriptorSet=VK_NULL_HANDLE;
+    VkDescriptorSet gmcHalfDescriptorSet=VK_NULL_HANDLE,gmcCornerDescriptorSet=VK_NULL_HANDLE,gmcCompactDescriptorSet=VK_NULL_HANDLE,gmcPyrdownDescriptorSet=VK_NULL_HANDLE,gmcScharrDescriptorSet=VK_NULL_HANDLE;
     Buffer gmcLuma,gmcHalf,gmcScores,gmcMaximum,gmcCandidates,gmcCandidateCount;
     bool gmcInitialized=false,gmcInitAttempted=false;
     std::string error;
@@ -92,16 +94,24 @@ struct Runtime {
             if(gmcHalfPipeline) vkDestroyPipeline(device,gmcHalfPipeline,nullptr);
             if(gmcCornerPipeline) vkDestroyPipeline(device,gmcCornerPipeline,nullptr);
             if(gmcCompactPipeline) vkDestroyPipeline(device,gmcCompactPipeline,nullptr);
+            if(gmcPyrdownPipeline) vkDestroyPipeline(device,gmcPyrdownPipeline,nullptr);
+            if(gmcScharrPipeline) vkDestroyPipeline(device,gmcScharrPipeline,nullptr);
             if(gmcHalfPipelineLayout) vkDestroyPipelineLayout(device,gmcHalfPipelineLayout,nullptr);
             if(gmcCornerPipelineLayout) vkDestroyPipelineLayout(device,gmcCornerPipelineLayout,nullptr);
             if(gmcCompactPipelineLayout) vkDestroyPipelineLayout(device,gmcCompactPipelineLayout,nullptr);
+            if(gmcPyrdownPipelineLayout) vkDestroyPipelineLayout(device,gmcPyrdownPipelineLayout,nullptr);
+            if(gmcScharrPipelineLayout) vkDestroyPipelineLayout(device,gmcScharrPipelineLayout,nullptr);
             if(gmcDescriptorPool) vkDestroyDescriptorPool(device,gmcDescriptorPool,nullptr);
             if(gmcHalfDescriptorLayout) vkDestroyDescriptorSetLayout(device,gmcHalfDescriptorLayout,nullptr);
             if(gmcCornerDescriptorLayout) vkDestroyDescriptorSetLayout(device,gmcCornerDescriptorLayout,nullptr);
             if(gmcCompactDescriptorLayout) vkDestroyDescriptorSetLayout(device,gmcCompactDescriptorLayout,nullptr);
+            if(gmcPyrdownDescriptorLayout) vkDestroyDescriptorSetLayout(device,gmcPyrdownDescriptorLayout,nullptr);
+            if(gmcScharrDescriptorLayout) vkDestroyDescriptorSetLayout(device,gmcScharrDescriptorLayout,nullptr);
             if(gmcHalfShader) vkDestroyShaderModule(device,gmcHalfShader,nullptr);
             if(gmcCornerShader) vkDestroyShaderModule(device,gmcCornerShader,nullptr);
             if(gmcCompactShader) vkDestroyShaderModule(device,gmcCompactShader,nullptr);
+            if(gmcPyrdownShader) vkDestroyShaderModule(device,gmcPyrdownShader,nullptr);
+            if(gmcScharrShader) vkDestroyShaderModule(device,gmcScharrShader,nullptr);
             if(pipeline) vkDestroyPipeline(device,pipeline,nullptr);
             if(pipelineLayout) vkDestroyPipelineLayout(device,pipelineLayout,nullptr);
             if(descriptorPool) vkDestroyDescriptorPool(device,descriptorPool,nullptr);
