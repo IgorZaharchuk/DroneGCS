@@ -137,7 +137,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                     "sameFrames=yes; samePTS=yes; frameCRC32=matched; warmup=none; " +
                     "profiles=YOLO26n-FP32-960|YOLO26n-FP32-1280|YOLO26n-W8A8-960|YOLO26n-W8A8-1280; " +
                     "transport=FastRPC-one-copy; P3=four-point-256-f32-after-INT8-dequantization; " +
-                    "tracker=Ultralytics-pinned-Rust-no-separate-ReID; cameraMotionWarp=Vulkan-GPU-pyramid+corners+LK-to-CPU-RANSAC; CPU-GMC-fallback-on-GPU-error; lowScoreNms=0.065; recoveryNms=0.8/max300; " +
+                    "tracker=Ultralytics-pinned-Rust-no-separate-ReID; cameraMotionWarp=Vulkan-GPU-pyramid+corners+LK-to-CPU-RANSAC; no-CPU-GMC-fallback; suppress-invalid-flow-frames; lowScoreNms=0.065; recoveryNms=0.8/max300; " +
                     "csv=ultralytics-tracker-video.csv (Test Lab files)\n$report",
             )
         } catch (stop: BenchmarkStop) {
