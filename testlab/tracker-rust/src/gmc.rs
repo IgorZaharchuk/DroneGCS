@@ -640,6 +640,6 @@ mod tests {
 
 /// Fit the same partial-affine RANSAC used by the tracker to externally supplied sparse flow.
 /// Coordinates are half-resolution; the returned warp uses full-resolution translation.
-pub(super) fn estimate_external_flow(pairs: &[[f32; 4]]) -> Warp {
+pub(super) fn estimate_external_flow(pairs: &[[f32; 4]]) -> Option<Warp> {
     Gmc::default().apply_external_flow(pairs, true)
 }
