@@ -111,7 +111,7 @@ internal object GmcLkOptimizationBenchmark {
                     summaries += "${candidateConfig.label}: frames=${stats.frames}; " +
                         "LK p50/p95/max ref=${stats.referenceLkDistribution}; candidate=${stats.candidateLkDistribution} ms; " +
                         "speedup=${fmt(speedup)}%; GMC wall p50/p95/max ref=${stats.referenceWallDistribution}; candidate=${stats.candidateWallDistribution} ms; " +
-                        "caller CPU p50/p95/max ref=${stats.referenceCpuDistribution}; candidate=${stats.candidateCpuDistribution} ms; "
+                        "caller CPU p50/p95/max ref=${stats.referenceCpuDistribution}; candidate=${stats.candidateCpuDistribution} ms; " +
                         "iterations L0..L3 ref=${stats.iterationsReference}; candidate=${stats.iterationsCandidate}; " +
                         "flowDelta mean/max=${fmt(stats.meanFlowDelta)}/${fmt(stats.maxFlowDelta)} px; " +
                         "validMismatch=${stats.validMismatch}; sourceMax=${fmt(stats.maxSourceDelta)} px; " +
