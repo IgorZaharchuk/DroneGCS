@@ -307,8 +307,8 @@ class CameraAiTestActivity : ComponentActivity() {
                 }
                 val analysisBuilder = ImageAnalysis.Builder()
                     .setResolutionSelector(fullHdSelector)
-                    // CameraX 1.5+ emits NV21-formatted YUV_420_888 planes.
-                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_NV21)
+                    // Keep native three-plane YUV_420_888 buffers; do not repack to NV21.
+                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
                     // Keep analysis in sensor-native orientation so GPU GMC and tracker
                     // share one unrotated coordinate system.
                     .setTargetRotation(sensorTargetRotation)
@@ -488,24 +488,18 @@ class CameraAiTestActivity : ComponentActivity() {
 
     private class CameraXVideoFrame private constructor(
         private val image: ImageProxy,
-        private val buffer: ByteBuffer,
         override val width: Int,
         override val height: Int,
+        override val planes: List<FramePlane>,
     ) : VideoFrame {
         private val released = AtomicBoolean(false)
-        override val pixelFormat: PixelFormat = PixelFormat.NV21
+        override val pixelFormat: PixelFormat = PixelFormat.YUV_420_888
         override val timestampNs: Long get() = image.imageInfo.timestamp
         override val receivedAtNs: Long = SystemClock.elapsedRealtimeNanos()
         override val rotationDegrees: Int = 0
-        override val planes: List<FramePlane> = listOf(
-            FramePlane(buffer = buffer, rowStride = width, pixelStride = 1)
-        )
 
         override fun close() {
-            if (released.compareAndSet(false, true)) {
-                PhoneCameraNv21Pool.release(buffer)
-                image.close()
-            }
+            if (released.compareAndSet(false, true)) image.close()
         }
 
         companion object {
@@ -516,78 +510,29 @@ class CameraAiTestActivity : ComponentActivity() {
                 if (width <= 0 || height <= 0 || width % 2 != 0 || height % 2 != 0 ||
                     crop.left % 2 != 0 || crop.top % 2 != 0 || image.planes.size != 3
                 ) return null
-                val size = width * height * 3 / 2
-                val output = PhoneCameraNv21Pool.acquire(size) ?: return null
-                try {
-                    val yPlane = image.planes[0]
-                    val vuPlane = image.planes[2]
-                    require(yPlane.pixelStride == 1 && vuPlane.pixelStride == 2) {
-                        "CameraX NV21 output has unexpected plane strides: Y=${yPlane.pixelStride}, VU=${vuPlane.pixelStride}"
-                    }
-                    val y = yPlane.buffer.duplicate()
-                    val vu = vuPlane.buffer.duplicate()
-                    val yBase = y.position()
-                    val vuBase = vu.position()
-                    val yRow = ByteArray(width)
-                    val vuRow = ByteArray(width)
-                    output.clear()
-                    output.limit(size)
-
-                    // CameraX documents plane[2] as the interleaved VU byte stream.
-                    // Copy visible rows into one packed direct NV21 buffer; no RGB or Bitmap path.
-                    for (row in 0 until height) {
-                        y.position(yBase + (crop.top + row) * yPlane.rowStride + crop.left)
-                        y.get(yRow)
-                        output.put(yRow)
-                    }
-                    for (row in 0 until height / 2) {
-                        vu.position(vuBase + (crop.top / 2 + row) * vuPlane.rowStride + crop.left)
-                        vu.get(vuRow)
-                        output.put(vuRow)
-                    }
-                    output.flip()
-                    return CameraXVideoFrame(image, output, width, height)
-                } catch (error: Throwable) {
-                    PhoneCameraNv21Pool.release(output)
-                    throw error
+                val source = image.planes
+                val y = source[0]
+                val u = source[1]
+                val v = source[2]
+                if (y.pixelStride != 1) {
+                    throw IllegalArgumentException("Camera Y plane must have pixelStride=1; got ${y.pixelStride}")
                 }
+                fun croppedPlane(plane: ImageProxy.PlaneProxy, left: Int, top: Int): FramePlane {
+                    val buffer = plane.buffer.duplicate()
+                    val offset = buffer.position() + top * plane.rowStride + left * plane.pixelStride
+                    require(offset <= buffer.limit()) { "Camera plane crop starts outside its buffer" }
+                    buffer.position(offset)
+                    return FramePlane(buffer, plane.rowStride, plane.pixelStride)
+                }
+                val planes = listOf(
+                    croppedPlane(y, crop.left, crop.top),
+                    croppedPlane(u, crop.left / 2, crop.top / 2),
+                    croppedPlane(v, crop.left / 2, crop.top / 2),
+                )
+                return CameraXVideoFrame(image, width, height, planes)
             }
         }
     }
-}
-
-/** Small bounded pool: at most one in-flight frame plus two CameraX buffers. */
-private object PhoneCameraNv21Pool {
-    private const val MAX_BUFFERS = 3
-    private val lock = Any()
-    private val available = ArrayDeque<ByteBuffer>()
-    private var allocated = 0
-
-    fun acquire(size: Int): ByteBuffer? = synchronized(lock) {
-        val reusable = available.firstOrNull { it.capacity() >= size }
-        when {
-            reusable != null -> {
-                available.remove(reusable)
-                reusable
-            }
-            allocated < MAX_BUFFERS -> {
-                allocated++
-                ByteBuffer.allocateDirect(size)
-            }
-            available.isNotEmpty() -> {
-                available.removeFirst()
-                ByteBuffer.allocateDirect(size)
-            }
-            else -> null
-        }
-    }
-
-    fun release(buffer: ByteBuffer) = synchronized(lock) {
-        buffer.clear()
-        if (available.size < MAX_BUFFERS) available.addLast(buffer)
-    }
-}
-
 
 /** Draws source-frame detections in the same center-cropped space as PreviewView. */
 private class DetectionOverlayView(context: android.content.Context) : View(context) {
