@@ -37,6 +37,7 @@ pub struct TrackedDetection {
 pub enum TrackerError {
     InvalidFrameSize,
     InvalidConfidenceThreshold,
+    InvalidGmcFlow,
     InvalidDescriptorLength { expected: usize, actual: usize },
 }
 
@@ -45,6 +46,7 @@ impl std::fmt::Display for TrackerError {
         match self {
             Self::InvalidFrameSize => write!(f, "frame width and height must be positive"),
             Self::InvalidConfidenceThreshold => write!(f, "confidence threshold must be finite and in [0, 1]"),
+            Self::InvalidGmcFlow => write!(f, "GPU GMC flow could not produce a valid camera-motion transform"),
             Self::InvalidDescriptorLength { expected, actual } => {
                 write!(f, "P3 descriptor length mismatch: expected {expected}, got {actual}")
             }
@@ -138,7 +140,7 @@ impl Tracker {
         ));
 
         let follow = !self.inner.is_empty();
-        let warp = self.gmc.apply_external_flow(gmc_flow, follow);
+        let warp = self.gmc.apply_external_flow(gmc_flow, follow).ok_or(TrackerError::InvalidGmcFlow)?;
         let hits = self.inner.update(
             (&boxes, &confidence, &classes),
             (frame_height, frame_width),
