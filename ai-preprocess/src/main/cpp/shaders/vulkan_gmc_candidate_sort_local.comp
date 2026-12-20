@@ -29,7 +29,7 @@ void main(){
             for(uint distance=stageSize>>1u;distance>0u;distance>>=1u){
                 uint partner=lane^distance;
                 if(partner>lane){
-                    bool ascending=((lane&stageSize)==0u)!=(p.descending!=0u);
+                    bool ascending=((globalIndex&stageSize)==0u)!=(p.descending!=0u);
                     compareAndSwap(lane,partner,ascending);
                 }
                 barrier();
