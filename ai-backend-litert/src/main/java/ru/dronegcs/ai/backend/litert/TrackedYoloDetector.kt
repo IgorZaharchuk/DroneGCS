@@ -26,7 +26,10 @@ import kotlin.math.sqrt
  * Production UVC detector: YOLO26n W8A8 1280 on FastRPC one-copy HTP, with
  * detector-native P3 descriptors and Vulkan GPU sparse-flow GMC.
  */
-class TrackedYoloDetector(context: Context) : Detector {
+class TrackedYoloDetector(
+    context: Context,
+    private val onInitializationStage: (String) -> Unit = {},
+) : Detector {
     private val inputSize = 1280
     private val modelAsset = "yolo26n-1280-w8a8-ultralytics-tracker.tflite"
     private val appContext = context.applicationContext
@@ -60,6 +63,7 @@ class TrackedYoloDetector(context: Context) : Detector {
 
     override fun initialize() {
         check(!closed && initReport == "Not initialized")
+        onInitializationStage("Checking Vulkan device")
         check(VulkanYuvPreprocessor.deviceInfo().startsWith("READY | ")) {
             "Vulkan unavailable: ${VulkanYuvPreprocessor.deviceInfo()}"
         }
@@ -69,12 +73,15 @@ class TrackedYoloDetector(context: Context) : Detector {
             }
         }
         output = FloatArray((CLASS_COUNT + 4) * candidateCount)
+        onInitializationStage("Initializing Qualcomm HTP / FastRPC / P3 session")
+        val htpStartedNs = SystemClock.elapsedRealtimeNanos()
         initReport = VulkanYuvPreprocessor.initializeFastRpcReducedCopyHtpSessionWithP3(
             modelFile.absolutePath,
             appContext.applicationInfo.nativeLibraryDir,
             inputSize,
             -1,
         )
+        onInitializationStage("HTP session returned in %.1f ms".format(Locale.US, (SystemClock.elapsedRealtimeNanos() - htpStartedNs) / 1_000_000.0))
         check(
             initReport.startsWith("PASS | ") &&
                 initReport.contains("nonCpuFullyAccelerated=yes") &&
@@ -102,13 +109,20 @@ class TrackedYoloDetector(context: Context) : Detector {
                 "Unexpected YOLO26n W8A8 P3 quantization: scale=$scale zeroPoint=$zero"
             }
         }
+        onInitializationStage("Initializing Vulkan GPU GMC pipelines (shader/pipeline creation)")
+        val gmcStartedNs = SystemClock.elapsedRealtimeNanos()
         check(VulkanYuvPreprocessor.setGmcSortMode(1)) { "GPU GMC fused bitonic selector initialization failed" }
+        onInitializationStage("GPU GMC core pipelines ready in %.1f ms".format(Locale.US, (SystemClock.elapsedRealtimeNanos() - gmcStartedNs) / 1_000_000.0))
+        onInitializationStage("Configuring GPU GMC LK tile reuse")
         check(VulkanYuvPreprocessor.setGmcLkTileMode(3)) { "GPU GMC tile-reuse mode initialization failed" }
+        onInitializationStage("Configuring GPU GMC 128-lane LK")
         check(VulkanYuvPreprocessor.setGmcLkWorkgroupSize(128)) { "GPU GMC 128-lane LK initialization failed" }
         check(VulkanYuvPreprocessor.setGmcLkVectorizedLoads(false)) { "GPU GMC scalar tile-load configuration failed" }
         check(VulkanYuvPreprocessor.setGmcLkEarlyExit(false)) { "GPU GMC full-iteration LK configuration failed" }
+        onInitializationStage("Initializing Ultralytics Rust tracker")
         tracker = UltralyticsTrackerSession()
         gmcHistoryPrimed = false
+        onInitializationStage("Detector initialization complete")
     }
 
     override fun detect(frame: VideoFrame): InferenceResult = try {
