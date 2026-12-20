@@ -319,6 +319,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                         (0 until 400).count { gmcFlowOutput[it * 5 + 4] > 0.5f }
                     } else {
                         gmcFallbackFrames++
+                        VulkanYuvPreprocessor.resetGmcHistory()
                         0
                     }
                     val gmcFlowForTracker = if (gmcCornerCount >= 0) gmcFlowOutput else null
