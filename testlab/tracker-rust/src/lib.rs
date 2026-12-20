@@ -92,19 +92,14 @@ impl Tracker {
         pts_ns: u64,
         frame_width: usize,
         frame_height: usize,
-        luma: &[u8],
-        luma_stride: usize,
         detections: &[Detection],
         recovery_candidates: &[Detection],
         p3_descriptors: Option<&[f32]>,
+        gmc_flow: &[[f32; 4]],
     ) -> Result<Vec<TrackedDetection>, TrackerError> {
         if frame_width == 0 || frame_height == 0 {
             return Err(TrackerError::InvalidFrameSize);
         }
-        if luma_stride < frame_width || luma.len() < luma_stride.saturating_mul(frame_height) {
-            return Err(TrackerError::InvalidLumaFrame);
-        }
-
         let features = if let Some(values) = p3_descriptors {
             let expected = detections.len().saturating_mul(DESCRIPTOR_LEN);
             if values.len() != expected {
@@ -145,7 +140,7 @@ impl Tracker {
         ));
 
         let follow = !self.inner.is_empty();
-        let warp = self.gmc.apply_luma(luma, frame_width, frame_height, luma_stride, follow);
+        let warp = self.gmc.apply_external_flow(gmc_flow, follow);
         let hits = self.inner.update(
             (&boxes, &confidence, &classes),
             (frame_height, frame_width),
@@ -188,7 +183,7 @@ mod tests {
             confidence: 0.9,
             class_id: 0,
         };
-        let error = tracker.update(1, 640, 480, &[0; 640 * 480], 640, &[detection], &[], Some(&[0.0; 255])).unwrap_err();
+        let error = tracker.update(1, 640, 480, &[detection], &[], Some(&[0.0; 255]), &[]).unwrap_err();
         assert_eq!(error, TrackerError::InvalidDescriptorLength { expected: 256, actual: 255 });
         assert_eq!(tracker.last_pts_ns(), None);
     }
@@ -196,16 +191,16 @@ mod tests {
     #[test]
     fn empty_frame_advances_source_timestamp() {
         let mut tracker = Tracker::new(0.25).unwrap();
-        assert!(tracker.update(1_000_000_000, 640, 480, &[0; 640 * 480], 640, &[], &[], Some(&[])).unwrap().is_empty());
-        assert!(tracker.update(1_033_333_333, 640, 480, &[0; 640 * 480], 640, &[], &[], Some(&[])).unwrap().is_empty());
+        assert!(tracker.update(1_000_000_000, 640, 480, &[], &[], Some(&[]), &[]).unwrap().is_empty());
+        assert!(tracker.update(1_033_333_333, 640, 480, &[], &[], Some(&[]), &[]).unwrap().is_empty());
         assert_eq!(tracker.last_pts_ns(), Some(1_033_333_333));
     }
 
     #[test]
     fn non_monotonic_pts_starts_new_epoch() {
         let mut tracker = Tracker::new(0.4).unwrap();
-        tracker.update(2_000, 640, 480, &[0; 640 * 480], 640, &[], &[], None).unwrap();
-        tracker.update(1_000, 640, 480, &[0; 640 * 480], 640, &[], &[], None).unwrap();
+        tracker.update(2_000, 640, 480, &[], &[], None, &[]).unwrap();
+        tracker.update(1_000, 640, 480, &[], &[], None, &[]).unwrap();
         assert_eq!(tracker.last_pts_ns(), Some(1_000));
         assert!(tracker.inner.is_empty());
         assert!((tracker.inner.conf - f64::from(0.4_f32)).abs() < f64::EPSILON);
@@ -215,14 +210,6 @@ mod tests {
     fn upstream_lost_box_recovery_is_enabled_with_normal_nms_limits() {
         let tracker = Tracker::new(0.25).unwrap();
         assert_eq!(tracker.inner.nms, Some((0.45, 100)));
-    }
-
-    #[test]
-    fn rejects_short_luma_plane_without_advancing_epoch() {
-        let mut tracker = Tracker::new(0.25).unwrap();
-        let error = tracker.update(1, 640, 480, &[0; 128], 640, &[], &[], None).unwrap_err();
-        assert_eq!(error, TrackerError::InvalidLumaFrame);
-        assert_eq!(tracker.last_pts_ns(), None);
     }
 
     #[test]
@@ -286,11 +273,10 @@ pub extern "system" fn Java_ru_dronegcs_ai_backend_litert_UltralyticsTrackerNati
     pts_ns: jni::sys::jlong,
     frame_width: jni::sys::jint,
     frame_height: jni::sys::jint,
-    luma_buffer: jni::objects::JByteBuffer<'_>,
-    luma_stride: jni::sys::jint,
     detection_rows: jni::objects::JFloatArray<'_>,
     recovery_rows: jni::objects::JFloatArray<'_>,
     p3_descriptors: jni::objects::JFloatArray<'_>,
+    gmc_flow_rows: jni::objects::JFloatArray<'_>,
     output_rows: jni::objects::JFloatArray<'_>,
     output_ids: jni::objects::JLongArray<'_>,
 ) -> jni::sys::jint {
@@ -304,26 +290,9 @@ pub extern "system" fn Java_ru_dronegcs_ai_backend_litert_UltralyticsTrackerNati
     if handle == 0 {
         return fail(&mut env, "tracker handle is closed");
     }
-    if pts_ns < 0 || frame_width <= 0 || frame_height <= 0 || luma_stride < frame_width {
+    if pts_ns < 0 || frame_width <= 0 || frame_height <= 0 {
         return fail(&mut env, "invalid source timestamp or frame dimensions");
     }
-
-    let required_luma = (luma_stride as usize).saturating_mul(frame_height as usize);
-    let luma_capacity = match env.get_direct_buffer_capacity(&luma_buffer) {
-        Ok(value) => value,
-        Err(error) => return fail(&mut env, &error.to_string()),
-    };
-    if luma_capacity < required_luma {
-        return fail(&mut env, "direct luma buffer is shorter than rowStride * frameHeight");
-    }
-    let luma_ptr = match env.get_direct_buffer_address(&luma_buffer) {
-        Ok(value) => value,
-        Err(error) => return fail(&mut env, &error.to_string()),
-    };
-    if luma_ptr.is_null() {
-        return fail(&mut env, "luma input must be a direct ByteBuffer");
-    }
-    let luma = unsafe { std::slice::from_raw_parts(luma_ptr, required_luma) };
 
     let detection_len = match env.get_array_length(&detection_rows) {
         Ok(value) => value as usize,
@@ -343,6 +312,13 @@ pub extern "system" fn Java_ru_dronegcs_ai_backend_litert_UltralyticsTrackerNati
         Ok(value) => value as usize,
         Err(error) => return fail(&mut env, &error.to_string()),
     };
+    let flow_len = match env.get_array_length(&gmc_flow_rows) {
+        Ok(value) => value as usize,
+        Err(error) => return fail(&mut env, &error.to_string()),
+    };
+    if flow_len > 2000 || flow_len % 5 != 0 {
+        return fail(&mut env, "GPU GMC flow must contain up to 400 five-float records");
+    }
     let output_len = match env.get_array_length(&output_rows) {
         Ok(value) => value as usize,
         Err(error) => return fail(&mut env, &error.to_string()),
@@ -368,6 +344,14 @@ pub extern "system" fn Java_ru_dronegcs_ai_backend_litert_UltralyticsTrackerNati
     if let Err(error) = env.get_float_array_region(&p3_descriptors, 0, &mut raw_features) {
         return fail(&mut env, &error.to_string());
     }
+    let mut raw_flow = vec![0.0_f32; flow_len];
+    if let Err(error) = env.get_float_array_region(&gmc_flow_rows, 0, &mut raw_flow) {
+        return fail(&mut env, &error.to_string());
+    }
+    let flow_pairs: Vec<[f32; 4]> = raw_flow.chunks_exact(5)
+        .filter(|row| row[4] > 0.5 && row[..4].iter().all(|v| v.is_finite()))
+        .map(|row| [row[0], row[1], row[2], row[3]])
+        .collect();
 
     let mut detections = Vec::with_capacity(detection_count);
     for row in raw_detections.chunks_exact(6) {
@@ -399,11 +383,10 @@ pub extern "system" fn Java_ru_dronegcs_ai_backend_litert_UltralyticsTrackerNati
         pts_ns as u64,
         frame_width as usize,
         frame_height as usize,
-        luma,
-        luma_stride as usize,
         &detections,
         &recovery_candidates,
         features,
+        &flow_pairs,
     ) {
         Ok(value) => value,
         Err(error) => return fail(&mut env, &error.to_string()),
