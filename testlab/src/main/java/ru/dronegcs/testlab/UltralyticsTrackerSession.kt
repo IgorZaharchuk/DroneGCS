@@ -1,6 +1,7 @@
 package ru.dronegcs.testlab
 
 import ru.dronegcs.ai.core.Detection
+import ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor
 import java.nio.ByteBuffer
 import java.io.Closeable
 
@@ -19,6 +20,8 @@ internal data class NativeTrackedDetection(
 internal class UltralyticsTrackerSession(
     confidenceThreshold: Float = 0.25f,
 ) : Closeable {
+    private var lastPtsNs: Long? = null
+    private var gpuGmcActive = false
     private var handle: Long = UltralyticsTrackerNative.nativeCreate(confidenceThreshold).also {
         check(it != 0L) { "Native Ultralytics tracker creation failed" }
     }
@@ -39,6 +42,20 @@ internal class UltralyticsTrackerSession(
         require(frameWidth > 0 && frameHeight > 0 && lumaStride >= frameWidth)
         require(lumaBuffer.isDirect && lumaBuffer.remaining() >= lumaStride * frameHeight)
         val luma = lumaBuffer.slice()
+        var effectiveGmcFlow = gmcFlow
+        val previousPts = lastPtsNs
+        if (previousPts != null && ptsNs <= previousPts) {
+            if (gpuGmcActive) VulkanYuvPreprocessor.resetGmcHistory()
+            gpuGmcActive = false
+            effectiveGmcFlow = null
+        }
+        if (effectiveGmcFlow == null && gpuGmcActive) {
+            VulkanYuvPreprocessor.resetGmcHistory()
+            gpuGmcActive = false
+        } else if (effectiveGmcFlow != null) {
+            gpuGmcActive = true
+        }
+        lastPtsNs = ptsNs
         val rows = FloatArray(detections.size * 6)
         detections.forEachIndexed { index, detection ->
             val base = index * 6
@@ -72,7 +89,7 @@ internal class UltralyticsTrackerSession(
             rows,
             recoveryRows,
             features,
-            gmcFlow ?: FloatArray(0),
+            effectiveGmcFlow ?: FloatArray(0),
             outputRows,
             outputIds,
         )
@@ -96,6 +113,9 @@ internal class UltralyticsTrackerSession(
     fun reset() {
         check(handle != 0L) { "Tracker session is closed" }
         UltralyticsTrackerNative.nativeReset(handle)
+        if (gpuGmcActive) VulkanYuvPreprocessor.resetGmcHistory()
+        gpuGmcActive = false
+        lastPtsNs = null
     }
 
     @Synchronized
