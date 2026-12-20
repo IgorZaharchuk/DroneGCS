@@ -59,7 +59,7 @@ internal object UltralyticsTrackerVideoBenchmark {
         val trackerMs: List<Double>,
         val gmcMs: List<Double>,
         val gmcValidFlow: List<Double>,
-        val gmcFallbackFrames: Int,
+        val gmcSuppressedFrames: Int,
         val detections: Long,
         val trackedDetections: Long,
         val lives: Map<Long, TrackLife>,
@@ -128,7 +128,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                     "P3SampleWallMs[p50/p95/max]=${stats(pass.p3SampleMs)}; " +
                     "TrackerUpdateMs[p50/p95/max]=${stats(pass.trackerMs)}; " +
                     "VulkanGmcMs[p50/p95/max]=${stats(pass.gmcMs)}; " +
-                    "GmcValidLK[p50/p95/max]=${stats(pass.gmcValidFlow)}; gmcCpuFallbackFrames=${pass.gmcFallbackFrames}; " +
+                    "GmcValidLK[p50/p95/max]=${stats(pass.gmcValidFlow)}; gmcSuppressedFrames=${pass.gmcSuppressedFrames}; " +
                     "thermalEnd=${thermalName(pass.finalThermal)}"
             }
             return TestOutcome(
@@ -230,7 +230,7 @@ internal object UltralyticsTrackerVideoBenchmark {
             val trackerTimes = ArrayList<Double>()
             val gmcTimes = ArrayList<Double>()
             val gmcFlowCounts = ArrayList<Double>()
-            var gmcFallbackFrames = 0
+            var gmcSuppressedFrames = 0
             var gmcHistoryPrimed = false
             val gmcFlowOutput = FloatArray(2000)
             val lives = linkedMapOf<Long, TrackLife>()
@@ -311,36 +311,34 @@ internal object UltralyticsTrackerVideoBenchmark {
                     )
                     val gmcMs = elapsedMs(gmcStarted)
                     val gmcGpuStages = VulkanYuvPreprocessor.gmcTimingInfo().replace(',', '|')
-                    val gmcValidFlowCount = if (gmcResult >= 0) {
-                        (0 until 400).count { gmcFlowOutput[it * 5 + 4] > 0.5f }
-                    } else 0
-                    val gmcNeedsFallback = gmcResult < 0 || (gmcHistoryPrimed && gmcValidFlowCount <= 4)
-                    val gmcFlowForTracker = when {
-                        gmcNeedsFallback -> {
-                            gmcFallbackFrames++
-                            VulkanYuvPreprocessor.resetGmcHistory()
-                            gmcHistoryPrimed = false
-                            null
-                        }
-                        !gmcHistoryPrimed -> {
-                            gmcHistoryPrimed = true
-                            null
-                        }
-                        else -> gmcFlowOutput
+                    check(gmcResult >= 0) { "Vulkan GPU GMC failed: ${VulkanYuvPreprocessor.gmcStatus()}" }
+                    val gmcValidFlowCount = (0 until 400).count { gmcFlowOutput[it * 5 + 4] > 0.5f }
+                    val hadGmcHistory = gmcHistoryPrimed
+                    val gmcSuppressed = hadGmcHistory && gmcValidFlowCount <= 4
+                    if (gmcSuppressed) {
+                        gmcSuppressedFrames++
+                        VulkanYuvPreprocessor.resetGmcHistory()
+                        tracker?.reset()
+                        gmcHistoryPrimed = false
+                    } else {
+                        gmcHistoryPrimed = true
                     }
+                    val gmcFlowForTracker = if (hadGmcHistory && !gmcSuppressed) gmcFlowOutput else FloatArray(0)
 
                     val trackedStarted = SystemClock.elapsedRealtimeNanos()
-                    val tracked = checkNotNull(tracker).update(
-                        ptsNs = frame.timestampNs,
-                        frameWidth = frame.width,
-                        frameHeight = frame.height,
-                        lumaBuffer = lumaBuffer,
-                        lumaStride = plane.rowStride,
-                        detections = detections,
-                        recoveryCandidates = decoded.recoveryCandidates,
-                        p3Descriptors = features,
-                        gmcFlow = gmcFlowForTracker,
-                    )
+                    val tracked = if (gmcSuppressed) {
+                        emptyList()
+                    } else {
+                        checkNotNull(tracker).update(
+                            ptsNs = frame.timestampNs,
+                            frameWidth = frame.width,
+                            frameHeight = frame.height,
+                            detections = detections,
+                            recoveryCandidates = decoded.recoveryCandidates,
+                            p3Descriptors = features,
+                            gmcFlowRows = gmcFlowForTracker,
+                        )
+                    }
                     val trackerMs = elapsedMs(trackedStarted)
 
                     val checksum = frameChecksum(frame)
@@ -428,7 +426,7 @@ internal object UltralyticsTrackerVideoBenchmark {
             check(checksums.size == ptsValues.size && checksums.size == htpRunTimes.size) { "$modelName frame/timing count mismatch" }
             return PassResult(
                 modelName, checksums, ptsValues, csvRows, inputSize, htpRunTimes, decodeTimes, p3LockTimes, p3SampleTimes,
-                trackerTimes, gmcTimes, gmcFlowCounts, gmcFallbackFrames,
+                trackerTimes, gmcTimes, gmcFlowCounts, gmcSuppressedFrames,
                 detectionTotal, trackedTotal, lives, maxActive, channels, initMs, thermalStatus(power),
             )
         } finally {
