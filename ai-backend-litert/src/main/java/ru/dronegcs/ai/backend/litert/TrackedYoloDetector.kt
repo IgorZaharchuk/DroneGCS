@@ -36,7 +36,7 @@ class TrackedYoloDetector(context: Context) : Detector {
     private val decoder = YoloDecoder(
         YoloDecoderConfig(
             classCount = CLASS_COUNT,
-            classNames = Yolo11CocoLabels.names,
+            classNames = CocoLabels.names,
             outputLayout = YoloOutputLayout.CHANNELS_FIRST,
             boxFormat = YoloBoxFormat.CENTER_XY_WIDTH_HEIGHT,
             scoreFormat = YoloScoreFormat.CLASS_SCORES_ONLY,
@@ -194,7 +194,7 @@ class TrackedYoloDetector(context: Context) : Detector {
             } else {
                 ru.dronegcs.ai.core.Detection(
                     classId = item.classId,
-                    label = Yolo11CocoLabels.names.getOrNull(item.classId) ?: "class-${item.classId}",
+                    label = CocoLabels.names.getOrNull(item.classId) ?: "class-${item.classId}",
                     confidence = item.confidence,
                     box = box,
                     trackId = item.trackId,
