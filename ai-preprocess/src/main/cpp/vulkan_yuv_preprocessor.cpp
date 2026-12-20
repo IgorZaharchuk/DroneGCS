@@ -6,6 +6,9 @@
 #endif
 #include <vulkan/vulkan.h>
 #include "vulkan_yuv_spv.h"
+#include "vulkan_gmc_half_gray_spv.h"
+#include "vulkan_gmc_corner_response_spv.h"
+#include "vulkan_gmc_corner_compact_spv.h"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -73,10 +76,31 @@ struct Runtime {
     VkDescriptorPool descriptorPool=VK_NULL_HANDLE;
     VkDescriptorSet descriptorSet=VK_NULL_HANDLE;
     Buffer input,output;
+    // GMC resources share this Runtime's device, queue, command buffer and fence.
+    VkShaderModule gmcHalfShader=VK_NULL_HANDLE,gmcCornerShader=VK_NULL_HANDLE,gmcCompactShader=VK_NULL_HANDLE;
+    VkDescriptorSetLayout gmcHalfDescriptorLayout=VK_NULL_HANDLE,gmcCornerDescriptorLayout=VK_NULL_HANDLE,gmcCompactDescriptorLayout=VK_NULL_HANDLE;
+    VkPipelineLayout gmcHalfPipelineLayout=VK_NULL_HANDLE,gmcCornerPipelineLayout=VK_NULL_HANDLE,gmcCompactPipelineLayout=VK_NULL_HANDLE;
+    VkPipeline gmcHalfPipeline=VK_NULL_HANDLE,gmcCornerPipeline=VK_NULL_HANDLE,gmcCompactPipeline=VK_NULL_HANDLE;
+    VkDescriptorPool gmcDescriptorPool=VK_NULL_HANDLE;
+    VkDescriptorSet gmcHalfDescriptorSet=VK_NULL_HANDLE,gmcCornerDescriptorSet=VK_NULL_HANDLE,gmcCompactDescriptorSet=VK_NULL_HANDLE;
+    Buffer gmcLuma,gmcHalf,gmcScores,gmcMaximum,gmcCandidates,gmcCandidateCount;
     std::string error;
     ~Runtime() {
         if(device) {
             vkDeviceWaitIdle(device);
+            if(gmcHalfPipeline) vkDestroyPipeline(device,gmcHalfPipeline,nullptr);
+            if(gmcCornerPipeline) vkDestroyPipeline(device,gmcCornerPipeline,nullptr);
+            if(gmcCompactPipeline) vkDestroyPipeline(device,gmcCompactPipeline,nullptr);
+            if(gmcHalfPipelineLayout) vkDestroyPipelineLayout(device,gmcHalfPipelineLayout,nullptr);
+            if(gmcCornerPipelineLayout) vkDestroyPipelineLayout(device,gmcCornerPipelineLayout,nullptr);
+            if(gmcCompactPipelineLayout) vkDestroyPipelineLayout(device,gmcCompactPipelineLayout,nullptr);
+            if(gmcDescriptorPool) vkDestroyDescriptorPool(device,gmcDescriptorPool,nullptr);
+            if(gmcHalfDescriptorLayout) vkDestroyDescriptorSetLayout(device,gmcHalfDescriptorLayout,nullptr);
+            if(gmcCornerDescriptorLayout) vkDestroyDescriptorSetLayout(device,gmcCornerDescriptorLayout,nullptr);
+            if(gmcCompactDescriptorLayout) vkDestroyDescriptorSetLayout(device,gmcCompactDescriptorLayout,nullptr);
+            if(gmcHalfShader) vkDestroyShaderModule(device,gmcHalfShader,nullptr);
+            if(gmcCornerShader) vkDestroyShaderModule(device,gmcCornerShader,nullptr);
+            if(gmcCompactShader) vkDestroyShaderModule(device,gmcCompactShader,nullptr);
             if(pipeline) vkDestroyPipeline(device,pipeline,nullptr);
             if(pipelineLayout) vkDestroyPipelineLayout(device,pipelineLayout,nullptr);
             if(descriptorPool) vkDestroyDescriptorPool(device,descriptorPool,nullptr);
@@ -88,6 +112,7 @@ struct Runtime {
                 if(b.memory) vkFreeMemory(device,b.memory,nullptr);
             };
             release(input); release(output);
+            release(gmcLuma); release(gmcHalf); release(gmcScores); release(gmcMaximum); release(gmcCandidates); release(gmcCandidateCount);
             if(fence) vkDestroyFence(device,fence,nullptr);
             if(commandPool) vkDestroyCommandPool(device,commandPool,nullptr);
             vkDestroyDevice(device,nullptr);
