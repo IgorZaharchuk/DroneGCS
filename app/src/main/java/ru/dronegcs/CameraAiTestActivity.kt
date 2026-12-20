@@ -620,8 +620,6 @@ private class DetectionOverlayView(context: android.content.Context) : View(cont
 
         detections.forEach { detection ->
             val box = detection.box
-            // Preprocessing now rotates the image into upright coordinates, so
-            // detections are already expressed in the same orientation as PreviewView.
             // Detector/GMC operate in the sensor's native unrotated coordinates.
             // Rotate only the overlay coordinates to match PreviewView's display transform.
             val displayBox = when (rotationDegrees) {
