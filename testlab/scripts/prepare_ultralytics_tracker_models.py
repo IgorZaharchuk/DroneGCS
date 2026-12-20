@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Export YOLO11n/YOLO26n FP32 detector-native P3 assets for Test Lab.
+"""Export YOLO26n FP32 detector-native P3 assets for Test Lab.
 
-YOLO11n is exported at 960; YOLO26n is exported at 960 and 1280.
-These isolated research assets do not change production models.
+These isolated research assets do not change the production W8A8 model.
 """
 from __future__ import annotations
 
@@ -39,10 +38,7 @@ def export_and_verify(model_name: str, input_size: int) -> None:
             "embed": 1,
             "device": "cpu",
         }
-        if model_name == "yolo11n":
-            export_args["nms"] = False
-        else:
-            export_args["end2end"] = False
+        export_args["end2end"] = False
         exported = Path(model.export(**export_args))
         if not exported.is_file():
             raise FileNotFoundError(f"Ultralytics did not produce {exported}")
@@ -85,7 +81,6 @@ def export_and_verify(model_name: str, input_size: int) -> None:
 
 def main() -> None:
     ASSET_DIR.mkdir(parents=True, exist_ok=True)
-    export_and_verify("yolo11n", 960)
     for input_size in YOLO26_SIZES:
         export_and_verify("yolo26n", input_size)
 
