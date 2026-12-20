@@ -36,7 +36,6 @@ internal object GmcVulkanVideoBenchmark {
         val csv = File(context.filesDir, "vulkan-gmc-video.csv")
         csv.delete()
         var frames = 0
-        var crcMatched = true
         try {
             csv.bufferedWriter().use { writer ->
                 writer.appendLine("frame,pts_ns,frame_crc32,gpu_gmc_ms,corners,valid_flow,mean_flow_px")
@@ -118,6 +117,7 @@ internal object GmcVulkanVideoBenchmark {
                 }
             }
             check(frames > 1) { "Reference video decoded fewer than two frames; LK was not exercised" }
+            check(flowCounts.drop(1).any { it > 0.0 }) { "GPU LK produced no valid correspondences after the first frame" }
             val status = VulkanYuvPreprocessor.gmcStatus()
             check(status.startsWith("READY | ")) { "GMC runtime did not remain ready: $status" }
             return TestOutcome(
