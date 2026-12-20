@@ -41,6 +41,7 @@ internal class UltralyticsTrackerSession(
         check(handle != 0L) { "Tracker session is closed" }
         require(frameWidth > 0 && frameHeight > 0 && lumaStride >= frameWidth)
         require(lumaBuffer.isDirect && lumaBuffer.remaining() >= lumaStride * frameHeight)
+        require(gmcFlow == null || gmcFlow.size == 2000) { "GPU GMC flow must contain 400 five-float records" }
         val luma = lumaBuffer.slice()
         var effectiveGmcFlow = gmcFlow
         val previousPts = lastPtsNs
