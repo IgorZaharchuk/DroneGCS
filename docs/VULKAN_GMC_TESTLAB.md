@@ -49,6 +49,8 @@ The optimization branch targets at least 2x lower full-call GMC wall time on Gal
 
 ### Profiling first
 
+The current optimization branch now creates a lazy 8-query timestamp pool when the selected compute queue advertises non-zero `timestampValidBits`. It records seven GPU intervals in the existing GMC command buffer and reads them only after the existing submission fence: half-gray, corner response, compaction, combined sort+select, pyramid, Scharr and LK. The benchmark CSVs append `gpu_stage_ms` / `gmc_gpu_stage_ms`. The first frame reports LK as not executed. If timestamp queries are unsupported, the CSV records `gpuTimestamp=unsupported`; full-call wall and caller CPU timing remain available.
+
 Add Vulkan timestamp-query instrumentation around:
 1. half-gray conversion;
 2. corner response;
