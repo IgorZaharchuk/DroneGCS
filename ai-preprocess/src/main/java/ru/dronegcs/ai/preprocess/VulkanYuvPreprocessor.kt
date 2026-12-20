@@ -132,6 +132,12 @@ object VulkanYuvPreprocessor {
 
     private external fun nativeSetGmcLkVectorizedLoads(enabled: Boolean): Boolean
 
+    /** Test Lab only: enable convergence-based LK early exit. */
+    fun setGmcLkEarlyExit(enabled: Boolean): Boolean =
+        NativeYuvPreprocessor.available && nativeSetGmcLkEarlyExit(enabled)
+
+    private external fun nativeSetGmcLkEarlyExit(enabled: Boolean): Boolean
+
     /**
      * GPU-only corner top-400 and pyramidal LK. CPU receives only the final
      * compact flow records required by Rust similarity RANSAC.

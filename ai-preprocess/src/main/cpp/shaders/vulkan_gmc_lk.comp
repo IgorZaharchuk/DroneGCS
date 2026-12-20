@@ -19,6 +19,7 @@ layout(push_constant) uniform Params {
     int pointCount;
     int tileCache;
     int vectorizedLoads;
+    int earlyExitMode;
 } p;
 
 const int WIN=21;
@@ -239,8 +240,8 @@ bool trackLevel(int level,vec2 previousPoint,vec2 startPoint,uint lane) {
             vec2 delta=vec2((a12*b.y-a22*b.x)*invDet,(a12*b.x-a11*b.y)*invDet);
             currentTopLeft+=delta;
             nextPoint=currentTopLeft+vec2(float(HALF));
-            if(dot(delta,delta)<=EPS*EPS)done=1;
-            else if(iter>0&&abs(delta.x+previousDelta.x)<EPS&&abs(delta.y+previousDelta.y)<EPS) {
+            if(p.earlyExitMode!=0 && dot(delta,delta)<=EPS*EPS)done=1;
+            else if(p.earlyExitMode!=0 && iter>0&&abs(delta.x+previousDelta.x)<EPS&&abs(delta.y+previousDelta.y)<EPS) {
                 nextPoint-=delta*0.5;
                 currentTopLeft=nextPoint-vec2(float(HALF));
                 done=1;
