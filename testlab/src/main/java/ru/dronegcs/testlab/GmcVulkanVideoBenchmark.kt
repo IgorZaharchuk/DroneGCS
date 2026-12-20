@@ -10,6 +10,7 @@ import java.io.File
 import java.util.Locale
 import java.util.zip.CRC32
 import kotlin.math.hypot
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -36,7 +37,10 @@ internal object GmcVulkanVideoBenchmark {
         val csv = File(context.filesDir, "vulkan-gmc-video.csv")
         csv.delete()
         var frames = 0
+        var syntheticSummary = "not-run"
         try {
+            syntheticSummary = runSyntheticTranslation()
+            VulkanYuvPreprocessor.resetGmcHistory()
             source = VirtualVideoSource(context)
             csv.bufferedWriter().use { writer ->
                 writer.appendLine("frame,pts_ns,frame_crc32,gpu_gmc_ms,corners,valid_flow,mean_flow_px")
@@ -124,7 +128,7 @@ internal object GmcVulkanVideoBenchmark {
             return TestOutcome(
                 TestStatus.PASS,
                 "benchmark=vulkan-gmc-video; source=testvideo-v1.mp4; frames=$frames; " +
-                    "gmcStatus=$status; warmup=none; " +
+                    "gmcStatus=$status; syntheticShift=$syntheticSummary; " +
                     "gpuGmcMs[p50/p95/max]=${stats(timings)}; " +
                     "corners[p50/p95/max]=${stats(cornerCounts)}; " +
                     "validLK[p50/p95/max]=${stats(flowCounts)}; " +
@@ -143,6 +147,55 @@ internal object GmcVulkanVideoBenchmark {
             source?.close()
             VulkanYuvPreprocessor.shutdown()
         }
+    }
+
+    private fun runSyntheticTranslation(): String {
+        val width = 320
+        val height = 240
+        fun frame(shift: Int): java.nio.ByteBuffer {
+            val buffer = java.nio.ByteBuffer.allocateDirect(width * height)
+            for (y in 0 until height) {
+                for (x in 0 until width) {
+                    val sx = (x + width - shift % width) % width
+                    val value = ((sx / 7 * 37 + y / 5 * 91 + (sx * y) % 13) % 256)
+                    buffer.put(value.toByte())
+                }
+            }
+            buffer.flip()
+            return buffer
+        }
+        val corners = FloatArray(1200)
+        val flow = FloatArray(2000)
+        val first = frame(0)
+        val firstCount = VulkanYuvPreprocessor.processGmcFrameDirect(
+            first, 0, first.limit(), width, width, height, corners, flow,
+        )
+        check(firstCount > 4) { "Synthetic GMC frame produced too few corners: $firstCount" }
+        val moved = frame(6)
+        val secondCount = VulkanYuvPreprocessor.processGmcFrameDirect(
+            moved, 0, moved.limit(), width, width, height, corners, flow,
+        )
+        check(secondCount > 4) { "Shifted synthetic GMC frame produced too few corners: $secondCount" }
+        val dx = ArrayList<Double>()
+        val dy = ArrayList<Double>()
+        for (i in 0 until 400) {
+            val base = i * 5
+            if (flow[base + 4] > 0.5f) {
+                dx += (flow[base + 2] - flow[base]).toDouble()
+                dy += (flow[base + 3] - flow[base + 1]).toDouble()
+            }
+        }
+        check(dx.size > 4) { "Synthetic LK returned too few valid correspondences: ${dx.size}" }
+        fun median(values: List<Double>): Double {
+            val sorted = values.sorted()
+            return sorted[sorted.size / 2]
+        }
+        val medianDx = median(dx)
+        val medianDy = median(dy)
+        check(abs(medianDx - 3.0) < 1.0 && abs(medianDy) < 1.0) {
+            "Synthetic +6px luma shift should produce about +3px half-res flow; observed dx=$medianDx dy=$medianDy"
+        }
+        return "corners=$firstCount/$secondCount,validLK=${dx.size},medianHalfFlow=${fmt(medianDx)}/${fmt(medianDy)}"
     }
 
     private fun frameChecksum(frame: ru.dronegcs.ai.core.VideoFrame): Long {
