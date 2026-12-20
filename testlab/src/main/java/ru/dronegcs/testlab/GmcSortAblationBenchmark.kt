@@ -17,6 +17,7 @@ internal object GmcSortAblationBenchmark {
     private data class Result(
         val label: String,
         val checksums: List<Long>,
+        val ptsNs: List<Long>,
         val wallMs: List<Double>,
         val cpuMs: List<Double>,
         val sortMs: List<Double>,
@@ -46,6 +47,7 @@ internal object GmcSortAblationBenchmark {
                     VulkanYuvPreprocessor.resetGmcHistory()
                     val source = VirtualVideoSource(context)
                     val checksums = ArrayList<Long>()
+                    val ptsNs = ArrayList<Long>()
                     val wall = ArrayList<Double>()
                     val cpu = ArrayList<Double>()
                     val sort = ArrayList<Double>()
@@ -83,6 +85,7 @@ internal object GmcSortAblationBenchmark {
                                     ?.groupValues?.get(1)?.toDoubleOrNull() ?: Double.NaN
                                 val checksum = checksum(frame)
                                 checksums += checksum
+                                ptsNs += frame.timestampNs
                                 wall += elapsed
                                 cpu += cpuElapsed
                                 sort += sortMs
@@ -103,12 +106,12 @@ internal object GmcSortAblationBenchmark {
                     }
                     check(checksums.size > 1) { "$label decoded fewer than two frames" }
                     check(valid.drop(1).any { it > 4.0 }) { "$label produced insufficient LK flow" }
-                    results += Result(label, checksums, wall, cpu, sort, valid, lastStages, thermalEnd)
+                    results += Result(label, checksums, ptsNs, wall, cpu, sort, valid, lastStages, thermalEnd)
                 }
             }
             check(results.size == 2)
-            check(results[0].checksums == results[1].checksums) {
-                "Sort variants did not process identical frame pixels in identical order"
+            check(results[0].checksums == results[1].checksums && results[0].ptsNs == results[1].ptsNs) {
+                "Sort variants did not process identical frame pixels and PTS in identical order"
             }
             val report = results.joinToString("\n") { result ->
                 "mode=${result.label}; frames=${result.checksums.size}; " +
