@@ -84,6 +84,7 @@ struct Runtime {
     VkDescriptorPool gmcDescriptorPool=VK_NULL_HANDLE;
     VkDescriptorSet gmcHalfDescriptorSet=VK_NULL_HANDLE,gmcCornerDescriptorSet=VK_NULL_HANDLE,gmcCompactDescriptorSet=VK_NULL_HANDLE;
     Buffer gmcLuma,gmcHalf,gmcScores,gmcMaximum,gmcCandidates,gmcCandidateCount;
+    bool gmcInitialized=false;
     std::string error;
     ~Runtime() {
         if(device) {
@@ -274,6 +275,12 @@ bool init(Runtime* r) {
     vr=vkAllocateDescriptorSets(r->device,&dsi,&r->descriptorSet);
     if(vr!=VK_SUCCESS){r->error=vkError("vkAllocateDescriptorSets",vr);return false;}
 
+    return true;
+    return true;
+}
+bool initGmc(Runtime* r) {
+    if(r->gmcInitialized)return true;
+    VkResult vr=VK_SUCCESS;
     if(!createGmcComputeStage(r,dronegcs::vulkan::VulkanGmcHalfGraySpirv,
         sizeof(dronegcs::vulkan::VulkanGmcHalfGraySpirv),2,20,
         &r->gmcHalfShader,&r->gmcHalfDescriptorLayout,&r->gmcHalfPipelineLayout,&r->gmcHalfPipeline) ||
@@ -296,6 +303,7 @@ bool init(Runtime* r) {
     vr=vkAllocateDescriptorSets(r->device,&gmcSetInfo,gmcSets);
     if(vr!=VK_SUCCESS){r->error=vkError("vkAllocateDescriptorSets(GMC)",vr);return false;}
     r->gmcHalfDescriptorSet=gmcSets[0]; r->gmcCornerDescriptorSet=gmcSets[1]; r->gmcCompactDescriptorSet=gmcSets[2];
+    r->gmcInitialized=true;
     return true;
 }
 Runtime* runtime() {
@@ -322,6 +330,7 @@ static_assert(sizeof(GmcHalfParams)==20 && sizeof(GmcCornerParams)==12,"GMC push
 
 bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     int width,int height,int rowStride,jfloatArray output,JNIEnv* env,int* selectedCount) {
+    if(!initGmc(r))return false;
     const int halfWidth=width/2,halfHeight=height/2;
     if(!luma||width<6||height<6||rowStride<width||halfWidth<3||halfHeight<3||
        uint64_t(halfWidth)*uint64_t(halfHeight)>2000000ull) {
