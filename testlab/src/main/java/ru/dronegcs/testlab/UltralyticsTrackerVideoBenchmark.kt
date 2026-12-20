@@ -113,7 +113,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                 check(pass.ptsNs == results.first().ptsNs) { "${pass.model} source PTS mismatch" }
             }
             outputFile.bufferedWriter().use { writer ->
-                writer.appendLine("model,input_size,row_type,frame_index,pts_ns,frame_crc32,detections_count,tracked_count,detection_index,track_id,class_id,class,confidence,left_px,top_px,right_px,bottom_px,htp_ms,decode_ms,p3_lock_ms,p3_sample_ms,tracker_ms,gmc_ms,gmc_valid_flow")
+                writer.appendLine("model,input_size,row_type,frame_index,pts_ns,frame_crc32,detections_count,tracked_count,detection_index,track_id,class_id,class,confidence,left_px,top_px,right_px,bottom_px,htp_ms,decode_ms,p3_lock_ms,p3_sample_ms,tracker_ms,gmc_ms,gmc_valid_flow,gmc_gpu_stage_ms")
                 results.forEach { pass -> pass.csvRows.forEach(writer::appendLine) }
             }
             val report = results.joinToString("\n") { pass ->
@@ -311,6 +311,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                         flowOutput = gmcFlowOutput,
                     )
                     val gmcMs = elapsedMs(gmcStarted)
+                    val gmcGpuStages = VulkanYuvPreprocessor.gmcTimingInfo().replace(',', '|')
                     val gmcValidFlowCount = if (gmcResult >= 0) {
                         (0 until 400).count { gmcFlowOutput[it * 5 + 4] > 0.5f }
                     } else 0
@@ -399,6 +400,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                                 fmt(trackerMs),
                                 fmt(gmcMs),
                                 gmcValidFlowCount.toString(),
+                                gmcGpuStages,
                             ).joinToString(",")
                         }
                     csvRows += listOf(
@@ -407,7 +409,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                         detections.size.toString(), tracked.size.toString(),
                         "", "", "", "", "", "", "", "", "",
                         fmt(htpRunMs), fmt(decodeMs), fmt(p3LockMs), fmt(p3SampleMs), fmt(trackerMs),
-                        fmt(gmcMs), gmcValidFlowCount.toString(),
+                        fmt(gmcMs), gmcValidFlowCount.toString(), gmcGpuStages,
                     ).joinToString(",")
                     measuredFrame++
 
