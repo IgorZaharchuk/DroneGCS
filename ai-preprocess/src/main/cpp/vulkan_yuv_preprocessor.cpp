@@ -185,6 +185,9 @@ Runtime* gRuntime=nullptr;
 std::string vkError(const char* op,VkResult r) {
     return std::string(op)+" VkResult="+std::to_string(static_cast<int>(r));
 }
+std::string vkError(const std::string& op,VkResult r) {
+    return op+" VkResult="+std::to_string(static_cast<int>(r));
+}
 bool createBuffer(Runtime* r,Buffer* b,VkDeviceSize size,VkBufferUsageFlags extraUsage=0) {
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.size=size; bi.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|extraUsage; bi.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
