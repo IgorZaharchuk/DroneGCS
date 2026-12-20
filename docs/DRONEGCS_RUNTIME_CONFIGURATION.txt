@@ -196,3 +196,12 @@ PHONE CAMERA AI TEST (DIAGNOSTIC INPUT)
 - The camera test requests 1920x1080 where supported, permits CameraX's closest supported lower resolution, and selects the highest AE FPS range advertised by Camera2. Actual negotiated preview/analysis sizes and FPS range are shown in diagnostics; 60 FPS is not assumed.
 - Accelerator/runtime errors stop the diagnostic AI processor (fail-closed). The camera preview remains available; restart the phone-camera test to reinitialize the same HTP/Vulkan path.
 - This diagnostic does not alter the USB/UVC capture path or flight guidance.
+
+OPTIONAL APP DIAGNOSTICS FILE
+- Main-screen "Save diagnostic log" switch controls persistent opt-in logging; default is OFF.
+- Files are written through Android MediaStore to Download/DroneGCS; no broad storage permission is requested.
+- File I/O is asynchronous on a dedicated single-thread executor and does not run in camera callbacks or the UI thread.
+- Daily log names use dronegcs-YYYY-MM-DD.log, with numbered parts after 4 MiB. Files older than seven days are pruned.
+- Events include app lifecycle, USB attach/detach and device snapshots, UVC open/close/format negotiation and aggregated capture metrics, phone-camera negotiated modes and aggregated AI metrics, YOLO26n/HTP/Vulkan tracker initialization and failures.
+- No per-frame or per-detection records are written. Camera and AI metrics are sampled at most once per five seconds.
+- Disabling logging stops further event acceptance and finalizes the active MediaStore file.
