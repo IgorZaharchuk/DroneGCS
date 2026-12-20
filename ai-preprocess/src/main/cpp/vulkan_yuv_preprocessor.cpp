@@ -321,7 +321,7 @@ struct GmcCornerParams { int32_t width,height,stride; };
 static_assert(sizeof(GmcHalfParams)==20 && sizeof(GmcCornerParams)==12,"GMC push constant layout mismatch");
 
 bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
-    int width,int height,int rowStride,jfloatArray output,JNIEnv* env) {
+    int width,int height,int rowStride,jfloatArray output,JNIEnv* env,int* selectedCount) {
     const int halfWidth=width/2,halfHeight=height/2;
     if(!luma||width<6||height<6||rowStride<width||halfWidth<3||halfHeight<3||
        uint64_t(halfWidth)*uint64_t(halfHeight)>2000000ull) {
@@ -465,7 +465,9 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
         float score=0.0f; std::memcpy(&score,&selected[i].scoreBits,sizeof(score)); points[i*3+2]=score;
     }
     env->SetFloatArrayRegion(output,0,static_cast<jsize>(points.size()),points.data());
-    return !env->ExceptionCheck();
+    if(env->ExceptionCheck())return false;
+    if(selectedCount)*selectedCount=static_cast<int>(selected.size());
+    return true;
 }
 
 bool dispatch(Runtime* r,const Params& p,uint32_t inputBytes,jfloatArray outputArray,JNIEnv* env) {
@@ -1746,15 +1748,10 @@ JNIEnv* env,jobject,jobject input,jint offset,jint limit,jint rowStride,jint wid
     std::lock_guard<std::mutex> lock(gMutex);
     Runtime* r=runtime();
     if(!r)return -1;
+    int selectedCount=0;
     if(!runGmcCornerPipeline(r,source+offset,static_cast<size_t>(limit-offset),
-        width,height,rowStride,output,env))return -1;
-    // The result count is the number of non-zero score triplets in the fixed-size output.
-    jfloat values[1200];
-    env->GetFloatArrayRegion(output,0,1200,values);
-    if(env->ExceptionCheck())return -1;
-    jint count=0;
-    for(int i=0;i<400;i++)if(values[i*3+2]>0.0f)count++;
-    return count;
+        width,height,rowStride,output,env,&selectedCount))return -1;
+    return selectedCount;
 }
 
 extern "C" JNIEXPORT jstring JNICALL
