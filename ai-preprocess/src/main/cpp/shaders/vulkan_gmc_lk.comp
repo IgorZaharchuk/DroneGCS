@@ -99,6 +99,7 @@ bool trackLevel(int level,vec2 previousPoint,vec2 startPoint,uint lane) {
         currentTopLeft=startPoint-vec2(float(HALF));
         nextPoint=startPoint;
         previousDelta=vec2(0.0);
+        currentTileBase=ivec2(-999999);
         currentTileValid=0;
         currentTileLoadNeeded=1;
         done=0;
