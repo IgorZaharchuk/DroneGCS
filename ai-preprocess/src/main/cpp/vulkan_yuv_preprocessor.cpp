@@ -102,7 +102,7 @@ struct Runtime {
     int gmcPreviousSlot=-1,gmcPointCounts[2]{};
     int gmcSortMode=1; // 0 = original per-pass bitonic; 1 = fused 256-lane workgroup bitonic
     int gmcLkMode=0; // 0 = shared-tree reference; 1 = subgroup arithmetic reductions
-    int gmcLkTileMode=1;
+    int gmcLkTileMode=1; // 1 = full refresh; 2 = same-origin reuse; 3 = incremental one-pixel shift
     int gmcLkWorkgroupSize=64;
     int gmcLkVectorizedLoads=0;
     int gmcLkEarlyExit=1; // 1 = refresh every iteration; 2 = reuse while integer tile origin is unchanged

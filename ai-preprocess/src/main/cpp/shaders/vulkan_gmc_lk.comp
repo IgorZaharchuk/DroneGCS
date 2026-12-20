@@ -189,7 +189,7 @@ bool trackLevel(int level,vec2 previousPoint,vec2 startPoint,uint lane,uint poin
                             int aligned=index&~3;
                             int shift=index&3;
                             uvec4 lo=currImage.pixels4[aligned>>2];
-                            uvec4 hi=currImage.pixels4[(aligned>>2)+1];
+                            uvec4 hi=shift==0?lo:currImage.pixels4[(aligned>>2)+1];
                             for(int k=0;k<4;k++) {
                                 int component=shift+k;
                                 currentTile[ty*22+tx+k]=component<4?lo[component]:hi[component-4];
