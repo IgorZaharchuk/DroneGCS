@@ -113,7 +113,7 @@ internal class UltralyticsTrackerSession(
     fun reset() {
         check(handle != 0L) { "Tracker session is closed" }
         UltralyticsTrackerNative.nativeReset(handle)
-        if (gpuGmcActive) VulkanYuvPreprocessor.resetGmcHistory()
+        VulkanYuvPreprocessor.resetGmcHistory()
         gpuGmcActive = false
         lastPtsNs = null
     }
