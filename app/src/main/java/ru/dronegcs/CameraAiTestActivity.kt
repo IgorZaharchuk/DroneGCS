@@ -600,7 +600,8 @@ private class DetectionOverlayView(context: android.content.Context) : View(cont
             val rect = RectF(left, top, right, bottom)
             canvas.drawRect(rect, boxPaint)
 
-            val label = "${detection.label} ${(detection.confidence * 100).toInt()}%"
+            val trackSuffix = detection.trackId?.let { " #$it" }.orEmpty()
+            val label = "${detection.label} ${(detection.confidence * 100).toInt()}%$trackSuffix"
             val textWidth = labelPaint.measureText(label)
             val textHeight = labelPaint.textSize
             val labelTop = (top - textHeight - 8f).coerceAtLeast(0f)
