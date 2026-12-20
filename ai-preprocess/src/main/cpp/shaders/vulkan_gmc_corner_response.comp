@@ -15,12 +15,6 @@ void main() {
     ivec2 q=ivec2(gl_GlobalInvocationID.xy);
     if(q.x<=0||q.y<=0||q.x>=p.width-1||q.y>=p.height-1)return;
     // Scharr derivatives, matching the CPU reference's 3x3 derivative kernel.
-    float gx=3.0*(sampleGray(q.x+1,q.y-1)-sampleGray(q.x-1,q.y-1))
-            +10.0*(sampleGray(q.x+1,q.y)-sampleGray(q.x-1,q.y))
-            +3.0*(sampleGray(q.x+1,q.y+1)-sampleGray(q.x-1,q.y+1));
-    float gy=3.0*(sampleGray(q.x-1,q.y+1)-sampleGray(q.x-1,q.y-1))
-            +10.0*(sampleGray(q.x,q.y+1)-sampleGray(q.x,q.y-1))
-            +3.0*(sampleGray(q.x+1,q.y+1)-sampleGray(q.x+1,q.y-1));
     float a=0.0,b=0.0,c=0.0;
     for(int dy=-1;dy<=1;dy++)for(int dx=-1;dx<=1;dx++){
         float x=3.0*(sampleGray(q.x+dx+1,q.y+dy-1)-sampleGray(q.x+dx-1,q.y+dy-1))
@@ -31,7 +25,12 @@ void main() {
                +3.0*(sampleGray(q.x+dx+1,q.y+dy+1)-sampleGray(q.x+dx+1,q.y+dy-1));
         a+=x*x;b+=x*y;c+=y*y;
     }
-    float score=0.5*(a+c-sqrt(max(0.0,(a-c)*(a-c)+4.0*b*b)));
+    const float derivativeScale=1.0/(12.0*255.0);
+    a*=derivativeScale*derivativeScale;
+    b*=derivativeScale*derivativeScale;
+    c*=derivativeScale*derivativeScale;
+    float halfA=0.5*a, halfC=0.5*c;
+    float score=(halfA+halfC)-sqrt(max(0.0,b*b+(halfA-halfC)*(halfA-halfC)));
     uint bits=floatBitsToUint(max(score,0.0));
     dst.scores[q.y*p.stride+q.x]=bits;
     atomicMax(maximum.maximumBits,bits);
