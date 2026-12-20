@@ -431,7 +431,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
         auto& b=hostRead[i]; b.sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
         b.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT; b.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
         b.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; b.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
-        b.buffer=readBuffers[i]->handle; b.offset=0; b.size=b.buffer==VK_NULL_HANDLE?0:readBuffers[i]->size;
+        b.buffer=readBuffers[i]->handle; b.offset=0; b.size=readBuffers[i]->size;
     }
     vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
         0,0,nullptr,2,hostRead,0,nullptr);
@@ -462,7 +462,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     for(size_t i=0;i<selected.size();i++){
         points[i*3]=static_cast<jfloat>(selected[i].index%uint32_t(halfWidth));
         points[i*3+1]=static_cast<jfloat>(selected[i].index/uint32_t(halfWidth));
-        points[i*3+2]=uintBitsToFloat(selected[i].scoreBits);
+        float score=0.0f; std::memcpy(&score,&selected[i].scoreBits,sizeof(score)); points[i*3+2]=score;
     }
     env->SetFloatArrayRegion(output,0,static_cast<jsize>(points.size()),points.data());
     return !env->ExceptionCheck();
