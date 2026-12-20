@@ -374,10 +374,11 @@ static_assert(sizeof(GmcHalfParams)==20 && sizeof(GmcCornerParams)==12,"GMC push
 
 struct GmcHalfParams { int32_t width,height,rowStride,halfWidth,halfHeight,dstOffset; };
 struct GmcCornerParams { int32_t width,height,stride,srcOffset; };
+struct GmcCompactParams { int32_t width,height,stride; };
 struct GmcPyrdownParams { int32_t width,height,outputWidth,outputHeight,srcOffset,dstOffset; };
 struct GmcScharrParams { int32_t width,height,srcOffset,dstOffset; };
 struct GmcLkParams { int32_t widths[4],heights[4],offsets[4],levels,pointCount; };
-static_assert(sizeof(GmcHalfParams)==24 && sizeof(GmcCornerParams)==16 &&
+static_assert(sizeof(GmcHalfParams)==24 && sizeof(GmcCornerParams)==16 && sizeof(GmcCompactParams)==12 &&
     sizeof(GmcPyrdownParams)==24 && sizeof(GmcScharrParams)==16 && sizeof(GmcLkParams)==56,
     "GMC push constant layout mismatch");
 
@@ -542,7 +543,8 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcCompactPipeline);
     vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcCompactPipelineLayout,0,1,
         &r->gmcCompactDescriptorSet,0,nullptr);
-    vkCmdPushConstants(r->command,r->gmcCompactPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(cp),&cp);
+    GmcCompactParams compactParams{halfWidth,halfHeight,halfWidth};
+    vkCmdPushConstants(r->command,r->gmcCompactPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(compactParams),&compactParams);
     vkCmdDispatch(r->command,(halfWidth+15)/16,(halfHeight+15)/16,1);
 
     for(int level=1;level<levels;level++){
