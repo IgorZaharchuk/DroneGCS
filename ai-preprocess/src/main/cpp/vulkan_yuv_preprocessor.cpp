@@ -202,7 +202,7 @@ bool createGmcComputeStage(
     si.codeSize=codeBytes; si.pCode=code;
     VkResult vr=vkCreateShaderModule(r->device,&si,nullptr,shader);
     if(vr!=VK_SUCCESS){r->error=vkError("vkCreateShaderModule(GMC)",vr);return false;}
-    VkDescriptorSetLayoutBinding bindings[4]{};
+    VkDescriptorSetLayoutBinding bindings[8]{};
     for(uint32_t i=0;i<bindingCount;i++){
         bindings[i].binding=i; bindings[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         bindings[i].descriptorCount=1; bindings[i].stageFlags=VK_SHADER_STAGE_COMPUTE_BIT;
