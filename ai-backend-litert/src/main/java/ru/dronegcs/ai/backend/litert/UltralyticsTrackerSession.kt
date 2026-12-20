@@ -1,7 +1,6 @@
 package ru.dronegcs.ai.backend.litert
 
 import ru.dronegcs.ai.core.Detection
-import java.nio.ByteBuffer
 import java.io.Closeable
 
 data class NativeTrackedDetection(
