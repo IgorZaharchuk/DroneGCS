@@ -34,6 +34,13 @@ internal object TestCatalog {
             else RootCoreCapabilityAudit.run(context)
         },
         LabTest(
+            "vulkan-gmc-video-benchmark",
+            "AI tracking research",
+            "Vulkan GMC half-gray, corner selection, Gaussian pyramid, Scharr and sparse LK on testvideo-v1.mp4",
+        ) { context, shouldStop ->
+            GmcVulkanVideoBenchmark.run(context, shouldStop)
+        },
+        LabTest(
             "ultralytics-tracker-video-benchmark",
             "AI tracking research",
             "Full testvideo-v1.mp4 run: YOLO11n FP32 960 plus YOLO26n FP32/W8A8 at 960 and 1280 with P3 descriptors, Rust tracker and per-observation CSV",
