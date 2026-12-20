@@ -1499,7 +1499,7 @@ std::string initializeReducedCopyHtpSession(
         gReducedCopySession->modelPath == modelPath &&
         gReducedCopySession->includeP3 == includeP3 &&
         (!requireFastRpc || gReducedCopySession->inputType == "FastRPC")) {
-        return "PASS | persistentHtpSession=reused; htpPerformanceMode=BURST; vtcmSizeMb=" +
+        return "PASS | persistentHtpSession=reused; nonCpuFullyAccelerated=yes; htpPerformanceMode=BURST; vtcmSizeMb=" +
             vtcmLabel + "; requireFastRpc=" + (requireFastRpc ? "yes" : "no") + "; inputType=" +
             gReducedCopySession->inputType + "; outputType=" + gReducedCopySession->outputType +
             "; p3Enabled=" + (includeP3 ? "yes" : "no") +
