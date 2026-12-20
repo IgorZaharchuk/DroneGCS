@@ -39,7 +39,8 @@ The Kotlin/JNI direct-luma API runs these stages, retains double-buffered pyrami
 3. Compute corner scores, threshold at 1% of the frame maximum, perform 3x3 local-maximum suppression and select the strongest 400 points (implemented; candidate overflow fails closed for CPU fallback).
 4. Run sparse pyramidal Lucas-Kanade on GPU using the existing 21x21 / up-to-3-level / 30-iteration settings (implemented with FP32 arithmetic; fixed-point parity still requires validation).
 5. Read back at most 400 compact point correspondences/statuses (implemented).
-6. Keep CPU RANSAC, similarity fitting, Kalman filtering, association, lifecycle and track IDs unchanged.
+6. Pass valid pairs into the existing Rust similarity RANSAC; keep the warp fit and tracker state on CPU (implemented for Test Lab).
+6. Keep CPU RANSAC, similarity fitting, Kalman filtering, association, lifecycle and track IDs unchanged. GPU flow is passed through a Test Lab-only tracker API; CPU luma GMC remains the fallback/reference when GPU processing fails.
 
 The previous frame pyramid and selected corners should remain in persistent GPU buffers between calls. A reset or frame-size change clears GMC history.
 
