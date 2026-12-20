@@ -74,6 +74,7 @@ class CameraAiTestActivity : ComponentActivity() {
     private var lastUpdateMs = 0L
     private var lastCount = 0L
     private var lastCaptureCount = 0L
+    private var lastFileLogAtMs = 0L
     private val captureFrameCount = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var cameraTimestampSource = "UNKNOWN"
     @Volatile private var cameraDisplayRotationDegrees = 0
@@ -95,11 +96,15 @@ class CameraAiTestActivity : ComponentActivity() {
     private val permissionRequest =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (granted) startCamera()
-            else statusView.text = "Camera permission denied."
+            else {
+                AppFileLogger.log(this, "phone_camera_permission", "granted=false", "WARN")
+                statusView.text = "Camera permission denied."
+            }
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppFileLogger.log(this, "phone_camera_ai_lifecycle", "state=created; model=YOLO26n-W8A8-1280")
 
         previewView = PreviewView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
@@ -211,6 +216,7 @@ class CameraAiTestActivity : ComponentActivity() {
 
     @OptIn(ExperimentalCamera2Interop::class)
     private fun startCamera() {
+        AppFileLogger.log(this, "phone_camera_start", "requested=1920x1080; model=YOLO26n-W8A8-1280")
         val providerFuture = ProcessCameraProvider.getInstance(this)
         providerFuture.addListener({
             try {
@@ -365,6 +371,11 @@ class CameraAiTestActivity : ComponentActivity() {
                             val dropped = processorStats?.replacedFrames ?: 0L
                             val submitted = processorStats?.submittedFrames ?: 0L
                             val detections = result.detections
+                            if (now - lastFileLogAtMs >= 5_000L) {
+                                lastFileLogAtMs = now
+                                AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_ai_metrics",
+                                    "capture_fps=%.1f; ai_fps=%.1f; inference_ms=%.1f; preprocess_ms=%s; frame_age_ms=%s; submitted=$submitted; replaced=$dropped; detections=${detections.size}; frame=${result.sourceWidth}x${result.sourceHeight}".format(Locale.US, captureFps, fps, aiWorkMs, preprocessMs.formatOrNA(), frameAgeMs.formatOrNA()))
+                            }
                             runOnUiThread {
                                 detectionOverlay.setDetections(
                                     detections = detections,
@@ -403,6 +414,7 @@ class CameraAiTestActivity : ComponentActivity() {
                         }
                     },
                     onError = { error ->
+                        AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_ai_stopped", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
                         runOnUiThread {
                             detectionOverlay.setDetections(emptyList(), 0, 0, 0)
                             statusView.text = "YOLO26n / HTP / Vulkan stopped: ${error.message}\nRestart the phone-camera test to reinitialize the same hardware path."
@@ -424,7 +436,8 @@ class CameraAiTestActivity : ComponentActivity() {
                             frameProcessor = null
                             runOnUiThread {
                                 detectionOverlay.setDetections(emptyList(), 0, 0, 0)
-                                statusView.text = "Camera YUV→NV21 conversion failed: ${error.message}"
+                                AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_frame_conversion_failed", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
+                            statusView.text = "Camera YUV→NV21 conversion failed: ${error.message}"
                             }
                             null
                         }
@@ -452,16 +465,20 @@ class CameraAiTestActivity : ComponentActivity() {
                 }
                 cameraModeDiagnostics =
                     "Preview=$actualPreviewSize | Analysis=$actualAnalysisSize | AE FPS=$requestedFpsRange | displayRotation=$cameraDisplayRotationDegrees°"
+                AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_mode",
+                    "preview=$actualPreviewSize; analysis=$actualAnalysisSize; ae_fps=$requestedFpsRange; timestamp_source=$cameraTimestampSource; rotation=$cameraDisplayRotationDegrees")
                 statusView.text =
                     "Phone camera AI test\nLoading YOLO26n W8A8 1280 / HTP BURST diagnostic…\n" +
                     "Requested 1920×1080; negotiated Preview=$actualPreviewSize, Analysis=$actualAnalysisSize; AE FPS range=$requestedFpsRange."
             } catch (error: Exception) {
+                AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_start_failed", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
                 statusView.text = "Camera start failed: ${error.message}"
             }
         }, ContextCompat.getMainExecutor(this))
     }
 
     override fun onDestroy() {
+        AppFileLogger.log(this, "phone_camera_ai_lifecycle", "state=destroyed; captured_frames=${captureFrameCount.get()}; ai_frames=$receivedFrames")
         cameraProvider?.unbindAll()
         frameProcessor?.close()
         frameProcessor = null
