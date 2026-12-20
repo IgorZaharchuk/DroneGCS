@@ -508,7 +508,6 @@ class CameraAiTestActivity : ComponentActivity() {
                             provider = provider,
                             preview = preview,
                             analysis = analysis,
-                            displayRotation = bindRotation,
                             unbindAll = true,
                         )
                         val actualPreviewSize = preview.resolutionInfo?.resolution
@@ -559,7 +558,6 @@ class CameraAiTestActivity : ComponentActivity() {
                     provider = provider,
                     preview = preview,
                     analysis = analysis,
-                    displayRotation = rotation,
                     unbindAll = false,
                 )
                 val rotationDegrees = surfaceRotationDegrees(rotation)
@@ -584,7 +582,6 @@ class CameraAiTestActivity : ComponentActivity() {
         provider: ProcessCameraProvider,
         preview: Preview,
         analysis: ImageAnalysis,
-        displayRotation: Int,
         unbindAll: Boolean,
     ) {
         // Match the previously validated independent Preview/Analysis binding.
