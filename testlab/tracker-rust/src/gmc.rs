@@ -665,3 +665,99 @@ mod tests {
 pub(super) fn estimate_external_flow(pairs: &[[f32; 4]]) -> Option<Warp> {
     Gmc::default().apply_external_flow(pairs, true)
 }
+
+
+/// Adversarial regression coverage for the external-flow RANSAC contract.
+/// Known gaps are ignored so the test-only commit keeps the current CI green;
+/// remove the ignore only when the corresponding production behavior is implemented.
+#[cfg(test)]
+mod adversarial_tests {
+    use super::*;
+
+    fn similarity_pairs(
+        count_x: usize,
+        count_y: usize,
+        a: f32,
+        b: f32,
+        tx: f32,
+        ty: f32,
+    ) -> Vec<[f32; 4]> {
+        (0..count_y)
+            .flat_map(|y| (0..count_x).map(move |x| {
+                let (x, y) = (x as f32 * 23.0 + 7.0, y as f32 * 19.0 + 11.0);
+                [x, y, a * x - b * y + tx, b * x + a * y + ty]
+            }))
+            .collect()
+    }
+
+    #[test]
+    fn external_flow_recovers_rotation_and_scale() {
+        let angle = 0.075_f32;
+        let scale = 1.035_f32;
+        let (a, b) = (scale * angle.cos(), scale * angle.sin());
+        let pairs = similarity_pairs(8, 7, a, b, 4.25, -3.5);
+        let warp = estimate_external_flow(&pairs).expect("well-supported similarity");
+        assert!((warp[0][0] - f64::from(a)).abs() < 1e-4, "{warp:?}");
+        assert!((warp[0][1] + f64::from(b)).abs() < 1e-4, "{warp:?}");
+        assert!((warp[1][0] - f64::from(b)).abs() < 1e-4, "{warp:?}");
+        assert!((warp[1][1] - f64::from(a)).abs() < 1e-4, "{warp:?}");
+        assert!((warp[0][2] - 8.5).abs() < 1e-3, "{warp:?}");
+        assert!((warp[1][2] + 7.0).abs() < 1e-3, "{warp:?}");
+    }
+
+    #[test]
+    fn repeated_source_points_are_rejected_as_degenerate() {
+        let pairs = [[12.0, 9.0, 15.0, 12.0]; 24];
+        assert!(similarity(
+            &pairs.iter().map(|p| [p[0], p[1]]).collect::<Vec<_>>(),
+            &pairs.iter().map(|p| [p[2], p[3]]).collect::<Vec<_>>(),
+        ).is_none());
+    }
+
+    #[test]
+    #[ignore = "known gap: insufficient external flow currently returns Some(IDENTITY), not Unavailable"]
+    fn insufficient_flow_is_unavailable_not_identity() {
+        assert_eq!(estimate_external_flow(&[]), None);
+        assert_eq!(estimate_external_flow(&[[1.0, 1.0, 1.0, 1.0]; 4]), None);
+    }
+
+    #[test]
+    #[ignore = "known gap: RANSAC has no minimum inlier-count or inlier-ratio gate"]
+    fn outlier_dominant_flow_is_rejected() {
+        let mut pairs = similarity_pairs(5, 4, 1.0, 0.0, 2.0, -1.0);
+        // 20 coherent camera-motion pairs are overwhelmed by deterministic unrelated motion.
+        for i in 0..380 {
+            let x = ((i * 73 + 19) % 997) as f32;
+            let y = ((i * 151 + 31) % 991) as f32;
+            let u = ((i * 211 + 7) % 983) as f32;
+            let v = ((i * 307 + 13) % 977) as f32;
+            pairs.push([x, y, u, v]);
+        }
+        assert_eq!(estimate_external_flow(&pairs), None);
+    }
+
+    #[test]
+    #[ignore = "known gap: no explicit scale/translation plausibility bounds"]
+    fn implausible_similarity_is_rejected() {
+        let pairs = similarity_pairs(8, 7, 1.8, 0.0, 600.0, -450.0);
+        assert_eq!(estimate_external_flow(&pairs), None);
+    }
+
+    #[test]
+    #[ignore = "requires GPU-produced flow fixture; CPU-only test cannot establish GPU/CPU half-pixel parity"]
+    fn gpu_and_cpu_half_pixel_coordinate_conventions_match() {
+        // The device test must feed the same synthetic image through Vulkan LK and the
+        // CPU oracle, then compare every valid pair before comparing the fitted warp.
+        panic!("run in the Fold 7 GPU parity harness");
+    }
+
+    #[test]
+    #[ignore = "known gap: CPU reference helpers and rayon are not structurally test-only yet"]
+    fn cpu_reference_is_excluded_from_production_dependencies() {
+        let manifest = include_str!("../Cargo.toml");
+        let source = include_str!("gmc.rs");
+        let dependencies = manifest.split("[dev-dependencies]").next().unwrap_or(manifest);
+        assert!(!dependencies.lines().any(|line| line.trim_start().starts_with("rayon")));
+        assert!(source.contains("#[cfg(test)]\nmod cpu_reference"));
+    }
+}
