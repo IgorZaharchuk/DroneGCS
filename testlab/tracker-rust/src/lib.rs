@@ -98,6 +98,40 @@ impl Tracker {
         recovery_candidates: &[Detection],
         p3_descriptors: Option<&[f32]>,
     ) -> Result<Vec<TrackedDetection>, TrackerError> {
+        self.update_internal(pts_ns, frame_width, frame_height, luma, luma_stride,
+            detections, recovery_candidates, p3_descriptors, None)
+    }
+
+    /// Test Lab path: use GPU-produced LK pairs for camera motion while keeping
+    /// the exact same CPU RANSAC and Ultralytics tracker update.
+    pub fn update_with_gmc_flow(
+        &mut self,
+        pts_ns: u64,
+        frame_width: usize,
+        frame_height: usize,
+        luma: &[u8],
+        luma_stride: usize,
+        detections: &[Detection],
+        recovery_candidates: &[Detection],
+        p3_descriptors: Option<&[f32]>,
+        gmc_flow: &[[f32; 4]],
+    ) -> Result<Vec<TrackedDetection>, TrackerError> {
+        self.update_internal(pts_ns, frame_width, frame_height, luma, luma_stride,
+            detections, recovery_candidates, p3_descriptors, Some(gmc_flow))
+    }
+
+    fn update_internal(
+        &mut self,
+        pts_ns: u64,
+        frame_width: usize,
+        frame_height: usize,
+        luma: &[u8],
+        luma_stride: usize,
+        detections: &[Detection],
+        recovery_candidates: &[Detection],
+        p3_descriptors: Option<&[f32]>,
+        gmc_flow: Option<&[[f32; 4]]>,
+    ) -> Result<Vec<TrackedDetection>, TrackerError> {
         if frame_width == 0 || frame_height == 0 {
             return Err(TrackerError::InvalidFrameSize);
         }
@@ -145,7 +179,11 @@ impl Tracker {
         ));
 
         let follow = !self.inner.is_empty();
-        let warp = self.gmc.apply_luma(luma, frame_width, frame_height, luma_stride, follow);
+        let warp = if let Some(flow) = gmc_flow {
+            self.gmc.apply_external_flow(flow, follow)
+        } else {
+            self.gmc.apply_luma(luma, frame_width, frame_height, luma_stride, follow)
+        };
         let hits = self.inner.update(
             (&boxes, &confidence, &classes),
             (frame_height, frame_width),
