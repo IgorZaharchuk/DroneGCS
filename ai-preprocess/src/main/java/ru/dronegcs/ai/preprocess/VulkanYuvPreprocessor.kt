@@ -91,6 +91,70 @@ object VulkanYuvPreprocessor {
         output,targetWidth,targetHeight,padValue,
     )
 
+    fun resetGmcHistory() { if (NativeYuvPreprocessor.available) nativeResetGmcHistory() }
+
+    private external fun nativeResetGmcHistory()
+
+    fun gmcStatus(): String = if (NativeYuvPreprocessor.available) nativeGmcStatus() else "UNAVAILABLE | Native preprocessing library unavailable"
+
+    private external fun nativeGmcStatus(): String
+
+    /** Last completed GMC dispatch: GPU timestamp intervals, not CPU wall-clock estimates. */
+    fun gmcTimingInfo(): String = if (NativeYuvPreprocessor.available) nativeGmcTimingInfo() else "gpuTimestamp=unavailable"
+
+    private external fun nativeGmcTimingInfo(): String
+
+    /** Test Lab only: 0 = reference bitonic; 1 = fused 256-lane workgroup bitonic. */
+    fun setGmcSortMode(mode: Int): Boolean = mode in 0..1 && NativeYuvPreprocessor.available && nativeSetGmcSortMode(mode)
+
+    private external fun nativeSetGmcSortMode(mode: Int): Boolean
+
+    /** Test Lab only: 0 = shared-tree reduction reference; 1 = Vulkan subgroup arithmetic reduction. */
+    fun setGmcLkMode(mode: Int): Boolean = mode in 0..1 && NativeYuvPreprocessor.available && nativeSetGmcLkMode(mode)
+
+    private external fun nativeSetGmcLkMode(mode: Int): Boolean
+
+    /** Test Lab only: 1 = full refresh; 2 = same-origin reuse; 3 = same-origin reuse plus incremental one-pixel shift. */
+    fun setGmcLkTileMode(mode: Int): Boolean =
+        mode in 1..3 && NativeYuvPreprocessor.available && nativeSetGmcLkTileMode(mode)
+
+    private external fun nativeSetGmcLkTileMode(mode: Int): Boolean
+
+    /** Test Lab only: select the shared-tree LK workgroup variant. */
+    fun setGmcLkWorkgroupSize(size: Int): Boolean =
+        size in setOf(32, 64, 128) && NativeYuvPreprocessor.available && nativeSetGmcLkWorkgroupSize(size)
+
+    private external fun nativeSetGmcLkWorkgroupSize(size: Int): Boolean
+
+    /** Test Lab only: enable aligned uvec4 reads while loading the shared LK tile. */
+    fun setGmcLkVectorizedLoads(enabled: Boolean): Boolean =
+        NativeYuvPreprocessor.available && nativeSetGmcLkVectorizedLoads(enabled)
+
+    private external fun nativeSetGmcLkVectorizedLoads(enabled: Boolean): Boolean
+
+    /** Test Lab only: enable convergence-based LK early exit. */
+    fun setGmcLkEarlyExit(enabled: Boolean): Boolean =
+        NativeYuvPreprocessor.available && nativeSetGmcLkEarlyExit(enabled)
+
+    private external fun nativeSetGmcLkEarlyExit(enabled: Boolean): Boolean
+
+    /**
+     * GPU-only corner top-400 and pyramidal LK. CPU receives only the final
+     * compact flow records required by Rust similarity RANSAC.
+     * Returns valid flow count, or -1 on failure.
+     */
+    fun processGmcFrameDirect(
+        luma: ByteBuffer, offset: Int, limit: Int, rowStride: Int,
+        width: Int, height: Int, flowOutput: FloatArray,
+    ): Int = if (NativeYuvPreprocessor.available && luma.isDirect && flowOutput.size >= 2000) {
+        nativeProcessGmcFrameDirect(luma, offset, limit, rowStride, width, height, flowOutput)
+    } else -1
+
+    private external fun nativeProcessGmcFrameDirect(
+        input: ByteBuffer, offset: Int, limit: Int, rowStride: Int,
+        width: Int, height: Int, flowOutput: FloatArray,
+    ): Int
+
     private external fun nativeProcessNv21Direct(
         input: ByteBuffer, inputOffset: Int, inputLimit: Int, rowStride: Int,
         width: Int, height: Int, rotationDegrees: Int,
