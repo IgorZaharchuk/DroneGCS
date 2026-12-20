@@ -110,7 +110,14 @@ class TrackedYoloDetector(context: Context) : Detector {
         gmcHistoryPrimed = false
     }
 
-    override fun detect(frame: VideoFrame): InferenceResult {
+    override fun detect(frame: VideoFrame): InferenceResult = try {
+        detectFrame(frame)
+    } catch (error: Throwable) {
+        resetTemporalState()
+        throw error
+    }
+
+    private fun detectFrame(frame: VideoFrame): InferenceResult {
         check(initReport.startsWith("PASS | ")) { "Detector is not initialized" }
         require(frame.pixelFormat == PixelFormat.NV21 && frame.planes.size == 1) {
             "Tracker detector requires one packed NV21 plane"
@@ -236,12 +243,13 @@ class TrackedYoloDetector(context: Context) : Detector {
         VulkanYuvPreprocessor.shutdown()
     }
 
-    private fun failGmc(message: String): Nothing {
+    private fun resetTemporalState() {
         gmcHistoryPrimed = false
-        VulkanYuvPreprocessor.resetGmcHistory()
-        tracker?.reset()
-        error(message)
+        runCatching { VulkanYuvPreprocessor.resetGmcHistory() }
+        runCatching { tracker?.reset() }
     }
+
+    private fun failGmc(message: String): Nothing = error(message)
 
     private fun transform(width: Int, height: Int, rotationDegrees: Int): LetterboxTransform {
         val rotation = ((rotationDegrees % 360) + 360) % 360
