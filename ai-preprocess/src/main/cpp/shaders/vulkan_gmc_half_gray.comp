@@ -10,6 +10,7 @@ layout(push_constant) uniform Params {
     int rowStride;
     int halfWidth;
     int halfHeight;
+    int dstOffset;
 } p;
 
 uint sampleLuma(int x, int y) {
@@ -41,5 +42,5 @@ void main() {
     int top = int(sampleLuma(x0, y0)) * ax0 + int(sampleLuma(x1, y0)) * ax1;
     int bottom = int(sampleLuma(x0, y1)) * ax0 + int(sampleLuma(x1, y1)) * ax1;
     int value = (by0 * top + by1 * bottom + (1 << 21)) >> 22;
-    dst.pixels[q.y * p.halfWidth + q.x] = uint(clamp(value, 0, 255));
+    dst.pixels[p.dstOffset + q.y * p.halfWidth + q.x] = uint(clamp(value, 0, 255));
 }
