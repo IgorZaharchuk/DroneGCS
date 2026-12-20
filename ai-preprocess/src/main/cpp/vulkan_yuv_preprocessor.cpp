@@ -639,7 +639,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     if(env->ExceptionCheck())return false;
     if(flowOutput){
         std::array<jfloat,2000> flowValues{};
-        if(runLk)std::memcpy(flowValues.data(),r->gmcFlow.mapped,sizeof(flowValues));
+        if(runLk)std::memcpy(flowValues.data(),r->gmcFlow.mapped,size_t(r->gmcPointCounts[previousSlot])*5u*sizeof(jfloat));
         env->SetFloatArrayRegion(flowOutput,0,static_cast<jsize>(flowValues.size()),flowValues.data());
         if(env->ExceptionCheck())return false;
     }
