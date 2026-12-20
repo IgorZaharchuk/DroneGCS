@@ -29,6 +29,9 @@ internal object TestCatalog {
                     "thermal=${thermalLabel(thermal)}; nativeLib=${nativeFile.exists()}; sha256=$digest",
             )
         },
+        LabTest("gmc-lk-microbenchmark", "GPU optimization", "GMC LK baseline vs early-exit and 32/64/128 workgroups with flow parity") { context, shouldStop ->
+            GmcLkMicrobenchmark.run(context, shouldStop)
+        },
         LabTest("rootcore-capability-audit", "RootCore", "Read-only inventory of CPU, GPU, HTP, DMA-BUF, thermal and scheduler interfaces") { context, shouldStop ->
             if (shouldStop()) TestOutcome(TestStatus.SKIP, "Cancelled before RootCore audit")
             else RootCoreCapabilityAudit.run(context)

@@ -536,6 +536,7 @@ class TestLabActivity : Activity() {
                     logFile = sessionLogFile,
                     telemetryFile = telemetryFile,
                     trackerCsvFile = File(filesDir, "ultralytics-tracker-video.csv"),
+                    gmcCsvFile = File(filesDir, "gmc-lk-microbenchmark.csv"),
                 )
                 runOnUiThread {
                     appendLog("INFO", "Diagnostic archive saved: $uri")
