@@ -533,6 +533,7 @@ class CameraAiTestActivity : ComponentActivity() {
             }
         }
     }
+}
 
 /** Draws source-frame detections in the same center-cropped space as PreviewView. */
 private class DetectionOverlayView(context: android.content.Context) : View(context) {
