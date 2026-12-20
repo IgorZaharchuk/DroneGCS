@@ -100,6 +100,32 @@ object VulkanYuvPreprocessor {
 
     private external fun nativeGmcStatus(): String
 
+    /**
+     * Test Lab GMC frame path. Returns up to 400 current corners and LK
+     * correspondences for the previous frame. flowOutput stores 400 records
+     * of (previousX, previousY, currentX, currentY, valid).
+     */
+    fun processGmcFrameDirect(
+        luma: ByteBuffer,
+        offset: Int,
+        limit: Int,
+        rowStride: Int,
+        width: Int,
+        height: Int,
+        cornersOutput: FloatArray,
+        flowOutput: FloatArray,
+    ): Int = if (NativeYuvPreprocessor.available && luma.isDirect &&
+        cornersOutput.size >= 1200 && flowOutput.size >= 2000) {
+        nativeProcessGmcFrameDirect(luma, offset, limit, rowStride, width, height, cornersOutput, flowOutput)
+    } else {
+        -1
+    }
+
+    private external fun nativeProcessGmcFrameDirect(
+        input: ByteBuffer, offset: Int, limit: Int, rowStride: Int,
+        width: Int, height: Int, cornersOutput: FloatArray, flowOutput: FloatArray,
+    ): Int
+
     fun detectGmcCornersDirect(
         luma: ByteBuffer,
         offset: Int,
