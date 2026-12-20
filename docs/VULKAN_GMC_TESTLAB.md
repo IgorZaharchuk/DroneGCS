@@ -30,14 +30,15 @@ Implemented in the Test Lab-only lazy pipelines of the existing Vulkan YUV Runti
 - `vulkan_gmc_corner_compact.comp`: 1%-of-maximum threshold and 3x3 local-maximum candidate compaction; bounded 4096-candidate scratch list, then strongest 400 selected on CPU.
 - `vulkan_gmc_pyrdown.comp`: 5x5 Gaussian pyramid reduction.
 - `vulkan_gmc_scharr.comp`: packed signed-int16 Scharr derivatives for each pyramid level.
+- `vulkan_gmc_lk.comp`: sparse pyramidal LK, one invocation per previous-frame corner, using the CPU reference's 21x21 window, up to 4 levels and 30 iterations. It uses FP32 interpolation/accumulation rather than the CPU's fixed-point rounding, so numerical parity must be measured.
 
-The Kotlin/JNI direct-luma API runs these stages and retains double-buffered pyramid/derivative resources for the next frame. The GMC pipelines initialize lazily, so the existing production YUV path does not create these pipelines unless the Test Lab GMC API is called.
+The Kotlin/JNI direct-luma API runs these stages, retains double-buffered pyramid/derivative resources and previous-frame corners, and returns compact LK correspondences. The GMC pipelines initialize lazily, so the existing production YUV path does not create these pipelines unless the Test Lab GMC API is called. A dedicated Test Lab video benchmark exercises the full frame-to-frame path.
 
 1. Upload/copy the visible luma plane with its row stride.
 2. Build the half-resolution grayscale frame, Gaussian pyramid and Scharr derivatives on GPU (implemented).
 3. Compute corner scores, threshold at 1% of the frame maximum, perform 3x3 local-maximum suppression and select the strongest 400 points (implemented; candidate overflow fails closed for CPU fallback).
-4. Run sparse pyramidal Lucas-Kanade on GPU using the existing 21x21 / 3-level / 30-iteration settings (pending).
-5. Read back only bounded compact point correspondences/statuses (at most 400 pairs) after GPU LK (pending).
+4. Run sparse pyramidal Lucas-Kanade on GPU using the existing 21x21 / up-to-3-level / 30-iteration settings (implemented with FP32 arithmetic; fixed-point parity still requires validation).
+5. Read back at most 400 compact point correspondences/statuses (implemented).
 6. Keep CPU RANSAC, similarity fitting, Kalman filtering, association, lifecycle and track IDs unchanged.
 
 The previous frame pyramid and selected corners should remain in persistent GPU buffers between calls. A reset or frame-size change clears GMC history.
