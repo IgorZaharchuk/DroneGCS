@@ -173,6 +173,36 @@ void updateDescriptors(Runtime* r) {
     }
     vkUpdateDescriptorSets(r->device,2,writes,0,nullptr);
 }
+bool createGmcComputeStage(
+    Runtime* r,const uint32_t* code,size_t codeBytes,uint32_t bindingCount,uint32_t pushBytes,
+    VkShaderModule* shader,VkDescriptorSetLayout* descriptorLayout,
+    VkPipelineLayout* pipelineLayout,VkPipeline* pipeline) {
+    VkShaderModuleCreateInfo si{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    si.codeSize=codeBytes; si.pCode=code;
+    VkResult vr=vkCreateShaderModule(r->device,&si,nullptr,shader);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateShaderModule(GMC)",vr);return false;}
+    VkDescriptorSetLayoutBinding bindings[4]{};
+    for(uint32_t i=0;i<bindingCount;i++){
+        bindings[i].binding=i; bindings[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        bindings[i].descriptorCount=1; bindings[i].stageFlags=VK_SHADER_STAGE_COMPUTE_BIT;
+    }
+    VkDescriptorSetLayoutCreateInfo dli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    dli.bindingCount=bindingCount; dli.pBindings=bindings;
+    vr=vkCreateDescriptorSetLayout(r->device,&dli,nullptr,descriptorLayout);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDescriptorSetLayout(GMC)",vr);return false;}
+    VkPushConstantRange range{}; range.stageFlags=VK_SHADER_STAGE_COMPUTE_BIT; range.offset=0; range.size=pushBytes;
+    VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pli.setLayoutCount=1; pli.pSetLayouts=descriptorLayout; pli.pushConstantRangeCount=1; pli.pPushConstantRanges=&range;
+    vr=vkCreatePipelineLayout(r->device,&pli,nullptr,pipelineLayout);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkCreatePipelineLayout(GMC)",vr);return false;}
+    VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+    stage.stage=VK_SHADER_STAGE_COMPUTE_BIT; stage.module=*shader; stage.pName="main";
+    VkComputePipelineCreateInfo cpi{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    cpi.stage=stage; cpi.layout=*pipelineLayout;
+    vr=vkCreateComputePipelines(r->device,VK_NULL_HANDLE,1,&cpi,nullptr,pipeline);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateComputePipelines(GMC)",vr);return false;}
+    return true;
+}
 bool init(Runtime* r) {
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.pApplicationName="DroneGCS Vulkan YUV"; app.apiVersion=VK_API_VERSION_1_0;
@@ -243,6 +273,29 @@ bool init(Runtime* r) {
     dsi.descriptorPool=r->descriptorPool; dsi.descriptorSetCount=1; dsi.pSetLayouts=&r->descriptorLayout;
     vr=vkAllocateDescriptorSets(r->device,&dsi,&r->descriptorSet);
     if(vr!=VK_SUCCESS){r->error=vkError("vkAllocateDescriptorSets",vr);return false;}
+
+    if(!createGmcComputeStage(r,dronegcs::vulkan::VulkanGmcHalfGraySpirv,
+        sizeof(dronegcs::vulkan::VulkanGmcHalfGraySpirv),2,20,
+        &r->gmcHalfShader,&r->gmcHalfDescriptorLayout,&r->gmcHalfPipelineLayout,&r->gmcHalfPipeline) ||
+       !createGmcComputeStage(r,dronegcs::vulkan::VulkanGmcCornerResponseSpirv,
+        sizeof(dronegcs::vulkan::VulkanGmcCornerResponseSpirv),3,12,
+        &r->gmcCornerShader,&r->gmcCornerDescriptorLayout,&r->gmcCornerPipelineLayout,&r->gmcCornerPipeline) ||
+       !createGmcComputeStage(r,dronegcs::vulkan::VulkanGmcCornerCompactSpirv,
+        sizeof(dronegcs::vulkan::VulkanGmcCornerCompactSpirv),4,12,
+        &r->gmcCompactShader,&r->gmcCompactDescriptorLayout,&r->gmcCompactPipelineLayout,&r->gmcCompactPipeline)) return false;
+
+    VkDescriptorPoolSize gmcPoolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,9};
+    VkDescriptorPoolCreateInfo gmcPoolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    gmcPoolInfo.maxSets=3; gmcPoolInfo.poolSizeCount=1; gmcPoolInfo.pPoolSizes=&gmcPoolSize;
+    vr=vkCreateDescriptorPool(r->device,&gmcPoolInfo,nullptr,&r->gmcDescriptorPool);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDescriptorPool(GMC)",vr);return false;}
+    VkDescriptorSetLayout gmcLayouts[3]={r->gmcHalfDescriptorLayout,r->gmcCornerDescriptorLayout,r->gmcCompactDescriptorLayout};
+    VkDescriptorSet gmcSets[3]{};
+    VkDescriptorSetAllocateInfo gmcSetInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    gmcSetInfo.descriptorPool=r->gmcDescriptorPool; gmcSetInfo.descriptorSetCount=3; gmcSetInfo.pSetLayouts=gmcLayouts;
+    vr=vkAllocateDescriptorSets(r->device,&gmcSetInfo,gmcSets);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkAllocateDescriptorSets(GMC)",vr);return false;}
+    r->gmcHalfDescriptorSet=gmcSets[0]; r->gmcCornerDescriptorSet=gmcSets[1]; r->gmcCompactDescriptorSet=gmcSets[2];
     return true;
 }
 Runtime* runtime() {
