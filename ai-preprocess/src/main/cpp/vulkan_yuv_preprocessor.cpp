@@ -396,6 +396,21 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
         0,0,nullptr,3,hostBarriers,0,nullptr);
 
+    // Reused scratch buffers were read/written by the previous frame and the
+    // compact list was read by the host. Make those accesses visible before overwrite.
+    VkBufferMemoryBarrier reuseBarriers[3]{};
+    Buffer* reuseBuffers[3]={&r->gmcHalf,&r->gmcScores,&r->gmcCandidates};
+    for(int i=0;i<3;i++){
+        auto& b=reuseBarriers[i]; b.sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        b.srcAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_HOST_READ_BIT;
+        b.dstAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
+        b.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; b.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+        b.buffer=reuseBuffers[i]->handle; b.offset=0; b.size=reuseBuffers[i]->size;
+    }
+    vkCmdPipelineBarrier(r->command,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_HOST_BIT,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,3,reuseBarriers,0,nullptr);
+
     GmcHalfParams hp{width,height,rowStride,halfWidth,halfHeight};
     vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcHalfPipeline);
     vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcHalfPipelineLayout,
