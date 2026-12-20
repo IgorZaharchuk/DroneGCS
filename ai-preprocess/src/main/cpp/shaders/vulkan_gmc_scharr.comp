@@ -4,7 +4,7 @@
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 layout(set=0,binding=0,std430) readonly buffer SourceGray { uint pixels[]; } src;
 layout(set=0,binding=1,std430) writeonly buffer ScharrDerivatives { uint packed[]; } dst;
-layout(push_constant) uniform Params { int width; int height; } p;
+layout(push_constant) uniform Params { int width; int height; int srcOffset; int dstOffset; } p;
 
 int reflect101(int v,int n) {
     if(n<=1)return 0;
@@ -13,7 +13,7 @@ int reflect101(int v,int n) {
 }
 int sampleGray(int x, int y) {
     x=reflect101(x,p.width); y=reflect101(y,p.height);
-    return int(src.pixels[y * p.width + x] & 255u);
+    return int(src.pixels[p.srcOffset + y * p.width + x] & 255u);
 }
 
 void main() {
@@ -26,5 +26,5 @@ void main() {
     int gx=3*(c-a)+10*(f-d)+3*(i-g);
     int gy=3*(g-a)+10*(h-b)+3*(i-c);
     uint packed = (uint(gx) & 65535u) | ((uint(gy) & 65535u) << 16);
-    dst.packed[y*p.width+x]=packed;
+    dst.packed[p.dstOffset + y*p.width+x]=packed;
 }
