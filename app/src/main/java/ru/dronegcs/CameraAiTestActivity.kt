@@ -501,6 +501,8 @@ class CameraAiTestActivity : ComponentActivity() {
         }
     }
 
+    }
+}
 
 /** Small bounded pool: at most one in-flight frame plus two CameraX buffers. */
 private object PhoneCameraNv21Pool {
