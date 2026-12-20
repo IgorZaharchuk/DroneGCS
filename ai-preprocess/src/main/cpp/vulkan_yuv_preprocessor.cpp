@@ -368,10 +368,6 @@ bool invalidate(Runtime* r,Buffer& b) {
     VkResult vr=vkInvalidateMappedMemoryRanges(r->device,1,&range);
     if(vr!=VK_SUCCESS){r->error=vkError("vkInvalidateMappedMemoryRanges",vr);return false;} return true;
 }
-struct GmcHalfParams { int32_t width,height,rowStride,halfWidth,halfHeight; };
-struct GmcCornerParams { int32_t width,height,stride; };
-static_assert(sizeof(GmcHalfParams)==20 && sizeof(GmcCornerParams)==12,"GMC push constant layout mismatch");
-
 struct GmcHalfParams { int32_t width,height,rowStride,halfWidth,halfHeight,dstOffset; };
 struct GmcCornerParams { int32_t width,height,stride,srcOffset; };
 struct GmcCompactParams { int32_t width,height,stride; };
