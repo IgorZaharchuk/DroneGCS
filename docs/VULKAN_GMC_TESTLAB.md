@@ -27,7 +27,7 @@ GPU output must preserve the same coordinate convention: point pairs are in half
 Implemented in the Test Lab-only lazy pipelines of the existing Vulkan YUV Runtime (same VkInstance/VkDevice/queue):
 - `vulkan_gmc_half_gray.comp`: luma-plane resampling to CPU-reference half-size grayscale, including row stride and round-to-even fixed-point weights.
 - `vulkan_gmc_corner_response.comp`: Sobel structure-tensor minimum-eigenvalue response.
-- `vulkan_gmc_corner_compact.comp`: 1%-of-maximum threshold and 3x3 local-maximum candidate compaction; bounded 32768-candidate scratch list, then strongest 400 selected on CPU.
+- `vulkan_gmc_corner_compact.comp`: 1%-of-maximum threshold and 3x3 local-maximum candidate compaction; bounded 32768-candidate scratch list, then strongest 400 selected entirely on GPU by bitonic sorting and a GPU materialization pass; no candidate or selected-corner readback occurs.
 - `vulkan_gmc_pyrdown.comp`: 5x5 Gaussian pyramid reduction.
 - `vulkan_gmc_scharr.comp`: packed signed-int16 Scharr derivatives for each pyramid level.
 - `vulkan_gmc_lk.comp`: sparse pyramidal LK, one cooperative 64-lane workgroup per previous-frame corner, using the CPU reference's 21x21 window, up to 4 image levels and 30 iterations. It uses FP32 interpolation/accumulation rather than the CPU's fixed-point rounding, so numerical parity must be measured.
@@ -43,9 +43,57 @@ The Kotlin/JNI direct-luma API runs these stages, retains double-buffered pyrami
 
 The previous frame pyramid and selected corners should remain in persistent GPU buffers between calls. A reset or frame-size change clears GMC history.
 
-## Future ablation work
+## Adreno optimization experiment (Test Lab only)
 
-The current Test Lab path runs the full GPU image pipeline. Follow-up ablations should independently disable GPU pyramid, corner detection and LK, while retaining the CPU reference. Compare CPU reference, full GPU GMC and one-stage-at-a-time variants. The default production path must not change.
+The optimization branch targets at least 2x lower full-call GMC wall time on Galaxy Z Fold 7 (Snapdragon 8 Elite / Adreno), aiming for p50 <= 7.2 ms from the approximately 14.4 ms benchmark baseline. This is a target, not a claimed result.
+
+### Profiling first
+
+Add Vulkan timestamp-query instrumentation around:
+1. half-gray conversion;
+2. corner response;
+3. threshold + NMS + candidate compaction;
+4. candidate ordering and top-400 materialization;
+5. Gaussian pyramid construction;
+6. Scharr gradients;
+7. pyramidal LK;
+8. final flow visibility/readback and fence wait.
+
+Record timestamp support and valid timestamp bits. Keep full-call wall time and caller-thread CPU time separate. Retrieve all query results after the existing submission fence; do not add a per-stage wait or extra submission merely for profiling.
+
+### Candidate-selection alternatives
+
+Keep GPU bitonic as the correctness/performance baseline. Add independent Test Lab variants:
+- hierarchical local top-K: each tile emits a bounded local winner set, followed by a small global merge;
+- radix selection: find the top-K score boundary without fully sorting all candidates;
+- current bitonic top-400.
+
+Preserve deterministic tie-breaking (score then linear pixel index), candidate-overflow fail-closed behavior, and GPU-only candidate/selected-point residency. Never read candidate lists or selected corners back to CPU. Compare selector time and total GMC wall time; replace bitonic only when end-to-end GMC improves.
+
+Assess spatial coverage, not just score ordering: report occupied image-grid cells, per-cell selected counts, selected-corner displacement/match rate against baseline, and downstream valid LK count. A faster selector that clusters points or destabilizes RANSAC is not acceptable.
+
+### LK ablations
+
+Keep current 64-lane, 21x21, up-to-4-level, 30-iteration LK as reference. Add controlled variants:
+- 32 vs 64 lanes per point; use subgroup operations only when the required Vulkan subgroup capability is explicitly queried and enabled;
+- 21x21 vs 15x15 vs 11x11 windows;
+- 10 / 15 / 20 / 30 iteration caps;
+- 3 vs 4 pyramid images.
+
+Change one factor at a time before combined candidates. Validate large translations, rotation, scale, low texture, borders, blur, stride padding, and frame-size/history resets. Preserve the CPU reference for warp comparison.
+
+### Acceptance gates
+
+A candidate is eligible only when:
+- full-call GMC p50 is at least 2x faster on the same device, video, frame sequence and thermal conditions, or is reported honestly as a partial improvement;
+- p95 and worst-case latency are also reported;
+- valid LK flow count and spatial coverage remain adequate;
+- camera-motion transform error vs CPU reference does not materially regress;
+- track continuity / ID fragmentation does not materially regress on moving-camera footage;
+- no intermediate GPU-to-CPU readback is introduced;
+- production tracker, guidance, USB Capture and FastRPC one-copy paths remain unchanged.
+
+All tuning switches and candidate implementations remain Test Lab-only until separately reviewed. The production path must not change as part of this experiment.
 
 ## Correctness and performance gates
 
