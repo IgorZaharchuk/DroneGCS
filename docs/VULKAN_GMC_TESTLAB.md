@@ -30,7 +30,7 @@ Implemented in the Test Lab-only lazy pipelines of the existing Vulkan YUV Runti
 - `vulkan_gmc_corner_compact.comp`: 1%-of-maximum threshold and 3x3 local-maximum candidate compaction; bounded 32768-candidate scratch list, then strongest 400 selected entirely on GPU by bitonic sorting and a GPU materialization pass; no candidate or selected-corner readback occurs.
 - `vulkan_gmc_pyrdown.comp`: 5x5 Gaussian pyramid reduction.
 - `vulkan_gmc_scharr.comp`: packed signed-int16 Scharr derivatives for each pyramid level.
-- `vulkan_gmc_lk.comp`: sparse pyramidal LK, one cooperative 64-lane workgroup per previous-frame corner, using the CPU reference's 21x21 window, up to 4 image levels and 30 iterations. It uses FP32 interpolation/accumulation rather than the CPU's fixed-point rounding, so numerical parity must be measured.
+- `vulkan_gmc_lk.comp`: sparse pyramidal LK, one cooperative 32-, 64- or 128-lane workgroup per previous-frame corner (64 lanes remains the default), using the CPU reference's 21x21 window, up to 4 image levels and 30 iterations. It uses FP32 interpolation/accumulation rather than the CPU's fixed-point rounding, so numerical parity must be measured.
 
 The Kotlin/JNI direct-luma API runs these stages, retains double-buffered pyramid/derivative resources and previous-frame corners, and returns compact LK correspondences. On a GPU-stage failure the Test Lab caller explicitly resets temporal GPU history before falling back to CPU GMC, preventing stale two-frame LK pairs. The GMC pipelines initialize lazily, so the existing production YUV path does not create these pipelines unless the Test Lab GMC API is called. A dedicated Test Lab video benchmark first checks a synthetic +6-pixel luma translation (expected +3 pixels at half resolution), then exercises the full frame-to-frame path on `testvideo-v1.mp4`; it reports wall time, caller-thread CPU time and thermal start/end.
 
@@ -63,9 +63,9 @@ Add Vulkan timestamp-query instrumentation around:
 
 Record timestamp support and valid timestamp bits. Keep full-call wall time and caller-thread CPU time separate. Retrieve all query results after the existing submission fence; do not add a per-stage wait or extra submission merely for profiling.
 
-### Sort comparison test
+### Current corner-selection baseline
 
-Test Lab menu entry `gmc-sort-ablation` runs the reference per-pass bitonic network and fused-workgroup bitonic network over the same source video. It verifies matching frame CRC32 and PTS sequences, records wall time, caller-thread CPU time, GPU sort+select timestamps, valid LK counts and thermal end state in `gmc-sort-ablation.csv`. The native mode switch resets temporal GMC history between passes. The full tracker benchmark uses fused-workgroup bitonic by default on this branch.
+The standalone `gmc-sort-ablation` test has been removed. Fused 256-lane workgroup bitonic remains the selected GPU top-400 baseline and is not changed by the LK optimization suite. Candidate ordering, score/pixel tie-breaks, overflow handling and GPU-only corner residency remain fixed while LK variants are compared.
 
 ### Candidate-selection alternatives
 
@@ -80,15 +80,22 @@ Preserve deterministic tie-breaking (score then linear pixel index), candidate-o
 
 Assess spatial coverage, not just score ordering: report occupied image-grid cells, per-cell selected counts, selected-corner displacement/match rate against baseline, and downstream valid LK count. A faster selector that clusters points or destabilizes RANSAC is not acceptable.
 
-### LK ablations
+### Unified LK optimization benchmark
 
-Keep current 64-lane, 21x21, up-to-4-level, 30-iteration LK as reference. Add controlled variants:
-- 32 vs 64 lanes per point; use subgroup operations only when the required Vulkan subgroup capability is explicitly queried and enabled;
-- 21x21 vs 15x15 vs 11x11 windows;
-- 10 / 15 / 20 / 30 iteration caps;
-- 3 vs 4 pyramid images.
+The standalone `gmc-lk-ablation` and `gmc-sort-ablation` entries are replaced by one Test Lab entry: `gmc-lk-optimization-benchmark`. The current shared-tree LK reduction remains the baseline; subgroup arithmetic is disabled and is not part of the selected path.
 
-Change one factor at a time before combined candidates. Validate large translations, rotation, scale, low texture, borders, blur, stride padding, and frame-size/history resets. Preserve the CPU reference for warp comparison.
+The suite compares these independent variants against the matching baseline:
+- tile reuse: skip the 22x22 current-image tile reload when the integer LK window origin is unchanged;
+- workgroup size: 32, 64 and 128 lanes per point, using shared-tree reductions;
+- vectorized loads: aligned `uvec4` reads when loading four adjacent current-image tile pixels;
+- incremental tile update: for a one-pixel integer-origin shift, copy the overlapping tile through shared scratch and load only the newly exposed strip; larger shifts fall back to a full load;
+- convergence profiling: record iteration counts for each of the four pyramid levels and compare the existing convergence early-exit against a full 30-iteration reference.
+
+The A/B runner decodes two identical source streams and alternates reference/candidate block order (AB/BA) in eight-frame blocks. Each pair is checked for matching source PTS and CRC32. The CSV records per-frame wall time, caller CPU time, GPU LK timestamp, valid-flow count, flow CRC32, per-level iteration averages, flow endpoint deltas, source-corner displacement, 4x4 corner coverage, thermal state and Rust CPU RANSAC warp deltas.
+
+The suite also runs a synthetic known-translation check: a +6-pixel luma shift should produce approximately +3 pixels of half-resolution LK flow and approximately +6 pixels of full-resolution translation after the unchanged Rust similarity RANSAC. A candidate is marked rejected if it changes the valid-flow mask, flow endpoints, corner distribution or RANSAC warp beyond the configured tolerances. Speedup alone is not sufficient.
+
+Each run writes a timestamp-unique `gmc-lk-optimization-*.csv`; all retained runs are included in the diagnostic ZIP. The test switches and experimental shader paths are Test Lab-only. The production USB/UVC path, FastRPC one-copy transfer, detector, tracker and guidance remain unchanged.
 
 ### Acceptance gates
 

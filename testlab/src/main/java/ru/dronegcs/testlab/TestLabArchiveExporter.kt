@@ -52,9 +52,8 @@ internal object TestLabArchiveExporter {
                         "report.txt: summary and test outcomes\n" +
                         "full-session.log: complete persistent application log\n" +
                         "telemetry.jsonl: timestamped one-second device telemetry samples\n" +
-                        "ultralytics-tracker-video.csv: full-video three-profile tracker observations, source PTS/CRC32, boxes and per-stage timings, when generated\ngmc-lk-optimization-*.csv: interleaved LK optimization A/B timings, per-level iteration counts, source/flow CRC32, flow parity, spatial coverage and Rust RANSAC warp deltas; all retained runs are included when generated\n" +
-                        "" +
-                        "")
+                        "ultralytics-tracker-video.csv: full-video three-profile tracker observations, source PTS/CRC32, boxes and per-stage timings, when generated\n" +
+                        "gmc-lk-optimization-*.csv: interleaved LK optimization A/B timings, per-level iteration counts, source/flow CRC32, flow parity, spatial coverage and Rust RANSAC warp deltas; all retained runs are included when generated\n")
                         .toByteArray(Charsets.UTF_8))
                     zip.closeEntry()
                 }
