@@ -7,6 +7,7 @@ layout(set=0,binding=1,std430) readonly buffer GlobalMaximum { uint maximumBits;
 layout(set=0,binding=2,std430) buffer Candidates { uvec2 values[]; } dst;
 layout(set=0,binding=3,std430) buffer CandidateCount { uint count; } counter;
 layout(push_constant) uniform Params { int width; int height; int stride; } p;
+const uint MAX_COMPACT_CANDIDATES = 4096u;
 
 void main() {
     ivec2 q = ivec2(gl_GlobalInvocationID.xy);
@@ -23,5 +24,5 @@ void main() {
         }
     }
     uint slot = atomicAdd(counter.count, 1u);
-    dst.values[slot] = uvec2(scoreBits, uint(q.y * p.width + q.x));
+    if (slot < MAX_COMPACT_CANDIDATES) dst.values[slot] = uvec2(scoreBits, uint(q.y * p.width + q.x));
 }
