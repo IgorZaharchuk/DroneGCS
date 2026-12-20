@@ -109,8 +109,9 @@ internal object GmcLkOptimizationBenchmark {
                         (1.0 - stats.candidateLkMedian / stats.referenceLkMedian) * 100.0
                     } else Double.NaN
                     summaries += "${candidateConfig.label}: frames=${stats.frames}; " +
-                        "LK p50 ref/candidate=${fmt(stats.referenceLkMedian)}/${fmt(stats.candidateLkMedian)} ms; " +
-                        "speedup=${fmt(speedup)}%; GMC p50=${fmt(stats.referenceWallMedian)}/${fmt(stats.candidateWallMedian)} ms; " +
+                        "LK p50/p95/max ref=${stats.referenceLkDistribution}; candidate=${stats.candidateLkDistribution} ms; " +
+                        "speedup=${fmt(speedup)}%; GMC wall p50/p95/max ref=${stats.referenceWallDistribution}; candidate=${stats.candidateWallDistribution} ms; " +
+                        "caller CPU p50/p95/max ref=${stats.referenceCpuDistribution}; candidate=${stats.candidateCpuDistribution} ms; "
                         "iterations L0..L3 ref=${stats.iterationsReference}; candidate=${stats.iterationsCandidate}; " +
                         "flowDelta mean/max=${fmt(stats.meanFlowDelta)}/${fmt(stats.maxFlowDelta)} px; " +
                         "validMismatch=${stats.validMismatch}; sourceMax=${fmt(stats.maxSourceDelta)} px; " +
@@ -146,6 +147,12 @@ internal object GmcLkOptimizationBenchmark {
         val candidateLkMedian: Double,
         val referenceWallMedian: Double,
         val candidateWallMedian: Double,
+        val referenceLkDistribution: String,
+        val candidateLkDistribution: String,
+        val referenceWallDistribution: String,
+        val candidateWallDistribution: String,
+        val referenceCpuDistribution: String,
+        val candidateCpuDistribution: String,
         val iterationsReference: String,
         val iterationsCandidate: String,
         val validMismatch: Int,
@@ -172,6 +179,8 @@ internal object GmcLkOptimizationBenchmark {
         val candidateLk = ArrayList<Double>()
         val referenceWall = ArrayList<Double>()
         val candidateWall = ArrayList<Double>()
+        val referenceCpu = ArrayList<Double>()
+        val candidateCpu = ArrayList<Double>()
         val iterationReference = DoubleArray(4)
         val iterationCandidate = DoubleArray(4)
         var validMismatch = 0
@@ -238,6 +247,8 @@ internal object GmcLkOptimizationBenchmark {
                         if (b.lkMs.isFinite()) candidateLk += b.lkMs
                         referenceWall += a.wallMs
                         candidateWall += b.wallMs
+                        referenceCpu += a.cpuMs
+                        candidateCpu += b.cpuMs
                         for (level in 0..3) {
                             iterationReference[level] += a.iterations[level]
                             iterationCandidate[level] += b.iterations[level]
@@ -265,6 +276,12 @@ internal object GmcLkOptimizationBenchmark {
             candidateLkMedian = median(candidateLk),
             referenceWallMedian = median(referenceWall),
             candidateWallMedian = median(candidateWall),
+            referenceLkDistribution = distribution(referenceLk),
+            candidateLkDistribution = distribution(candidateLk),
+            referenceWallDistribution = distribution(referenceWall),
+            candidateWallDistribution = distribution(candidateWall),
+            referenceCpuDistribution = distribution(referenceCpu),
+            candidateCpuDistribution = distribution(candidateCpu),
             iterationsReference = iterationReference.joinToString("/") { fmt(it / denominator) },
             iterationsCandidate = iterationCandidate.joinToString("/") { fmt(it / denominator) },
             validMismatch = validMismatch,
@@ -499,11 +516,16 @@ internal object GmcLkOptimizationBenchmark {
         else -> "UNKNOWN($status)"
     }
 
-    private fun median(values: List<Double>): Double {
+    private fun median(values: List<Double>): Double = percentile(values, 0.50)
+
+    private fun percentile(values: List<Double>, fraction: Double): Double {
         if (values.isEmpty()) return Double.NaN
         val sorted = values.sorted()
-        return sorted[((sorted.size - 1) * 0.5).roundToInt().coerceIn(0, sorted.lastIndex)]
+        return sorted[((sorted.size - 1) * fraction).roundToInt().coerceIn(0, sorted.lastIndex)]
     }
+
+    private fun distribution(values: List<Double>): String =
+        "${fmt(percentile(values, 0.50))}/${fmt(percentile(values, 0.95))}/${fmt(values.filter { it.isFinite() }.maxOrNull() ?: Double.NaN)}"
 
     private fun fmt(value: Double) = if (value.isFinite()) "%.4f".format(Locale.US, value) else "n/a"
 }
