@@ -18,6 +18,7 @@ internal object TestLabArchiveExporter {
         logFile: File,
         telemetryFile: File,
         trackerCsvFile: File? = null,
+        gmcSortCsvFiles: List<File> = emptyList(),
     ): Uri {
         val resolver = context.contentResolver
         val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US)
@@ -43,12 +44,16 @@ internal object TestLabArchiveExporter {
                     addFile(zip, "full-session.log", logFile)
                     addFile(zip, "telemetry.jsonl", telemetryFile)
                     trackerCsvFile?.takeIf { it.isFile }?.let { addFile(zip, "ultralytics-tracker-video.csv", it) }
+                    gmcSortCsvFiles.filter { it.isFile && it.extension.equals("csv", ignoreCase = true) }
+                        .distinctBy { it.name }.sortedBy { it.name }
+                        .forEach { addFile(zip, it.name, it) }
                     zip.putNextEntry(ZipEntry("README.txt"))
                     zip.write(("DroneGCS Test Lab diagnostic archive\n" +
                         "report.txt: summary and test outcomes\n" +
                         "full-session.log: complete persistent application log\n" +
                         "telemetry.jsonl: timestamped one-second device telemetry samples\n" +
-                        "ultralytics-tracker-video.csv: full-video three-profile tracker observations, source PTS/CRC32, boxes and per-stage timings, when generated\n")
+                        "ultralytics-tracker-video.csv: full-video three-profile tracker observations, source PTS/CRC32, boxes and per-stage timings, when generated\n" +
+                        "gmc-sort-ablation-*.csv: per-run GMC sort A/B frame timings, source CRC32, flow CRC32 and GPU stage timings; all retained runs are included when generated\n")
                         .toByteArray(Charsets.UTF_8))
                     zip.closeEntry()
                 }
