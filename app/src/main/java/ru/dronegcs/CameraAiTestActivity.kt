@@ -77,7 +77,6 @@ class CameraAiTestActivity : ComponentActivity() {
     private var cameraPreviewUseCase: Preview? = null
     private var cameraAnalysisUseCase: ImageAnalysis? = null
     private var cameraSensorOrientation = 0
-    private var cameraUseCasesBound = false
     private var receivedFrames = 0L
     private var lastUpdateMs = 0L
     private var lastCount = 0L
@@ -460,7 +459,6 @@ class CameraAiTestActivity : ComponentActivity() {
                             displayRotation = displayRotation,
                             unbindAll = true,
                         )
-                        cameraUseCasesBound = true
                         val actualPreviewSize = preview.resolutionInfo?.resolution
                             ?: error("CameraX did not report the negotiated Preview resolution")
                         val actualAnalysisSize = analysis.resolutionInfo?.resolution
@@ -482,7 +480,6 @@ class CameraAiTestActivity : ComponentActivity() {
                             "Requested 1920×1080; negotiated Preview=$actualPreviewSize, " +
                             "Analysis=$actualAnalysisSize; AE FPS range=$requestedFpsRange."
                     } catch (error: Exception) {
-                        cameraUseCasesBound = false
                         AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_bind_failed",
                             "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
                         statusView.text = "Camera bind failed: ${error.message}"
@@ -513,7 +510,6 @@ class CameraAiTestActivity : ComponentActivity() {
                     displayRotation = rotation,
                     unbindAll = false,
                 )
-                cameraUseCasesBound = true
                 val rotationDegrees = surfaceRotationDegrees(rotation)
                 cameraDisplayRotationDegrees = relativeCameraRotation(cameraSensorOrientation, rotationDegrees)
                 cameraModeDiagnostics =
@@ -523,7 +519,6 @@ class CameraAiTestActivity : ComponentActivity() {
                     "display_rotation=$rotationDegrees; sensor_orientation=$cameraSensorOrientation; " +
                         "frame_rotation=$cameraDisplayRotationDegrees; viewport=${previewView.width}x${previewView.height}")
             } catch (error: Exception) {
-                cameraUseCasesBound = false
                 AppFileLogger.log(this, "phone_camera_rotation_failed",
                     "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
                 runOnUiThread {
@@ -574,7 +569,6 @@ class CameraAiTestActivity : ComponentActivity() {
 
     override fun onDestroy() {
         AppFileLogger.log(this, "phone_camera_ai_lifecycle", "state=destroyed; captured_frames=${captureFrameCount.get()}; ai_frames=$receivedFrames")
-        cameraUseCasesBound = false
         cameraPreviewUseCase = null
         cameraAnalysisUseCase = null
         cameraProvider?.unbindAll()
