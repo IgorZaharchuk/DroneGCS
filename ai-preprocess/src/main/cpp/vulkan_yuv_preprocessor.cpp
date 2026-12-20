@@ -84,7 +84,7 @@ struct Runtime {
     VkDescriptorPool gmcDescriptorPool=VK_NULL_HANDLE;
     VkDescriptorSet gmcHalfDescriptorSet=VK_NULL_HANDLE,gmcCornerDescriptorSet=VK_NULL_HANDLE,gmcCompactDescriptorSet=VK_NULL_HANDLE;
     Buffer gmcLuma,gmcHalf,gmcScores,gmcMaximum,gmcCandidates,gmcCandidateCount;
-    bool gmcInitialized=false;
+    bool gmcInitialized=false,gmcInitAttempted=false;
     std::string error;
     ~Runtime() {
         if(device) {
@@ -280,6 +280,8 @@ bool init(Runtime* r) {
 }
 bool initGmc(Runtime* r) {
     if(r->gmcInitialized)return true;
+    if(r->gmcInitAttempted)return false;
+    r->gmcInitAttempted=true;
     VkResult vr=VK_SUCCESS;
     if(!createGmcComputeStage(r,dronegcs::vulkan::VulkanGmcHalfGraySpirv,
         sizeof(dronegcs::vulkan::VulkanGmcHalfGraySpirv),2,20,
