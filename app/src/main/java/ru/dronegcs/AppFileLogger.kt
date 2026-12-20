@@ -133,9 +133,9 @@ object AppFileLogger {
                 }
                 val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                     ?: error("MediaStore insert returned null")
+                currentUri = uri
                 val stream = resolver.openOutputStream(uri, "w")
                     ?: error("MediaStore returned no output stream")
-                currentUri = uri
                 writer = BufferedWriter(OutputStreamWriter(stream, Charsets.UTF_8))
                 currentBytes = 0L
             }
