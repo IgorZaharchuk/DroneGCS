@@ -26,7 +26,7 @@ internal object GmcVulkanVideoBenchmark {
             return TestOutcome(TestStatus.SKIP, "Vulkan unavailable: $device")
         }
         val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-        val source = VirtualVideoSource(context)
+        var source: VirtualVideoSource? = null
         val corners = FloatArray(1200)
         val flow = FloatArray(2000)
         val timings = ArrayList<Double>()
@@ -37,13 +37,14 @@ internal object GmcVulkanVideoBenchmark {
         csv.delete()
         var frames = 0
         try {
+            source = VirtualVideoSource(context)
             csv.bufferedWriter().use { writer ->
                 writer.appendLine("frame,pts_ns,frame_crc32,gpu_gmc_ms,corners,valid_flow,mean_flow_px")
                 while (true) {
                     if (shouldStop()) throw Stop("Cancelled at frame $frames")
                     val thermal = thermalStatus(power)
                     if (thermal >= 3) throw Stop("Thermal stop at frame $frames: ${thermalName(thermal)}")
-                    val frame = source.nextFrameOrNull() ?: break
+                    val frame = checkNotNull(source).nextFrameOrNull() ?: break
                     try {
                         check(frame.pixelFormat == PixelFormat.NV21 && frame.planes.size == 1) {
                             "GMC benchmark requires packed NV21 source frames"
@@ -139,7 +140,7 @@ internal object GmcVulkanVideoBenchmark {
                     "\ncompletedFrames=$frames",
             )
         } finally {
-            source.close()
+            source?.close()
             VulkanYuvPreprocessor.shutdown()
         }
     }
