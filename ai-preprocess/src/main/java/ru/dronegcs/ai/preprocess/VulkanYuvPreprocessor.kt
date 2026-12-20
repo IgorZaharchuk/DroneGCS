@@ -120,6 +120,12 @@ object VulkanYuvPreprocessor {
 
     private external fun nativeSetGmcLkTileMode(mode: Int): Boolean
 
+    /** Test Lab only: select the shared-tree LK workgroup variant. */
+    fun setGmcLkWorkgroupSize(size: Int): Boolean =
+        size in setOf(32, 64, 128) && NativeYuvPreprocessor.available && nativeSetGmcLkWorkgroupSize(size)
+
+    private external fun nativeSetGmcLkWorkgroupSize(size: Int): Boolean
+
     /**
      * GPU-only corner top-400 and pyramidal LK. CPU receives only the final
      * compact flow records required by Rust similarity RANSAC.

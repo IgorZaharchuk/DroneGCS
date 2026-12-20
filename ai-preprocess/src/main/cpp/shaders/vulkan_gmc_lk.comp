@@ -2,7 +2,10 @@
 // Cooperative sparse pyramidal Lucas-Kanade: one 64-lane workgroup per point.
 // The 21x21 template is held in shared memory rather than per-invocation
 // private arrays. Arithmetic is FP32 (CPU reference uses fixed-point rounding).
-layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+#ifndef GMC_LK_LOCAL_SIZE
+#define GMC_LK_LOCAL_SIZE 64
+#endif
+layout(local_size_x = GMC_LK_LOCAL_SIZE, local_size_y = 1, local_size_z = 1) in;
 layout(set=0,binding=0,std430) readonly buffer PreviousPyramid { uint pixels[]; } prevImage;
 layout(set=0,binding=1,std430) readonly buffer CurrentPyramid { uint pixels[]; } currImage;
 layout(set=0,binding=2,std430) readonly buffer PreviousScharr { uint packed[]; } prevGrad;
@@ -33,8 +36,8 @@ shared vec2 currentTileFrac;
 shared int currentTileValid;
 shared int currentTileLoadNeeded;
 shared vec2 patchG[WIN*WIN];
-shared vec3 reductionA[64];
-shared vec2 reductionB[64];
+shared vec3 reductionA[128];
+shared vec2 reductionB[128];
 shared vec2 originalPoint;
 shared vec2 currentTopLeft;
 shared vec2 nextPoint;
@@ -108,7 +111,7 @@ bool trackLevel(int level,vec2 previousPoint,vec2 startPoint,uint lane) {
     if(trackOk==0)return false;
 
     vec3 localA=vec3(0.0);
-    for(uint i=lane;i<uint(WIN*WIN);i+=64u) {
+    for(uint i=lane;i<uint(WIN*WIN);i+=gl_WorkGroupSize.x) {
         int x=int(i)%WIN, y=int(i)/WIN;
         vec2 pos=previousPoint-vec2(float(HALF))+vec2(float(x),float(y));
         patchI[i]=grayBilinear(false,level,pos)*32.0;
@@ -118,7 +121,7 @@ bool trackLevel(int level,vec2 previousPoint,vec2 startPoint,uint lane) {
     }
     reductionA[lane]=localA;
     barrier();
-    for(uint stride=32u;stride>0u;stride>>=1u) {
+    for(uint stride=gl_WorkGroupSize.x>>1u;stride>0u;stride>>=1u) {
         if(lane<stride)reductionA[lane]+=reductionA[lane+stride];
         barrier();
     }
@@ -159,7 +162,7 @@ bool trackLevel(int level,vec2 previousPoint,vec2 startPoint,uint lane) {
             }
             barrier();
             if(currentTileLoadNeeded==2) {
-                for(uint t=lane;t<uint(22*22);t+=64u) {
+                for(uint t=lane;t<uint(22*22);t+=gl_WorkGroupSize.x) {
                     int tx=int(t)%22, ty=int(t)/22;
                     int oldX=tx+currentTileDelta.x;
                     int oldY=ty+currentTileDelta.y;
@@ -168,10 +171,10 @@ bool trackLevel(int level,vec2 previousPoint,vec2 startPoint,uint lane) {
                         :uint(grayAt(true,level,currentTileBase.x+tx,currentTileBase.y+ty));
                 }
                 barrier();
-                for(uint t=lane;t<uint(22*22);t+=64u)currentTile[t]=currentTileScratch[t];
+                for(uint t=lane;t<uint(22*22);t+=gl_WorkGroupSize.x)currentTile[t]=currentTileScratch[t];
                 barrier();
             } else if(currentTileLoadNeeded==1) {
-                for(uint t=lane;t<uint(22*22);t+=64u) {
+                for(uint t=lane;t<uint(22*22);t+=gl_WorkGroupSize.x) {
                     int tx=int(t)%22, ty=int(t)/22;
                     currentTile[t]=uint(grayAt(true,level,currentTileBase.x+tx,currentTileBase.y+ty));
                 }
@@ -183,7 +186,7 @@ bool trackLevel(int level,vec2 previousPoint,vec2 startPoint,uint lane) {
             }
         }
         vec2 localB=vec2(0.0);
-        for(uint i=lane;i<uint(WIN*WIN);i+=64u) {
+        for(uint i=lane;i<uint(WIN*WIN);i+=gl_WorkGroupSize.x) {
             int x=int(i)%WIN, y=int(i)/WIN;
             float currentI;
             if(p.tileCache!=0) {
