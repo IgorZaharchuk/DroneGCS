@@ -3,7 +3,6 @@ package ru.dronegcs.testlab
 import ru.dronegcs.ai.core.Detection
 import ru.dronegcs.ai.backend.litert.UltralyticsTrackerNative
 import java.io.Closeable
-import java.nio.ByteBuffer
 
 internal data class NativeTrackedDetection(
     val detectionIndex: Int,
@@ -29,16 +28,16 @@ internal class UltralyticsTrackerSession(
         ptsNs: Long,
         frameWidth: Int,
         frameHeight: Int,
-        lumaBuffer: ByteBuffer,
-        lumaStride: Int,
         detections: List<Detection>,
         recoveryCandidates: List<Detection> = emptyList(),
         p3Descriptors: FloatArray? = null,
+        gmcFlowRows: FloatArray,
     ): List<NativeTrackedDetection> {
         check(handle != 0L) { "Tracker session is closed" }
-        require(frameWidth > 0 && frameHeight > 0 && lumaStride >= frameWidth)
-        require(lumaBuffer.isDirect && lumaBuffer.remaining() >= lumaStride * frameHeight)
-        val luma = lumaBuffer.slice()
+        require(frameWidth > 0 && frameHeight > 0)
+        require(gmcFlowRows.size <= 2000 && gmcFlowRows.size % 5 == 0) {
+            "GPU GMC flow must contain up to 400 five-float records"
+        }
         val rows = FloatArray(detections.size * 6)
         detections.forEachIndexed { index, detection ->
             val base = index * 6
@@ -67,11 +66,10 @@ internal class UltralyticsTrackerSession(
             ptsNs,
             frameWidth,
             frameHeight,
-            luma,
-            lumaStride,
             rows,
             recoveryRows,
             features,
+            gmcFlowRows,
             outputRows,
             outputIds,
         )
