@@ -156,9 +156,9 @@ Runtime* gRuntime=nullptr;
 std::string vkError(const char* op,VkResult r) {
     return std::string(op)+" VkResult="+std::to_string(static_cast<int>(r));
 }
-bool createBuffer(Runtime* r,Buffer* b,VkDeviceSize size) {
+bool createBuffer(Runtime* r,Buffer* b,VkDeviceSize size,VkBufferUsageFlags extraUsage=0) {
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    bi.size=size; bi.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT; bi.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
+    bi.size=size; bi.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|extraUsage; bi.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
     VkResult vr=vkCreateBuffer(r->device,&bi,nullptr,&b->handle);
     if(vr!=VK_SUCCESS){r->error=vkError("vkCreateBuffer",vr);return false;}
     VkMemoryRequirements req{}; vkGetBufferMemoryRequirements(r->device,b->handle,&req);
@@ -184,14 +184,14 @@ bool createBuffer(Runtime* r,Buffer* b,VkDeviceSize size) {
     if(vr!=VK_SUCCESS){r->error=vkError("vkMapMemory",vr);return false;}
     return true;
 }
-bool ensureBuffer(Runtime* r,Buffer* b,VkDeviceSize needed) {
+bool ensureBuffer(Runtime* r,Buffer* b,VkDeviceSize needed,VkBufferUsageFlags extraUsage=0) {
     if(b->handle && b->size>=needed) return true;
     if(b->mapped && b->memory) vkUnmapMemory(r->device,b->memory);
     if(b->handle) vkDestroyBuffer(r->device,b->handle,nullptr);
     if(b->memory) vkFreeMemory(r->device,b->memory,nullptr);
     *b=Buffer{};
     VkDeviceSize capacity=(std::max<VkDeviceSize>(65536,needed)+3u)&~VkDeviceSize(3u);
-    return createBuffer(r,b,capacity);
+    return createBuffer(r,b,capacity,extraUsage);
 }
 void updateDescriptors(Runtime* r) {
     VkDescriptorBufferInfo infos[2]={{r->input.handle,0,r->input.size},{r->output.handle,0,r->output.size}};
@@ -432,8 +432,8 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     if(!ensureBuffer(r,&r->gmcLuma,required)||
        !ensureBuffer(r,&r->gmcScores,pixels*sizeof(uint32_t))||
        !ensureBuffer(r,&r->gmcMaximum,sizeof(uint32_t))||
-       !ensureBuffer(r,&r->gmcCandidates,32768u*sizeof(uint32_t)*2u)||
-       !ensureBuffer(r,&r->gmcCandidateCount,sizeof(uint32_t))||
+       !ensureBuffer(r,&r->gmcCandidates,32768u*sizeof(uint32_t)*2u,VK_BUFFER_USAGE_TRANSFER_DST_BIT)||
+       !ensureBuffer(r,&r->gmcCandidateCount,sizeof(uint32_t),VK_BUFFER_USAGE_TRANSFER_DST_BIT)||
        !ensureBuffer(r,&r->gmcPyramid[slot],totalPixels*sizeof(uint32_t))||
        !ensureBuffer(r,&r->gmcGradients[slot],totalPixels*sizeof(uint32_t))||
        !ensureBuffer(r,&r->gmcPoints[slot],400u*2u*sizeof(float))||
@@ -516,17 +516,30 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
         0,0,nullptr,hostCount,hostBarriers,0,nullptr);
 
-    VkBufferMemoryBarrier reuseBarriers[7]{};
-    Buffer* reuseBuffers[7]={&pyramid,&gradients,&r->gmcScores,&r->gmcCandidates,&r->gmcCandidateCount,&r->gmcFlow,&r->gmcPoints[slot]};
-    for(int i=0;i<7;i++){
+    VkBufferMemoryBarrier reuseBarriers[5]{};
+    Buffer* reuseBuffers[5]={&pyramid,&gradients,&r->gmcScores,&r->gmcFlow,&r->gmcPoints[slot]};
+    for(int i=0;i<5;i++){
         auto& barrier=reuseBarriers[i]; barrier.sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-        barrier.srcAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_HOST_READ_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
-        barrier.dstAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+        barrier.srcAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_HOST_READ_BIT;
+        barrier.dstAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
         barrier.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
         barrier.buffer=reuseBuffers[i]->handle; barrier.offset=0; barrier.size=reuseBuffers[i]->size;
     }
-    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_HOST_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
-        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,nullptr,7,reuseBarriers,0,nullptr);
+    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_HOST_BIT,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,5,reuseBarriers,0,nullptr);
+    VkBufferMemoryBarrier candidateReuse[2]{};
+    Buffer* candidateReuseBuffers[2]={&r->gmcCandidates,&r->gmcCandidateCount};
+    for(int i=0;i<2;i++){
+        candidateReuse[i].sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        candidateReuse[i].srcAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+        candidateReuse[i].dstAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+        candidateReuse[i].srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+        candidateReuse[i].dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+        candidateReuse[i].buffer=candidateReuseBuffers[i]->handle;
+        candidateReuse[i].offset=0; candidateReuse[i].size=candidateReuseBuffers[i]->size;
+    }
+    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,nullptr,2,candidateReuse,0,nullptr);
     vkCmdFillBuffer(r->command,r->gmcCandidates.handle,0,r->gmcCandidates.size,0u);
     vkCmdFillBuffer(r->command,r->gmcCandidateCount.handle,0,sizeof(uint32_t),0u);
     VkBufferMemoryBarrier candidateInit[2]{};
