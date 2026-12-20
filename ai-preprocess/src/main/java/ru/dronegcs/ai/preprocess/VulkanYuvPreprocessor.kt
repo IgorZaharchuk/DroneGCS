@@ -99,6 +99,11 @@ object VulkanYuvPreprocessor {
 
     private external fun nativeGmcStatus(): String
 
+    /** Last completed GMC dispatch: GPU timestamp intervals, not CPU wall-clock estimates. */
+    fun gmcTimingInfo(): String = if (NativeYuvPreprocessor.available) nativeGmcTimingInfo() else "gpuTimestamp=unavailable"
+
+    private external fun nativeGmcTimingInfo(): String
+
     /**
      * GPU-only corner top-400 and pyramidal LK. CPU receives only the final
      * compact flow records required by Rust similarity RANSAC.
