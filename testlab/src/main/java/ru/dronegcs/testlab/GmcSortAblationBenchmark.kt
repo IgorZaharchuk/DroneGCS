@@ -41,7 +41,7 @@ internal object GmcSortAblationBenchmark {
         val flow = FloatArray(2000)
         try {
             csv.bufferedWriter().use { writer ->
-                writer.appendLine("sort_mode,frame,pts_ns,frame_crc32,flow_crc32,gmc_wall_ms,caller_cpu_ms,valid_flow,gpu_stage_ms")
+                writer.appendLine("sort_mode,frame,pts_ns,frame_crc32,flow_crc32,gmc_wall_ms,caller_cpu_ms,valid_flow,thermal_status,gpu_stage_ms")
                 for ((mode, label) in listOf(0 to "reference-bitonic", 1 to "fused-workgroup-bitonic")) {
                     if (shouldStop()) return TestOutcome(TestStatus.SKIP, "Cancelled before $label")
                     check(VulkanYuvPreprocessor.setGmcSortMode(mode)) {
@@ -100,7 +100,7 @@ internal object GmcSortAblationBenchmark {
                                     listOf(
                                         label, checksums.lastIndex.toString(), frame.timestampNs.toString(),
                                         checksum.toString(), flowChecksum.toString(), fmt(elapsed), fmt(cpuElapsed), validCount.toString(),
-                                        lastStages.replace(',', '|'),
+                                        thermalEnd.toString(), lastStages.replace(',', '|'),
                                     ).joinToString(","),
                                 )
                             } finally {
