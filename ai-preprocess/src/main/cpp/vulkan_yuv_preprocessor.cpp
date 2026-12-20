@@ -403,7 +403,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     if(!ensureBuffer(r,&r->gmcLuma,required)||
        !ensureBuffer(r,&r->gmcScores,pixels*sizeof(uint32_t))||
        !ensureBuffer(r,&r->gmcMaximum,sizeof(uint32_t))||
-       !ensureBuffer(r,&r->gmcCandidates,std::min<size_t>(pixels,4096u)*sizeof(uint32_t)*2u)||
+       !ensureBuffer(r,&r->gmcCandidates,std::min<size_t>(pixels,32768u)*sizeof(uint32_t)*2u)||
        !ensureBuffer(r,&r->gmcCandidateCount,sizeof(uint32_t))||
        !ensureBuffer(r,&r->gmcPyramid[slot],totalPixels*sizeof(uint32_t))||
        !ensureBuffer(r,&r->gmcGradients[slot],totalPixels*sizeof(uint32_t))||
@@ -1967,7 +1967,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcStatus(JNIEnv* env
     else if(!gRuntime->gmcInitAttempted) status="NOT_INITIALIZED | GMC pipelines are lazy and have not been requested";
     else if(!gRuntime->gmcInitialized) status="FAILED | "+gRuntime->error;
     else if(!gRuntime->error.empty()) status="FAILED | "+gRuntime->error;
-    else status="READY | Vulkan GMC half-gray + corners + Gaussian pyramid + Scharr + pyramidal LK | maxCandidates=4096 | maxSelected=400";
+    else status="READY | Vulkan GMC half-gray + corners + Gaussian pyramid + Scharr + pyramidal LK | maxCandidates=32768 | maxSelected=400";
     return env->NewStringUTF(status.c_str());
 }
 
