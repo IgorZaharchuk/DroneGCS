@@ -94,6 +94,7 @@ struct Runtime {
     Buffer gmcPyramid[2],gmcGradients[2],gmcPoints[2],gmcFlow;
     int gmcPyramidWidths[2][4]{},gmcPyramidHeights[2][4]{},gmcPyramidOffsets[2][4]{},gmcLevelCounts[2]{};
     int gmcPreviousSlot=-1,gmcPointCounts[2]{};
+    int gmcSortMode=1; // 0 = original per-pass bitonic; 1 = fused 256-lane workgroup bitonic
     bool gmcInitialized=false,gmcInitAttempted=false;
     VkQueryPool gmcTimestampPool=VK_NULL_HANDLE;
     uint32_t gmcTimestampValidBits=0;
@@ -646,28 +647,41 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     VkBufferMemoryBarrier compactBarriers[2]={compactReady,countReady};
     vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,2,compactBarriers,0,nullptr);
     VkBufferMemoryBarrier sortBarrier=compactReady;
-    vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortLocalPipeline);
-    vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipelineLayout,0,1,&r->gmcSortDescriptorSet,0,nullptr);
-    GmcSortLocalParams localSortParams{256u,1u,0u};
-    vkCmdPushConstants(r->command,r->gmcSortPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(localSortParams),&localSortParams);
-    vkCmdDispatch(r->command,128,1,1);
-    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&sortBarrier,0,nullptr);
-
-    for(uint32_t stageSize=512u;stageSize<=32768u;stageSize<<=1u){
+    if(r->gmcSortMode==0){
         vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipeline);
         vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipelineLayout,0,1,&r->gmcSortDescriptorSet,0,nullptr);
-        for(uint32_t distance=stageSize>>1u;distance>=256u;distance>>=1u){
-            GmcSortParams sp{stageSize,distance,1u};
-            vkCmdPushConstants(r->command,r->gmcSortPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(sp),&sp);
-            vkCmdDispatch(r->command,128,1,1);
-            vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&sortBarrier,0,nullptr);
+        for(uint32_t stageSize=2;stageSize<=32768u;stageSize<<=1u){
+            for(uint32_t distance=stageSize>>1u;distance>0u;distance>>=1u){
+                GmcSortParams sp{stageSize,distance,1u};
+                vkCmdPushConstants(r->command,r->gmcSortPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(sp),&sp);
+                vkCmdDispatch(r->command,128,1,1);
+                vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&sortBarrier,0,nullptr);
+            }
         }
+    }else{
         vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortLocalPipeline);
         vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipelineLayout,0,1,&r->gmcSortDescriptorSet,0,nullptr);
-        localSortParams={stageSize,1u,1u};
+        GmcSortLocalParams localSortParams{256u,1u,0u};
         vkCmdPushConstants(r->command,r->gmcSortPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(localSortParams),&localSortParams);
         vkCmdDispatch(r->command,128,1,1);
         vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&sortBarrier,0,nullptr);
+
+        for(uint32_t stageSize=512u;stageSize<=32768u;stageSize<<=1u){
+            vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipeline);
+            vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipelineLayout,0,1,&r->gmcSortDescriptorSet,0,nullptr);
+            for(uint32_t distance=stageSize>>1u;distance>=256u;distance>>=1u){
+                GmcSortParams sp{stageSize,distance,1u};
+                vkCmdPushConstants(r->command,r->gmcSortPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(sp),&sp);
+                vkCmdDispatch(r->command,128,1,1);
+                vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&sortBarrier,0,nullptr);
+            }
+            vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortLocalPipeline);
+            vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipelineLayout,0,1,&r->gmcSortDescriptorSet,0,nullptr);
+            localSortParams={stageSize,1u,1u};
+            vkCmdPushConstants(r->command,r->gmcSortPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(localSortParams),&localSortParams);
+            vkCmdDispatch(r->command,128,1,1);
+            vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&sortBarrier,0,nullptr);
+        }
     }
     vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSelectPipeline);
     vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSelectPipelineLayout,0,1,&r->gmcSelectDescriptorSet,0,nullptr);
@@ -2094,6 +2108,18 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeResetGmcHistory(JNIEn
     gRuntime->gmcLevelCounts[1]=0;
 }
 
+extern "C" JNIEXPORT jboolean JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcSortMode(JNIEnv*,jobject,jint mode) {
+    if(mode<0||mode>1)return JNI_FALSE;
+    std::lock_guard<std::mutex> lock(gMutex);
+    if(!gRuntime||!gRuntime->gmcInitialized)return JNI_FALSE;
+    gRuntime->gmcSortMode=mode;
+    gRuntime->gmcPreviousSlot=-1;
+    gRuntime->gmcPointCounts[0]=gRuntime->gmcPointCounts[1]=0;
+    gRuntime->gmcLevelCounts[0]=gRuntime->gmcLevelCounts[1]=0;
+    return JNI_TRUE;
+}
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv* env,jobject) {
     std::lock_guard<std::mutex> lock(gMutex);
@@ -2109,7 +2135,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcStatus(JNIEnv* env
     else if(!gRuntime->gmcInitAttempted) status="NOT_INITIALIZED | GMC pipelines are lazy and have not been requested";
     else if(!gRuntime->gmcInitialized) status="FAILED | "+gRuntime->error;
     else if(!gRuntime->error.empty()) status="FAILED | "+gRuntime->error;
-    else status="READY | Vulkan GMC half-gray + GPU NMS + GPU bitonic top-400 + GPU pyramidal LK | no intermediate readback; flow-only readback | maxCandidates=32768 | maxSelected=400";
+    else status="READY | Vulkan GMC half-gray + GPU NMS + "+std::string(gRuntime->gmcSortMode==0?"reference bitonic":"fused-workgroup bitonic")+" top-400 + GPU pyramidal LK | no intermediate readback; flow-only readback | maxCandidates=32768 | maxSelected=400";
     return env->NewStringUTF(status.c_str());
 }
 
