@@ -113,7 +113,7 @@ internal object GmcSortAblationBenchmark {
             val report = results.joinToString("\n") { result ->
                 "mode=${result.label}; frames=${result.checksums.size}; " +
                     "gmcWallMs[p50/p95/max]=${stats(result.wallMs)}; " +
-                    "gpuSortSelectMs[p50/p95/max]=${stats(result.sortMs.filter(Double::isFinite))}; " +
+                    "gpuSortSelectMs[p50/p95/max]=${stats(result.sortMs.filter { it.isFinite() })}; " +
                     "callerCpuMs[p50/p95/max]=${stats(result.cpuMs)}; " +
                     "validLK[p50/p95/max]=${stats(result.validFlow)}; " +
                     "lastGpuStages=${result.lastStages}; thermalEnd=${thermalName(result.thermalEnd)}"
