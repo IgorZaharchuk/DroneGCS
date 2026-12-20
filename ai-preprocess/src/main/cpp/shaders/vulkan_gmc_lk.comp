@@ -20,6 +20,7 @@ layout(push_constant) uniform Params {
     int tileCache;
     int vectorizedLoads;
     int earlyExitMode;
+    int metricsEnabled;
 } p;
 
 const int WIN=21;
@@ -51,6 +52,7 @@ shared float a22;
 shared float determinant;
 shared int trackOk;
 shared int done;
+shared int iterationCount;
 
 int reflect101(int v,int n) {
     if(n<=1)return 0;
@@ -98,7 +100,7 @@ bool outside(vec2 topLeft,int level) {
            topLeft.y < -float(WIN) || topLeft.y >= float(p.heights[level]);
 }
 
-bool trackLevel(int level,vec2 previousPoint,vec2 startPoint,uint lane) {
+bool trackLevel(int level,vec2 previousPoint,vec2 startPoint,uint lane,uint pointIndex) {
     if(lane==0u) {
         vec2 previousTop=previousPoint-vec2(float(HALF));
         trackOk=outside(previousTop,level)?0:1;
@@ -108,6 +110,7 @@ bool trackLevel(int level,vec2 previousPoint,vec2 startPoint,uint lane) {
         currentTileBase=ivec2(-999999);
         currentTileValid=0;
         currentTileLoadNeeded=1;
+        iterationCount=0;
         done=0;
     }
     barrier();
@@ -247,6 +250,7 @@ bool trackLevel(int level,vec2 previousPoint,vec2 startPoint,uint lane) {
                 done=1;
             }
             previousDelta=delta;
+            iterationCount++;
         }
         barrier();
         if(done!=0)break;
@@ -261,6 +265,7 @@ bool trackLevel(int level,vec2 previousPoint,vec2 startPoint,uint lane) {
         else trackOk=1;
         trackResult=nextPoint;
     }
+    if(lane==0u && p.metricsEnabled!=0)flow.values[2000u+pointIndex*4u+uint(level)]=float(iterationCount);
     barrier();
     return trackOk!=0;
 }
@@ -283,7 +288,7 @@ void main() {
         float scale=1.0/float(1<<level);
         vec2 previousPoint=originalPoint*scale;
         vec2 startPoint=level==maxLevel?previousPoint:nextPoint*2.0;
-        bool ok=trackLevel(level,previousPoint,startPoint,lane);
+        bool ok=trackLevel(level,previousPoint,startPoint,lane,pointIndex);
         if(lane==0u) {
             if(ok)nextPoint=trackResult;
             else if(level==0)valid=false;

@@ -361,7 +361,7 @@ bool initGmc(Runtime* r) {
     }
     if(properties.limits.maxPerStageDescriptorStorageBuffers<5 ||
        properties.limits.maxDescriptorSetStorageBuffers<5 ||
-       properties.limits.maxPushConstantsSize<68 ||
+       properties.limits.maxPushConstantsSize<72 ||
        properties.limits.maxComputeSharedMemorySize<12000 ||
        properties.limits.maxComputeWorkGroupInvocations<256 ||
        properties.limits.maxComputeWorkGroupSize[0]<256 ||
@@ -398,7 +398,7 @@ bool initGmc(Runtime* r) {
         sizeof(dronegcs::vulkan::VulkanGmcScharrSpirv),2,16,
         &r->gmcScharrShader,&r->gmcScharrDescriptorLayout,&r->gmcScharrPipelineLayout,&r->gmcScharrPipeline) ||
        !createGmcComputeStage(r,dronegcs::vulkan::VulkanGmcLkSpirv,
-        sizeof(dronegcs::vulkan::VulkanGmcLkSpirv),5,68,
+        sizeof(dronegcs::vulkan::VulkanGmcLkSpirv),5,72,
         &r->gmcLkShader,&r->gmcLkDescriptorLayout,&r->gmcLkPipelineLayout,&r->gmcLkPipeline)) return false;
 
     auto createLkVariant=[&](const uint32_t* code,size_t codeSize,VkShaderModule* module,VkPipeline* pipeline,const char* label){
@@ -500,10 +500,10 @@ struct GmcSortLocalParams { uint32_t stageSize,descending,mode; };
 struct GmcSelectParams { int32_t width,height,maxCandidates; };
 struct GmcPyrdownParams { int32_t width,height,outputWidth,outputHeight,srcOffset,dstOffset; };
 struct GmcScharrParams { int32_t width,height,srcOffset,dstOffset; };
-struct GmcLkParams { int32_t widths[4],heights[4],offsets[4],levels,pointCount,tileCache,vectorizedLoads,earlyExitMode; };
+struct GmcLkParams { int32_t widths[4],heights[4],offsets[4],levels,pointCount,tileCache,vectorizedLoads,earlyExitMode,metricsEnabled; };
 static_assert(sizeof(GmcHalfParams)==24 && sizeof(GmcCornerParams)==16 && sizeof(GmcCompactParams)==12 &&
     sizeof(GmcSortParams)==12 && sizeof(GmcSortLocalParams)==12 && sizeof(GmcSelectParams)==12 &&
-    sizeof(GmcPyrdownParams)==24 && sizeof(GmcScharrParams)==16 && sizeof(GmcLkParams)==68,
+    sizeof(GmcPyrdownParams)==24 && sizeof(GmcScharrParams)==16 && sizeof(GmcLkParams)==72,
     "GMC push constant layout mismatch");
 
 bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
@@ -545,7 +545,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
        !ensureBuffer(r,&r->gmcPyramid[slot],((totalPixels+3u)&~size_t(3u))*sizeof(uint32_t))||
        !ensureBuffer(r,&r->gmcGradients[slot],totalPixels*sizeof(uint32_t))||
        !ensureBuffer(r,&r->gmcPoints[slot],400u*2u*sizeof(float))||
-       !ensureBuffer(r,&r->gmcFlow,400u*5u*sizeof(float)))return false;
+       !ensureBuffer(r,&r->gmcFlow,400u*9u*sizeof(float)))return false;
 
     bool runLk=flowOutput&&previousSlot>=0&&r->gmcPointCounts[previousSlot]>0;
     if(runLk){
@@ -807,7 +807,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
         for(int level=0;level<levels;level++){
             lp.widths[level]=widths[level]; lp.heights[level]=heights[level]; lp.offsets[level]=offsets[level];
         }
-        lp.levels=levels; lp.pointCount=r->gmcPointCounts[previousSlot]; lp.tileCache=r->gmcLkTileMode; lp.vectorizedLoads=r->gmcLkVectorizedLoads; lp.earlyExitMode=r->gmcLkEarlyExit;
+        lp.levels=levels; lp.pointCount=r->gmcPointCounts[previousSlot]; lp.tileCache=r->gmcLkTileMode; lp.vectorizedLoads=r->gmcLkVectorizedLoads; lp.earlyExitMode=r->gmcLkEarlyExit; lp.metricsEnabled=env->GetArrayLength(flowOutput)>=3600?1:0;
         vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,
             r->gmcLkMode==1?r->gmcLkSubgroupPipeline:(r->gmcLkWorkgroupSize==32?r->gmcLk32Pipeline:(r->gmcLkWorkgroupSize==128?r->gmcLk128Pipeline:r->gmcLkPipeline)));
         vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcLkPipelineLayout,0,1,
