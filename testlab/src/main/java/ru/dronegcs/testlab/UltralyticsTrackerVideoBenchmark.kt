@@ -320,14 +320,18 @@ internal object UltralyticsTrackerVideoBenchmark {
                         (0 until 400).count { gmcFlowOutput[it * 5 + 4] > 0.5f }
                     } else 0
                     val gmcNeedsFallback = gmcCornerCount < 0 || (gmcHistoryPrimed && gmcValidFlowCount <= 4)
-                    val gmcFlowForTracker = if (gmcNeedsFallback || !gmcHistoryPrimed) {
-                        gmcFallbackFrames++
-                        VulkanYuvPreprocessor.resetGmcHistory()
-                        gmcHistoryPrimed = false
-                        null
-                    } else {
-                        gmcHistoryPrimed = true
-                        gmcFlowOutput
+                    val gmcFlowForTracker = when {
+                        gmcNeedsFallback -> {
+                            gmcFallbackFrames++
+                            VulkanYuvPreprocessor.resetGmcHistory()
+                            gmcHistoryPrimed = false
+                            null
+                        }
+                        !gmcHistoryPrimed -> {
+                            gmcHistoryPrimed = true
+                            null
+                        }
+                        else -> gmcFlowOutput
                     }
 
                     val trackedStarted = SystemClock.elapsedRealtimeNanos()
