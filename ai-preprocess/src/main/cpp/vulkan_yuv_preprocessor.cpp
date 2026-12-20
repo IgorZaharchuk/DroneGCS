@@ -6,6 +6,18 @@
 #endif
 #include <vulkan/vulkan.h>
 #include "vulkan_yuv_spv.h"
+#include "vulkan_gmc_half_gray_spv.h"
+#include "vulkan_gmc_corner_response_spv.h"
+#include "vulkan_gmc_corner_compact_spv.h"
+#include "vulkan_gmc_candidate_sort_spv.h"
+#include "vulkan_gmc_candidate_sort_local_spv.h"
+#include "vulkan_gmc_candidate_select_spv.h"
+#include "vulkan_gmc_pyrdown_spv.h"
+#include "vulkan_gmc_scharr_spv.h"
+#include "vulkan_gmc_lk_spv.h"
+#include "vulkan_gmc_lk_32_spv.h"
+#include "vulkan_gmc_lk_128_spv.h"
+#include "vulkan_gmc_lk_subgroup_spv.h"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -26,6 +38,7 @@
 #include <cerrno>
 #include <chrono>
 #include <time.h>
+#include <sstream>
 #if DRONEGCS_HAS_LITERT_CPP
 #include "litert/cc/litert_compiled_model.h"
 #include "litert/cc/litert_environment.h"
@@ -63,6 +76,7 @@ struct Runtime {
     VkDevice device=VK_NULL_HANDLE;
     VkQueue queue=VK_NULL_HANDLE;
     uint32_t queueFamily=0;
+    uint32_t apiVersion=VK_API_VERSION_1_0;
     VkCommandPool commandPool=VK_NULL_HANDLE;
     VkCommandBuffer command=VK_NULL_HANDLE;
     VkFence fence=VK_NULL_HANDLE;
@@ -73,10 +87,78 @@ struct Runtime {
     VkDescriptorPool descriptorPool=VK_NULL_HANDLE;
     VkDescriptorSet descriptorSet=VK_NULL_HANDLE;
     Buffer input,output;
+    // GMC resources share this Runtime's device, queue, command buffer and fence.
+    VkShaderModule gmcLk32Shader=VK_NULL_HANDLE,gmcLk128Shader=VK_NULL_HANDLE;
+    VkShaderModule gmcHalfShader=VK_NULL_HANDLE,gmcCornerShader=VK_NULL_HANDLE,gmcCompactShader=VK_NULL_HANDLE,gmcSortShader=VK_NULL_HANDLE,gmcSortLocalShader=VK_NULL_HANDLE,gmcSelectShader=VK_NULL_HANDLE,gmcPyrdownShader=VK_NULL_HANDLE,gmcScharrShader=VK_NULL_HANDLE,gmcLkShader=VK_NULL_HANDLE,gmcLkSubgroupShader=VK_NULL_HANDLE;
+    VkDescriptorSetLayout gmcHalfDescriptorLayout=VK_NULL_HANDLE,gmcCornerDescriptorLayout=VK_NULL_HANDLE,gmcCompactDescriptorLayout=VK_NULL_HANDLE,gmcSortDescriptorLayout=VK_NULL_HANDLE,gmcSelectDescriptorLayout=VK_NULL_HANDLE,gmcPyrdownDescriptorLayout=VK_NULL_HANDLE,gmcScharrDescriptorLayout=VK_NULL_HANDLE,gmcLkDescriptorLayout=VK_NULL_HANDLE;
+    VkPipelineLayout gmcHalfPipelineLayout=VK_NULL_HANDLE,gmcCornerPipelineLayout=VK_NULL_HANDLE,gmcCompactPipelineLayout=VK_NULL_HANDLE,gmcSortPipelineLayout=VK_NULL_HANDLE,gmcSelectPipelineLayout=VK_NULL_HANDLE,gmcPyrdownPipelineLayout=VK_NULL_HANDLE,gmcScharrPipelineLayout=VK_NULL_HANDLE,gmcLkPipelineLayout=VK_NULL_HANDLE;
+    VkPipeline gmcLk32Pipeline=VK_NULL_HANDLE,gmcLk128Pipeline=VK_NULL_HANDLE;
+    VkPipeline gmcHalfPipeline=VK_NULL_HANDLE,gmcCornerPipeline=VK_NULL_HANDLE,gmcCompactPipeline=VK_NULL_HANDLE,gmcSortPipeline=VK_NULL_HANDLE,gmcSortLocalPipeline=VK_NULL_HANDLE,gmcSelectPipeline=VK_NULL_HANDLE,gmcPyrdownPipeline=VK_NULL_HANDLE,gmcScharrPipeline=VK_NULL_HANDLE,gmcLkPipeline=VK_NULL_HANDLE,gmcLkSubgroupPipeline=VK_NULL_HANDLE;
+    VkDescriptorPool gmcDescriptorPool=VK_NULL_HANDLE;
+    VkDescriptorSet gmcHalfDescriptorSet=VK_NULL_HANDLE,gmcCornerDescriptorSet=VK_NULL_HANDLE,gmcCompactDescriptorSet=VK_NULL_HANDLE,gmcSortDescriptorSet=VK_NULL_HANDLE,gmcSelectDescriptorSet=VK_NULL_HANDLE,gmcPyrdownDescriptorSet=VK_NULL_HANDLE,gmcScharrDescriptorSet=VK_NULL_HANDLE,gmcLkDescriptorSet=VK_NULL_HANDLE;
+    Buffer gmcLuma,gmcHalf,gmcScores,gmcMaximum,gmcCandidates,gmcCandidateCount;
+    Buffer gmcPyramid[2],gmcGradients[2],gmcPoints[2],gmcFlow;
+    int gmcPyramidWidths[2][4]{},gmcPyramidHeights[2][4]{},gmcPyramidOffsets[2][4]{},gmcLevelCounts[2]{};
+    int gmcPreviousSlot=-1,gmcPointCounts[2]{};
+    int gmcSortMode=1; // 0 = original per-pass bitonic; 1 = fused 256-lane workgroup bitonic
+    int gmcLkMode=0; // 0 = shared-tree reference; 1 = subgroup arithmetic reductions
+    int gmcLkTileMode=3; // production: same-origin reuse + incremental one-pixel shift
+    int gmcLkWorkgroupSize=128;
+    int gmcLkVectorizedLoads=0;
+    int gmcLkEarlyExit=0; // production: full 30-iteration LK
+    uint32_t gmcSubgroupSize=0;
+    bool gmcSubgroupArithmetic=false;
+    bool gmcInitialized=false,gmcInitAttempted=false;
+    VkQueryPool gmcTimestampPool=VK_NULL_HANDLE;
+    uint32_t gmcTimestampValidBits=0;
+    double gmcTimestampPeriodNs=0.0;
+    std::string lastGmcGpuTimings="gpuTimestamp=not-run";
     std::string error;
     ~Runtime() {
         if(device) {
             vkDeviceWaitIdle(device);
+            if(gmcHalfPipeline) vkDestroyPipeline(device,gmcHalfPipeline,nullptr);
+            if(gmcCornerPipeline) vkDestroyPipeline(device,gmcCornerPipeline,nullptr);
+            if(gmcCompactPipeline) vkDestroyPipeline(device,gmcCompactPipeline,nullptr);
+            if(gmcSortPipeline) vkDestroyPipeline(device,gmcSortPipeline,nullptr);
+            if(gmcSortLocalPipeline) vkDestroyPipeline(device,gmcSortLocalPipeline,nullptr);
+            if(gmcSelectPipeline) vkDestroyPipeline(device,gmcSelectPipeline,nullptr);
+            if(gmcPyrdownPipeline) vkDestroyPipeline(device,gmcPyrdownPipeline,nullptr);
+            if(gmcScharrPipeline) vkDestroyPipeline(device,gmcScharrPipeline,nullptr);
+            if(gmcLkPipeline) vkDestroyPipeline(device,gmcLkPipeline,nullptr);
+            if(gmcLk32Pipeline) vkDestroyPipeline(device,gmcLk32Pipeline,nullptr);
+            if(gmcLk128Pipeline) vkDestroyPipeline(device,gmcLk128Pipeline,nullptr);
+            if(gmcLkSubgroupPipeline) vkDestroyPipeline(device,gmcLkSubgroupPipeline,nullptr);
+            if(gmcTimestampPool) vkDestroyQueryPool(device,gmcTimestampPool,nullptr);
+            if(gmcHalfPipelineLayout) vkDestroyPipelineLayout(device,gmcHalfPipelineLayout,nullptr);
+            if(gmcCornerPipelineLayout) vkDestroyPipelineLayout(device,gmcCornerPipelineLayout,nullptr);
+            if(gmcCompactPipelineLayout) vkDestroyPipelineLayout(device,gmcCompactPipelineLayout,nullptr);
+            if(gmcSortPipelineLayout) vkDestroyPipelineLayout(device,gmcSortPipelineLayout,nullptr);
+            if(gmcSelectPipelineLayout) vkDestroyPipelineLayout(device,gmcSelectPipelineLayout,nullptr);
+            if(gmcPyrdownPipelineLayout) vkDestroyPipelineLayout(device,gmcPyrdownPipelineLayout,nullptr);
+            if(gmcScharrPipelineLayout) vkDestroyPipelineLayout(device,gmcScharrPipelineLayout,nullptr);
+            if(gmcLkPipelineLayout) vkDestroyPipelineLayout(device,gmcLkPipelineLayout,nullptr);
+            if(gmcDescriptorPool) vkDestroyDescriptorPool(device,gmcDescriptorPool,nullptr);
+            if(gmcHalfDescriptorLayout) vkDestroyDescriptorSetLayout(device,gmcHalfDescriptorLayout,nullptr);
+            if(gmcCornerDescriptorLayout) vkDestroyDescriptorSetLayout(device,gmcCornerDescriptorLayout,nullptr);
+            if(gmcCompactDescriptorLayout) vkDestroyDescriptorSetLayout(device,gmcCompactDescriptorLayout,nullptr);
+            if(gmcSortDescriptorLayout) vkDestroyDescriptorSetLayout(device,gmcSortDescriptorLayout,nullptr);
+            if(gmcSelectDescriptorLayout) vkDestroyDescriptorSetLayout(device,gmcSelectDescriptorLayout,nullptr);
+            if(gmcPyrdownDescriptorLayout) vkDestroyDescriptorSetLayout(device,gmcPyrdownDescriptorLayout,nullptr);
+            if(gmcScharrDescriptorLayout) vkDestroyDescriptorSetLayout(device,gmcScharrDescriptorLayout,nullptr);
+            if(gmcLkDescriptorLayout) vkDestroyDescriptorSetLayout(device,gmcLkDescriptorLayout,nullptr);
+            if(gmcHalfShader) vkDestroyShaderModule(device,gmcHalfShader,nullptr);
+            if(gmcCornerShader) vkDestroyShaderModule(device,gmcCornerShader,nullptr);
+            if(gmcCompactShader) vkDestroyShaderModule(device,gmcCompactShader,nullptr);
+            if(gmcSortShader) vkDestroyShaderModule(device,gmcSortShader,nullptr);
+            if(gmcSortLocalShader) vkDestroyShaderModule(device,gmcSortLocalShader,nullptr);
+            if(gmcSelectShader) vkDestroyShaderModule(device,gmcSelectShader,nullptr);
+            if(gmcPyrdownShader) vkDestroyShaderModule(device,gmcPyrdownShader,nullptr);
+            if(gmcScharrShader) vkDestroyShaderModule(device,gmcScharrShader,nullptr);
+            if(gmcLkShader) vkDestroyShaderModule(device,gmcLkShader,nullptr);
+            if(gmcLk32Shader) vkDestroyShaderModule(device,gmcLk32Shader,nullptr);
+            if(gmcLk128Shader) vkDestroyShaderModule(device,gmcLk128Shader,nullptr);
+            if(gmcLkSubgroupShader) vkDestroyShaderModule(device,gmcLkSubgroupShader,nullptr);
             if(pipeline) vkDestroyPipeline(device,pipeline,nullptr);
             if(pipelineLayout) vkDestroyPipelineLayout(device,pipelineLayout,nullptr);
             if(descriptorPool) vkDestroyDescriptorPool(device,descriptorPool,nullptr);
@@ -88,6 +170,9 @@ struct Runtime {
                 if(b.memory) vkFreeMemory(device,b.memory,nullptr);
             };
             release(input); release(output);
+            release(gmcLuma); release(gmcHalf); release(gmcScores); release(gmcMaximum); release(gmcCandidates); release(gmcCandidateCount);
+            release(gmcPyramid[0]); release(gmcPyramid[1]); release(gmcGradients[0]); release(gmcGradients[1]);
+            release(gmcPoints[0]); release(gmcPoints[1]); release(gmcFlow);
             if(fence) vkDestroyFence(device,fence,nullptr);
             if(commandPool) vkDestroyCommandPool(device,commandPool,nullptr);
             vkDestroyDevice(device,nullptr);
@@ -100,9 +185,12 @@ Runtime* gRuntime=nullptr;
 std::string vkError(const char* op,VkResult r) {
     return std::string(op)+" VkResult="+std::to_string(static_cast<int>(r));
 }
-bool createBuffer(Runtime* r,Buffer* b,VkDeviceSize size) {
+std::string vkError(const std::string& op,VkResult r) {
+    return op+" VkResult="+std::to_string(static_cast<int>(r));
+}
+bool createBuffer(Runtime* r,Buffer* b,VkDeviceSize size,VkBufferUsageFlags extraUsage=0) {
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    bi.size=size; bi.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT; bi.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
+    bi.size=size; bi.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|extraUsage; bi.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
     VkResult vr=vkCreateBuffer(r->device,&bi,nullptr,&b->handle);
     if(vr!=VK_SUCCESS){r->error=vkError("vkCreateBuffer",vr);return false;}
     VkMemoryRequirements req{}; vkGetBufferMemoryRequirements(r->device,b->handle,&req);
@@ -128,14 +216,14 @@ bool createBuffer(Runtime* r,Buffer* b,VkDeviceSize size) {
     if(vr!=VK_SUCCESS){r->error=vkError("vkMapMemory",vr);return false;}
     return true;
 }
-bool ensureBuffer(Runtime* r,Buffer* b,VkDeviceSize needed) {
+bool ensureBuffer(Runtime* r,Buffer* b,VkDeviceSize needed,VkBufferUsageFlags extraUsage=0) {
     if(b->handle && b->size>=needed) return true;
     if(b->mapped && b->memory) vkUnmapMemory(r->device,b->memory);
     if(b->handle) vkDestroyBuffer(r->device,b->handle,nullptr);
     if(b->memory) vkFreeMemory(r->device,b->memory,nullptr);
     *b=Buffer{};
     VkDeviceSize capacity=(std::max<VkDeviceSize>(65536,needed)+3u)&~VkDeviceSize(3u);
-    return createBuffer(r,b,capacity);
+    return createBuffer(r,b,capacity,extraUsage);
 }
 void updateDescriptors(Runtime* r) {
     VkDescriptorBufferInfo infos[2]={{r->input.handle,0,r->input.size},{r->output.handle,0,r->output.size}};
@@ -148,9 +236,45 @@ void updateDescriptors(Runtime* r) {
     }
     vkUpdateDescriptorSets(r->device,2,writes,0,nullptr);
 }
+bool createGmcComputeStage(
+    Runtime* r,const uint32_t* code,size_t codeBytes,uint32_t bindingCount,uint32_t pushBytes,
+    VkShaderModule* shader,VkDescriptorSetLayout* descriptorLayout,
+    VkPipelineLayout* pipelineLayout,VkPipeline* pipeline) {
+    VkShaderModuleCreateInfo si{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    si.codeSize=codeBytes; si.pCode=code;
+    VkResult vr=vkCreateShaderModule(r->device,&si,nullptr,shader);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateShaderModule(GMC)",vr);return false;}
+    VkDescriptorSetLayoutBinding bindings[8]{};
+    for(uint32_t i=0;i<bindingCount;i++){
+        bindings[i].binding=i; bindings[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        bindings[i].descriptorCount=1; bindings[i].stageFlags=VK_SHADER_STAGE_COMPUTE_BIT;
+    }
+    VkDescriptorSetLayoutCreateInfo dli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    dli.bindingCount=bindingCount; dli.pBindings=bindings;
+    vr=vkCreateDescriptorSetLayout(r->device,&dli,nullptr,descriptorLayout);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDescriptorSetLayout(GMC)",vr);return false;}
+    VkPushConstantRange range{}; range.stageFlags=VK_SHADER_STAGE_COMPUTE_BIT; range.offset=0; range.size=pushBytes;
+    VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pli.setLayoutCount=1; pli.pSetLayouts=descriptorLayout; pli.pushConstantRangeCount=1; pli.pPushConstantRanges=&range;
+    vr=vkCreatePipelineLayout(r->device,&pli,nullptr,pipelineLayout);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkCreatePipelineLayout(GMC)",vr);return false;}
+    VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+    stage.stage=VK_SHADER_STAGE_COMPUTE_BIT; stage.module=*shader; stage.pName="main";
+    VkComputePipelineCreateInfo cpi{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    cpi.stage=stage; cpi.layout=*pipelineLayout;
+    vr=vkCreateComputePipelines(r->device,VK_NULL_HANDLE,1,&cpi,nullptr,pipeline);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateComputePipelines(GMC)",vr);return false;}
+    return true;
+}
 bool init(Runtime* r) {
+    uint32_t loaderApiVersion=VK_API_VERSION_1_0;
+    auto enumerateInstanceVersion=reinterpret_cast<PFN_vkEnumerateInstanceVersion>(
+        vkGetInstanceProcAddr(VK_NULL_HANDLE,"vkEnumerateInstanceVersion"));
+    if(enumerateInstanceVersion) enumerateInstanceVersion(&loaderApiVersion);
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
-    app.pApplicationName="DroneGCS Vulkan YUV"; app.apiVersion=VK_API_VERSION_1_0;
+    app.pApplicationName="DroneGCS Vulkan YUV";
+    app.apiVersion=std::min(loaderApiVersion,VK_API_VERSION_1_1);
+    r->apiVersion=app.apiVersion;
     VkInstanceCreateInfo ii{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ii.pApplicationInfo=&app;
     VkResult vr=vkCreateInstance(&ii,nullptr,&r->instance);
@@ -218,6 +342,139 @@ bool init(Runtime* r) {
     dsi.descriptorPool=r->descriptorPool; dsi.descriptorSetCount=1; dsi.pSetLayouts=&r->descriptorLayout;
     vr=vkAllocateDescriptorSets(r->device,&dsi,&r->descriptorSet);
     if(vr!=VK_SUCCESS){r->error=vkError("vkAllocateDescriptorSets",vr);return false;}
+
+    return true;
+    return true;
+}
+bool initGmc(Runtime* r) {
+    if(r->gmcInitialized)return true;
+    if(r->gmcInitAttempted)return false;
+    r->gmcInitAttempted=true;
+    VkPhysicalDeviceProperties properties{};
+    vkGetPhysicalDeviceProperties(r->physical,&properties);
+    if(r->apiVersion>=VK_API_VERSION_1_1 && properties.apiVersion>=VK_API_VERSION_1_1) {
+        VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
+        VkPhysicalDeviceProperties2 properties2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        properties2.pNext=&subgroup;
+        vkGetPhysicalDeviceProperties2(r->physical,&properties2);
+        r->gmcSubgroupSize=subgroup.subgroupSize;
+        r->gmcSubgroupArithmetic=(subgroup.supportedStages&VK_SHADER_STAGE_COMPUTE_BIT)!=0 &&
+            (subgroup.supportedOperations&VK_SUBGROUP_FEATURE_ARITHMETIC_BIT)!=0 &&
+            subgroup.subgroupSize>0 && subgroup.subgroupSize<=64 && (64u%subgroup.subgroupSize)==0;
+    }
+    if(properties.limits.maxPerStageDescriptorStorageBuffers<5 ||
+       properties.limits.maxDescriptorSetStorageBuffers<5 ||
+       properties.limits.maxPushConstantsSize<72 ||
+       properties.limits.maxComputeSharedMemorySize<13000 ||
+       properties.limits.maxComputeWorkGroupInvocations<256 ||
+       properties.limits.maxComputeWorkGroupSize[0]<256 ||
+       properties.limits.maxComputeWorkGroupSize[1]<16) {
+        r->error="Vulkan device limits do not support the Test Lab GMC LK pipeline";
+        return false;
+    }
+    uint32_t queueCount=0;
+    vkGetPhysicalDeviceQueueFamilyProperties(r->physical,&queueCount,nullptr);
+    std::vector<VkQueueFamilyProperties> queueProperties(queueCount);
+    vkGetPhysicalDeviceQueueFamilyProperties(r->physical,&queueCount,queueProperties.data());
+    if(r->queueFamily<queueProperties.size())r->gmcTimestampValidBits=queueProperties[r->queueFamily].timestampValidBits;
+    r->gmcTimestampPeriodNs=properties.limits.timestampPeriod;
+    VkResult vr=VK_SUCCESS;
+    if(!createGmcComputeStage(r,dronegcs::vulkan::VulkanGmcHalfGraySpirv,
+        sizeof(dronegcs::vulkan::VulkanGmcHalfGraySpirv),2,24,
+        &r->gmcHalfShader,&r->gmcHalfDescriptorLayout,&r->gmcHalfPipelineLayout,&r->gmcHalfPipeline) ||
+       !createGmcComputeStage(r,dronegcs::vulkan::VulkanGmcCornerResponseSpirv,
+        sizeof(dronegcs::vulkan::VulkanGmcCornerResponseSpirv),3,16,
+        &r->gmcCornerShader,&r->gmcCornerDescriptorLayout,&r->gmcCornerPipelineLayout,&r->gmcCornerPipeline) ||
+       !createGmcComputeStage(r,dronegcs::vulkan::VulkanGmcCornerCompactSpirv,
+        sizeof(dronegcs::vulkan::VulkanGmcCornerCompactSpirv),4,12,
+        &r->gmcCompactShader,&r->gmcCompactDescriptorLayout,&r->gmcCompactPipelineLayout,&r->gmcCompactPipeline) ||
+       !createGmcComputeStage(r,dronegcs::vulkan::VulkanGmcCandidateSortSpirv,
+        sizeof(dronegcs::vulkan::VulkanGmcCandidateSortSpirv),1,12,
+        &r->gmcSortShader,&r->gmcSortDescriptorLayout,&r->gmcSortPipelineLayout,&r->gmcSortPipeline) ||
+       !createGmcComputeStage(r,dronegcs::vulkan::VulkanGmcCandidateSelectSpirv,
+        sizeof(dronegcs::vulkan::VulkanGmcCandidateSelectSpirv),3,12,
+        &r->gmcSelectShader,&r->gmcSelectDescriptorLayout,&r->gmcSelectPipelineLayout,&r->gmcSelectPipeline) ||
+       !createGmcComputeStage(r,dronegcs::vulkan::VulkanGmcPyrdownSpirv,
+        sizeof(dronegcs::vulkan::VulkanGmcPyrdownSpirv),2,24,
+        &r->gmcPyrdownShader,&r->gmcPyrdownDescriptorLayout,&r->gmcPyrdownPipelineLayout,&r->gmcPyrdownPipeline) ||
+       !createGmcComputeStage(r,dronegcs::vulkan::VulkanGmcScharrSpirv,
+        sizeof(dronegcs::vulkan::VulkanGmcScharrSpirv),2,16,
+        &r->gmcScharrShader,&r->gmcScharrDescriptorLayout,&r->gmcScharrPipelineLayout,&r->gmcScharrPipeline) ||
+       !createGmcComputeStage(r,dronegcs::vulkan::VulkanGmcLkSpirv,
+        sizeof(dronegcs::vulkan::VulkanGmcLkSpirv),5,72,
+        &r->gmcLkShader,&r->gmcLkDescriptorLayout,&r->gmcLkPipelineLayout,&r->gmcLkPipeline)) return false;
+
+    auto createLkVariant=[&](const uint32_t* code,size_t codeSize,VkShaderModule* module,VkPipeline* pipeline,const char* label){
+        VkShaderModuleCreateInfo si{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        si.codeSize=codeSize; si.pCode=code;
+        VkResult result=vkCreateShaderModule(r->device,&si,nullptr,module);
+        if(result!=VK_SUCCESS){r->error=vkError(std::string("vkCreateShaderModule(")+label+")",result);return false;}
+        VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+        stage.stage=VK_SHADER_STAGE_COMPUTE_BIT; stage.module=*module; stage.pName="main";
+        VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        ci.stage=stage; ci.layout=r->gmcLkPipelineLayout;
+        result=vkCreateComputePipelines(r->device,VK_NULL_HANDLE,1,&ci,nullptr,pipeline);
+        if(result!=VK_SUCCESS){r->error=vkError(std::string("vkCreateComputePipelines(")+label+")",result);return false;}
+        return true;
+    };
+    if(!createLkVariant(dronegcs::vulkan::VulkanGmcLk32Spirv,sizeof(dronegcs::vulkan::VulkanGmcLk32Spirv),
+        &r->gmcLk32Shader,&r->gmcLk32Pipeline,"GMC LK 32") ||
+       !createLkVariant(dronegcs::vulkan::VulkanGmcLk128Spirv,sizeof(dronegcs::vulkan::VulkanGmcLk128Spirv),
+        &r->gmcLk128Shader,&r->gmcLk128Pipeline,"GMC LK 128")) return false;
+
+    VkShaderModuleCreateInfo localSortShaderInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    localSortShaderInfo.codeSize=sizeof(dronegcs::vulkan::VulkanGmcCandidateSortLocalSpirv);
+    localSortShaderInfo.pCode=dronegcs::vulkan::VulkanGmcCandidateSortLocalSpirv;
+    vr=vkCreateShaderModule(r->device,&localSortShaderInfo,nullptr,&r->gmcSortLocalShader);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateShaderModule(GMC local sort)",vr);return false;}
+    VkPipelineShaderStageCreateInfo localSortStage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+    localSortStage.stage=VK_SHADER_STAGE_COMPUTE_BIT;
+    localSortStage.module=r->gmcSortLocalShader;
+    localSortStage.pName="main";
+    VkComputePipelineCreateInfo localSortPipelineInfo{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    localSortPipelineInfo.stage=localSortStage;
+    localSortPipelineInfo.layout=r->gmcSortPipelineLayout;
+    vr=vkCreateComputePipelines(r->device,VK_NULL_HANDLE,1,&localSortPipelineInfo,nullptr,&r->gmcSortLocalPipeline);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateComputePipelines(GMC local sort)",vr);return false;}
+
+    if(r->gmcSubgroupArithmetic) {
+        VkShaderModuleCreateInfo subgroupShaderInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        subgroupShaderInfo.codeSize=sizeof(dronegcs::vulkan::VulkanGmcLkSubgroupSpirv);
+        subgroupShaderInfo.pCode=dronegcs::vulkan::VulkanGmcLkSubgroupSpirv;
+        vr=vkCreateShaderModule(r->device,&subgroupShaderInfo,nullptr,&r->gmcLkSubgroupShader);
+        if(vr!=VK_SUCCESS){r->error=vkError("vkCreateShaderModule(GMC LK subgroup)",vr);return false;}
+        VkPipelineShaderStageCreateInfo subgroupStage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+        subgroupStage.stage=VK_SHADER_STAGE_COMPUTE_BIT;
+        subgroupStage.module=r->gmcLkSubgroupShader;
+        subgroupStage.pName="main";
+        VkComputePipelineCreateInfo subgroupPipelineInfo{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        subgroupPipelineInfo.stage=subgroupStage;
+        subgroupPipelineInfo.layout=r->gmcLkPipelineLayout;
+        vr=vkCreateComputePipelines(r->device,VK_NULL_HANDLE,1,&subgroupPipelineInfo,nullptr,&r->gmcLkSubgroupPipeline);
+        if(vr!=VK_SUCCESS){r->error=vkError("vkCreateComputePipelines(GMC LK subgroup)",vr);return false;}
+    }
+
+    VkDescriptorPoolSize gmcPoolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,22};
+    VkDescriptorPoolCreateInfo gmcPoolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    gmcPoolInfo.maxSets=8; gmcPoolInfo.poolSizeCount=1; gmcPoolInfo.pPoolSizes=&gmcPoolSize;
+    vr=vkCreateDescriptorPool(r->device,&gmcPoolInfo,nullptr,&r->gmcDescriptorPool);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDescriptorPool(GMC)",vr);return false;}
+    VkDescriptorSetLayout gmcLayouts[8]={r->gmcHalfDescriptorLayout,r->gmcCornerDescriptorLayout,r->gmcCompactDescriptorLayout,r->gmcSortDescriptorLayout,r->gmcSelectDescriptorLayout,r->gmcPyrdownDescriptorLayout,r->gmcScharrDescriptorLayout,r->gmcLkDescriptorLayout};
+    VkDescriptorSet gmcSets[8]{};
+    VkDescriptorSetAllocateInfo gmcSetInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    gmcSetInfo.descriptorPool=r->gmcDescriptorPool; gmcSetInfo.descriptorSetCount=8; gmcSetInfo.pSetLayouts=gmcLayouts;
+    vr=vkAllocateDescriptorSets(r->device,&gmcSetInfo,gmcSets);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkAllocateDescriptorSets(GMC)",vr);return false;}
+    if(r->gmcTimestampValidBits>0 && r->gmcTimestampPeriodNs>0.0){
+        VkQueryPoolCreateInfo queryInfo{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+        queryInfo.queryType=VK_QUERY_TYPE_TIMESTAMP; queryInfo.queryCount=8;
+        vr=vkCreateQueryPool(r->device,&queryInfo,nullptr,&r->gmcTimestampPool);
+        if(vr!=VK_SUCCESS){r->error=vkError("vkCreateQueryPool(GMC timestamps)",vr);return false;}
+    }
+    r->gmcHalfDescriptorSet=gmcSets[0]; r->gmcCornerDescriptorSet=gmcSets[1]; r->gmcCompactDescriptorSet=gmcSets[2];
+    r->gmcSortDescriptorSet=gmcSets[3]; r->gmcSelectDescriptorSet=gmcSets[4];
+    r->gmcPyrdownDescriptorSet=gmcSets[5]; r->gmcScharrDescriptorSet=gmcSets[6]; r->gmcLkDescriptorSet=gmcSets[7];
+    r->gmcInitialized=true;
     return true;
 }
 Runtime* runtime() {
@@ -238,6 +495,405 @@ bool invalidate(Runtime* r,Buffer& b) {
     VkResult vr=vkInvalidateMappedMemoryRanges(r->device,1,&range);
     if(vr!=VK_SUCCESS){r->error=vkError("vkInvalidateMappedMemoryRanges",vr);return false;} return true;
 }
+struct GmcHalfParams { int32_t width,height,rowStride,halfWidth,halfHeight,dstOffset; };
+struct GmcCornerParams { int32_t width,height,stride,srcOffset; };
+struct GmcCompactParams { int32_t width,height,stride; };
+struct GmcSortParams { uint32_t stageSize,compareDistance,descending; };
+struct GmcSortLocalParams { uint32_t stageSize,descending,mode; };
+struct GmcSelectParams { int32_t width,height,maxCandidates; };
+struct GmcPyrdownParams { int32_t width,height,outputWidth,outputHeight,srcOffset,dstOffset; };
+struct GmcScharrParams { int32_t width,height,srcOffset,dstOffset; };
+struct GmcLkParams { int32_t widths[4],heights[4],offsets[4],levels,pointCount,tileCache,vectorizedLoads,earlyExitMode,metricsEnabled; };
+static_assert(sizeof(GmcHalfParams)==24 && sizeof(GmcCornerParams)==16 && sizeof(GmcCompactParams)==12 &&
+    sizeof(GmcSortParams)==12 && sizeof(GmcSortLocalParams)==12 && sizeof(GmcSelectParams)==12 &&
+    sizeof(GmcPyrdownParams)==24 && sizeof(GmcScharrParams)==16 && sizeof(GmcLkParams)==72,
+    "GMC push constant layout mismatch");
+
+bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
+    int width,int height,int rowStride,JNIEnv* env,int* selectedCount,jfloatArray flowOutput) {
+    if(!initGmc(r))return false;
+    r->error.clear();
+    const int halfWidth=width/2,halfHeight=height/2;
+    if(!luma||width<6||height<6||rowStride<width||halfWidth<3||halfHeight<3||
+       uint64_t(halfWidth)*uint64_t(halfHeight)>2000000ull) {
+        r->error="Invalid GMC luma dimensions or frame exceeds 2M half-resolution pixels"; return false;
+    }
+    const size_t required=size_t(height-1)*size_t(rowStride)+size_t(width);
+    if(inputBytes<required||required>UINT32_MAX){r->error="GMC luma plane bounds or allocation overflow";return false;}
+    if(!flowOutput||env->GetArrayLength(flowOutput)<2000){r->error="GMC flow output must contain at least 2000 floats";return false;}
+
+    int widths[4]={halfWidth,0,0,0},heights[4]={halfHeight,0,0,0},offsets[4]={0,0,0,0};
+    int levels=1;
+    while(levels<4) {
+        const int nextWidth=(widths[levels-1]+1)/2;
+        const int nextHeight=(heights[levels-1]+1)/2;
+        if(nextWidth<=21||nextHeight<=21)break;
+        widths[levels]=nextWidth; heights[levels]=nextHeight; levels++;
+    }
+    size_t totalPixels=0;
+    for(int i=0;i<levels;i++){
+        if(totalPixels>INT32_MAX){r->error="GMC pyramid offset overflow";return false;}
+        offsets[i]=static_cast<int>(totalPixels);
+        totalPixels+=size_t(widths[i])*size_t(heights[i]);
+    }
+    if(totalPixels>SIZE_MAX/sizeof(uint32_t)){r->error="GMC pyramid allocation overflow";return false;}
+    const size_t pixels=size_t(halfWidth)*size_t(halfHeight);
+    const int previousSlot=r->gmcPreviousSlot;
+    const int slot=previousSlot<0?0:1-previousSlot;
+    if(!ensureBuffer(r,&r->gmcLuma,required)||
+       !ensureBuffer(r,&r->gmcScores,pixels*sizeof(uint32_t))||
+       !ensureBuffer(r,&r->gmcMaximum,sizeof(uint32_t))||
+       !ensureBuffer(r,&r->gmcCandidates,32768u*sizeof(uint32_t)*2u,VK_BUFFER_USAGE_TRANSFER_DST_BIT)||
+       !ensureBuffer(r,&r->gmcCandidateCount,sizeof(uint32_t),VK_BUFFER_USAGE_TRANSFER_DST_BIT)||
+       !ensureBuffer(r,&r->gmcPyramid[slot],((totalPixels+3u)&~size_t(3u))*sizeof(uint32_t))||
+       !ensureBuffer(r,&r->gmcGradients[slot],totalPixels*sizeof(uint32_t))||
+       !ensureBuffer(r,&r->gmcPoints[slot],400u*2u*sizeof(float))||
+       !ensureBuffer(r,&r->gmcFlow,400u*9u*sizeof(float),VK_BUFFER_USAGE_TRANSFER_DST_BIT))return false;
+
+    bool runLk=flowOutput&&previousSlot>=0&&r->gmcPointCounts[previousSlot]>0;
+    if(runLk){
+        runLk=r->gmcLevelCounts[previousSlot]==levels;
+        for(int level=0;runLk&&level<levels;level++){
+            runLk=r->gmcPyramidWidths[previousSlot][level]==widths[level]&&
+                  r->gmcPyramidHeights[previousSlot][level]==heights[level];
+        }
+        if(runLk&&!ensureBuffer(r,&r->gmcPoints[previousSlot],400u*2u*sizeof(float)))return false;
+    }
+
+    std::memcpy(r->gmcLuma.mapped,luma,required);
+    *static_cast<uint32_t*>(r->gmcMaximum.mapped)=0u;
+    if(!flush(r,r->gmcLuma)||!flush(r,r->gmcMaximum))return false;
+
+    Buffer& pyramid=r->gmcPyramid[slot];
+    Buffer& gradients=r->gmcGradients[slot];
+    VkDescriptorBufferInfo halfInfos[2]={{r->gmcLuma.handle,0,r->gmcLuma.size},{pyramid.handle,0,pyramid.size}};
+    VkDescriptorBufferInfo cornerInfos[3]={{pyramid.handle,0,pyramid.size},
+        {r->gmcScores.handle,0,r->gmcScores.size},{r->gmcMaximum.handle,0,r->gmcMaximum.size}};
+    VkDescriptorBufferInfo compactInfos[4]={{r->gmcScores.handle,0,r->gmcScores.size},
+        {r->gmcMaximum.handle,0,r->gmcMaximum.size},{r->gmcCandidates.handle,0,r->gmcCandidates.size},
+        {r->gmcCandidateCount.handle,0,r->gmcCandidateCount.size}};
+    VkDescriptorBufferInfo sortInfos[1]={{r->gmcCandidates.handle,0,r->gmcCandidates.size}};
+    VkDescriptorBufferInfo selectInfos[3]={{r->gmcCandidates.handle,0,r->gmcCandidates.size},
+        {r->gmcCandidateCount.handle,0,r->gmcCandidateCount.size},{r->gmcPoints[slot].handle,0,r->gmcPoints[slot].size}};
+    VkDescriptorBufferInfo pyrdownInfos[2]={{pyramid.handle,0,pyramid.size},{pyramid.handle,0,pyramid.size}};
+    VkDescriptorBufferInfo scharrInfos[2]={{pyramid.handle,0,pyramid.size},{gradients.handle,0,gradients.size}};
+    VkDescriptorBufferInfo lkInfos[5]{};
+    if(runLk){
+        lkInfos[0]={r->gmcPyramid[previousSlot].handle,0,r->gmcPyramid[previousSlot].size};
+        lkInfos[1]={pyramid.handle,0,pyramid.size};
+        lkInfos[2]={r->gmcGradients[previousSlot].handle,0,r->gmcGradients[previousSlot].size};
+        lkInfos[3]={r->gmcPoints[previousSlot].handle,0,r->gmcPoints[previousSlot].size};
+        lkInfos[4]={r->gmcFlow.handle,0,r->gmcFlow.size};
+    }
+    VkWriteDescriptorSet writes[22]{};
+    auto addWrites=[&](VkDescriptorSet set,VkDescriptorBufferInfo* infos,uint32_t count,uint32_t first){
+        for(uint32_t i=0;i<count;i++){
+            auto& w=writes[first+i]; w.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            w.dstSet=set; w.dstBinding=i; w.descriptorCount=1;
+            w.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; w.pBufferInfo=&infos[i];
+        }
+    };
+    addWrites(r->gmcHalfDescriptorSet,halfInfos,2,0);
+    addWrites(r->gmcCornerDescriptorSet,cornerInfos,3,2);
+    addWrites(r->gmcCompactDescriptorSet,compactInfos,4,5);
+    addWrites(r->gmcSortDescriptorSet,sortInfos,1,9);
+    addWrites(r->gmcSelectDescriptorSet,selectInfos,3,10);
+    addWrites(r->gmcPyrdownDescriptorSet,pyrdownInfos,2,13);
+    addWrites(r->gmcScharrDescriptorSet,scharrInfos,2,15);
+    if(runLk)addWrites(r->gmcLkDescriptorSet,lkInfos,5,17);
+    vkUpdateDescriptorSets(r->device,runLk?22:17,writes,0,nullptr);
+
+    VkResult vr=vkWaitForFences(r->device,1,&r->fence,VK_TRUE,UINT64_MAX);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkWaitForFences(GMC)",vr);return false;}
+    vr=vkResetFences(r->device,1,&r->fence);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkResetFences(GMC)",vr);return false;}
+    vr=vkResetCommandBuffer(r->command,0);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkResetCommandBuffer(GMC)",vr);return false;}
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vr=vkBeginCommandBuffer(r->command,&begin);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkBeginCommandBuffer(GMC)",vr);return false;}
+
+    VkBufferMemoryBarrier hostBarriers[2]{};
+    Buffer* hostBuffers[2]={&r->gmcLuma,&r->gmcMaximum};
+    const uint32_t hostCount=2u;
+    for(uint32_t i=0;i<hostCount;i++){
+        auto& barrier=hostBarriers[i]; barrier.sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        barrier.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT;
+        barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
+        barrier.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+        barrier.buffer=hostBuffers[i]->handle; barrier.offset=0; barrier.size=hostBuffers[i]->size;
+    }
+    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        0,0,nullptr,hostCount,hostBarriers,0,nullptr);
+    if(r->gmcTimestampPool){
+        vkCmdResetQueryPool(r->command,r->gmcTimestampPool,0,8);
+        vkCmdWriteTimestamp(r->command,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,r->gmcTimestampPool,0);
+    }
+
+    VkBufferMemoryBarrier reuseBarriers[5]{};
+    Buffer* reuseBuffers[5]={&pyramid,&gradients,&r->gmcScores,&r->gmcFlow,&r->gmcPoints[slot]};
+    for(int i=0;i<5;i++){
+        auto& barrier=reuseBarriers[i]; barrier.sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        barrier.srcAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_HOST_READ_BIT;
+        barrier.dstAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
+        barrier.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+        barrier.buffer=reuseBuffers[i]->handle; barrier.offset=0; barrier.size=reuseBuffers[i]->size;
+    }
+    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_HOST_BIT,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,5,reuseBarriers,0,nullptr);
+    VkBufferMemoryBarrier candidateReuse[2]{};
+    Buffer* candidateReuseBuffers[2]={&r->gmcCandidates,&r->gmcCandidateCount};
+    for(int i=0;i<2;i++){
+        candidateReuse[i].sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        candidateReuse[i].srcAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+        candidateReuse[i].dstAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+        candidateReuse[i].srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+        candidateReuse[i].dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+        candidateReuse[i].buffer=candidateReuseBuffers[i]->handle;
+        candidateReuse[i].offset=0; candidateReuse[i].size=candidateReuseBuffers[i]->size;
+    }
+    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,nullptr,2,candidateReuse,0,nullptr);
+    vkCmdFillBuffer(r->command,r->gmcCandidates.handle,0,r->gmcCandidates.size,0u);
+    vkCmdFillBuffer(r->command,r->gmcCandidateCount.handle,0,sizeof(uint32_t),0u);
+    VkBufferMemoryBarrier candidateInit[2]{};
+    Buffer* candidateInitBuffers[2]={&r->gmcCandidates,&r->gmcCandidateCount};
+    for(int i=0;i<2;i++){
+        candidateInit[i].sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        candidateInit[i].srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+        candidateInit[i].dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
+        candidateInit[i].srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+        candidateInit[i].dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+        candidateInit[i].buffer=candidateInitBuffers[i]->handle;
+        candidateInit[i].offset=0; candidateInit[i].size=candidateInitBuffers[i]->size;
+    }
+    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        0,0,nullptr,2,candidateInit,0,nullptr);
+    vkCmdFillBuffer(r->command,r->gmcFlow.handle,2000u*sizeof(float),1600u*sizeof(float),0u);
+    VkBufferMemoryBarrier flowMetricsInit{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+    flowMetricsInit.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
+    flowMetricsInit.dstAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
+    flowMetricsInit.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+    flowMetricsInit.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+    flowMetricsInit.buffer=r->gmcFlow.handle;
+    flowMetricsInit.offset=2000u*sizeof(float);
+    flowMetricsInit.size=1600u*sizeof(float);
+    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        0,0,nullptr,1,&flowMetricsInit,0,nullptr);
+
+    GmcHalfParams hp{width,height,rowStride,halfWidth,halfHeight,offsets[0]};
+    vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcHalfPipeline);
+    vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcHalfPipelineLayout,0,1,
+        &r->gmcHalfDescriptorSet,0,nullptr);
+    vkCmdPushConstants(r->command,r->gmcHalfPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(hp),&hp);
+    vkCmdDispatch(r->command,(halfWidth+15)/16,(halfHeight+15)/16,1);
+    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,1);
+
+    VkBufferMemoryBarrier pyramidReady{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+    pyramidReady.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT; pyramidReady.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
+    pyramidReady.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; pyramidReady.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+    pyramidReady.buffer=pyramid.handle; pyramidReady.offset=0; pyramidReady.size=pyramid.size;
+    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        0,0,nullptr,1,&pyramidReady,0,nullptr);
+
+    GmcCornerParams cp{halfWidth,halfHeight,halfWidth,offsets[0]};
+    vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcCornerPipeline);
+    vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcCornerPipelineLayout,0,1,
+        &r->gmcCornerDescriptorSet,0,nullptr);
+    vkCmdPushConstants(r->command,r->gmcCornerPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(cp),&cp);
+    vkCmdDispatch(r->command,(halfWidth+15)/16,(halfHeight+15)/16,1);
+    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,2);
+
+    VkBufferMemoryBarrier scoreBarriers[2]{};
+    Buffer* scoreBuffers[2]={&r->gmcScores,&r->gmcMaximum};
+    for(int i=0;i<2;i++){
+        auto& barrier=scoreBarriers[i]; barrier.sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT; barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
+        barrier.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+        barrier.buffer=scoreBuffers[i]->handle; barrier.offset=0; barrier.size=scoreBuffers[i]->size;
+    }
+    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        0,0,nullptr,2,scoreBarriers,0,nullptr);
+    vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcCompactPipeline);
+    vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcCompactPipelineLayout,0,1,
+        &r->gmcCompactDescriptorSet,0,nullptr);
+    GmcCompactParams compactParams{halfWidth,halfHeight,halfWidth};
+    vkCmdPushConstants(r->command,r->gmcCompactPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(compactParams),&compactParams);
+    vkCmdDispatch(r->command,(halfWidth+15)/16,(halfHeight+15)/16,1);
+    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,3);
+
+    VkBufferMemoryBarrier compactReady{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+    compactReady.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT; compactReady.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
+    compactReady.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; compactReady.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+    compactReady.buffer=r->gmcCandidates.handle; compactReady.offset=0; compactReady.size=r->gmcCandidates.size;
+    VkBufferMemoryBarrier countReady=compactReady; countReady.buffer=r->gmcCandidateCount.handle; countReady.size=r->gmcCandidateCount.size;
+    VkBufferMemoryBarrier compactBarriers[2]={compactReady,countReady};
+    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,2,compactBarriers,0,nullptr);
+    VkBufferMemoryBarrier sortBarrier=compactReady;
+    if(r->gmcSortMode==0){
+        vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipeline);
+        vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipelineLayout,0,1,&r->gmcSortDescriptorSet,0,nullptr);
+        for(uint32_t stageSize=2;stageSize<=32768u;stageSize<<=1u){
+            for(uint32_t distance=stageSize>>1u;distance>0u;distance>>=1u){
+                GmcSortParams sp{stageSize,distance,1u};
+                vkCmdPushConstants(r->command,r->gmcSortPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(sp),&sp);
+                vkCmdDispatch(r->command,128,1,1);
+                vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&sortBarrier,0,nullptr);
+            }
+        }
+    }else{
+        vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortLocalPipeline);
+        vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipelineLayout,0,1,&r->gmcSortDescriptorSet,0,nullptr);
+        GmcSortLocalParams localSortParams{256u,1u,0u};
+        vkCmdPushConstants(r->command,r->gmcSortPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(localSortParams),&localSortParams);
+        vkCmdDispatch(r->command,128,1,1);
+        vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&sortBarrier,0,nullptr);
+
+        for(uint32_t stageSize=512u;stageSize<=32768u;stageSize<<=1u){
+            vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipeline);
+            vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipelineLayout,0,1,&r->gmcSortDescriptorSet,0,nullptr);
+            for(uint32_t distance=stageSize>>1u;distance>=256u;distance>>=1u){
+                GmcSortParams sp{stageSize,distance,1u};
+                vkCmdPushConstants(r->command,r->gmcSortPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(sp),&sp);
+                vkCmdDispatch(r->command,128,1,1);
+                vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&sortBarrier,0,nullptr);
+            }
+            vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortLocalPipeline);
+            vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipelineLayout,0,1,&r->gmcSortDescriptorSet,0,nullptr);
+            localSortParams={stageSize,1u,1u};
+            vkCmdPushConstants(r->command,r->gmcSortPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(localSortParams),&localSortParams);
+            vkCmdDispatch(r->command,128,1,1);
+            vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&sortBarrier,0,nullptr);
+        }
+    }
+    vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSelectPipeline);
+    vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSelectPipelineLayout,0,1,&r->gmcSelectDescriptorSet,0,nullptr);
+    GmcSelectParams sp{halfWidth,halfHeight,32768};
+    vkCmdPushConstants(r->command,r->gmcSelectPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(sp),&sp);
+    vkCmdDispatch(r->command,7,1,1);
+    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,4);
+    VkBufferMemoryBarrier selectedReady{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+    selectedReady.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT; selectedReady.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
+    selectedReady.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; selectedReady.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+    selectedReady.buffer=r->gmcPoints[slot].handle; selectedReady.offset=0; selectedReady.size=r->gmcPoints[slot].size;
+    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&selectedReady,0,nullptr);
+
+    for(int level=1;level<levels;level++){
+        GmcPyrdownParams pp{widths[level-1],heights[level-1],widths[level],heights[level],
+            offsets[level-1],offsets[level]};
+        vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcPyrdownPipeline);
+        vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcPyrdownPipelineLayout,0,1,
+            &r->gmcPyrdownDescriptorSet,0,nullptr);
+        vkCmdPushConstants(r->command,r->gmcPyrdownPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(pp),&pp);
+        vkCmdDispatch(r->command,(widths[level]+15)/16,(heights[level]+15)/16,1);
+        pyramidReady.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
+        pyramidReady.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
+        vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            0,0,nullptr,1,&pyramidReady,0,nullptr);
+    }
+
+    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,5);
+
+    for(int level=0;level<levels;level++){
+        GmcScharrParams sp{widths[level],heights[level],offsets[level],offsets[level]};
+        vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcScharrPipeline);
+        vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcScharrPipelineLayout,0,1,
+            &r->gmcScharrDescriptorSet,0,nullptr);
+        vkCmdPushConstants(r->command,r->gmcScharrPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(sp),&sp);
+        vkCmdDispatch(r->command,(widths[level]+15)/16,(heights[level]+15)/16,1);
+    }
+
+    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,6);
+
+    if(runLk){
+        VkBufferMemoryBarrier previousBarriers[3]{};
+        Buffer* previousBuffers[3]={&r->gmcPyramid[previousSlot],&r->gmcGradients[previousSlot],&r->gmcPoints[previousSlot]};
+        for(int i=0;i<3;i++){
+            auto& barrier=previousBarriers[i]; barrier.sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+            barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT; barrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
+            barrier.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+            barrier.buffer=previousBuffers[i]->handle; barrier.offset=0; barrier.size=previousBuffers[i]->size;
+        }
+        vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            0,0,nullptr,3,previousBarriers,0,nullptr);
+        GmcLkParams lp{};
+        for(int level=0;level<levels;level++){
+            lp.widths[level]=widths[level]; lp.heights[level]=heights[level]; lp.offsets[level]=offsets[level];
+        }
+        lp.levels=levels; lp.pointCount=r->gmcPointCounts[previousSlot]; lp.tileCache=r->gmcLkTileMode; lp.vectorizedLoads=r->gmcLkVectorizedLoads; lp.earlyExitMode=r->gmcLkEarlyExit; lp.metricsEnabled=env->GetArrayLength(flowOutput)>=3600?1:0;
+        vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,
+            r->gmcLkMode==1?r->gmcLkSubgroupPipeline:(r->gmcLkWorkgroupSize==32?r->gmcLk32Pipeline:(r->gmcLkWorkgroupSize==128?r->gmcLk128Pipeline:r->gmcLkPipeline)));
+        vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcLkPipelineLayout,0,1,
+            &r->gmcLkDescriptorSet,0,nullptr);
+        vkCmdPushConstants(r->command,r->gmcLkPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(lp),&lp);
+        vkCmdDispatch(r->command,lp.pointCount,1,1);
+        VkBufferMemoryBarrier flowReady{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+        flowReady.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT; flowReady.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+        flowReady.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; flowReady.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+        flowReady.buffer=r->gmcFlow.handle; flowReady.offset=0; flowReady.size=r->gmcFlow.size;
+        vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
+            0,0,nullptr,1,&flowReady,0,nullptr);
+    }
+
+    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,7);
+    VkBufferMemoryBarrier hostRead{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+    hostRead.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT; hostRead.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+    hostRead.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; hostRead.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+    hostRead.buffer=r->gmcFlow.handle; hostRead.offset=0; hostRead.size=r->gmcFlow.size;
+    if(runLk) vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,1,&hostRead,0,nullptr);
+    vr=vkEndCommandBuffer(r->command);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkEndCommandBuffer(GMC)",vr);return false;}
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO}; submit.commandBufferCount=1; submit.pCommandBuffers=&r->command;
+    vr=vkQueueSubmit(r->queue,1,&submit,r->fence);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkQueueSubmit(GMC)",vr);return false;}
+    vr=vkWaitForFences(r->device,1,&r->fence,VK_TRUE,UINT64_MAX);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkWaitForFences(GMC compute)",vr);return false;}
+    if(r->gmcTimestampPool){
+        uint64_t timestamps[8]{};
+        vr=vkGetQueryPoolResults(r->device,r->gmcTimestampPool,0,8,sizeof(timestamps),timestamps,sizeof(uint64_t),VK_QUERY_RESULT_64_BIT);
+        if(vr==VK_SUCCESS){
+            auto elapsedMs=[&](uint32_t a,uint32_t b){
+                uint64_t delta=timestamps[b]-timestamps[a];
+                if(r->gmcTimestampValidBits<64)delta&=((uint64_t(1)<<r->gmcTimestampValidBits)-1u);
+                return double(delta)*r->gmcTimestampPeriodNs/1.0e6;
+            };
+            std::ostringstream timing;
+            timing.setf(std::ios::fixed); timing.precision(3);
+            timing << "gpuTimestampMs=half:" << elapsedMs(0,1)
+                   << ",corner:" << elapsedMs(1,2)
+                   << ",compact:" << elapsedMs(2,3)
+                   << ",sortSelect:" << elapsedMs(3,4)
+                   << ",pyramid:" << elapsedMs(4,5)
+                   << ",scharr:" << elapsedMs(5,6)
+                   << ",lk:" << elapsedMs(6,7)
+                   << ";lkExecuted=" << (runLk?"yes":"no");
+            r->lastGmcGpuTimings=timing.str();
+        }else r->lastGmcGpuTimings="gpuTimestamp=read-failed:"+std::to_string(static_cast<int>(vr));
+    }else r->lastGmcGpuTimings="gpuTimestamp=unsupported";
+    if(runLk&&!invalidate(r,r->gmcFlow))return false;
+    int validFlowCount=0;
+    std::array<jfloat,3600> flowValues{};
+    if(runLk){
+        std::memcpy(flowValues.data(),r->gmcFlow.mapped,size_t(r->gmcPointCounts[previousSlot])*5u*sizeof(jfloat));
+        if(env->GetArrayLength(flowOutput)>=3600)
+            std::memcpy(flowValues.data()+2000,static_cast<const jfloat*>(r->gmcFlow.mapped)+2000,1600u*sizeof(jfloat));
+        for(int i=0;i<r->gmcPointCounts[previousSlot];i++) if(flowValues[size_t(i)*5u+4u]>0.5f) validFlowCount++;
+    }
+    env->SetFloatArrayRegion(flowOutput,0,env->GetArrayLength(flowOutput)>=3600?3600:2000,flowValues.data());
+    if(env->ExceptionCheck())return false;
+    r->gmcPointCounts[slot]=400;
+    r->gmcLevelCounts[slot]=levels;
+    for(int level=0;level<levels;level++){
+        r->gmcPyramidWidths[slot][level]=widths[level];
+        r->gmcPyramidHeights[slot][level]=heights[level];
+        r->gmcPyramidOffsets[slot][level]=offsets[level];
+    }
+    r->gmcPreviousSlot=slot;
+    if(selectedCount)*selectedCount=validFlowCount;
+    return true;
+}
+
 bool dispatch(Runtime* r,const Params& p,uint32_t inputBytes,jfloatArray outputArray,JNIEnv* env) {
     const uint64_t pixels=uint64_t(p.targetWidth)*p.targetHeight;
     const uint64_t outputBytes=p.outputNv21 ? pixels*3/2 : pixels*3*sizeof(float);
@@ -1504,6 +2160,139 @@ jfloatArray output,jint tw,jint th,jfloat pad) {
     if(!dispatch(r,p,bytes,output,env))return JNI_FALSE;
     return JNI_TRUE;
 }
+extern "C" JNIEXPORT jint JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeProcessGmcFrameDirect(
+JNIEnv* env,jobject,jobject input,jint offset,jint limit,jint rowStride,jint width,jint height,
+jfloatArray flow) {
+    if(!input||!flow||width<6||height<6||rowStride<width||offset<0||limit<offset||
+       env->GetArrayLength(flow)<2000)return -1;
+    auto* source=static_cast<const uint8_t*>(env->GetDirectBufferAddress(input));
+    const jlong capacity=env->GetDirectBufferCapacity(input);
+    const uint64_t required=uint64_t(height-1)*uint64_t(rowStride)+uint64_t(width);
+    if(!source||capacity<0||limit>capacity||required>uint64_t(limit-offset)||required>UINT32_MAX)return -1;
+    std::lock_guard<std::mutex> lock(gMutex);
+    Runtime* r=runtime();
+    if(!r)return -1;
+    int selectedCount=0;
+    if(!runGmcCornerPipeline(r,source+offset,static_cast<size_t>(limit-offset),
+        width,height,rowStride,env,&selectedCount,flow)) {
+        r->gmcPreviousSlot=-1; r->gmcPointCounts[0]=r->gmcPointCounts[1]=0;
+        r->gmcLevelCounts[0]=r->gmcLevelCounts[1]=0;
+        r->lastGmcGpuTimings="gpuTimestamp=failed";
+        return -1;
+    }
+    return selectedCount;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeResetGmcHistory(JNIEnv*,jobject) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    if(!gRuntime)return;
+    gRuntime->gmcPreviousSlot=-1;
+    gRuntime->gmcPointCounts[0]=0;
+    gRuntime->gmcPointCounts[1]=0;
+    gRuntime->gmcLevelCounts[0]=0;
+    gRuntime->gmcLevelCounts[1]=0;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcSortMode(JNIEnv*,jobject,jint mode) {
+    if(mode<0||mode>1)return JNI_FALSE;
+    std::lock_guard<std::mutex> lock(gMutex);
+    Runtime* r=runtime();
+    if(!r||!initGmc(r))return JNI_FALSE;
+    r->gmcSortMode=mode;
+    r->gmcPreviousSlot=-1;
+    r->gmcPointCounts[0]=r->gmcPointCounts[1]=0;
+    r->gmcLevelCounts[0]=r->gmcLevelCounts[1]=0;
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkMode(JNIEnv*,jobject,jint mode) {
+    if(mode<0||mode>1)return JNI_FALSE;
+    std::lock_guard<std::mutex> lock(gMutex);
+    Runtime* r=runtime();
+    if(!r||!initGmc(r))return JNI_FALSE;
+    if(mode==1 && (!r->gmcSubgroupArithmetic || !r->gmcLkSubgroupPipeline))return JNI_FALSE;
+    r->gmcLkMode=mode;
+    r->gmcPreviousSlot=-1;
+    r->gmcPointCounts[0]=r->gmcPointCounts[1]=0;
+    r->gmcLevelCounts[0]=r->gmcLevelCounts[1]=0;
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkTileMode(JNIEnv*,jobject,jint mode) {
+    if(mode<1||mode>3)return JNI_FALSE;
+    std::lock_guard<std::mutex> lock(gMutex);
+    Runtime* r=runtime();
+    if(!r||!initGmc(r))return JNI_FALSE;
+    r->gmcLkTileMode=mode;
+    r->gmcPreviousSlot=-1;
+    r->gmcPointCounts[0]=r->gmcPointCounts[1]=0;
+    r->gmcLevelCounts[0]=r->gmcLevelCounts[1]=0;
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkWorkgroupSize(JNIEnv*,jobject,jint size) {
+    if(size!=32&&size!=64&&size!=128)return JNI_FALSE;
+    std::lock_guard<std::mutex> lock(gMutex);
+    Runtime* r=runtime();
+    if(!r||!initGmc(r))return JNI_FALSE;
+    r->gmcLkWorkgroupSize=size;
+    r->gmcLkMode=0;
+    r->gmcPreviousSlot=-1;
+    r->gmcPointCounts[0]=r->gmcPointCounts[1]=0;
+    r->gmcLevelCounts[0]=r->gmcLevelCounts[1]=0;
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkVectorizedLoads(JNIEnv*,jobject,jboolean enabled) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    Runtime* r=runtime();
+    if(!r||!initGmc(r))return JNI_FALSE;
+    r->gmcLkVectorizedLoads=enabled?1:0;
+    r->gmcPreviousSlot=-1;
+    r->gmcPointCounts[0]=r->gmcPointCounts[1]=0;
+    r->gmcLevelCounts[0]=r->gmcLevelCounts[1]=0;
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkEarlyExit(JNIEnv*,jobject,jboolean enabled) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    Runtime* r=runtime();
+    if(!r||!initGmc(r))return JNI_FALSE;
+    r->gmcLkEarlyExit=enabled?1:0;
+    r->gmcLkMode=0;
+    r->gmcPreviousSlot=-1;
+    r->gmcPointCounts[0]=r->gmcPointCounts[1]=0;
+    r->gmcLevelCounts[0]=r->gmcLevelCounts[1]=0;
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv* env,jobject) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    const std::string timing=gRuntime?gRuntime->lastGmcGpuTimings:"gpuTimestamp=runtime-not-created";
+    return env->NewStringUTF(timing.c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcStatus(JNIEnv* env,jobject) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    std::string status;
+    if(!gRuntime) status="NOT_INITIALIZED | Vulkan YUV Runtime has not been created";
+    else if(!gRuntime->gmcInitAttempted) status="NOT_INITIALIZED | GMC pipelines are lazy and have not been requested";
+    else if(!gRuntime->gmcInitialized) status="FAILED | "+gRuntime->error;
+    else if(!gRuntime->error.empty()) status="FAILED | "+gRuntime->error;
+    else status="READY | Vulkan GMC half-gray + GPU NMS + "+std::string(gRuntime->gmcSortMode==0?"reference bitonic":"fused-workgroup bitonic")+" top-400 + GPU pyramidal LK "+std::string(gRuntime->gmcLkMode==1?"subgroup arithmetic reductions":"shared-tree reductions")+" with shared 22x22 current-patch tile cache | lkWorkgroup="+std::to_string(gRuntime->gmcLkWorkgroupSize)+" | tileMode="+std::to_string(gRuntime->gmcLkTileMode)+" | vectorizedLoads="+std::to_string(gRuntime->gmcLkVectorizedLoads)+" | convergenceEarlyExit="+std::to_string(gRuntime->gmcLkEarlyExit)+" | subgroupSize="+std::to_string(gRuntime->gmcSubgroupSize)+" | no intermediate readback; compact flow plus optional Test Lab iteration counters | maxCandidates=32768 | maxSelected=400";
+    return env->NewStringUTF(status.c_str());
+}
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInfo(JNIEnv* env,jobject) {
     std::lock_guard<std::mutex> lock(gMutex);Runtime* r=runtime();
