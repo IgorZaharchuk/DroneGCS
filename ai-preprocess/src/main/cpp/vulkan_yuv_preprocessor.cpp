@@ -10,6 +10,7 @@
 #include "vulkan_gmc_corner_response_spv.h"
 #include "vulkan_gmc_corner_compact_spv.h"
 #include "vulkan_gmc_candidate_sort_spv.h"
+#include "vulkan_gmc_candidate_sort_local_spv.h"
 #include "vulkan_gmc_candidate_select_spv.h"
 #include "vulkan_gmc_pyrdown_spv.h"
 #include "vulkan_gmc_scharr_spv.h"
@@ -83,10 +84,10 @@ struct Runtime {
     VkDescriptorSet descriptorSet=VK_NULL_HANDLE;
     Buffer input,output;
     // GMC resources share this Runtime's device, queue, command buffer and fence.
-    VkShaderModule gmcHalfShader=VK_NULL_HANDLE,gmcCornerShader=VK_NULL_HANDLE,gmcCompactShader=VK_NULL_HANDLE,gmcSortShader=VK_NULL_HANDLE,gmcSelectShader=VK_NULL_HANDLE,gmcPyrdownShader=VK_NULL_HANDLE,gmcScharrShader=VK_NULL_HANDLE,gmcLkShader=VK_NULL_HANDLE;
+    VkShaderModule gmcHalfShader=VK_NULL_HANDLE,gmcCornerShader=VK_NULL_HANDLE,gmcCompactShader=VK_NULL_HANDLE,gmcSortShader=VK_NULL_HANDLE,gmcSortLocalShader=VK_NULL_HANDLE,gmcSelectShader=VK_NULL_HANDLE,gmcPyrdownShader=VK_NULL_HANDLE,gmcScharrShader=VK_NULL_HANDLE,gmcLkShader=VK_NULL_HANDLE;
     VkDescriptorSetLayout gmcHalfDescriptorLayout=VK_NULL_HANDLE,gmcCornerDescriptorLayout=VK_NULL_HANDLE,gmcCompactDescriptorLayout=VK_NULL_HANDLE,gmcSortDescriptorLayout=VK_NULL_HANDLE,gmcSelectDescriptorLayout=VK_NULL_HANDLE,gmcPyrdownDescriptorLayout=VK_NULL_HANDLE,gmcScharrDescriptorLayout=VK_NULL_HANDLE,gmcLkDescriptorLayout=VK_NULL_HANDLE;
     VkPipelineLayout gmcHalfPipelineLayout=VK_NULL_HANDLE,gmcCornerPipelineLayout=VK_NULL_HANDLE,gmcCompactPipelineLayout=VK_NULL_HANDLE,gmcSortPipelineLayout=VK_NULL_HANDLE,gmcSelectPipelineLayout=VK_NULL_HANDLE,gmcPyrdownPipelineLayout=VK_NULL_HANDLE,gmcScharrPipelineLayout=VK_NULL_HANDLE,gmcLkPipelineLayout=VK_NULL_HANDLE;
-    VkPipeline gmcHalfPipeline=VK_NULL_HANDLE,gmcCornerPipeline=VK_NULL_HANDLE,gmcCompactPipeline=VK_NULL_HANDLE,gmcSortPipeline=VK_NULL_HANDLE,gmcSelectPipeline=VK_NULL_HANDLE,gmcPyrdownPipeline=VK_NULL_HANDLE,gmcScharrPipeline=VK_NULL_HANDLE,gmcLkPipeline=VK_NULL_HANDLE;
+    VkPipeline gmcHalfPipeline=VK_NULL_HANDLE,gmcCornerPipeline=VK_NULL_HANDLE,gmcCompactPipeline=VK_NULL_HANDLE,gmcSortPipeline=VK_NULL_HANDLE,gmcSortLocalPipeline=VK_NULL_HANDLE,gmcSelectPipeline=VK_NULL_HANDLE,gmcPyrdownPipeline=VK_NULL_HANDLE,gmcScharrPipeline=VK_NULL_HANDLE,gmcLkPipeline=VK_NULL_HANDLE;
     VkDescriptorPool gmcDescriptorPool=VK_NULL_HANDLE;
     VkDescriptorSet gmcHalfDescriptorSet=VK_NULL_HANDLE,gmcCornerDescriptorSet=VK_NULL_HANDLE,gmcCompactDescriptorSet=VK_NULL_HANDLE,gmcSortDescriptorSet=VK_NULL_HANDLE,gmcSelectDescriptorSet=VK_NULL_HANDLE,gmcPyrdownDescriptorSet=VK_NULL_HANDLE,gmcScharrDescriptorSet=VK_NULL_HANDLE,gmcLkDescriptorSet=VK_NULL_HANDLE;
     Buffer gmcLuma,gmcHalf,gmcScores,gmcMaximum,gmcCandidates,gmcCandidateCount;
@@ -106,6 +107,7 @@ struct Runtime {
             if(gmcCornerPipeline) vkDestroyPipeline(device,gmcCornerPipeline,nullptr);
             if(gmcCompactPipeline) vkDestroyPipeline(device,gmcCompactPipeline,nullptr);
             if(gmcSortPipeline) vkDestroyPipeline(device,gmcSortPipeline,nullptr);
+            if(gmcSortLocalPipeline) vkDestroyPipeline(device,gmcSortLocalPipeline,nullptr);
             if(gmcSelectPipeline) vkDestroyPipeline(device,gmcSelectPipeline,nullptr);
             if(gmcPyrdownPipeline) vkDestroyPipeline(device,gmcPyrdownPipeline,nullptr);
             if(gmcScharrPipeline) vkDestroyPipeline(device,gmcScharrPipeline,nullptr);
@@ -132,6 +134,7 @@ struct Runtime {
             if(gmcCornerShader) vkDestroyShaderModule(device,gmcCornerShader,nullptr);
             if(gmcCompactShader) vkDestroyShaderModule(device,gmcCompactShader,nullptr);
             if(gmcSortShader) vkDestroyShaderModule(device,gmcSortShader,nullptr);
+            if(gmcSortLocalShader) vkDestroyShaderModule(device,gmcSortLocalShader,nullptr);
             if(gmcSelectShader) vkDestroyShaderModule(device,gmcSelectShader,nullptr);
             if(gmcPyrdownShader) vkDestroyShaderModule(device,gmcPyrdownShader,nullptr);
             if(gmcScharrShader) vkDestroyShaderModule(device,gmcScharrShader,nullptr);
@@ -362,6 +365,21 @@ bool initGmc(Runtime* r) {
         sizeof(dronegcs::vulkan::VulkanGmcLkSpirv),5,56,
         &r->gmcLkShader,&r->gmcLkDescriptorLayout,&r->gmcLkPipelineLayout,&r->gmcLkPipeline)) return false;
 
+    VkShaderModuleCreateInfo localSortShaderInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    localSortShaderInfo.codeSize=sizeof(dronegcs::vulkan::VulkanGmcCandidateSortLocalSpirv);
+    localSortShaderInfo.pCode=dronegcs::vulkan::VulkanGmcCandidateSortLocalSpirv;
+    vr=vkCreateShaderModule(r->device,&localSortShaderInfo,nullptr,&r->gmcSortLocalShader);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateShaderModule(GMC local sort)",vr);return false;}
+    VkPipelineShaderStageCreateInfo localSortStage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+    localSortStage.stage=VK_SHADER_STAGE_COMPUTE_BIT;
+    localSortStage.module=r->gmcSortLocalShader;
+    localSortStage.pName="main";
+    VkComputePipelineCreateInfo localSortPipelineInfo{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    localSortPipelineInfo.stage=localSortStage;
+    localSortPipelineInfo.layout=r->gmcSortPipelineLayout;
+    vr=vkCreateComputePipelines(r->device,VK_NULL_HANDLE,1,&localSortPipelineInfo,nullptr,&r->gmcSortLocalPipeline);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateComputePipelines(GMC local sort)",vr);return false;}
+
     VkDescriptorPoolSize gmcPoolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,22};
     VkDescriptorPoolCreateInfo gmcPoolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     gmcPoolInfo.maxSets=8; gmcPoolInfo.poolSizeCount=1; gmcPoolInfo.pPoolSizes=&gmcPoolSize;
@@ -407,12 +425,13 @@ struct GmcHalfParams { int32_t width,height,rowStride,halfWidth,halfHeight,dstOf
 struct GmcCornerParams { int32_t width,height,stride,srcOffset; };
 struct GmcCompactParams { int32_t width,height,stride; };
 struct GmcSortParams { uint32_t stageSize,compareDistance,descending; };
+struct GmcSortLocalParams { uint32_t stageSize,descending,mode; };
 struct GmcSelectParams { int32_t width,height,maxCandidates; };
 struct GmcPyrdownParams { int32_t width,height,outputWidth,outputHeight,srcOffset,dstOffset; };
 struct GmcScharrParams { int32_t width,height,srcOffset,dstOffset; };
 struct GmcLkParams { int32_t widths[4],heights[4],offsets[4],levels,pointCount; };
 static_assert(sizeof(GmcHalfParams)==24 && sizeof(GmcCornerParams)==16 && sizeof(GmcCompactParams)==12 &&
-    sizeof(GmcSortParams)==12 && sizeof(GmcSelectParams)==12 &&
+    sizeof(GmcSortParams)==12 && sizeof(GmcSortLocalParams)==12 && sizeof(GmcSelectParams)==12 &&
     sizeof(GmcPyrdownParams)==24 && sizeof(GmcScharrParams)==16 && sizeof(GmcLkParams)==56,
     "GMC push constant layout mismatch");
 
@@ -626,16 +645,29 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     VkBufferMemoryBarrier countReady=compactReady; countReady.buffer=r->gmcCandidateCount.handle; countReady.size=r->gmcCandidateCount.size;
     VkBufferMemoryBarrier compactBarriers[2]={compactReady,countReady};
     vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,2,compactBarriers,0,nullptr);
-    vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipeline);
-    vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipelineLayout,0,1,&r->gmcSortDescriptorSet,0,nullptr);
     VkBufferMemoryBarrier sortBarrier=compactReady;
-    for(uint32_t stageSize=2;stageSize<=32768u;stageSize<<=1u){
-        for(uint32_t distance=stageSize>>1u;distance>0u;distance>>=1u){
+    vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortLocalPipeline);
+    vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipelineLayout,0,1,&r->gmcSortDescriptorSet,0,nullptr);
+    GmcSortLocalParams localSortParams{256u,1u,0u};
+    vkCmdPushConstants(r->command,r->gmcSortPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(localSortParams),&localSortParams);
+    vkCmdDispatch(r->command,128,1,1);
+    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&sortBarrier,0,nullptr);
+
+    for(uint32_t stageSize=512u;stageSize<=32768u;stageSize<<=1u){
+        vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipeline);
+        vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipelineLayout,0,1,&r->gmcSortDescriptorSet,0,nullptr);
+        for(uint32_t distance=stageSize>>1u;distance>=256u;distance>>=1u){
             GmcSortParams sp{stageSize,distance,1u};
             vkCmdPushConstants(r->command,r->gmcSortPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(sp),&sp);
             vkCmdDispatch(r->command,128,1,1);
             vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&sortBarrier,0,nullptr);
         }
+        vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortLocalPipeline);
+        vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipelineLayout,0,1,&r->gmcSortDescriptorSet,0,nullptr);
+        localSortParams={stageSize,1u,1u};
+        vkCmdPushConstants(r->command,r->gmcSortPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(localSortParams),&localSortParams);
+        vkCmdDispatch(r->command,128,1,1);
+        vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&sortBarrier,0,nullptr);
     }
     vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSelectPipeline);
     vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSelectPipelineLayout,0,1,&r->gmcSelectDescriptorSet,0,nullptr);
