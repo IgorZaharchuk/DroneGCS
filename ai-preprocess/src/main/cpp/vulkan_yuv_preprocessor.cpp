@@ -305,7 +305,9 @@ bool initGmc(Runtime* r) {
     VkPhysicalDeviceProperties properties{};
     vkGetPhysicalDeviceProperties(r->physical,&properties);
     if(properties.limits.maxPerStageDescriptorStorageBuffers<5 ||
+       properties.limits.maxDescriptorSetStorageBuffers<5 ||
        properties.limits.maxPushConstantsSize<56 ||
+       properties.limits.maxComputeSharedMemorySize<7000 ||
        properties.limits.maxComputeWorkGroupInvocations<256 ||
        properties.limits.maxComputeWorkGroupSize[0]<64 ||
        properties.limits.maxComputeWorkGroupSize[1]<16) {
