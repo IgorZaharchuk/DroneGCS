@@ -316,6 +316,158 @@ bool invalidate(Runtime* r,Buffer& b) {
     VkResult vr=vkInvalidateMappedMemoryRanges(r->device,1,&range);
     if(vr!=VK_SUCCESS){r->error=vkError("vkInvalidateMappedMemoryRanges",vr);return false;} return true;
 }
+struct GmcHalfParams { int32_t width,height,rowStride,halfWidth,halfHeight; };
+struct GmcCornerParams { int32_t width,height,stride; };
+static_assert(sizeof(GmcHalfParams)==20 && sizeof(GmcCornerParams)==12,"GMC push constant layout mismatch");
+
+bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
+    int width,int height,int rowStride,jfloatArray output,JNIEnv* env) {
+    const int halfWidth=width/2,halfHeight=height/2;
+    if(!luma||width<6||height<6||rowStride<width||halfWidth<3||halfHeight<3||
+       uint64_t(halfWidth)*uint64_t(halfHeight)>2000000ull) {
+        r->error="Invalid GMC luma dimensions or frame exceeds 2M half-resolution pixels"; return false;
+    }
+    const size_t pixels=size_t(halfWidth)*size_t(halfHeight);
+    const size_t required=size_t(height-1)*size_t(rowStride)+size_t(width);
+    if(inputBytes<required||required>UINT32_MAX||pixels>SIZE_MAX/8u) {
+        r->error="GMC luma plane bounds or allocation overflow"; return false;
+    }
+    if(!ensureBuffer(r,&r->gmcLuma,required)||
+       !ensureBuffer(r,&r->gmcHalf,pixels*sizeof(uint32_t))||
+       !ensureBuffer(r,&r->gmcScores,pixels*sizeof(uint32_t))||
+       !ensureBuffer(r,&r->gmcMaximum,sizeof(uint32_t))||
+       !ensureBuffer(r,&r->gmcCandidates,pixels*sizeof(uint32_t)*2u)||
+       !ensureBuffer(r,&r->gmcCandidateCount,sizeof(uint32_t))) return false;
+    std::memcpy(r->gmcLuma.mapped,luma,required);
+    *static_cast<uint32_t*>(r->gmcMaximum.mapped)=0u;
+    *static_cast<uint32_t*>(r->gmcCandidateCount.mapped)=0u;
+    if(!flush(r,r->gmcLuma)||!flush(r,r->gmcMaximum)||!flush(r,r->gmcCandidateCount))return false;
+
+    VkDescriptorBufferInfo halfInfos[2]={
+        {r->gmcLuma.handle,0,r->gmcLuma.size},{r->gmcHalf.handle,0,r->gmcHalf.size}};
+    VkDescriptorBufferInfo cornerInfos[3]={
+        {r->gmcHalf.handle,0,r->gmcHalf.size},{r->gmcScores.handle,0,r->gmcScores.size},
+        {r->gmcMaximum.handle,0,r->gmcMaximum.size}};
+    VkDescriptorBufferInfo compactInfos[4]={
+        {r->gmcScores.handle,0,r->gmcScores.size},{r->gmcMaximum.handle,0,r->gmcMaximum.size},
+        {r->gmcCandidates.handle,0,r->gmcCandidates.size},{r->gmcCandidateCount.handle,0,r->gmcCandidateCount.size}};
+    VkWriteDescriptorSet writes[9]{};
+    auto addWrites=[&](VkDescriptorSet set,VkDescriptorBufferInfo* infos,uint32_t count,uint32_t first){
+        for(uint32_t i=0;i<count;i++){
+            auto& w=writes[first+i]; w.sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            w.dstSet=set; w.dstBinding=i; w.descriptorCount=1;
+            w.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; w.pBufferInfo=&infos[i];
+        }
+    };
+    addWrites(r->gmcHalfDescriptorSet,halfInfos,2,0);
+    addWrites(r->gmcCornerDescriptorSet,cornerInfos,3,2);
+    addWrites(r->gmcCompactDescriptorSet,compactInfos,4,5);
+    vkUpdateDescriptorSets(r->device,9,writes,0,nullptr);
+
+    VkResult vr=vkWaitForFences(r->device,1,&r->fence,VK_TRUE,UINT64_MAX);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkWaitForFences(GMC)",vr);return false;}
+    vr=vkResetFences(r->device,1,&r->fence);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkResetFences(GMC)",vr);return false;}
+    vr=vkResetCommandBuffer(r->command,0);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkResetCommandBuffer(GMC)",vr);return false;}
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vr=vkBeginCommandBuffer(r->command,&begin);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkBeginCommandBuffer(GMC)",vr);return false;}
+
+    VkBufferMemoryBarrier hostBarriers[3]{};
+    Buffer* hostBuffers[3]={&r->gmcLuma,&r->gmcMaximum,&r->gmcCandidateCount};
+    for(int i=0;i<3;i++){
+        auto& b=hostBarriers[i]; b.sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        b.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT;
+        b.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
+        b.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; b.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+        b.buffer=hostBuffers[i]->handle; b.offset=0; b.size=hostBuffers[i]->size;
+    }
+    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        0,0,nullptr,3,hostBarriers,0,nullptr);
+
+    GmcHalfParams hp{width,height,rowStride,halfWidth,halfHeight};
+    vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcHalfPipeline);
+    vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcHalfPipelineLayout,
+        0,1,&r->gmcHalfDescriptorSet,0,nullptr);
+    vkCmdPushConstants(r->command,r->gmcHalfPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(hp),&hp);
+    vkCmdDispatch(r->command,(halfWidth+15)/16,(halfHeight+15)/16,1);
+
+    VkBufferMemoryBarrier halfBarrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+    halfBarrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT; halfBarrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
+    halfBarrier.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; halfBarrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+    halfBarrier.buffer=r->gmcHalf.handle; halfBarrier.offset=0; halfBarrier.size=r->gmcHalf.size;
+    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        0,0,nullptr,1,&halfBarrier,0,nullptr);
+
+    GmcCornerParams cp{halfWidth,halfHeight,halfWidth};
+    vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcCornerPipeline);
+    vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcCornerPipelineLayout,
+        0,1,&r->gmcCornerDescriptorSet,0,nullptr);
+    vkCmdPushConstants(r->command,r->gmcCornerPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(cp),&cp);
+    vkCmdDispatch(r->command,(halfWidth+15)/16,(halfHeight+15)/16,1);
+
+    VkBufferMemoryBarrier scoreBarriers[2]{};
+    Buffer* scoreBuffers[2]={&r->gmcScores,&r->gmcMaximum};
+    for(int i=0;i<2;i++){
+        auto& b=scoreBarriers[i]; b.sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        b.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT; b.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
+        b.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; b.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+        b.buffer=scoreBuffers[i]->handle; b.offset=0; b.size=scoreBuffers[i]->size;
+    }
+    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        0,0,nullptr,2,scoreBarriers,0,nullptr);
+
+    vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcCompactPipeline);
+    vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcCompactPipelineLayout,
+        0,1,&r->gmcCompactDescriptorSet,0,nullptr);
+    vkCmdPushConstants(r->command,r->gmcCompactPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(cp),&cp);
+    vkCmdDispatch(r->command,(halfWidth+15)/16,(halfHeight+15)/16,1);
+
+    VkBufferMemoryBarrier hostRead[2]{};
+    Buffer* readBuffers[2]={&r->gmcCandidates,&r->gmcCandidateCount};
+    for(int i=0;i<2;i++){
+        auto& b=hostRead[i]; b.sType=VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        b.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT; b.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+        b.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; b.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+        b.buffer=readBuffers[i]->handle; b.offset=0; b.size=b.buffer==VK_NULL_HANDLE?0:readBuffers[i]->size;
+    }
+    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
+        0,0,nullptr,2,hostRead,0,nullptr);
+    vr=vkEndCommandBuffer(r->command);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkEndCommandBuffer(GMC)",vr);return false;}
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO}; submit.commandBufferCount=1; submit.pCommandBuffers=&r->command;
+    vr=vkQueueSubmit(r->queue,1,&submit,r->fence);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkQueueSubmit(GMC)",vr);return false;}
+    vr=vkWaitForFences(r->device,1,&r->fence,VK_TRUE,UINT64_MAX);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkWaitForFences(GMC compute)",vr);return false;}
+    if(!invalidate(r,r->gmcCandidates)||!invalidate(r,r->gmcCandidateCount))return false;
+
+    const uint32_t candidateCount=*static_cast<const uint32_t*>(r->gmcCandidateCount.mapped);
+    if(candidateCount>pixels){r->error="GMC candidate counter exceeded its bounded buffer";return false;}
+    struct Candidate { uint32_t scoreBits,index; };
+    const auto* raw=static_cast<const Candidate*>(r->gmcCandidates.mapped);
+    std::vector<Candidate> selected(raw,raw+candidateCount);
+    auto stronger=[](const Candidate& a,const Candidate& b){
+        return a.scoreBits!=b.scoreBits ? a.scoreBits>b.scoreBits : a.index>b.index;
+    };
+    if(selected.size()>400){
+        std::nth_element(selected.begin(),selected.begin()+400,selected.end(),stronger);
+        selected.resize(400);
+    }
+    std::sort(selected.begin(),selected.end(),stronger);
+    if(!output||env->GetArrayLength(output)<1200){r->error="GMC corner output must contain at least 1200 floats";return false;}
+    std::array<jfloat,1200> points{};
+    for(size_t i=0;i<selected.size();i++){
+        points[i*3]=static_cast<jfloat>(selected[i].index%uint32_t(halfWidth));
+        points[i*3+1]=static_cast<jfloat>(selected[i].index/uint32_t(halfWidth));
+        points[i*3+2]=uintBitsToFloat(selected[i].scoreBits);
+    }
+    env->SetFloatArrayRegion(output,0,static_cast<jsize>(points.size()),points.data());
+    return !env->ExceptionCheck();
+}
+
 bool dispatch(Runtime* r,const Params& p,uint32_t inputBytes,jfloatArray outputArray,JNIEnv* env) {
     const uint64_t pixels=uint64_t(p.targetWidth)*p.targetHeight;
     const uint64_t outputBytes=p.outputNv21 ? pixels*3/2 : pixels*3*sizeof(float);
