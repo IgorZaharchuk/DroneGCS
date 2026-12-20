@@ -191,14 +191,14 @@ internal object GmcLkOptimizationBenchmark {
                 val bFrames = ArrayList<VideoFrame>(BLOCK_FRAMES)
                 try {
                     var ended = false
-                    repeat(BLOCK_FRAMES) {
+                    for (slot in 0 until BLOCK_FRAMES) {
                         if (shouldStop()) throw Stop("Cancelled while decoding ${candidateConfig.label}")
                         val a = referenceSource.nextFrameOrNull()
                         val b = candidateSource.nextFrameOrNull()
                         if (a == null || b == null) {
                             check(a == null && b == null) { "A/B decoders reached different end positions" }
                             ended = true
-                            return@repeat
+                            break
                         }
                         check(a.timestampNs == b.timestampNs && frameChecksum(a) == frameChecksum(b)) {
                             "A/B decoders produced different source PTS or CRC at frame=$frameIndex"
@@ -316,8 +316,7 @@ internal object GmcLkOptimizationBenchmark {
             val timing = VulkanYuvPreprocessor.gmcTimingInfo()
             val lkMs = Regex("lk:([0-9.]+)").find(timing)?.groupValues?.get(1)?.toDoubleOrNull() ?: Double.NaN
             val iterationAverages = FloatArray(4) { level ->
-                (0 until 400).sumOf { point -> flow[FLOW_FLOATS + point * 4 + level].toDouble() } / 400.0
-                    .toFloat()
+                ((0 until 400).sumOf { point -> flow[FLOW_FLOATS + point * 4 + level].toDouble() } / 400.0).toFloat()
             }
             results += Sample(
                 ptsNs = frame.timestampNs,
