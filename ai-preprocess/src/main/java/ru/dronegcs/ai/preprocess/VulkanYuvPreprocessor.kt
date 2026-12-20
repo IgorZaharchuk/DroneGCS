@@ -96,6 +96,10 @@ object VulkanYuvPreprocessor {
      * structure-tensor response and 3x3 NMS. Writes up to 400 (x,y,score)
      * triplets in half-resolution coordinates; returns -1 on failure.
      */
+    fun resetGmcHistory() { if (NativeYuvPreprocessor.available) nativeResetGmcHistory() }
+
+    private external fun nativeResetGmcHistory()
+
     fun gmcStatus(): String = if (NativeYuvPreprocessor.available) nativeGmcStatus() else "UNAVAILABLE | Native preprocessing library unavailable"
 
     private external fun nativeGmcStatus(): String
