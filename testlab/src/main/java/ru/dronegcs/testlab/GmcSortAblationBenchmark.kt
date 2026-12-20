@@ -9,6 +9,8 @@ import ru.dronegcs.ai.core.PixelFormat
 import ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor
 import java.io.File
 import java.util.Locale
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.zip.CRC32
 import kotlin.math.roundToInt
 
@@ -18,6 +20,7 @@ internal object GmcSortAblationBenchmark {
         val label: String,
         val checksums: List<Long>,
         val ptsNs: List<Long>,
+        val flowCrc32: List<Long>,
         val wallMs: List<Double>,
         val cpuMs: List<Double>,
         val sortMs: List<Double>,
@@ -38,7 +41,7 @@ internal object GmcSortAblationBenchmark {
         val flow = FloatArray(2000)
         try {
             csv.bufferedWriter().use { writer ->
-                writer.appendLine("sort_mode,frame,pts_ns,frame_crc32,gmc_wall_ms,caller_cpu_ms,valid_flow,gpu_stage_ms")
+                writer.appendLine("sort_mode,frame,pts_ns,frame_crc32,flow_crc32,gmc_wall_ms,caller_cpu_ms,valid_flow,gpu_stage_ms")
                 for ((mode, label) in listOf(0 to "reference-bitonic", 1 to "fused-workgroup-bitonic")) {
                     if (shouldStop()) return TestOutcome(TestStatus.SKIP, "Cancelled before $label")
                     check(VulkanYuvPreprocessor.setGmcSortMode(mode)) {
@@ -48,6 +51,7 @@ internal object GmcSortAblationBenchmark {
                     val source = VirtualVideoSource(context)
                     val checksums = ArrayList<Long>()
                     val ptsNs = ArrayList<Long>()
+                    val flowChecksums = ArrayList<Long>()
                     val wall = ArrayList<Double>()
                     val cpu = ArrayList<Double>()
                     val sort = ArrayList<Double>()
@@ -84,8 +88,10 @@ internal object GmcSortAblationBenchmark {
                                 val sortMs = Regex("sortSelect:([0-9.]+)").find(lastStages)
                                     ?.groupValues?.get(1)?.toDoubleOrNull() ?: Double.NaN
                                 val checksum = checksum(frame)
+                                val flowChecksum = flowChecksum(flow)
                                 checksums += checksum
                                 ptsNs += frame.timestampNs
+                                flowChecksums += flowChecksum
                                 wall += elapsed
                                 cpu += cpuElapsed
                                 sort += sortMs
@@ -93,7 +99,7 @@ internal object GmcSortAblationBenchmark {
                                 writer.appendLine(
                                     listOf(
                                         label, checksums.lastIndex.toString(), frame.timestampNs.toString(),
-                                        checksum.toString(), fmt(elapsed), fmt(cpuElapsed), validCount.toString(),
+                                        checksum.toString(), flowChecksum.toString(), fmt(elapsed), fmt(cpuElapsed), validCount.toString(),
                                         lastStages.replace(',', '|'),
                                     ).joinToString(","),
                                 )
@@ -106,12 +112,13 @@ internal object GmcSortAblationBenchmark {
                     }
                     check(checksums.size > 1) { "$label decoded fewer than two frames" }
                     check(valid.drop(1).any { it > 4.0 }) { "$label produced insufficient LK flow" }
-                    results += Result(label, checksums, ptsNs, wall, cpu, sort, valid, lastStages, thermalEnd)
+                    results += Result(label, checksums, ptsNs, flowChecksums, wall, cpu, sort, valid, lastStages, thermalEnd)
                 }
             }
             check(results.size == 2)
-            check(results[0].checksums == results[1].checksums && results[0].ptsNs == results[1].ptsNs) {
-                "Sort variants did not process identical frame pixels and PTS in identical order"
+            check(results[0].checksums == results[1].checksums && results[0].ptsNs == results[1].ptsNs &&
+                results[0].flowCrc32 == results[1].flowCrc32) {
+                "Sort variants differ in source frames, PTS order or resulting 400-point LK flow"
             }
             val report = results.joinToString("\n") { result ->
                 "mode=${result.label}; frames=${result.checksums.size}; " +
@@ -143,6 +150,12 @@ internal object GmcSortAblationBenchmark {
         val bytes = ByteArray(buffer.remaining())
         buffer.get(bytes)
         return CRC32().apply { update(bytes) }.value
+    }
+
+    private fun flowChecksum(flow: FloatArray): Long {
+        val bytes = ByteBuffer.allocate(flow.size * 4).order(ByteOrder.LITTLE_ENDIAN)
+        flow.forEach { bytes.putInt(java.lang.Float.floatToIntBits(it)) }
+        return CRC32().apply { update(bytes.array()) }.value
     }
 
     private fun thermalStatus(power: PowerManager) =
