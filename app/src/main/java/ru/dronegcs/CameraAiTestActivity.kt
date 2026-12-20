@@ -20,6 +20,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.view.Gravity
+import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
@@ -75,6 +76,7 @@ class CameraAiTestActivity : ComponentActivity() {
     private var lastCaptureCount = 0L
     private val captureFrameCount = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var cameraTimestampSource = "UNKNOWN"
+    @Volatile private var cameraDisplayRotationDegrees = 0
     @Volatile private var camera2SensorDiagnostics = "Camera2 sensor: waiting for matched capture results"
     private val captureMetadataLock = Any()
     private val captureMetadataByTimestamp = TreeMap<Long, CaptureMetadata>()
@@ -219,6 +221,27 @@ class CameraAiTestActivity : ComponentActivity() {
                     it.lensFacing == CameraSelector.LENS_FACING_BACK
                 } ?: error("Back camera is unavailable")
                 val camera2Info = Camera2CameraInfo.from(backCameraInfo)
+                val sensorOrientation = camera2Info.getCameraCharacteristic(
+                    CameraCharacteristics.SENSOR_ORIENTATION
+                ) ?: error("Camera sensor orientation is unavailable")
+                val sensorTargetRotation = when (sensorOrientation) {
+                    0 -> Surface.ROTATION_0
+                    90 -> Surface.ROTATION_90
+                    180 -> Surface.ROTATION_180
+                    270 -> Surface.ROTATION_270
+                    else -> error("Unsupported camera sensor orientation: $sensorOrientation")
+                }
+                @Suppress("DEPRECATION")
+                val displayRotation = windowManager.defaultDisplay.rotation
+                val displayRotationDegrees = when (displayRotation) {
+                    Surface.ROTATION_0 -> 0
+                    Surface.ROTATION_90 -> 90
+                    Surface.ROTATION_180 -> 180
+                    Surface.ROTATION_270 -> 270
+                    else -> 0
+                }
+                cameraDisplayRotationDegrees =
+                    ((sensorOrientation - displayRotationDegrees) % 360 + 360) % 360
                 val timestampSource = camera2Info.getCameraCharacteristic(
                     CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE
                 )
@@ -276,6 +299,9 @@ class CameraAiTestActivity : ComponentActivity() {
                 }
                 val analysisBuilder = ImageAnalysis.Builder()
                     .setResolutionSelector(fullHdSelector)
+                    // Keep the analysis buffer in the camera sensor's native orientation.
+                    // GPU GMC and the tracker then share one unrotated coordinate space.
+                    .setTargetRotation(sensorTargetRotation)
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 // ImageAnalysis.Builder has no target-FPS API. The Preview use case
                 // requests the session frame rate; ImageAnalysis receives frames from
@@ -340,7 +366,7 @@ class CameraAiTestActivity : ComponentActivity() {
                                     detections = detections,
                                     sourceWidth = result.sourceWidth,
                                     sourceHeight = result.sourceHeight,
-                                    rotationDegrees = result.sourceRotationDegrees,
+                                    rotationDegrees = cameraDisplayRotationDegrees,
                                 )
                             }
                             val previewText = detections.take(5).joinToString(", ") {
@@ -386,7 +412,17 @@ class CameraAiTestActivity : ComponentActivity() {
                     if (processor == null) {
                         image.close()
                     } else {
-                        val frame = CameraXVideoFrame.acquire(image)
+                        val frame = try {
+                            CameraXVideoFrame.acquire(image)
+                        } catch (error: Throwable) {
+                            processor.close()
+                            frameProcessor = null
+                            runOnUiThread {
+                                detectionOverlay.setDetections(emptyList(), 0, 0, 0)
+                                statusView.text = "Camera YUV→NV21 conversion failed: ${error.message}"
+                            }
+                            null
+                        }
                         if (frame == null) image.close() else processor.submit(frame)
                     }
                 }
@@ -436,7 +472,7 @@ class CameraAiTestActivity : ComponentActivity() {
         override val pixelFormat: PixelFormat = PixelFormat.NV21
         override val timestampNs: Long get() = image.imageInfo.timestamp
         override val receivedAtNs: Long = SystemClock.elapsedRealtimeNanos()
-        override val rotationDegrees: Int get() = image.imageInfo.rotationDegrees
+        override val rotationDegrees: Int = 0
         override val planes: List<FramePlane> = listOf(
             FramePlane(buffer = buffer, rowStride = width, pixelStride = 1)
         )
@@ -586,16 +622,18 @@ private class DetectionOverlayView(context: android.content.Context) : View(cont
             val box = detection.box
             // Preprocessing now rotates the image into upright coordinates, so
             // detections are already expressed in the same orientation as PreviewView.
-            val corners = arrayOf(
-                box.left to box.top,
-                box.right to box.top,
-                box.right to box.bottom,
-                box.left to box.bottom,
-            )
-            val left = corners.minOf { offsetX + it.first * frameWidth * scale }
-            val top = corners.minOf { offsetY + it.second * frameHeight * scale }
-            val right = corners.maxOf { offsetX + it.first * frameWidth * scale }
-            val bottom = corners.maxOf { offsetY + it.second * frameHeight * scale }
+            // Detector/GMC operate in the sensor's native unrotated coordinates.
+            // Rotate only the overlay coordinates to match PreviewView's display transform.
+            val displayBox = when (rotationDegrees) {
+                90 -> floatArrayOf(1f - box.bottom, box.left, 1f - box.top, box.right)
+                180 -> floatArrayOf(1f - box.right, 1f - box.bottom, 1f - box.left, 1f - box.top)
+                270 -> floatArrayOf(box.top, 1f - box.right, box.bottom, 1f - box.left)
+                else -> floatArrayOf(box.left, box.top, box.right, box.bottom)
+            }
+            val left = offsetX + displayBox[0] * frameWidth * scale
+            val top = offsetY + displayBox[1] * frameHeight * scale
+            val right = offsetX + displayBox[2] * frameWidth * scale
+            val bottom = offsetY + displayBox[3] * frameHeight * scale
             if (right <= left || bottom <= top) return@forEach
 
             val rect = RectF(left, top, right, bottom)
