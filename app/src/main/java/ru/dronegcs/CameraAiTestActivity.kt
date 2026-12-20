@@ -436,8 +436,8 @@ class CameraAiTestActivity : ComponentActivity() {
                             frameProcessor = null
                             runOnUiThread {
                                 detectionOverlay.setDetections(emptyList(), 0, 0, 0)
-                                AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_frame_conversion_failed", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
-                            statusView.text = "Camera YUV→NV21 conversion failed: ${error.message}"
+                                AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_frame_acquire_failed", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
+                            statusView.text = "Camera YUV_420_888 frame acquisition failed: ${error.message}"
                             }
                             null
                         }
