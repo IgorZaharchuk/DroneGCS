@@ -865,11 +865,7 @@ class UvcCaptureFragment : CameraFragment() {
         aiLastResultAtMs = SystemClock.elapsedRealtime()
         aiLastResultCount = 0
         aiStatsText.text = "USB AI: initializing Qualcomm HTP / YOLO26n W8A8 1280…"
-        val detector = TrackedYoloDetector(
-            context = requireContext(),
-            inputSize = 1280,
-            modelAsset = "yolo26n-1280-w8a8-ultralytics-tracker.tflite",
-        )
+        val detector = TrackedYoloDetector(requireContext())
         aiFrameProcessor = LatestFrameProcessor(
             detector = detector,
             onResult = { result ->
