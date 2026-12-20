@@ -15,6 +15,7 @@
 #include "vulkan_gmc_pyrdown_spv.h"
 #include "vulkan_gmc_scharr_spv.h"
 #include "vulkan_gmc_lk_spv.h"
+#include "vulkan_gmc_lk_subgroup_spv.h"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -84,10 +85,10 @@ struct Runtime {
     VkDescriptorSet descriptorSet=VK_NULL_HANDLE;
     Buffer input,output;
     // GMC resources share this Runtime's device, queue, command buffer and fence.
-    VkShaderModule gmcHalfShader=VK_NULL_HANDLE,gmcCornerShader=VK_NULL_HANDLE,gmcCompactShader=VK_NULL_HANDLE,gmcSortShader=VK_NULL_HANDLE,gmcSortLocalShader=VK_NULL_HANDLE,gmcSelectShader=VK_NULL_HANDLE,gmcPyrdownShader=VK_NULL_HANDLE,gmcScharrShader=VK_NULL_HANDLE,gmcLkShader=VK_NULL_HANDLE;
+    VkShaderModule gmcHalfShader=VK_NULL_HANDLE,gmcCornerShader=VK_NULL_HANDLE,gmcCompactShader=VK_NULL_HANDLE,gmcSortShader=VK_NULL_HANDLE,gmcSortLocalShader=VK_NULL_HANDLE,gmcSelectShader=VK_NULL_HANDLE,gmcPyrdownShader=VK_NULL_HANDLE,gmcScharrShader=VK_NULL_HANDLE,gmcLkShader=VK_NULL_HANDLE,gmcLkSubgroupShader=VK_NULL_HANDLE;
     VkDescriptorSetLayout gmcHalfDescriptorLayout=VK_NULL_HANDLE,gmcCornerDescriptorLayout=VK_NULL_HANDLE,gmcCompactDescriptorLayout=VK_NULL_HANDLE,gmcSortDescriptorLayout=VK_NULL_HANDLE,gmcSelectDescriptorLayout=VK_NULL_HANDLE,gmcPyrdownDescriptorLayout=VK_NULL_HANDLE,gmcScharrDescriptorLayout=VK_NULL_HANDLE,gmcLkDescriptorLayout=VK_NULL_HANDLE;
     VkPipelineLayout gmcHalfPipelineLayout=VK_NULL_HANDLE,gmcCornerPipelineLayout=VK_NULL_HANDLE,gmcCompactPipelineLayout=VK_NULL_HANDLE,gmcSortPipelineLayout=VK_NULL_HANDLE,gmcSelectPipelineLayout=VK_NULL_HANDLE,gmcPyrdownPipelineLayout=VK_NULL_HANDLE,gmcScharrPipelineLayout=VK_NULL_HANDLE,gmcLkPipelineLayout=VK_NULL_HANDLE;
-    VkPipeline gmcHalfPipeline=VK_NULL_HANDLE,gmcCornerPipeline=VK_NULL_HANDLE,gmcCompactPipeline=VK_NULL_HANDLE,gmcSortPipeline=VK_NULL_HANDLE,gmcSortLocalPipeline=VK_NULL_HANDLE,gmcSelectPipeline=VK_NULL_HANDLE,gmcPyrdownPipeline=VK_NULL_HANDLE,gmcScharrPipeline=VK_NULL_HANDLE,gmcLkPipeline=VK_NULL_HANDLE;
+    VkPipeline gmcHalfPipeline=VK_NULL_HANDLE,gmcCornerPipeline=VK_NULL_HANDLE,gmcCompactPipeline=VK_NULL_HANDLE,gmcSortPipeline=VK_NULL_HANDLE,gmcSortLocalPipeline=VK_NULL_HANDLE,gmcSelectPipeline=VK_NULL_HANDLE,gmcPyrdownPipeline=VK_NULL_HANDLE,gmcScharrPipeline=VK_NULL_HANDLE,gmcLkPipeline=VK_NULL_HANDLE,gmcLkSubgroupPipeline=VK_NULL_HANDLE;
     VkDescriptorPool gmcDescriptorPool=VK_NULL_HANDLE;
     VkDescriptorSet gmcHalfDescriptorSet=VK_NULL_HANDLE,gmcCornerDescriptorSet=VK_NULL_HANDLE,gmcCompactDescriptorSet=VK_NULL_HANDLE,gmcSortDescriptorSet=VK_NULL_HANDLE,gmcSelectDescriptorSet=VK_NULL_HANDLE,gmcPyrdownDescriptorSet=VK_NULL_HANDLE,gmcScharrDescriptorSet=VK_NULL_HANDLE,gmcLkDescriptorSet=VK_NULL_HANDLE;
     Buffer gmcLuma,gmcHalf,gmcScores,gmcMaximum,gmcCandidates,gmcCandidateCount;
@@ -95,6 +96,9 @@ struct Runtime {
     int gmcPyramidWidths[2][4]{},gmcPyramidHeights[2][4]{},gmcPyramidOffsets[2][4]{},gmcLevelCounts[2]{};
     int gmcPreviousSlot=-1,gmcPointCounts[2]{};
     int gmcSortMode=1; // 0 = original per-pass bitonic; 1 = fused 256-lane workgroup bitonic
+    int gmcLkMode=0; // 0 = shared-tree reference; 1 = subgroup arithmetic reductions
+    uint32_t gmcSubgroupSize=0;
+    bool gmcSubgroupArithmetic=false;
     bool gmcInitialized=false,gmcInitAttempted=false;
     VkQueryPool gmcTimestampPool=VK_NULL_HANDLE;
     uint32_t gmcTimestampValidBits=0;
@@ -113,6 +117,7 @@ struct Runtime {
             if(gmcPyrdownPipeline) vkDestroyPipeline(device,gmcPyrdownPipeline,nullptr);
             if(gmcScharrPipeline) vkDestroyPipeline(device,gmcScharrPipeline,nullptr);
             if(gmcLkPipeline) vkDestroyPipeline(device,gmcLkPipeline,nullptr);
+            if(gmcLkSubgroupPipeline) vkDestroyPipeline(device,gmcLkSubgroupPipeline,nullptr);
             if(gmcTimestampPool) vkDestroyQueryPool(device,gmcTimestampPool,nullptr);
             if(gmcHalfPipelineLayout) vkDestroyPipelineLayout(device,gmcHalfPipelineLayout,nullptr);
             if(gmcCornerPipelineLayout) vkDestroyPipelineLayout(device,gmcCornerPipelineLayout,nullptr);
@@ -140,6 +145,7 @@ struct Runtime {
             if(gmcPyrdownShader) vkDestroyShaderModule(device,gmcPyrdownShader,nullptr);
             if(gmcScharrShader) vkDestroyShaderModule(device,gmcScharrShader,nullptr);
             if(gmcLkShader) vkDestroyShaderModule(device,gmcLkShader,nullptr);
+            if(gmcLkSubgroupShader) vkDestroyShaderModule(device,gmcLkSubgroupShader,nullptr);
             if(pipeline) vkDestroyPipeline(device,pipeline,nullptr);
             if(pipelineLayout) vkDestroyPipelineLayout(device,pipelineLayout,nullptr);
             if(descriptorPool) vkDestroyDescriptorPool(device,descriptorPool,nullptr);
@@ -246,7 +252,7 @@ bool createGmcComputeStage(
 }
 bool init(Runtime* r) {
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
-    app.pApplicationName="DroneGCS Vulkan YUV"; app.apiVersion=VK_API_VERSION_1_0;
+    app.pApplicationName="DroneGCS Vulkan YUV"; app.apiVersion=VK_API_VERSION_1_1;
     VkInstanceCreateInfo ii{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ii.pApplicationInfo=&app;
     VkResult vr=vkCreateInstance(&ii,nullptr,&r->instance);
@@ -324,6 +330,16 @@ bool initGmc(Runtime* r) {
     r->gmcInitAttempted=true;
     VkPhysicalDeviceProperties properties{};
     vkGetPhysicalDeviceProperties(r->physical,&properties);
+    if(properties.apiVersion>=VK_API_VERSION_1_1) {
+        VkPhysicalDeviceSubgroupProperties subgroup{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
+        VkPhysicalDeviceProperties2 properties2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        properties2.pNext=&subgroup;
+        vkGetPhysicalDeviceProperties2(r->physical,&properties2);
+        r->gmcSubgroupSize=subgroup.subgroupSize;
+        r->gmcSubgroupArithmetic=(subgroup.supportedStages&VK_SHADER_STAGE_COMPUTE_BIT)!=0 &&
+            (subgroup.supportedOperations&VK_SUBGROUP_FEATURE_ARITHMETIC_BIT)!=0 &&
+            subgroup.subgroupSize>0 && subgroup.subgroupSize<=64 && (64u%subgroup.subgroupSize)==0;
+    }
     if(properties.limits.maxPerStageDescriptorStorageBuffers<5 ||
        properties.limits.maxDescriptorSetStorageBuffers<5 ||
        properties.limits.maxPushConstantsSize<60 ||
@@ -380,6 +396,23 @@ bool initGmc(Runtime* r) {
     localSortPipelineInfo.layout=r->gmcSortPipelineLayout;
     vr=vkCreateComputePipelines(r->device,VK_NULL_HANDLE,1,&localSortPipelineInfo,nullptr,&r->gmcSortLocalPipeline);
     if(vr!=VK_SUCCESS){r->error=vkError("vkCreateComputePipelines(GMC local sort)",vr);return false;}
+
+    if(r->gmcSubgroupArithmetic) {
+        VkShaderModuleCreateInfo subgroupShaderInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        subgroupShaderInfo.codeSize=sizeof(dronegcs::vulkan::VulkanGmcLkSubgroupSpirv);
+        subgroupShaderInfo.pCode=dronegcs::vulkan::VulkanGmcLkSubgroupSpirv;
+        vr=vkCreateShaderModule(r->device,&subgroupShaderInfo,nullptr,&r->gmcLkSubgroupShader);
+        if(vr!=VK_SUCCESS){r->error=vkError("vkCreateShaderModule(GMC LK subgroup)",vr);return false;}
+        VkPipelineShaderStageCreateInfo subgroupStage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+        subgroupStage.stage=VK_SHADER_STAGE_COMPUTE_BIT;
+        subgroupStage.module=r->gmcLkSubgroupShader;
+        subgroupStage.pName="main";
+        VkComputePipelineCreateInfo subgroupPipelineInfo{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+        subgroupPipelineInfo.stage=subgroupStage;
+        subgroupPipelineInfo.layout=r->gmcLkPipelineLayout;
+        vr=vkCreateComputePipelines(r->device,VK_NULL_HANDLE,1,&subgroupPipelineInfo,nullptr,&r->gmcLkSubgroupPipeline);
+        if(vr!=VK_SUCCESS){r->error=vkError("vkCreateComputePipelines(GMC LK subgroup)",vr);return false;}
+    }
 
     VkDescriptorPoolSize gmcPoolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,22};
     VkDescriptorPoolCreateInfo gmcPoolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -738,7 +771,8 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
             lp.widths[level]=widths[level]; lp.heights[level]=heights[level]; lp.offsets[level]=offsets[level];
         }
         lp.levels=levels; lp.pointCount=r->gmcPointCounts[previousSlot]; lp.tileCache=1;
-        vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcLkPipeline);
+        vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,
+            r->gmcLkMode==1?r->gmcLkSubgroupPipeline:r->gmcLkPipeline);
         vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcLkPipelineLayout,0,1,
             &r->gmcLkDescriptorSet,0,nullptr);
         vkCmdPushConstants(r->command,r->gmcLkPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(lp),&lp);
@@ -2121,6 +2155,20 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcSortMode(JNIEnv
     return JNI_TRUE;
 }
 
+extern "C" JNIEXPORT jboolean JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkMode(JNIEnv*,jobject,jint mode) {
+    if(mode<0||mode>1)return JNI_FALSE;
+    std::lock_guard<std::mutex> lock(gMutex);
+    Runtime* r=runtime();
+    if(!r||!initGmc(r))return JNI_FALSE;
+    if(mode==1 && (!r->gmcSubgroupArithmetic || !r->gmcLkSubgroupPipeline))return JNI_FALSE;
+    r->gmcLkMode=mode;
+    r->gmcPreviousSlot=-1;
+    r->gmcPointCounts[0]=r->gmcPointCounts[1]=0;
+    r->gmcLevelCounts[0]=r->gmcLevelCounts[1]=0;
+    return JNI_TRUE;
+}
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv* env,jobject) {
     std::lock_guard<std::mutex> lock(gMutex);
@@ -2136,7 +2184,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcStatus(JNIEnv* env
     else if(!gRuntime->gmcInitAttempted) status="NOT_INITIALIZED | GMC pipelines are lazy and have not been requested";
     else if(!gRuntime->gmcInitialized) status="FAILED | "+gRuntime->error;
     else if(!gRuntime->error.empty()) status="FAILED | "+gRuntime->error;
-    else status="READY | Vulkan GMC half-gray + GPU NMS + "+std::string(gRuntime->gmcSortMode==0?"reference bitonic":"fused-workgroup bitonic")+" top-400 + GPU pyramidal LK with shared 22x22 current-patch tile cache | no intermediate readback; flow-only readback | maxCandidates=32768 | maxSelected=400";
+    else status="READY | Vulkan GMC half-gray + GPU NMS + "+std::string(gRuntime->gmcSortMode==0?"reference bitonic":"fused-workgroup bitonic")+" top-400 + GPU pyramidal LK "+std::string(gRuntime->gmcLkMode==1?"subgroup arithmetic reductions":"shared-tree reductions")+" with shared 22x22 current-patch tile cache | subgroupSize="+std::to_string(gRuntime->gmcSubgroupSize)+" | no intermediate readback; flow-only readback | maxCandidates=32768 | maxSelected=400";
     return env->NewStringUTF(status.c_str());
 }
 
