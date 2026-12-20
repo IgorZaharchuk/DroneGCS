@@ -164,7 +164,7 @@ bool trackLevel(int level,vec2 previousPoint,vec2 startPoint,uint lane,uint poin
                 bool onePixelShift=all(lessThanEqual(abs(currentTileDelta),ivec2(1))) &&
                     any(notEqual(currentTileDelta,ivec2(0)));
                 currentTileLoadNeeded=(p.tileCache==1 || currentTileValid==0)?1:
-                    (sameBase?0:(((p.tileCache==3 || p.tileCache==4) && onePixelShift)?2:1));
+                    (sameBase?0:((p.tileCache==3 && onePixelShift)?2:1));
                 if(currentTileLoadNeeded!=0)currentTileBase=requestedBase;
             }
             barrier();
