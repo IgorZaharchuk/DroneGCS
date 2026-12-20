@@ -302,6 +302,15 @@ bool initGmc(Runtime* r) {
     if(r->gmcInitialized)return true;
     if(r->gmcInitAttempted)return false;
     r->gmcInitAttempted=true;
+    VkPhysicalDeviceProperties properties{};
+    vkGetPhysicalDeviceProperties(r->physical,&properties);
+    if(properties.limits.maxPerStageDescriptorStorageBuffers<5 ||
+       properties.limits.maxPushConstantsSize<56 ||
+       properties.limits.maxComputeWorkGroupInvocations<64 ||
+       properties.limits.maxComputeWorkGroupSize[0]<64) {
+        r->error="Vulkan device limits do not support the Test Lab GMC LK pipeline";
+        return false;
+    }
     VkResult vr=VK_SUCCESS;
     if(!createGmcComputeStage(r,dronegcs::vulkan::VulkanGmcHalfGraySpirv,
         sizeof(dronegcs::vulkan::VulkanGmcHalfGraySpirv),2,24,
