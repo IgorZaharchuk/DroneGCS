@@ -104,35 +104,35 @@ object VulkanYuvPreprocessor {
 
     private external fun nativeGmcTimingInfo(): String
 
-    /** Test Lab only: 0 = reference bitonic; 1 = fused 256-lane workgroup bitonic. */
+    /** GMC selector: 0 = reference bitonic; 1 = fused 256-lane workgroup bitonic. */
     fun setGmcSortMode(mode: Int): Boolean = mode in 0..1 && NativeYuvPreprocessor.available && nativeSetGmcSortMode(mode)
 
     private external fun nativeSetGmcSortMode(mode: Int): Boolean
 
-    /** Test Lab only: 0 = shared-tree reduction reference; 1 = Vulkan subgroup arithmetic reduction. */
+    /** GMC LK reduction: 0 = shared-tree; 1 = Vulkan subgroup arithmetic. */
     fun setGmcLkMode(mode: Int): Boolean = mode in 0..1 && NativeYuvPreprocessor.available && nativeSetGmcLkMode(mode)
 
     private external fun nativeSetGmcLkMode(mode: Int): Boolean
 
-    /** Test Lab only: 1 = full refresh; 2 = same-origin reuse; 3 = same-origin reuse plus incremental one-pixel shift. */
+    /** GMC tile cache: 1 = full refresh; 2 = same-origin reuse; 3 = reuse plus incremental one-pixel shift. */
     fun setGmcLkTileMode(mode: Int): Boolean =
         mode in 1..3 && NativeYuvPreprocessor.available && nativeSetGmcLkTileMode(mode)
 
     private external fun nativeSetGmcLkTileMode(mode: Int): Boolean
 
-    /** Test Lab only: select the shared-tree LK workgroup variant. */
+    /** Select the shared-tree LK workgroup variant. */
     fun setGmcLkWorkgroupSize(size: Int): Boolean =
         size in setOf(32, 64, 128) && NativeYuvPreprocessor.available && nativeSetGmcLkWorkgroupSize(size)
 
     private external fun nativeSetGmcLkWorkgroupSize(size: Int): Boolean
 
-    /** Test Lab only: enable aligned uvec4 reads while loading the shared LK tile. */
+    /** Enable aligned uvec4 reads while loading the shared LK tile. */
     fun setGmcLkVectorizedLoads(enabled: Boolean): Boolean =
         NativeYuvPreprocessor.available && nativeSetGmcLkVectorizedLoads(enabled)
 
     private external fun nativeSetGmcLkVectorizedLoads(enabled: Boolean): Boolean
 
-    /** Test Lab only: enable convergence-based LK early exit. */
+    /** Enable convergence-based LK early exit. */
     fun setGmcLkEarlyExit(enabled: Boolean): Boolean =
         NativeYuvPreprocessor.available && nativeSetGmcLkEarlyExit(enabled)
 
