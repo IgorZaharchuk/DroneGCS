@@ -77,6 +77,7 @@ class CameraAiTestActivity : ComponentActivity() {
     private val captureFrameCount = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var cameraTimestampSource = "UNKNOWN"
     @Volatile private var cameraDisplayRotationDegrees = 0
+    @Volatile private var cameraModeDiagnostics = "Camera mode: pending"
     @Volatile private var camera2SensorDiagnostics = "Camera2 sensor: waiting for matched capture results"
     private val captureMetadataLock = Any()
     private val captureMetadataByTimestamp = TreeMap<Long, CaptureMetadata>()
@@ -389,6 +390,7 @@ class CameraAiTestActivity : ComponentActivity() {
                                     ) +
                                     "Camera timestamp source: $cameraTimestampSource\n" +
                                     "Frame: ${result.sourceWidth}×${result.sourceHeight}\n" +
+                                    "$cameraModeDiagnostics\n" +
                                     "YOLO26n W8A8 1280 / HTP: %.1f ms\n".format(inferenceMs) +
                                     "Objects: ${detections.size}\n$previewText\n" +
                                     (result.diagnostics ?: "No backend diagnostics") + "\n" +
@@ -445,6 +447,8 @@ class CameraAiTestActivity : ComponentActivity() {
                     actualAnalysisSize.width > 0 && actualAnalysisSize.height > 0) {
                     "CameraX returned an invalid negotiated resolution"
                 }
+                cameraModeDiagnostics =
+                    "Preview=$actualPreviewSize | Analysis=$actualAnalysisSize | AE FPS=$requestedFpsRange | displayRotation=$cameraDisplayRotationDegrees°"
                 statusView.text =
                     "Phone camera AI test\nLoading YOLO26n W8A8 1280 / HTP BURST diagnostic…\n" +
                     "Requested 1920×1080; negotiated Preview=$actualPreviewSize, Analysis=$actualAnalysisSize; AE FPS range=$requestedFpsRange."
