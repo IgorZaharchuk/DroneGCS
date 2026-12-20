@@ -7,7 +7,7 @@
 #endif
 layout(local_size_x = GMC_LK_LOCAL_SIZE, local_size_y = 1, local_size_z = 1) in;
 layout(set=0,binding=0,std430) readonly buffer PreviousPyramid { uint pixels[]; } prevImage;
-layout(set=0,binding=1,std430) readonly buffer CurrentPyramid { uint pixels[]; } currImage;
+layout(set=0,binding=1,std430) readonly buffer CurrentPyramid { uvec4 pixels4[]; } currImage;
 layout(set=0,binding=2,std430) readonly buffer PreviousScharr { uint packed[]; } prevGrad;
 layout(set=0,binding=3,std430) readonly buffer PreviousPoints { float xy[]; } points;
 layout(set=0,binding=4,std430) buffer FlowOutput { float values[]; } flow;
@@ -18,6 +18,7 @@ layout(push_constant) uniform Params {
     int levels;
     int pointCount;
     int tileCache;
+    int vectorizedLoads;
 } p;
 
 const int WIN=21;
@@ -59,7 +60,8 @@ int reflect101(int v,int n) {
 float grayAt(bool current,int level,int x,int y) {
     int w=p.widths[level],h=p.heights[level],off=p.offsets[level];
     x=reflect101(x,w); y=reflect101(y,h);
-    uint v=current?currImage.pixels[off+y*w+x]:prevImage.pixels[off+y*w+x];
+    int index=off+y*w+x;
+    uint v=current?currImage.pixels4[index>>2][index&3]:prevImage.pixels[index];
     return float(v&255u);
 }
 float grayBilinear(bool current,int level,vec2 pos) {
@@ -174,9 +176,32 @@ bool trackLevel(int level,vec2 previousPoint,vec2 startPoint,uint lane) {
                 for(uint t=lane;t<uint(22*22);t+=gl_WorkGroupSize.x)currentTile[t]=currentTileScratch[t];
                 barrier();
             } else if(currentTileLoadNeeded==1) {
-                for(uint t=lane;t<uint(22*22);t+=gl_WorkGroupSize.x) {
-                    int tx=int(t)%22, ty=int(t)/22;
-                    currentTile[t]=uint(grayAt(true,level,currentTileBase.x+tx,currentTileBase.y+ty));
+                if(p.vectorizedLoads!=0) {
+                    int width=p.widths[level],height=p.heights[level],off=p.offsets[level];
+                    for(uint chunk=lane;chunk<132u;chunk+=gl_WorkGroupSize.x) {
+                        int ty=int(chunk)/6;
+                        int tx=int(chunk%6u)*4;
+                        int gx=currentTileBase.x+tx,gy=currentTileBase.y+ty;
+                        if(tx<=18 && gx>=0 && gx+3<width && gy>=0 && gy<height) {
+                            int index=off+gy*width+gx;
+                            int aligned=index&~3;
+                            int shift=index&3;
+                            uvec4 lo=currImage.pixels4[aligned>>2];
+                            uvec4 hi=currImage.pixels4[(aligned>>2)+1];
+                            for(int k=0;k<4;k++) {
+                                int component=shift+k;
+                                currentTile[ty*22+tx+k]=component<4?lo[component]:hi[component-4];
+                            }
+                        } else {
+                            for(int k=0;k<4 && tx+k<22;k++)
+                                currentTile[ty*22+tx+k]=uint(grayAt(true,level,gx+k,gy));
+                        }
+                    }
+                } else {
+                    for(uint t=lane;t<uint(22*22);t+=gl_WorkGroupSize.x) {
+                        int tx=int(t)%22, ty=int(t)/22;
+                        currentTile[t]=uint(grayAt(true,level,currentTileBase.x+tx,currentTileBase.y+ty));
+                    }
                 }
                 barrier();
             }

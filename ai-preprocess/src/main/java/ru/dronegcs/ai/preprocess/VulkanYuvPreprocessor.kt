@@ -126,6 +126,12 @@ object VulkanYuvPreprocessor {
 
     private external fun nativeSetGmcLkWorkgroupSize(size: Int): Boolean
 
+    /** Test Lab only: enable aligned uvec4 reads while loading the shared LK tile. */
+    fun setGmcLkVectorizedLoads(enabled: Boolean): Boolean =
+        NativeYuvPreprocessor.available && nativeSetGmcLkVectorizedLoads(enabled)
+
+    private external fun nativeSetGmcLkVectorizedLoads(enabled: Boolean): Boolean
+
     /**
      * GPU-only corner top-400 and pyramidal LK. CPU receives only the final
      * compact flow records required by Rust similarity RANSAC.

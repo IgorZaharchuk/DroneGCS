@@ -103,7 +103,8 @@ struct Runtime {
     int gmcSortMode=1; // 0 = original per-pass bitonic; 1 = fused 256-lane workgroup bitonic
     int gmcLkMode=0; // 0 = shared-tree reference; 1 = subgroup arithmetic reductions
     int gmcLkTileMode=1;
-    int gmcLkWorkgroupSize=64; // 1 = refresh every iteration; 2 = reuse while integer tile origin is unchanged
+    int gmcLkWorkgroupSize=64;
+    int gmcLkVectorizedLoads=0; // 1 = refresh every iteration; 2 = reuse while integer tile origin is unchanged
     uint32_t gmcSubgroupSize=0;
     bool gmcSubgroupArithmetic=false;
     bool gmcInitialized=false,gmcInitAttempted=false;
@@ -359,7 +360,7 @@ bool initGmc(Runtime* r) {
     }
     if(properties.limits.maxPerStageDescriptorStorageBuffers<5 ||
        properties.limits.maxDescriptorSetStorageBuffers<5 ||
-       properties.limits.maxPushConstantsSize<60 ||
+       properties.limits.maxPushConstantsSize<64 ||
        properties.limits.maxComputeSharedMemorySize<12000 ||
        properties.limits.maxComputeWorkGroupInvocations<256 ||
        properties.limits.maxComputeWorkGroupSize[0]<256 ||
@@ -396,7 +397,7 @@ bool initGmc(Runtime* r) {
         sizeof(dronegcs::vulkan::VulkanGmcScharrSpirv),2,16,
         &r->gmcScharrShader,&r->gmcScharrDescriptorLayout,&r->gmcScharrPipelineLayout,&r->gmcScharrPipeline) ||
        !createGmcComputeStage(r,dronegcs::vulkan::VulkanGmcLkSpirv,
-        sizeof(dronegcs::vulkan::VulkanGmcLkSpirv),5,60,
+        sizeof(dronegcs::vulkan::VulkanGmcLkSpirv),5,64,
         &r->gmcLkShader,&r->gmcLkDescriptorLayout,&r->gmcLkPipelineLayout,&r->gmcLkPipeline)) return false;
 
     auto createLkVariant=[&](const uint32_t* code,size_t codeSize,VkShaderModule* module,VkPipeline* pipeline,const char* label){
@@ -498,10 +499,10 @@ struct GmcSortLocalParams { uint32_t stageSize,descending,mode; };
 struct GmcSelectParams { int32_t width,height,maxCandidates; };
 struct GmcPyrdownParams { int32_t width,height,outputWidth,outputHeight,srcOffset,dstOffset; };
 struct GmcScharrParams { int32_t width,height,srcOffset,dstOffset; };
-struct GmcLkParams { int32_t widths[4],heights[4],offsets[4],levels,pointCount,tileCache; };
+struct GmcLkParams { int32_t widths[4],heights[4],offsets[4],levels,pointCount,tileCache,vectorizedLoads; };
 static_assert(sizeof(GmcHalfParams)==24 && sizeof(GmcCornerParams)==16 && sizeof(GmcCompactParams)==12 &&
     sizeof(GmcSortParams)==12 && sizeof(GmcSortLocalParams)==12 && sizeof(GmcSelectParams)==12 &&
-    sizeof(GmcPyrdownParams)==24 && sizeof(GmcScharrParams)==16 && sizeof(GmcLkParams)==60,
+    sizeof(GmcPyrdownParams)==24 && sizeof(GmcScharrParams)==16 && sizeof(GmcLkParams)==64,
     "GMC push constant layout mismatch");
 
 bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
@@ -540,7 +541,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
        !ensureBuffer(r,&r->gmcMaximum,sizeof(uint32_t))||
        !ensureBuffer(r,&r->gmcCandidates,32768u*sizeof(uint32_t)*2u,VK_BUFFER_USAGE_TRANSFER_DST_BIT)||
        !ensureBuffer(r,&r->gmcCandidateCount,sizeof(uint32_t),VK_BUFFER_USAGE_TRANSFER_DST_BIT)||
-       !ensureBuffer(r,&r->gmcPyramid[slot],totalPixels*sizeof(uint32_t))||
+       !ensureBuffer(r,&r->gmcPyramid[slot],((totalPixels+3u)&~size_t(3u))*sizeof(uint32_t))||
        !ensureBuffer(r,&r->gmcGradients[slot],totalPixels*sizeof(uint32_t))||
        !ensureBuffer(r,&r->gmcPoints[slot],400u*2u*sizeof(float))||
        !ensureBuffer(r,&r->gmcFlow,400u*5u*sizeof(float)))return false;
@@ -805,7 +806,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
         for(int level=0;level<levels;level++){
             lp.widths[level]=widths[level]; lp.heights[level]=heights[level]; lp.offsets[level]=offsets[level];
         }
-        lp.levels=levels; lp.pointCount=r->gmcPointCounts[previousSlot]; lp.tileCache=r->gmcLkTileMode;
+        lp.levels=levels; lp.pointCount=r->gmcPointCounts[previousSlot]; lp.tileCache=r->gmcLkTileMode; lp.vectorizedLoads=r->gmcLkVectorizedLoads;
         vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,
             r->gmcLkMode==1?r->gmcLkSubgroupPipeline:(r->gmcLkWorkgroupSize==32?r->gmcLk32Pipeline:(r->gmcLkWorkgroupSize==128?r->gmcLk128Pipeline:r->gmcLkPipeline)));
         vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcLkPipelineLayout,0,1,
@@ -2225,6 +2226,18 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkWorkgroupSize
     if(!r||!initGmc(r))return JNI_FALSE;
     r->gmcLkWorkgroupSize=size;
     r->gmcLkMode=0;
+    r->gmcPreviousSlot=-1;
+    r->gmcPointCounts[0]=r->gmcPointCounts[1]=0;
+    r->gmcLevelCounts[0]=r->gmcLevelCounts[1]=0;
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkVectorizedLoads(JNIEnv*,jobject,jboolean enabled) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    Runtime* r=runtime();
+    if(!r||!initGmc(r))return JNI_FALSE;
+    r->gmcLkVectorizedLoads=enabled?1:0;
     r->gmcPreviousSlot=-1;
     r->gmcPointCounts[0]=r->gmcPointCounts[1]=0;
     r->gmcLevelCounts[0]=r->gmcLevelCounts[1]=0;
