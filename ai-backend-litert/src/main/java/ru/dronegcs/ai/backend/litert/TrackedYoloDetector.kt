@@ -120,18 +120,38 @@ class TrackedYoloDetector(context: Context) : Detector {
 
     private fun detectFrame(frame: VideoFrame): InferenceResult {
         check(initReport.startsWith("PASS | ")) { "Detector is not initialized" }
-        require(frame.pixelFormat == PixelFormat.NV21 && frame.planes.size == 1) {
-            "Tracker detector requires one packed NV21 plane"
-        }
-        val plane = frame.planes.single()
-        val input = plane.buffer
-        require(input.isDirect) { "NV21 input must be a direct ByteBuffer" }
         val startedNs = SystemClock.elapsedRealtimeNanos()
         val tensor = checkNotNull(output)
-        val nativeReport = VulkanYuvPreprocessor.runReducedCopyNv21Htp(
-            input, input.position(), input.limit(), plane.rowStride,
-            frame.width, frame.height, frame.rotationDegrees, inputSize, tensor,
-        )
+        val lumaPlane: ru.dronegcs.ai.core.FramePlane
+        val nativeReport = when (frame.pixelFormat) {
+            PixelFormat.NV21 -> {
+                require(frame.planes.size == 1) { "NV21 frame must contain one packed plane" }
+                val plane = frame.planes.single()
+                require(plane.buffer.isDirect) { "NV21 input must be a direct ByteBuffer" }
+                lumaPlane = plane
+                VulkanYuvPreprocessor.runReducedCopyNv21Htp(
+                    plane.buffer, plane.buffer.position(), plane.buffer.limit(), plane.rowStride,
+                    frame.width, frame.height, frame.rotationDegrees, inputSize, tensor,
+                )
+            }
+            PixelFormat.YUV_420_888 -> {
+                require(frame.planes.size == 3) { "YUV_420_888 frame must contain Y, U and V planes" }
+                val y = frame.planes[0]
+                val u = frame.planes[1]
+                val v = frame.planes[2]
+                require(listOf(y, u, v).all { it.buffer.isDirect }) {
+                    "YUV_420_888 planes must be direct ByteBuffers"
+                }
+                require(y.pixelStride == 1) { "Y plane pixelStride must be 1 for direct GMC input" }
+                lumaPlane = y
+                VulkanYuvPreprocessor.runReducedCopyYuv420Htp(
+                    y.buffer, y.buffer.position(), y.buffer.limit(), y.rowStride, y.pixelStride,
+                    u.buffer, u.buffer.position(), u.buffer.limit(), u.rowStride, u.pixelStride,
+                    v.buffer, v.buffer.position(), v.buffer.limit(), v.rowStride, v.pixelStride,
+                    frame.width, frame.height, frame.rotationDegrees, inputSize, tensor,
+                )
+            }
+        }
         check(nativeReport.startsWith("PASS | ") && nativeReport.contains("inputType=FastRPC") &&
             nativeReport.contains("nonCpuFullyAccelerated=yes") && nativeReport.contains("copiesToHtpInput=1")) {
             "FastRPC HTP inference failed: $nativeReport"
@@ -158,10 +178,10 @@ class TrackedYoloDetector(context: Context) : Detector {
         }
         val gmcStarted = SystemClock.elapsedRealtimeNanos()
         val gmcResult = VulkanYuvPreprocessor.processGmcFrameDirect(
-            luma = input,
-            offset = input.position(),
-            limit = input.limit(),
-            rowStride = plane.rowStride,
+            luma = lumaPlane.buffer,
+            offset = lumaPlane.buffer.position(),
+            limit = lumaPlane.buffer.limit(),
+            rowStride = lumaPlane.rowStride,
             width = frame.width,
             height = frame.height,
             flowOutput = gmcFlowOutput,
@@ -228,7 +248,7 @@ class TrackedYoloDetector(context: Context) : Detector {
             sourceRotationDegrees = frame.rotationDegrees,
             frameReceivedNs = frame.receivedAtNs,
             diagnostics = buildString {
-                append("Backend: NV21 → Vulkan CHW FP32 → one FastRPC copy → Qualcomm HTP\n")
+                append("Backend: ${if (frame.pixelFormat == PixelFormat.NV21) "NV21" else "YUV_420_888"} → Vulkan CHW FP32 → one FastRPC copy → Qualcomm HTP\n")
                 append("HTP/P3: $initReport\nStages: $nativeReport\n")
                 append("Tracked: ${tracked.size}/${detections.size} | P3 sample %.3f ms | tracker %.3f ms".format(
                     Locale.US, sampleMs, trackerMs,
