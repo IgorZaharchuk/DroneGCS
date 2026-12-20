@@ -132,10 +132,6 @@ internal object GmcLkAblationBenchmark {
                 if (frameMismatch) frameFlowMismatches++
             }
             val meanDelta = if (comparedPoints > 0) sumDelta / comparedPoints else Double.POSITIVE_INFINITY
-            check(validMismatch == 0 && meanDelta <= 0.02 && maxDelta <= 0.25) {
-                "Subgroup LK flow parity exceeded tolerance: validMismatch=$validMismatch meanPx=$meanDelta maxPx=$maxDelta"
-            }
-
             csv.bufferedWriter().use { writer ->
                 writer.appendLine("mode,frame,pts_ns,frame_crc32,flow_crc32,gmc_wall_ms,caller_cpu_ms,lk_gpu_ms,valid_flow,thermal_status,mean_flow_delta_px,max_flow_delta_px")
                 for (i in reference.indices) {
@@ -154,6 +150,9 @@ internal object GmcLkAblationBenchmark {
                         )
                     }
                 }
+            }
+            check(validMismatch == 0 && meanDelta <= 0.02 && maxDelta <= 0.25) {
+                "Subgroup LK flow parity exceeded tolerance: validMismatch=$validMismatch meanPx=$meanDelta maxPx=$maxDelta; CSV=${csv.name}"
             }
 
             val report = results.joinToString("\n") { result ->
