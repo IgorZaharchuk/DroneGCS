@@ -326,8 +326,8 @@ bool initGmc(Runtime* r) {
     vkGetPhysicalDeviceProperties(r->physical,&properties);
     if(properties.limits.maxPerStageDescriptorStorageBuffers<5 ||
        properties.limits.maxDescriptorSetStorageBuffers<5 ||
-       properties.limits.maxPushConstantsSize<56 ||
-       properties.limits.maxComputeSharedMemorySize<7000 ||
+       properties.limits.maxPushConstantsSize<60 ||
+       properties.limits.maxComputeSharedMemorySize<9000 ||
        properties.limits.maxComputeWorkGroupInvocations<256 ||
        properties.limits.maxComputeWorkGroupSize[0]<256 ||
        properties.limits.maxComputeWorkGroupSize[1]<16) {
@@ -363,7 +363,7 @@ bool initGmc(Runtime* r) {
         sizeof(dronegcs::vulkan::VulkanGmcScharrSpirv),2,16,
         &r->gmcScharrShader,&r->gmcScharrDescriptorLayout,&r->gmcScharrPipelineLayout,&r->gmcScharrPipeline) ||
        !createGmcComputeStage(r,dronegcs::vulkan::VulkanGmcLkSpirv,
-        sizeof(dronegcs::vulkan::VulkanGmcLkSpirv),5,56,
+        sizeof(dronegcs::vulkan::VulkanGmcLkSpirv),5,60,
         &r->gmcLkShader,&r->gmcLkDescriptorLayout,&r->gmcLkPipelineLayout,&r->gmcLkPipeline)) return false;
 
     VkShaderModuleCreateInfo localSortShaderInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
@@ -430,10 +430,10 @@ struct GmcSortLocalParams { uint32_t stageSize,descending,mode; };
 struct GmcSelectParams { int32_t width,height,maxCandidates; };
 struct GmcPyrdownParams { int32_t width,height,outputWidth,outputHeight,srcOffset,dstOffset; };
 struct GmcScharrParams { int32_t width,height,srcOffset,dstOffset; };
-struct GmcLkParams { int32_t widths[4],heights[4],offsets[4],levels,pointCount; };
+struct GmcLkParams { int32_t widths[4],heights[4],offsets[4],levels,pointCount,tileCache; };
 static_assert(sizeof(GmcHalfParams)==24 && sizeof(GmcCornerParams)==16 && sizeof(GmcCompactParams)==12 &&
     sizeof(GmcSortParams)==12 && sizeof(GmcSortLocalParams)==12 && sizeof(GmcSelectParams)==12 &&
-    sizeof(GmcPyrdownParams)==24 && sizeof(GmcScharrParams)==16 && sizeof(GmcLkParams)==56,
+    sizeof(GmcPyrdownParams)==24 && sizeof(GmcScharrParams)==16 && sizeof(GmcLkParams)==60,
     "GMC push constant layout mismatch");
 
 bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
@@ -737,7 +737,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
         for(int level=0;level<levels;level++){
             lp.widths[level]=widths[level]; lp.heights[level]=heights[level]; lp.offsets[level]=offsets[level];
         }
-        lp.levels=levels; lp.pointCount=r->gmcPointCounts[previousSlot];
+        lp.levels=levels; lp.pointCount=r->gmcPointCounts[previousSlot]; lp.tileCache=1;
         vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcLkPipeline);
         vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcLkPipelineLayout,0,1,
             &r->gmcLkDescriptorSet,0,nullptr);
@@ -2136,7 +2136,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcStatus(JNIEnv* env
     else if(!gRuntime->gmcInitAttempted) status="NOT_INITIALIZED | GMC pipelines are lazy and have not been requested";
     else if(!gRuntime->gmcInitialized) status="FAILED | "+gRuntime->error;
     else if(!gRuntime->error.empty()) status="FAILED | "+gRuntime->error;
-    else status="READY | Vulkan GMC half-gray + GPU NMS + "+std::string(gRuntime->gmcSortMode==0?"reference bitonic":"fused-workgroup bitonic")+" top-400 + GPU pyramidal LK | no intermediate readback; flow-only readback | maxCandidates=32768 | maxSelected=400";
+    else status="READY | Vulkan GMC half-gray + GPU NMS + "+std::string(gRuntime->gmcSortMode==0?"reference bitonic":"fused-workgroup bitonic")+" top-400 + GPU pyramidal LK with shared 22x22 current-patch tile cache | no intermediate readback; flow-only readback | maxCandidates=32768 | maxSelected=400";
     return env->NewStringUTF(status.c_str());
 }
 
