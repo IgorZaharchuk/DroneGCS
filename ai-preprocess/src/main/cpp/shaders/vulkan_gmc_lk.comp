@@ -33,7 +33,6 @@ shared float patchI[WIN*WIN];
 shared uint currentTile[22*22];
 shared uint currentTileScratch[22*22];
 shared ivec2 currentTileDelta;
-shared int currentTileIncremental;
 shared ivec2 currentTileBase;
 shared vec2 currentTileFrac;
 shared int currentTileValid;
@@ -163,7 +162,6 @@ bool trackLevel(int level,vec2 previousPoint,vec2 startPoint,uint lane,uint poin
                     any(notEqual(currentTileDelta,ivec2(0)));
                 currentTileLoadNeeded=(p.tileCache==1 || currentTileValid==0)?1:
                     (sameBase?0:((p.tileCache==3 && onePixelShift)?2:1));
-                currentTileIncremental=currentTileLoadNeeded==2?1:0;
                 if(currentTileLoadNeeded!=0)currentTileBase=requestedBase;
             }
             barrier();
@@ -234,7 +232,7 @@ bool trackLevel(int level,vec2 previousPoint,vec2 startPoint,uint lane,uint poin
         }
         reductionB[lane]=localB;
         barrier();
-        for(uint stride=32u;stride>0u;stride>>=1u) {
+        for(uint stride=gl_WorkGroupSize.x>>1u;stride>0u;stride>>=1u) {
             if(lane<stride)reductionB[lane]+=reductionB[lane+stride];
             barrier();
         }
