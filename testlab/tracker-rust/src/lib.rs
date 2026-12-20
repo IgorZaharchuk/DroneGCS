@@ -317,6 +317,51 @@ pub extern "system" fn Java_ru_dronegcs_testlab_UltralyticsTrackerNative_nativeD
 
 #[allow(non_snake_case)]
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_ru_dronegcs_testlab_UltralyticsTrackerNative_nativeEstimateGmcWarp(
+    mut env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
+    flow_rows: jni::objects::JFloatArray<'_>,
+    output_warp: jni::objects::JFloatArray<'_>,
+) -> jni::sys::jint {
+    use jni::JNIEnv;
+    fn fail(env: &mut JNIEnv<'_>, message: &str) -> jni::sys::jint {
+        let _ = env.throw_new("java/lang/IllegalArgumentException", message);
+        -1
+    }
+    let flow_len = match env.get_array_length(&flow_rows) {
+        Ok(value) => value as usize,
+        Err(error) => return fail(&mut env, &error.to_string()),
+    };
+    if flow_len % 4 != 0 {
+        return fail(&mut env, "GMC RANSAC input must contain four floats per correspondence");
+    }
+    let output_len = match env.get_array_length(&output_warp) {
+        Ok(value) => value as usize,
+        Err(error) => return fail(&mut env, &error.to_string()),
+    };
+    if output_len < 6 {
+        return fail(&mut env, "GMC warp output must contain six floats");
+    }
+    let mut raw = vec![0.0_f32; flow_len];
+    if let Err(error) = env.get_float_array_region(&flow_rows, 0, &mut raw) {
+        return fail(&mut env, &error.to_string());
+    }
+    let pairs: Vec<[f32; 4]> = raw.chunks_exact(4)
+        .map(|row| [row[0], row[1], row[2], row[3]])
+        .collect();
+    let warp = gmc::estimate_external_flow(&pairs);
+    let output = [
+        warp[0][0] as f32, warp[0][1] as f32, warp[0][2] as f32,
+        warp[1][0] as f32, warp[1][1] as f32, warp[1][2] as f32,
+    ];
+    if let Err(error) = env.set_float_array_region(&output_warp, 0, &output) {
+        return fail(&mut env, &error.to_string());
+    }
+    0
+}
+
+#[allow(non_snake_case)]
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_ru_dronegcs_testlab_UltralyticsTrackerNative_nativeUpdate(
     mut env: jni::JNIEnv<'_>,
     _class: jni::objects::JClass<'_>,

@@ -14,6 +14,9 @@ public final class UltralyticsTrackerNative {
     public static native void nativeReset(long handle);
     public static native void nativeDestroy(long handle);
 
+    /** Fit CPU similarity RANSAC to compact GPU-produced GMC flow pairs. */
+    public static native int nativeEstimateGmcWarp(float[] flowPairs, float[] outputWarp);
+
     /**
      * Detection rows are [x1, y1, x2, y2, confidence, classId].
      * Output rows are [detectionIndex, x1, y1, x2, y2, confidence, classId];
