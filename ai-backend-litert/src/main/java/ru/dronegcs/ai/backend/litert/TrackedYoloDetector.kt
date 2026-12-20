@@ -27,11 +27,9 @@ import kotlin.math.sqrt
  * FastRPC one-copy -> HTP path and detector-native P3 descriptors for Ultralytics tracking.
  * Sparse optical-flow GMC and loose-NMS recovery are shared with Test Lab.
  */
-class TrackedYoloDetector(
-    context: Context,
-    private val inputSize: Int,
-    private val modelAsset: String,
-) : Detector {
+class TrackedYoloDetector(context: Context) : Detector {
+    private val inputSize = 1280
+    private val modelAsset = "yolo26n-1280-w8a8-ultralytics-tracker.tflite"
     private val appContext = context.applicationContext
     private val modelFile = File(appContext.cacheDir, "dronegcs-$modelAsset")
     private val candidateCount = candidatesFor(inputSize)
@@ -63,9 +61,6 @@ class TrackedYoloDetector(
 
     override fun initialize() {
         check(!closed && initReport == "Not initialized")
-        require(inputSize == 1280 && modelAsset == "yolo26n-1280-w8a8-ultralytics-tracker.tflite") {
-            "Production supports only YOLO26n W8A8 1280"
-        }
         check(VulkanYuvPreprocessor.deviceInfo().startsWith("READY | ")) {
             "Vulkan unavailable: ${VulkanYuvPreprocessor.deviceInfo()}"
         }
