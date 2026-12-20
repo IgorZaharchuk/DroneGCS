@@ -15,7 +15,6 @@ import android.os.Bundle
 import android.content.res.Configuration
 import android.os.SystemClock
 import android.util.Size
-import android.util.Rational
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -39,8 +38,6 @@ import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
-import androidx.camera.core.UseCaseGroup
-import androidx.camera.core.ViewPort
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -83,6 +80,10 @@ class CameraAiTestActivity : ComponentActivity() {
     private var lastCaptureCount = 0L
     private var lastFileLogAtMs = 0L
     private val captureFrameCount = java.util.concurrent.atomic.AtomicLong(0L)
+    private val acquiredFrameCount = java.util.concurrent.atomic.AtomicLong(0L)
+    private val rejectedFrameCount = java.util.concurrent.atomic.AtomicLong(0L)
+    private val submittedFrameCount = java.util.concurrent.atomic.AtomicLong(0L)
+    @Volatile private var detectorInitializationStage = "Waiting for detector initialization"
     @Volatile private var cameraTimestampSource = "UNKNOWN"
     @Volatile private var cameraDisplayRotationDegrees = 0
     @Volatile private var cameraModeDiagnostics = "Camera mode: pending"
@@ -322,11 +323,13 @@ class CameraAiTestActivity : ComponentActivity() {
 
                 frameProcessor = LatestFrameProcessor(
                     detector = TrackedYoloDetector(this) { stage ->
+                        detectorInitializationStage = stage
                         AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_ai_init_stage", "stage=$stage")
                         runOnUiThread {
-                            statusView.text = "Phone camera AI test\\n$stage…\\n" +
-                                "$cameraModeDiagnostics\\n" +
-                                "Captured frames: ${captureFrameCount.get()} | AI results: $receivedFrames"
+                            statusView.text = "Phone camera AI test\n$stage…\n" +
+                                "$cameraModeDiagnostics\n" +
+                                "Captured: ${captureFrameCount.get()} | acquired: ${acquiredFrameCount.get()} | " +
+                                "submitted: ${submittedFrameCount.get()} | rejected: ${rejectedFrameCount.get()} | AI results: $receivedFrames"
                         }
                     },
                     onResult = { result ->
@@ -433,24 +436,56 @@ class CameraAiTestActivity : ComponentActivity() {
                 )
 
                 analysis.setAnalyzer(cameraExecutor) { image ->
-                    captureFrameCount.incrementAndGet()
+                    val captured = captureFrameCount.incrementAndGet()
                     val processor = frameProcessor
                     if (processor == null) {
                         image.close()
                     } else {
-                        val frame = try {
-                            CameraXVideoFrame.acquire(image)
+                        try {
+                            val crop = image.cropRect
+                            val planes = image.planes
+                            val frame = CameraXVideoFrame(image)
+                            acquiredFrameCount.incrementAndGet()
+                            if (captured <= 3L) {
+                                AppFileLogger.log(
+                                    this@CameraAiTestActivity,
+                                    "phone_camera_frame_geometry",
+                                    "image=${image.width}x${image.height}; crop=${crop.left},${crop.top},${crop.right},${crop.bottom}; " +
+                                        "planes=${planes.size}; y_pixel_stride=${planes.getOrNull(0)?.pixelStride}; " +
+                                        "y_row_stride=${planes.getOrNull(0)?.rowStride}; rotation=${image.imageInfo.rotationDegrees}"
+                                )
+                            }
+                            processor.submit(frame)
+                            val submitted = submittedFrameCount.incrementAndGet()
+                            if (captured % 120L == 0L) {
+                                val detail = "captured=$captured; acquired=${acquiredFrameCount.get()}; " +
+                                    "submitted=$submitted; rejected=${rejectedFrameCount.get()}; " +
+                                    "processor_submitted=${processor.submittedFrames}; replaced=${processor.replacedFrames}; " +
+                                    "ai_results=$receivedFrames; stage=$detectorInitializationStage"
+                                AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_frame_flow", detail)
+                                runOnUiThread {
+                                    if (receivedFrames == 0L) {
+                                        statusView.text = "Phone camera AI test\n$detectorInitializationStage\n" +
+                                            "$cameraModeDiagnostics\n" + detail.replace("; ", "\n")
+                                    }
+                                }
+                            }
                         } catch (error: Throwable) {
+                            rejectedFrameCount.incrementAndGet()
                             processor.close()
                             frameProcessor = null
+                            AppFileLogger.log(
+                                this@CameraAiTestActivity,
+                                "phone_camera_frame_acquire_failed",
+                                "error=${error.javaClass.simpleName}: ${error.message}; captured=$captured; " +
+                                    "acquired=${acquiredFrameCount.get()}; rejected=${rejectedFrameCount.get()}",
+                                "ERROR",
+                            )
                             runOnUiThread {
                                 detectionOverlay.setDetections(emptyList(), 0, 0, 0)
-                                AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_frame_acquire_failed", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
-                            statusView.text = "Camera YUV_420_888 frame acquisition failed: ${error.message}"
+                                statusView.text = "Camera YUV_420_888 frame acquisition failed: ${error.message}"
                             }
-                            null
                         }
-                        if (frame == null) image.close() else processor.submit(frame)
                     }
                 }
 
@@ -551,25 +586,11 @@ class CameraAiTestActivity : ComponentActivity() {
         displayRotation: Int,
         unbindAll: Boolean,
     ) {
-        val viewportWidth = previewView.width
-        val viewportHeight = previewView.height
-        check(viewportWidth > 0 && viewportHeight > 0) {
-            "PreviewView has no laid-out size: ${viewportWidth}×${viewportHeight}"
-        }
-        // One shared CameraX ViewPort gives Preview and ImageAnalysis the same
-        // FILL_CENTER crop. This makes source-frame boxes directly comparable to
-        // the visible preview after the per-frame rotation is applied.
-        val viewPort = ViewPort.Builder(
-            Rational(viewportWidth, viewportHeight),
-            displayRotation,
-        ).setScaleType(ViewPort.FILL_CENTER).build()
-        val group = UseCaseGroup.Builder()
-            .setViewPort(viewPort)
-            .addUseCase(preview)
-            .addUseCase(analysis)
-            .build()
+        // Match the previously validated independent Preview/Analysis binding.
+        // A shared ViewPort can alter crop geometry and chroma alignment for the
+        // direct YUV 4:2:0 GPU input path.
         if (unbindAll) provider.unbindAll() else provider.unbind(preview, analysis)
-        provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, group)
+        provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
     }
 
     private fun surfaceRotationDegrees(rotation: Int): Int = when (rotation) {
@@ -594,13 +615,40 @@ class CameraAiTestActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    private class CameraXVideoFrame private constructor(
+    private class CameraXVideoFrame(
         private val image: ImageProxy,
-        override val width: Int,
-        override val height: Int,
-        override val planes: List<FramePlane>,
     ) : VideoFrame {
+        private val crop = image.cropRect
+        override val width: Int = crop.width()
+        override val height: Int = crop.height()
+        override val planes: List<FramePlane> = image.planes.mapIndexed { index, plane ->
+            // Preserve native CameraX YUV planes and their strides, as in the
+            // previously working direct ImageProxy path.
+            val chromaPlane = index > 0
+            val left = if (chromaPlane) crop.left / 2 else crop.left
+            val top = if (chromaPlane) crop.top / 2 else crop.top
+            val buffer = plane.buffer.duplicate().apply {
+                position(position() + top * plane.rowStride + left * plane.pixelStride)
+            }
+            FramePlane(buffer, plane.rowStride, plane.pixelStride)
+        }
         private val released = AtomicBoolean(false)
+
+        init {
+            require(width > 0 && height > 0 && width % 2 == 0 && height % 2 == 0) {
+                "Camera YUV crop must have positive even dimensions: ${width}x${height}"
+            }
+            require(crop.left % 2 == 0 && crop.top % 2 == 0) {
+                "Camera YUV crop origin must be chroma-aligned: left=${crop.left}, top=${crop.top}"
+            }
+            require(image.planes.size == 3) {
+                "Expected three YUV_420_888 planes, got ${image.planes.size}"
+            }
+            require(image.planes[0].pixelStride == 1) {
+                "Camera Y plane must have pixelStride=1; got ${image.planes[0].pixelStride}"
+            }
+        }
+
         override val pixelFormat: PixelFormat = PixelFormat.YUV_420_888
         override val timestampNs: Long get() = image.imageInfo.timestamp
         override val receivedAtNs: Long = SystemClock.elapsedRealtimeNanos()
@@ -608,37 +656,6 @@ class CameraAiTestActivity : ComponentActivity() {
 
         override fun close() {
             if (released.compareAndSet(false, true)) image.close()
-        }
-
-        companion object {
-            fun acquire(image: ImageProxy): CameraXVideoFrame? {
-                val crop = image.cropRect
-                val width = crop.width()
-                val height = crop.height()
-                if (width <= 0 || height <= 0 || width % 2 != 0 || height % 2 != 0 ||
-                    crop.left % 2 != 0 || crop.top % 2 != 0 || image.planes.size != 3
-                ) return null
-                val source = image.planes
-                val y = source[0]
-                val u = source[1]
-                val v = source[2]
-                if (y.pixelStride != 1) {
-                    throw IllegalArgumentException("Camera Y plane must have pixelStride=1; got ${y.pixelStride}")
-                }
-                fun croppedPlane(plane: ImageProxy.PlaneProxy, left: Int, top: Int): FramePlane {
-                    val buffer = plane.buffer.duplicate()
-                    val offset = buffer.position() + top * plane.rowStride + left * plane.pixelStride
-                    require(offset <= buffer.limit()) { "Camera plane crop starts outside its buffer" }
-                    buffer.position(offset)
-                    return FramePlane(buffer, plane.rowStride, plane.pixelStride)
-                }
-                val planes = listOf(
-                    croppedPlane(y, crop.left, crop.top),
-                    croppedPlane(u, crop.left / 2, crop.top / 2),
-                    croppedPlane(v, crop.left / 2, crop.top / 2),
-                )
-                return CameraXVideoFrame(image, width, height, planes)
-            }
         }
     }
 }
