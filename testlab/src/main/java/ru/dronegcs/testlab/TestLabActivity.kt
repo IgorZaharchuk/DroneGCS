@@ -536,8 +536,8 @@ class TestLabActivity : Activity() {
                     logFile = sessionLogFile,
                     telemetryFile = telemetryFile,
                     trackerCsvFile = File(filesDir, "ultralytics-tracker-video.csv"),
-                    gmcSortCsvFiles = filesDir.listFiles { file ->
-                        file.isFile && (file.name.startsWith("gmc-sort-ablation-") || file.name.startsWith("gmc-lk-ablation-")) && file.name.endsWith(".csv", ignoreCase = true)
+                    gmcLkOptimizationCsvFiles = filesDir.listFiles { file ->
+                        file.isFile && file.name.startsWith("gmc-lk-optimization-") && file.name.endsWith(".csv", ignoreCase = true)
                     }?.sortedBy { it.name }.orEmpty(),
                 )
                 runOnUiThread {

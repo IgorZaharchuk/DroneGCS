@@ -41,18 +41,11 @@ internal object TestCatalog {
             GmcVulkanVideoBenchmark.run(context, shouldStop)
         },
         LabTest(
-            "gmc-sort-ablation",
+            "gmc-lk-optimization-benchmark",
             "AI tracking research",
-            "Same-frame comparison of reference bitonic and fused 256-lane GPU bitonic corner selection",
+            "Interleaved A/B of LK tile reuse, incremental updates, 32/64/128 workgroups, vectorized loads and convergence early-exit; checks flow parity and Rust RANSAC camera motion",
         ) { context, shouldStop ->
-            GmcSortAblationBenchmark.run(context, shouldStop)
-        },
-        LabTest(
-            "gmc-lk-ablation",
-            "AI tracking research",
-            "Same-frame comparison of shared-tree and subgroup-arithmetic pyramidal LK reductions",
-        ) { context, shouldStop ->
-            GmcLkAblationBenchmark.run(context, shouldStop)
+            GmcLkOptimizationBenchmark.run(context, shouldStop)
         },
         LabTest(
             "ultralytics-tracker-video-benchmark",
