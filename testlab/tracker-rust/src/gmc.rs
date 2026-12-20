@@ -643,10 +643,10 @@ mod tests {
     }
 
     #[test]
-    fn external_flow_rejects_insufficient_pairs_when_tracking() {
+    fn external_flow_uses_identity_when_tracking_with_insufficient_pairs() {
         let mut gmc = Gmc::default();
         let pairs = [[1.0, 1.0, 2.0, 2.0]; 4];
-        assert_eq!(gmc.apply_external_flow(&pairs, true), None);
+        assert_eq!(gmc.apply_external_flow(&pairs, true), Some(IDENTITY));
     }
 
     #[test]
