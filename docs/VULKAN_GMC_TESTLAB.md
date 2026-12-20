@@ -16,13 +16,13 @@ Out of scope:
 The reference is `testlab/tracker-rust/src/gmc.rs`:
 - luma is reduced to half resolution;
 - up to 400 corners are selected with quality level 0.01 and 3x3 structure-tensor response;
-- pyramidal LK uses a 21x21 window, up to 3 pyramid levels, 30 iterations and epsilon 0.01;
+- pyramidal LK uses a 21x21 window, up to 3 pyramid reductions (4 images total), 30 iterations and epsilon 0.01;
 - a similarity transform is estimated from valid point pairs by the existing CPU RANSAC;
 - translation is scaled back to full-resolution coordinates.
 
 GPU output must preserve the same coordinate convention: point pairs are in half-resolution image coordinates. CPU RANSAC and warp scaling remain unchanged.
 
-## Planned GPU stages
+## GPU stages
 
 Implemented in the Test Lab-only lazy pipelines of the existing Vulkan YUV Runtime (same VkInstance/VkDevice/queue):
 - `vulkan_gmc_half_gray.comp`: luma-plane resampling to CPU-reference half-size grayscale, including row stride and round-to-even fixed-point weights.
@@ -39,19 +39,13 @@ The Kotlin/JNI direct-luma API runs these stages, retains double-buffered pyrami
 3. Compute corner scores, threshold at 1% of the frame maximum, perform 3x3 local-maximum suppression and select the strongest 400 points (implemented; candidate overflow fails closed; Test Lab resets GPU history and uses CPU GMC fallback).
 4. Run sparse pyramidal Lucas-Kanade on GPU using the existing 21x21 / up-to-3-level / 30-iteration settings (implemented with FP32 arithmetic; fixed-point parity still requires validation).
 5. Read back at most 400 compact point correspondences/statuses (implemented).
-6. Pass valid pairs into the existing Rust similarity RANSAC; keep the warp fit and tracker state on CPU (implemented for Test Lab).
-6. Keep CPU RANSAC, similarity fitting, Kalman filtering, association, lifecycle and track IDs unchanged. GPU flow is passed through a Test Lab-only tracker API; CPU luma GMC remains the fallback/reference when GPU processing fails or fewer than five valid LK pairs remain. The Test Lab resets GPU temporal history before CPU fallback.
+6. Pass valid pairs into the existing Rust similarity RANSAC; keep the warp fit and tracker state on CPU. GPU flow is passed through a Test Lab-only tracker API; CPU luma GMC remains the fallback/reference when GPU processing fails or fewer than five valid LK pairs remain. The Test Lab resets GPU temporal history before CPU fallback. Kalman filtering, association, lifecycle and track IDs are unchanged.
 
 The previous frame pyramid and selected corners should remain in persistent GPU buffers between calls. A reset or frame-size change clears GMC history.
 
-## Feature switches
+## Future ablation work
 
-The Test Lab benchmark should independently switch:
-- GPU pyramid;
-- GPU corner detection;
-- GPU LK.
-
-CPU stages remain available as reference. The initial comparison must include CPU reference, full GPU GMC, and one-stage-at-a-time GPU ablations. The default production path must not change.
+The current Test Lab path runs the full GPU image pipeline. Follow-up ablations should independently disable GPU pyramid, corner detection and LK, while retaining the CPU reference. Compare CPU reference, full GPU GMC and one-stage-at-a-time variants. The default production path must not change.
 
 ## Correctness and performance gates
 
