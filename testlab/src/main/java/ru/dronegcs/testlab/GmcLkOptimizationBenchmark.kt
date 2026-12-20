@@ -74,7 +74,7 @@ internal object GmcLkOptimizationBenchmark {
             baseline to Config(
                 "combined-tile-reuse-incremental-workgroup-128",
                 workgroup = 128,
-                tileMode = 4,
+                tileMode = 3,
             ),
         )
         val summaries = ArrayList<String>()

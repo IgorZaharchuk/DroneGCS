@@ -102,7 +102,7 @@ struct Runtime {
     int gmcPreviousSlot=-1,gmcPointCounts[2]{};
     int gmcSortMode=1; // 0 = original per-pass bitonic; 1 = fused 256-lane workgroup bitonic
     int gmcLkMode=0; // 0 = shared-tree reference; 1 = subgroup arithmetic reductions
-    int gmcLkTileMode=1; // 1 = full refresh; 2 = same-origin reuse; 3 = incremental shift; 4 = reuse + incremental shift
+    int gmcLkTileMode=1; // 1 = full refresh; 2 = same-origin reuse; 3 = same-origin reuse + incremental one-pixel shift
     int gmcLkWorkgroupSize=64;
     int gmcLkVectorizedLoads=0;
     int gmcLkEarlyExit=1; // 1 = convergence exit; 0 = full 30-iteration reference
@@ -2224,7 +2224,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkMode(JNIEnv*,
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkTileMode(JNIEnv*,jobject,jint mode) {
-    if(mode<1||mode>4)return JNI_FALSE;
+    if(mode<1||mode>3)return JNI_FALSE;
     std::lock_guard<std::mutex> lock(gMutex);
     Runtime* r=runtime();
     if(!r||!initGmc(r))return JNI_FALSE;

@@ -85,7 +85,7 @@ Assess spatial coverage, not just score ordering: report occupied image-grid cel
 The standalone `gmc-lk-ablation` and `gmc-sort-ablation` entries are replaced by one Test Lab entry: `gmc-lk-optimization-benchmark`. The current shared-tree LK reduction remains the baseline; subgroup arithmetic is disabled and is not part of the selected path.
 
 The focused suite compares the baseline against one combined candidate, selected from the preceding independent measurements:
-- combined candidate: 128-lane shared-tree workgroup plus tile reuse (skip reload when the integer LK window origin is unchanged) and incremental update (for a one-pixel shift, preserve the overlap and load only the newly exposed strip). The combined mode uses tileCache=4; larger shifts still trigger a full refresh.
+- combined candidate: 128-lane shared-tree workgroup plus tile reuse (skip reload when the integer LK window origin is unchanged) and incremental update (for a one-pixel shift, preserve the overlap and load only the newly exposed strip). The existing tileCache=3 mode already combines same-origin reuse and incremental one-pixel updates; larger shifts trigger a full refresh.
 - workgroup-size selection: the combined candidate uses the existing 128-lane shader; the reference remains 64 lanes. The rejected 32-lane candidate is not rerun.
 - convergence profiling remains enabled in the CSV; early-exit behavior is held constant between reference and candidate so the combined tile/workgroup effect is isolated.
 
@@ -132,4 +132,4 @@ No performance claim is accepted from shader timing alone. End-to-end CPU saving
 
 ### Combined LK candidate retest
 
-The focused A/B run contains exactly one candidate: combined-tile-reuse-incremental-workgroup-128 (tileCache=4, workgroup=128, vectorized loads disabled, existing convergence early-exit unchanged). The reference is baseline-shared-tree (tileCache=1, workgroup=64). It retains the existing AB/BA eight-frame block interleave, matching PTS/source CRC checks, flow endpoint and valid-mask gates, 4x4 corner coverage, per-level iteration counters, thermal telemetry and Rust RANSAC warp comparison. No production path, subgroup reduction, FastRPC transport or zero-copy behavior changes.
+The focused A/B run contains exactly one candidate: combined-tile-reuse-incremental-workgroup-128 (tileCache=3, workgroup=128, vectorized loads disabled, existing convergence early-exit unchanged). The reference is baseline-shared-tree (tileCache=1, workgroup=64). It retains the existing AB/BA eight-frame block interleave, matching PTS/source CRC checks, flow endpoint and valid-mask gates, 4x4 corner coverage, per-level iteration counters, thermal telemetry and Rust RANSAC warp comparison. No production path, subgroup reduction, FastRPC transport or zero-copy behavior changes.

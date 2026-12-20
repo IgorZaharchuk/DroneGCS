@@ -114,9 +114,9 @@ object VulkanYuvPreprocessor {
 
     private external fun nativeSetGmcLkMode(mode: Int): Boolean
 
-    /** Test Lab only: 1 = full refresh; 2 = same-origin reuse; 3 = incremental one-pixel shift; 4 = reuse plus incremental one-pixel shift. */
+    /** Test Lab only: 1 = full refresh; 2 = same-origin reuse; 3 = same-origin reuse plus incremental one-pixel shift. */
     fun setGmcLkTileMode(mode: Int): Boolean =
-        mode in 1..4 && NativeYuvPreprocessor.available && nativeSetGmcLkTileMode(mode)
+        mode in 1..3 && NativeYuvPreprocessor.available && nativeSetGmcLkTileMode(mode)
 
     private external fun nativeSetGmcLkTileMode(mode: Int): Boolean
 
