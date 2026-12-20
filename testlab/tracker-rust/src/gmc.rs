@@ -2,10 +2,9 @@
 
 //! Camera motion by sparse optical flow, `GMC(method="sparseOptFlow")` in Ultralytics.
 //!
-//! On a half-size grayscale frame, corners are detected and followed by a pyramidal
-//! Lucas–Kanade sparse flow, then a RANSAC partial-affine transform is fitted. The optical-flow,
-//! corner scoring and robust-fit stages are ported from the pinned upstream implementation.
-//! The Android adapter supplies the Y plane directly instead of converting NV21 to RGB.
+//! Production receives compact sparse LK pairs from the Vulkan GPU and fits the camera-motion
+//! transform with Rust RANSAC. The CPU luma/LK implementation below is test-only reference code;
+//! it is not compiled into the production library and is never a runtime fallback.
 
 use super::Warp;
 use rayon::prelude::*;
@@ -534,8 +533,8 @@ impl Gmc {
         Some(warp)
     }
 
-    /// Estimate frame-to-frame camera motion from a luma plane (Y of NV21/YUV_420_888).
-    /// The luma buffer is borrowed for this call; it is not retained after pyramid creation.
+    /// Test-only CPU reference GMC. Production builds do not compile this method.
+    #[cfg(test)]
     pub(super) fn apply_luma(
         &mut self,
         data: &[u8],
