@@ -170,6 +170,7 @@ bool trackLevel(int level,vec2 previousPoint,vec2 startPoint,uint lane) {
         // Coarse-level early-out already placed the accepted point in trackResult.
         if(level==0)trackOk=!outside(nextPoint-vec2(float(HALF)),level)?1:0;
         else trackOk=1;
+        trackResult=nextPoint;
     }
     barrier();
     return trackOk!=0;
