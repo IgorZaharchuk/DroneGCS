@@ -617,7 +617,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
        (runLk&&!invalidate(r,r->gmcFlow)))return false;
 
     const uint32_t candidateCount=*static_cast<const uint32_t*>(r->gmcCandidateCount.mapped);
-    if(candidateCount>std::min<size_t>(pixels,4096u)){
+    if(candidateCount>std::min<size_t>(pixels,32768u)){
         r->error="GMC compact candidate capacity exceeded; use CPU GMC fallback";return false;
     }
     struct Candidate { uint32_t scoreBits,index; };
