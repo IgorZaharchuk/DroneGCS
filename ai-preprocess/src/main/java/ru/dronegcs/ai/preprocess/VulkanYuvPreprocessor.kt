@@ -104,6 +104,11 @@ object VulkanYuvPreprocessor {
 
     private external fun nativeGmcTimingInfo(): String
 
+    /** Test Lab only: 0 = reference bitonic; 1 = fused 256-lane workgroup bitonic. */
+    fun setGmcSortMode(mode: Int): Boolean = mode in 0..1 && NativeYuvPreprocessor.available && nativeSetGmcSortMode(mode)
+
+    private external fun nativeSetGmcSortMode(mode: Int): Boolean
+
     /**
      * GPU-only corner top-400 and pyramidal LK. CPU receives only the final
      * compact flow records required by Rust similarity RANSAC.
