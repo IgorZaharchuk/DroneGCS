@@ -346,16 +346,16 @@ internal object GmcCameraMotionBenchmark {
                                 ).joinToString(","),
                             )
                         }
+                        if (frameNo % 10 == 0) TestLabProgress.report(
+                            "GMC motion · ${scenario.name}",
+                            "wall=${fmt(wallMs)} ms; validLK=$validCount; " +
+                                "RANSAC=${estimate?.inliers ?: 0}/${estimate?.pairs ?: 0}; thermal=${thermalName(finalThermal)}",
+                            scenarioIndex + 1, scenarios.size, frameNo + 1, WARMUP + MEASURE,
+                        )
                         previousPose = pose
                     } finally {
                         frame.close()
                     }
-                    if (frameNo % 10 == 0) TestLabProgress.report(
-                        "GMC motion · ${scenario.name}",
-                        "wall=${fmt(wallMsOrZero(wall, frameNo, WARMUP))} ms; validLK=$validCount; " +
-                            "RANSAC=${estimate?.inliers ?: 0}/${estimate?.pairs ?: 0}; thermal=${thermalName(finalThermal)}",
-                        scenarioIndex + 1, scenarios.size, frameNo + 1, WARMUP + MEASURE,
-                    )
                 }
             }
         }
