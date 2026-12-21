@@ -179,6 +179,18 @@ private fun UsbDiagnosticsScreen(
                 Text("Open UVC camera test")
             }
 
+            // The shared Production home screen exposes the lab-only diagnostics entry
+            // only in the separate Test Lab applicationId.
+            if (context.packageName == "ru.dronegcs.testlab") {
+                Button(onClick = {
+                    context.startActivity(
+                        Intent().setClassName(context, "ru.dronegcs.testlab.TestLabActivity")
+                    )
+                }) {
+                    Text("Open Test Lab diagnostics and tests")
+                }
+            }
+
             if (devices.isEmpty()) {
                 Text("No USB devices detected.")
             } else {
