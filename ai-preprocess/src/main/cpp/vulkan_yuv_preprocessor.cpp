@@ -520,7 +520,10 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
         r->error="Invalid GMC luma dimensions or frame exceeds 2M half-resolution pixels"; return false;
     }
     const size_t required=size_t(height-1)*size_t(rowStride)+size_t(width-1)*size_t(pixelStride)+1u;
-    if(inputBytes<required||required>UINT32_MAX){r->error="GMC luma plane bounds or allocation overflow";return false;}
+    const size_t copyBytes=pixelStride==2?size_t(height)*size_t(rowStride):required;
+    if(inputBytes<required||copyBytes>inputBytes||copyBytes>UINT32_MAX){
+        r->error="GMC luma plane bounds or allocation overflow";return false;
+    }
     if(!flowOutput||env->GetArrayLength(flowOutput)<2000){r->error="GMC flow output must contain at least 2000 floats";return false;}
 
     int widths[4]={halfWidth,0,0,0},heights[4]={halfHeight,0,0,0},offsets[4]={0,0,0,0};
@@ -541,7 +544,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     const size_t pixels=size_t(halfWidth)*size_t(halfHeight);
     const int previousSlot=r->gmcPreviousSlot;
     const int slot=previousSlot<0?0:1-previousSlot;
-    if(!ensureBuffer(r,&r->gmcLuma,required)||
+    if(!ensureBuffer(r,&r->gmcLuma,copyBytes)||
        !ensureBuffer(r,&r->gmcScores,pixels*sizeof(uint32_t))||
        !ensureBuffer(r,&r->gmcMaximum,sizeof(uint32_t))||
        !ensureBuffer(r,&r->gmcCandidates,32768u*sizeof(uint32_t)*2u,VK_BUFFER_USAGE_TRANSFER_DST_BIT)||
@@ -561,7 +564,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
         if(runLk&&!ensureBuffer(r,&r->gmcPoints[previousSlot],400u*2u*sizeof(float)))return false;
     }
 
-    std::memcpy(r->gmcLuma.mapped,luma,required);
+    std::memcpy(r->gmcLuma.mapped,luma,copyBytes);
     *static_cast<uint32_t*>(r->gmcMaximum.mapped)=0u;
     if(!flush(r,r->gmcLuma)||!flush(r,r->gmcMaximum))return false;
 
