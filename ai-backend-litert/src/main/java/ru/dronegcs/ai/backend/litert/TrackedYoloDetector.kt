@@ -297,8 +297,8 @@ class TrackedYoloDetector(
                     PixelFormat.YUV_420_888 -> null // Three independently-strided planes; no single packed size.
                 }
                 append("Input: $inputFormat | ${frame.width}×${frame.height}" +
-                    (packedBytes?.let { " | $it bytes" } ?: " | 3 planes") + "\\n")
-                append("Backend: $inputFormat → Vulkan CHW FP32 → one FastRPC copy → Qualcomm HTP\\n")
+                    (packedBytes?.let { " | $it bytes" } ?: " | 3 planes") + "\n")
+                append("Backend: $inputFormat → Vulkan CHW FP32 → one FastRPC copy → Qualcomm HTP\n")
                 append("HTP/P3: $initReport\nStages: $nativeReport\n")
                 append("Tracked: ${tracked.size}/${modelDetections.size} | P3 sample %.3f ms | tracker %.3f ms".format(
                     Locale.US, sampleMs, trackerMs,
