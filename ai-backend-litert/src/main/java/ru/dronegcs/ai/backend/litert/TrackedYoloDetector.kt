@@ -286,7 +286,19 @@ class TrackedYoloDetector(
             sourceRotationDegrees = frame.rotationDegrees,
             frameReceivedNs = frame.receivedAtNs,
             diagnostics = buildString {
-                append("Backend: ${if (frame.pixelFormat == PixelFormat.NV21) "NV21" else "YUV_420_888"} → Vulkan CHW FP32 → one FastRPC copy → Qualcomm HTP\n")
+                val inputFormat = when (frame.pixelFormat) {
+                    PixelFormat.YUYV -> "YUYV"
+                    PixelFormat.NV21 -> "NV21"
+                    PixelFormat.YUV_420_888 -> "YUV_420_888"
+                }
+                val packedBytes = when (frame.pixelFormat) {
+                    PixelFormat.YUYV -> frame.width.toLong() * frame.height * 2L
+                    PixelFormat.NV21 -> frame.width.toLong() * frame.height * 3L / 2L
+                    PixelFormat.YUV_420_888 -> null // Three independently-strided planes; no single packed size.
+                }
+                append("Input: $inputFormat | ${frame.width}×${frame.height}" +
+                    (packedBytes?.let { " | $it bytes" } ?: " | 3 planes") + "\\n")
+                append("Backend: $inputFormat → Vulkan CHW FP32 → one FastRPC copy → Qualcomm HTP\\n")
                 append("HTP/P3: $initReport\nStages: $nativeReport\n")
                 append("Tracked: ${tracked.size}/${modelDetections.size} | P3 sample %.3f ms | tracker %.3f ms".format(
                     Locale.US, sampleMs, trackerMs,

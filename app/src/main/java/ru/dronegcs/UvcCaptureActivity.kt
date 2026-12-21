@@ -1044,7 +1044,6 @@ class UvcCaptureFragment : CameraFragment() {
                     append("\nTimestamp source: AUSBC callback arrival; UVC sensor timestamp unavailable")
                     append("\nAI submitted: ${processor?.submittedFrames ?: 0} | replaced: ${processor?.replacedFrames ?: 0} | processed: ${processor?.processedFrames ?: 0} | failed: ${processor?.failedFrames ?: 0} | dropped: ${processor?.droppedFrames ?: 0}")
                     append("\nTracks: ${result.detections.size} | $detections")
-                    append("\nFrame: ${result.sourceWidth}×${result.sourceHeight} | ${result.sourceWidth * result.sourceHeight * 3 / 2} bytes NV21")
                     append("\n")
                     append(result.diagnostics ?: "No backend diagnostics")
                 }
