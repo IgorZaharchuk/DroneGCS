@@ -139,7 +139,7 @@ internal object GmcCameraMotionBenchmark {
             check(VulkanYuvPreprocessor.setGmcLkEarlyExit(false))
             csv.bufferedWriter().use { writer ->
                 writer.appendLine(
-                    "scenario,frame,wall_ms,gpu_lk_ms,valid_lk,ransac_ok,ransac_pairs,ransac_inliers,inlier_ratio," +
+                    "scenario,frame,warp_cpu_ms,wall_ms,gpu_lk_ms,valid_lk,ransac_ok,ransac_pairs,ransac_inliers,inlier_ratio," +
                         "ransac_mean_inlier_error_px,gt_a,gt_b,gt_tx,gt_ty,est_a,est_b,est_tx,est_ty," +
                         "translation_error_px,angle_error_deg,scale_error_pct,warp_mae_px,ransac_call_ms," +
                         "tracker_update_ms,track_id,track_stable,thermal"
@@ -245,10 +245,12 @@ internal object GmcCameraMotionBenchmark {
                     try {
                         val input = frame.planes.single().buffer.slice()
                         val pose = scenario.pose(frameNo, outWidth, outHeight)
+                        val warpStarted = SystemClock.elapsedRealtimeNanos()
                         warpLuma(
                             input, frame.width, frame.height, frame.planes.single().rowStride,
                             warped, outWidth, outHeight, pose,
                         )
+                        val warpCpuMs = elapsedMs(warpStarted)
                         java.util.Arrays.fill(flow, 0f)
                         val start = SystemClock.elapsedRealtimeNanos()
                         val selected = VulkanYuvPreprocessor.processGmcFrameDirect(
@@ -326,7 +328,7 @@ internal object GmcCameraMotionBenchmark {
                             }
                             writer.appendLine(
                                 listOf(
-                                    scenario.name, frameNo - WARMUP, fmt(wallMs), fmt(lkMs), validCount,
+                                    scenario.name, frameNo - WARMUP, fmt(warpCpuMs), fmt(wallMs), fmt(lkMs), validCount,
                                     if (estimate == null) 0 else 1,
                                     estimate?.pairs ?: 0, estimate?.inliers ?: 0,
                                     estimate?.let { fmt(it.inliers.toDouble() / it.pairs.coerceAtLeast(1)) } ?: "",
@@ -408,14 +410,13 @@ internal object GmcCameraMotionBenchmark {
         val sourceCropWidth = outputWidth * sourceScale
         val cropLeft = (inputWidth - sourceCropWidth) * 0.5
         require(cropLeft >= 0.0) { "Source aspect ratio is narrower than the target GMC frame" }
+        val stepX = pose.a / determinant * sourceScale
+        val stepY = -pose.b / determinant * sourceScale
         for (y in 0 until outputHeight) {
+            val dy = y - pose.ty
+            var sourceX = cropLeft + (pose.a * -pose.tx + pose.b * dy) / determinant * sourceScale
+            var sourceY = (-pose.b * -pose.tx + pose.a * dy) / determinant * sourceScale
             for (x in 0 until outputWidth) {
-                val dx = x - pose.tx
-                val dy = y - pose.ty
-                val baseX = (pose.a * dx + pose.b * dy) / determinant
-                val baseY = (-pose.b * dx + pose.a * dy) / determinant
-                val sourceX = cropLeft + baseX * sourceScale
-                val sourceY = baseY * sourceScale
                 val x0 = floor(sourceX).toInt()
                 val y0 = floor(sourceY).toInt()
                 val fx = sourceX - x0
@@ -431,6 +432,8 @@ internal object GmcCameraMotionBenchmark {
                 val top = p00 + (p10 - p00) * fx
                 val bottom = p01 + (p11 - p01) * fx
                 output.put((top + (bottom - top) * fy).roundToInt().coerceIn(0, 255).toByte())
+                sourceX += stepX
+                sourceY += stepY
             }
         }
         output.flip()
