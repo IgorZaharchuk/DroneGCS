@@ -4,7 +4,10 @@ package ru.dronegcs.ai.core
  * Source-independent frame consumed by the AI pipeline.
  *
  * The source owns plane buffers until close() returns. A CameraX adapter may
- * close its ImageProxy here; a UVC adapter may return a pooled buffer.
+ * close its ImageProxy here; a UVC adapter may return a pooled buffer. Raw UVC
+ * callbacks must transfer a bounded, independently-owned buffer to this frame
+ * before returning to native code; a direct view of native preview memory is
+ * valid only for the duration of that callback.
  */
 interface VideoFrame : AutoCloseable {
     val width: Int

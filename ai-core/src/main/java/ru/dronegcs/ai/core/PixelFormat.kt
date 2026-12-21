@@ -6,4 +6,10 @@ enum class PixelFormat {
     NV21,
     /** Three independently-strided Y, U, and V planes. */
     YUV_420_888,
+    /**
+     * Packed YUYV 4:2:2 (Y0 U0 Y1 V0) from a raw UVC transport callback.
+     * A frame uses one plane with rowStride >= width * 2 and pixelStride = 2.
+     * The callback-owned memory must be copied/retained before its callback returns.
+     */
+    YUYV,
 }
