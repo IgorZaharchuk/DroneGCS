@@ -461,7 +461,7 @@ fn fit(src: &[[f32; 2]], dst: &[[f32; 2]], idx: &[usize]) -> Option<[f64; 4]> {
 /// `cv2.estimateAffinePartial2D(src, dst, method=cv2.RANSAC)`: a similarity from random point
 /// pairs (with the `OpenCV` random generator and its default 3 px threshold, 0.99 confidence
 /// and 2000 iterations), refitted to the inliers of the best one.
-fn similarity(src: &[[f32; 2]], dst: &[[f32; 2]]) -> Option<(Warp, usize, f64)> {
+fn similarity_impl(src: &[[f32; 2]], dst: &[[f32; 2]], collect_error: bool) -> Option<(Warp, usize, f64)> {
     let n = src.len();
     let mut state = u64::MAX;
     let mut uniform = || {
@@ -499,15 +499,31 @@ fn similarity(src: &[[f32; 2]], dst: &[[f32; 2]]) -> Option<(Warp, usize, f64)> 
     let best: Vec<usize> = (0..n).filter(|&i| is_inlier(&h, i)).collect();
     let [a, b, tx, ty] = fit(src, dst, &best)?;
     let warp = [[a, -b, tx], [b, a, ty]];
-    let mean_error = best.iter().map(|&index| {
-        let [x, y] = src[index];
-        let predicted_x = a * f64::from(x) - b * f64::from(y) + tx;
-        let predicted_y = b * f64::from(x) + a * f64::from(y) + ty;
-        let dx = predicted_x - f64::from(dst[index][0]);
-        let dy = predicted_y - f64::from(dst[index][1]);
-        (dx * dx + dy * dy).sqrt()
-    }).sum::<f64>() / best.len() as f64;
-    Some((warp, best.len(), mean_error * 2.0))
+    let mean_error = if collect_error {
+        best.iter().map(|&index| {
+            let [x, y] = src[index];
+            let predicted_x = a * f64::from(x) - b * f64::from(y) + tx;
+            let predicted_y = b * f64::from(x) + a * f64::from(y) + ty;
+            let dx = predicted_x - f64::from(dst[index][0]);
+            let dy = predicted_y - f64::from(dst[index][1]);
+            (dx * dx + dy * dy).sqrt()
+        }).sum::<f64>() / best.len() as f64 * 2.0
+    } else {
+        0.0
+    };
+    Some((warp, best.len(), mean_error))
+}
+
+#[inline]
+fn similarity(src: &[[f32; 2]], dst: &[[f32; 2]]) -> Option<Warp> {
+    similarity_impl(src, dst, false).map(|(warp, _, _)| warp)
+}
+
+fn similarity_with_diagnostics(
+    src: &[[f32; 2]],
+    dst: &[[f32; 2]],
+) -> Option<(Warp, usize, f64)> {
+    similarity_impl(src, dst, true)
 }
 
 /// Camera motion between consecutive frames.
@@ -539,7 +555,7 @@ impl Gmc {
         if src.len() <= 4 {
             return Some(IDENTITY);
         }
-        let Some((mut warp, _, _)) = similarity(&src, &dst) else {
+        let Some(mut warp) = similarity(&src, &dst) else {
             return Some(IDENTITY);
         };
         warp[0][2] *= 2.0;
@@ -578,7 +594,7 @@ impl Gmc {
                 .filter_map(|(&p, m)| Some((p, m?)))
                 .unzip();
             if src.len() > 4
-                && let Some((mut h, _, _)) = similarity(&src, &dst)
+                && let Some(mut h) = similarity(&src, &dst)
             {
                 // Back to full-size pixels.
                 h[0][2] *= 2.0;
@@ -682,7 +698,7 @@ pub(super) fn estimate_external_flow_diagnostics(
     }
     let src: Vec<[f32; 2]> = finite.iter().map(|p| [p[0], p[1]]).collect();
     let dst: Vec<[f32; 2]> = finite.iter().map(|p| [p[2], p[3]]).collect();
-    let (mut warp, inliers, mean_error) = similarity(&src, &dst)?;
+    let (mut warp, inliers, mean_error) = similarity_with_diagnostics(&src, &dst)?;
     warp[0][2] *= 2.0;
     warp[1][2] *= 2.0;
     Some((warp, inliers, mean_error))
