@@ -421,10 +421,12 @@ internal object GmcCameraMotionBenchmark {
                 val y0 = floor(sourceY).toInt()
                 val fx = sourceX - x0
                 val fy = sourceY - y0
-                val sx0 = reflect101(x0, inputWidth)
-                val sx1 = reflect101(x0 + 1, inputWidth)
-                val sy0 = reflect101(y0, inputHeight)
-                val sy1 = reflect101(y0 + 1, inputHeight)
+                val x1 = x0 + 1
+                val y1 = y0 + 1
+                val sx0 = if (x0 >= 0 && x0 < inputWidth) x0 else reflect101(x0, inputWidth)
+                val sx1 = if (x1 >= 0 && x1 < inputWidth) x1 else reflect101(x1, inputWidth)
+                val sy0 = if (y0 >= 0 && y0 < inputHeight) y0 else reflect101(y0, inputHeight)
+                val sy1 = if (y1 >= 0 && y1 < inputHeight) y1 else reflect101(y1, inputHeight)
                 val p00 = (input.get(sy0 * inputStride + sx0).toInt() and 0xff).toDouble()
                 val p10 = (input.get(sy0 * inputStride + sx1).toInt() and 0xff).toDouble()
                 val p01 = (input.get(sy1 * inputStride + sx0).toInt() and 0xff).toDouble()
