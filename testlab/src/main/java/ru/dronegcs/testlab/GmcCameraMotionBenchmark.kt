@@ -22,8 +22,10 @@ import kotlin.math.*
  * This is a controlled affine-motion test, not a substitute for parallax/rolling-shutter flight data.
  */
 internal object GmcCameraMotionBenchmark {
-    private const val WARMUP = 10
-    private const val MEASURE = 100
+    private const val WARMUP = 8
+    private const val MEASURE = 80
+    private const val TARGET_WIDTH = 1440
+    private const val TARGET_HEIGHT = 1080
     private const val POINTS = 400
     private const val FLOW_STRIDE = 5
     private const val FLOW_SIZE = 3600
@@ -169,7 +171,7 @@ internal object GmcCameraMotionBenchmark {
             return TestOutcome(
                 TestStatus.PASS,
                 "GMC_CAMERA_MOTION_BENCHMARK device=${Build.MODEL}; source=testvideo-v1.mp4; " +
-                    "virtualCamera=deterministic-similarity; output=half-resolution-luma; warmup=$WARMUP; " +
+                    "virtualCamera=deterministic-similarity; output=1440x1080-center-crop-luma; warmup=$WARMUP; " +
                     "measured=$MEASURE/scenario; scenarios=pan-sweep|fast-pan|yaw-roll|zoom-in|combined-maneuver|jitter-reversal; " +
                     "LK=WG128/tileMode3/scalar/full30; RANSAC=production-Rust-implementation; " +
                     "groundTruth=exact-interframe-similarity; tracker=synthetic-single-object; CSV=${csv.name}\n$summary",
@@ -225,10 +227,10 @@ internal object GmcCameraMotionBenchmark {
         VulkanYuvPreprocessor.resetGmcHistory()
         UltralyticsTrackerSession().use { tracker ->
             VirtualVideoSource(context).use { source ->
-                val outWidth = source.sourceWidth / 2
-                val outHeight = source.sourceHeight / 2
-                require(outWidth >= 64 && outHeight >= 64) {
-                    "Source too small for synthetic GMC: ${source.sourceWidth}x${source.sourceHeight}"
+                val outWidth = minOf(TARGET_WIDTH, source.sourceWidth)
+                val outHeight = minOf(TARGET_HEIGHT, source.sourceHeight)
+                require(outWidth == TARGET_WIDTH && outHeight == TARGET_HEIGHT) {
+                    "Synthetic GMC requires at least ${TARGET_WIDTH}x${TARGET_HEIGHT}; source is ${source.sourceWidth}x${source.sourceHeight}"
                 }
                 val warped = ByteBuffer.allocateDirect(outWidth * outHeight)
                 var previousPose: Pose? = null
@@ -400,16 +402,20 @@ internal object GmcCameraMotionBenchmark {
     ) {
         output.clear()
         val determinant = pose.a * pose.a + pose.b * pose.b
-        val scaleX = inputWidth.toDouble() / outputWidth
-        val scaleY = inputHeight.toDouble() / outputHeight
+        // Fit to output height and take a centered 4:3 crop from the ultra-wide source.
+        // This keeps the GMC input at the same 1440x1080 mode negotiated by CameraX on the Fold 7.
+        val sourceScale = inputHeight.toDouble() / outputHeight
+        val sourceCropWidth = outputWidth * sourceScale
+        val cropLeft = (inputWidth - sourceCropWidth) * 0.5
+        require(cropLeft >= 0.0) { "Source aspect ratio is narrower than the target GMC frame" }
         for (y in 0 until outputHeight) {
             for (x in 0 until outputWidth) {
                 val dx = x - pose.tx
                 val dy = y - pose.ty
                 val baseX = (pose.a * dx + pose.b * dy) / determinant
                 val baseY = (-pose.b * dx + pose.a * dy) / determinant
-                val sourceX = baseX * scaleX
-                val sourceY = baseY * scaleY
+                val sourceX = cropLeft + baseX * sourceScale
+                val sourceY = baseY * sourceScale
                 val x0 = floor(sourceX).toInt()
                 val y0 = floor(sourceY).toInt()
                 val fx = sourceX - x0
