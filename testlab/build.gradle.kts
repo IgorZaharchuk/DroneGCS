@@ -83,6 +83,7 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
 
     implementation(project(":libausbc"))
+    implementation(project(":libuvc"))
     implementation(project(":ai-core"))
     implementation(project(":ai-preprocess"))
     implementation(project(":ai-yolo"))
