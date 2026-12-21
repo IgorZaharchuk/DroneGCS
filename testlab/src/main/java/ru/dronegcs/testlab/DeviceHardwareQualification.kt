@@ -61,9 +61,9 @@ internal object DeviceHardwareQualification {
             appendLine("codec=${codec.name}; hardware=${safeFlag { codec.isHardwareAccelerated }}; " +
                 "software=${safeFlag { codec.isSoftwareOnly }}; vendor=${safeFlag { codec.isVendor }}; " +
                 "types=${videoTypes.joinToString(",")}")
-            videoTypes.forEach { mime ->
+            videoTypes.forEach typeLoop@{ mime ->
                 val caps = runCatching { codec.getCapabilitiesForType(mime).videoCapabilities }.getOrNull()
-                    ?: return@forEach
+                    ?: return@typeLoop
                 val supports1080p60 = runCatching { caps.areSizeAndRateSupported(1920, 1080, 60.0) }
                     .getOrDefault(false)
                 val supports1080p30 = runCatching { caps.areSizeAndRateSupported(1920, 1080, 30.0) }
@@ -86,7 +86,7 @@ internal object DeviceHardwareQualification {
         val formats = listOf(
             "RGBA_8888" to HardwareBuffer.RGBA_8888,
             "RGBX_8888" to HardwareBuffer.RGBX_8888,
-            "YCBCR_420_888" to HardwareBuffer.YCBCR_420_888,
+            "Y8Cb8Cr8_420" to HardwareBuffer.Y8Cb8Cr8_420,
         )
         formats.forEach { (name, format) ->
             val supported = runCatching {
