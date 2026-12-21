@@ -7,7 +7,7 @@
 - Дата последнего обновления: 2026-12-21.
 - Репозиторий: `IgorZaharchuk/DroneGCS`.
 - Рабочая ветка: `feature/testlab-production-parity`.
-- HEAD на момент записи: `38fda2597d951beda61b31b510904f2b6d553c57`.
+- HEAD на момент записи: `9c7e54aa98b967ada4a156355f82786b4d20ac51`.
 - PR: #15, draft, открыт; base — `feature/production-gpu-gmc-yolo26`.
 - Слияние запрещено без отдельной команды пользователя: «сливаем».
 - Сборки Android выполняются GitHub Actions; локальная Android/NDK-сборка не требуется.
@@ -59,8 +59,10 @@
 - Workflow run #1034 (`50888158976`) — успешно прошёл для базовой native raw callback инфраструктуры.
 - Workflow run #1035 (`50889876484`) — упал на Kotlin compile: `IRawFrameCallback` не был виден через транзитивную зависимость. Причина исправлена прямой зависимостью `:libuvc` в app и testlab.
 - Runs #1036–#1039 отменялись при постановке более новых коммитов.
-- Последний run #1040 (`50891203432`), HEAD `38fda259...`: на последней проверке **in progress**. Шаги экспорта моделей 1–9 завершились успешно; шаг 10 `Export and verify YOLO26n W8A8 960/1280 P3 models` выполнялся. APK ещё не подтверждены.
-- Проверять итог #1040 через GitHub Actions jobs; при ошибке получить job logs и исправить причину. Не считать сборку успешной, пока conclusion не станет `success`.
+- Run #1040 (`50891203432`) superseded.
+- Run #1041 (`50892236440`), commit `9c7e54a`: **completed / success**, attempt 1. Единственная job и все шаги завершились успешно; оба APK опубликованы artifacts.
+- Успешны Rust tracker tests (#22), AI/preprocessing/YOLO unit tests (#23), сборка обоих debug APK (#24), проверки упаковки HTP libraries ровно один раз (#25) и production tracker native library ровно один раз (#26), экспорт YOLO26n FP32 P3 и W8A8 960/1280 P3 (#8/#10).
+- CI #1041 не содержит instrumented/device execution. HTP/Vulkan/GMC runtime, GPU-flow parity, производительность и thermal на Fold 7 остаются непроверенными.
 
 ## Что сделать дальше — актуальный TODO
 
@@ -107,3 +109,23 @@
 - После завершения задачи переносить её из TODO в журнал завершённых работ; не удалять историю.
 - Перед началом следующего этапа сверять этот файл с фактическим HEAD, PR и Actions, чтобы не повторять работу и не выдавать предположение за проверенный факт.
 - Не сливать PR #15 без явной команды пользователя «сливаем».
+
+
+## Этап 2026-12-21 — CI #1041 и аудит native optimization flags
+
+### CI подтверждён
+- Run #1041 (`50892236440`), commit `9c7e54a`, branch `feature/testlab-production-parity`: completed / success, attempt 1.
+- Job `Build debug and Test Lab APKs`: все шаги success; оба APK опубликованы artifacts.
+- PR #15 открыт; base — `feature/production-gpu-gmc-yolo26`, не `main`. Не сливать без команды «сливаем».
+- Это JVM/Rust unit tests и сборка, не instrumented-тесты и не исполнение на Fold 7.
+
+### Debug / -O0 hypothesis
+- Проверены `app/build.gradle.kts`, `ai-preprocess/build.gradle.kts`, `testlab/build.gradle.kts`: явного CMAKE_BUILD_TYPE override нет.
+- `ai-preprocess/src/main/cpp/CMakeLists.txt` задаёт для `dronegcs_yuv_preprocess` явный `-O3 -ffast-math -fno-exceptions -fno-rtti`. В target входят `vulkan_compute_backend.cpp` и `vulkan_yuv_preprocessor.cpp`, а также остальные native preprocessing/GMC orchestration sources из `add_library`.
+- Поэтому предположение, что основной native target автоматически остаётся на `-O0` из-за Debug variant, не подтверждается CMake декларациями. Parity-sensitive YUV sources отдельно используют `-fno-fast-math;-ffp-contract=off`; reducer — `-fno-fast-math`. GLSL compute shaders компилируются `glslc -O`.
+- Остаётся проверить фактические compiler invocations: CMake зависимости LiteRT/Abseil/FlatBuffers могут иметь собственные Debug flags; также важно увидеть итоговый порядок флагов для GMC/Vulkan translation units. Для окончательной проверки нужен compile_commands.json или verbose build log из CI.
+
+### Следующие действия
+- Не менять число GMC points, resolution или stride на основании гипотезы о `-O0`; для основного native target уже явно задан `-O3`.
+- Не делать Release rebuild только ради этой гипотезы, пока не проверены реальные compiler invocations.
+- На устройстве отдельно измерить CPU host time, JNI/copy/synchronization, GPU timestamps и GPU wait; runtime/thermal проверка на Z Fold 7 ещё не выполнена.
