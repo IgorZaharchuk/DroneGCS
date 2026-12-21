@@ -85,11 +85,11 @@ internal object DeviceHardwareQualification {
         val formats = listOf(
             "RGBA_8888" to HardwareBuffer.RGBA_8888,
             "RGBX_8888" to HardwareBuffer.RGBX_8888,
-            "Y8Cb8Cr8_420" to HardwareBuffer.Y8Cb8Cr8_420,
+            "YCBCR_420_888" to HardwareBuffer.YCBCR_420_888,
         )
         formats.forEach { (name, format) ->
             val supported = runCatching {
-                HardwareBuffer.isSupported(1920, 1080, format, usage)
+                HardwareBuffer.isSupported(1920, 1080, format, 1, usage)
             }.getOrDefault(false)
             appendLine("format=$name; size=1920x1080; usage=GPU_SAMPLED_IMAGE; supported=$supported")
         }
