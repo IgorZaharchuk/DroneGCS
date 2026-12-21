@@ -168,7 +168,7 @@ internal object GmcLkMicrobenchmark {
             profile, wall, lk, valid, iterations,
             if (baseline == null) 1.0 else maskSame.toDouble() / maskTotal.coerceAtLeast(1),
             if (baseline == null || common == 0) 0.0 else endpointError / common,
-            common,
+            if (baseline == null) MEASURE * POINTS else common,
         )
         return summary to baselineFrames
     }
