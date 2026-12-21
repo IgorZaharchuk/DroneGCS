@@ -32,7 +32,7 @@ def patch_header(s):
     s = replace_once(
         s,
         "\tvoid do_preview(uvc_stream_ctrl_t *ctrl);\n",
-        "\tvoid do_preview(uvc_stream_ctrl_t *ctrl, JNIEnv *env);\n"
+        "\tvoid do_preview(uvc_stream_ctrl_t *ctrl);\n"
         "\tvoid dispatchRawFrame(JNIEnv *env, uvc_frame_t *frame);\n",
         "UVCPreview raw callback methods",
     )
@@ -122,11 +122,10 @@ void UVCPreview::dispatchRawFrame(JNIEnv *env, uvc_frame_t *frame) {
         return;
     }
 
-    const jint format = frame->frame_format == UVC_FRAME_FORMAT_MJPEG ? 1 :
-        (frame->frame_format == UVC_FRAME_FORMAT_YUYV ? 0 : -1);
+    const jint format = 0; // Every callback frame is packed YUYV.
     const size_t minimumBytes = static_cast<size_t>(frame->width) *
         static_cast<size_t>(frame->height) * 2u;
-    if (format < 0 || (format == 0 && frame->actual_bytes < minimumBytes)) {
+    if (frame->actual_bytes < minimumBytes) {
         env->DeleteLocalRef(callback);
         return;
     }
@@ -148,72 +147,21 @@ void UVCPreview::dispatchRawFrame(JNIEnv *env, uvc_frame_t *frame) {
 }
 """
     s = replace_once(s, setter_anchor, setter + setter_anchor, "UVCPreview raw callback implementation")
-    s = replace_once(
-        s,
-        "void *UVCPreview::preview_thread_func(void *vptr_args) {\n"
-        "\tint result;\n\n"
-        "\tENTER();\n"
-        "\tUVCPreview *preview = reinterpret_cast<UVCPreview *>(vptr_args);\n"
-        "\tif (LIKELY(preview)) {\n"
-        "\t\tuvc_stream_ctrl_t ctrl;\n"
-        "\t\tresult = preview->prepare_preview(&ctrl);\n"
-        "\t\tif (LIKELY(!result)) {\n"
-        "\t\t\tpreview->do_preview(&ctrl);\n"
-        "\t\t}\n"
-        "\t}\n"
-        "\tPRE_EXIT();\n"
-        "\tpthread_exit(NULL);\n"
-        "}",
-        "void *UVCPreview::preview_thread_func(void *vptr_args) {\n"
-        "\tint result;\n"
-        "\tJavaVM *vm = getVM();\n"
-        "\tJNIEnv *env = NULL;\n"
-        "\tconst bool attached = vm && vm->AttachCurrentThread(&env, NULL) == JNI_OK;\n\n"
-        "\tENTER();\n"
-        "\tUVCPreview *preview = reinterpret_cast<UVCPreview *>(vptr_args);\n"
-        "\tif (LIKELY(preview)) {\n"
-        "\t\tuvc_stream_ctrl_t ctrl;\n"
-        "\t\tresult = preview->prepare_preview(&ctrl);\n"
-        "\t\tif (LIKELY(!result)) {\n"
-        "\t\t\tpreview->do_preview(&ctrl, attached ? env : NULL);\n"
-        "\t\t}\n"
-        "\t}\n"
-        "\tPRE_EXIT();\n"
-        "\tif (attached) vm->DetachCurrentThread();\n"
-        "\tpthread_exit(NULL);\n"
-        "}",
-        "UVCPreview attach raw callback thread",
+    capture_anchor = (
+        "\tif (LIKELY(frame)) {\n"
+        "\t\tuvc_frame_t *callback_frame = frame;"
     )
-    s = replace_once(s, "void UVCPreview::do_preview(uvc_stream_ctrl_t *ctrl) {",
-                        "void UVCPreview::do_preview(uvc_stream_ctrl_t *ctrl, JNIEnv *env) {",
-                        "UVCPreview do_preview signature")
-    s = replace_once(
-        s,
-        "\t\t\t\tif (LIKELY(frame_mjpeg)) {\n"
-        "\t\t\t\t\tframe = get_frame(frame_mjpeg->width * frame_mjpeg->height * 2);",
-        "\t\t\t\tif (LIKELY(frame_mjpeg)) {\n"
-        "\t\t\t\t\tframe = get_frame(frame_mjpeg->width * frame_mjpeg->height * 2);",
-        "UVCPreview remove compressed MJPEG callback",
+    capture_replacement = (
+        "\tif (LIKELY(frame)) {\n"
+        "\t\tdispatchRawFrame(env, frame);\n"
+        "\t\tuvc_frame_t *callback_frame = frame;"
     )
     s = replace_once(
-        s,
-        "\t\t\t\t\tif (LIKELY(!result)) {\n"
-        "\t\t\t\t\t\tframe = draw_preview_one(frame, &mPreviewWindow, uvc_any2rgbx, 4);",
-        "\t\t\t\t\tif (LIKELY(!result)) {\n"
-        "\t\t\t\t\t\tdispatchRawFrame(env, frame);\n"
-        "\t\t\t\t\t\tframe = draw_preview_one(frame, &mPreviewWindow, uvc_any2rgbx, 4);",
-        "UVCPreview decoded MJPEG YUYV callback",
-    )
-    s = replace_once(
-        s,
-        "\t\t\t\tif (LIKELY(frame)) {\n"
-        "\t\t\t\t\tframe = draw_preview_one(frame, &mPreviewWindow, uvc_any2rgbx, 4);",
-        "\t\t\t\tif (LIKELY(frame)) {\n"
-        "\t\t\t\t\tdispatchRawFrame(env, frame);\n"
-        "\t\t\t\t\tframe = draw_preview_one(frame, &mPreviewWindow, uvc_any2rgbx, 4);",
-        "UVCPreview YUYV raw callback",
+        s, capture_anchor, capture_replacement,
+        "UVCPreview dispatch raw frame on capture thread",
     )
     return s
+
 
 def patch_camera_header(s):
     return replace_once(
