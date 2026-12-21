@@ -41,6 +41,7 @@ public final class RootTelemetryProbe {
             out.put("schema", 1);
             out.put("uid", Process.myUid());
             out.put("writeTestsPerformed", false);
+            out.put("jpegHardwareInventory", jpegHardwareInventory());
             JSONArray entries = new JSONArray();
             List<String> paths = new ArrayList<>();
             String[] fixed = {
@@ -75,6 +76,88 @@ public final class RootTelemetryProbe {
             catch (Throwable ignored) {}
         }
         return out.toString();
+    }
+
+
+    /**
+     * Read-only inventory of vendor JPEG/image codec libraries, HAL modules,
+     * media configuration files and related service executables. Presence is
+     * only a lead: it does not prove that an app-callable hardware JPEG API exists.
+     */
+    private static JSONObject jpegHardwareInventory() {
+        JSONObject out = new JSONObject();
+        JSONArray libraries = new JSONArray();
+        JSONArray services = new JSONArray();
+        JSONArray configs = new JSONArray();
+        String[] libraryDirs = {
+                "/vendor/lib64", "/vendor/lib64/hw", "/odm/lib64", "/odm/lib64/hw",
+                "/system/lib64", "/system_ext/lib64"
+        };
+        String[] serviceDirs = {"/vendor/bin/hw", "/odm/bin/hw", "/system/bin"};
+        String[] configFiles = {
+                "/vendor/etc/media_codecs.xml", "/vendor/etc/media_codecs_performance.xml",
+                "/odm/etc/media_codecs.xml", "/odm/etc/media_codecs_performance.xml",
+                "/system/etc/media_codecs.xml", "/system/etc/media_codecs_performance.xml",
+                "/vendor/etc/vintf/manifest.xml", "/odm/etc/vintf/manifest.xml"
+        };
+        String[] tokens = {
+                "jpeg", "jpg", "jpe", "imagecodec", "image_codec", "mmjpeg",
+                "mmcamera", "camx", "qcodec", "codec2", "omx"
+        };
+        try {
+            for (String dirPath : libraryDirs) {
+                File dir = new File(dirPath);
+                File[] children = dir.listFiles();
+                if (children == null) continue;
+                for (File child : children) {
+                    String name = child.getName().toLowerCase(java.util.Locale.ROOT);
+                    if (containsAny(name, tokens)) {
+                        libraries.put(dirPath + "/" + child.getName());
+                    }
+                }
+            }
+            for (String dirPath : serviceDirs) {
+                File dir = new File(dirPath);
+                File[] children = dir.listFiles();
+                if (children == null) continue;
+                for (File child : children) {
+                    String name = child.getName().toLowerCase(java.util.Locale.ROOT);
+                    if (containsAny(name, new String[]{"jpeg", "image", "camera", "codec", "mm"}) &&
+                            child.isFile()) {
+                        services.put(dirPath + "/" + child.getName());
+                    }
+                }
+            }
+            for (String path : configFiles) {
+                File file = new File(path);
+                if (!file.isFile() || !file.canRead()) continue;
+                String content = read(path, 256 * 1024);
+                String lower = content.toLowerCase(java.util.Locale.ROOT);
+                if (lower.contains("jpeg") || lower.contains("image/") ||
+                        lower.contains("mjpeg") || lower.contains("mjpg")) {
+                    JSONObject item = new JSONObject();
+                    item.put("path", path);
+                    item.put("mentionsJpegOrImage", true);
+                    item.put("sample", content.length() > 8192 ? content.substring(0, 8192) : content);
+                    configs.put(item);
+                }
+            }
+            out.put("libraryCandidates", libraries);
+            out.put("serviceCandidates", services);
+            out.put("mediaConfigCandidates", configs);
+            out.put("searchedLibraryDirectories", new JSONArray(libraryDirs));
+            out.put("searchedServiceDirectories", new JSONArray(serviceDirs));
+            out.put("note", "candidate presence is not proof of hardware decode or an app-callable API; empty results do not prove hardware absence");
+        } catch (Throwable error) {
+            try { out.put("inventoryError", error.getClass().getSimpleName() + ":" + error.getMessage()); }
+            catch (Throwable ignored) {}
+        }
+        return out;
+    }
+
+    private static boolean containsAny(String value, String[] tokens) {
+        for (String token : tokens) if (value.contains(token)) return true;
+        return false;
     }
 
     private static void addChildren(List<String> paths, String parent, String prefix, int limit) {
