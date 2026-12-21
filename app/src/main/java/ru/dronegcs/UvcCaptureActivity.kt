@@ -1269,11 +1269,11 @@ private class UvcYuyvBufferPool(
         timestampNs: Long,
         receivedAtNs: Long,
     ): VideoFrame? {
-        require(width > 0 && height > 0 && width % 2 == 0 && width <= Int.MAX_VALUE / 2)
+        if (width <= 0 || height <= 0 || width % 2 != 0 ||
+            width > Int.MAX_VALUE / 2 || height > Int.MAX_VALUE / (width * 2)
+        ) return null
         val requiredBytes = width * height * 2
-        require(actualBytes >= requiredBytes && actualBytes <= source.remaining()) {
-            "Invalid packed YUYV frame: actualBytes=$actualBytes, required=$requiredBytes, remaining=${source.remaining()}"
-        }
+        if (actualBytes < requiredBytes || actualBytes > source.remaining()) return null
         val buffer = synchronized(lock) {
             val reusable = available.firstOrNull { it.capacity() >= requiredBytes }
             when {
