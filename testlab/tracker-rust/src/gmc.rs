@@ -734,6 +734,19 @@ mod adversarial_tests {
     }
 
     #[test]
+    fn external_flow_diagnostics_reports_inliers_and_full_resolution_error() {
+        let pairs = similarity_pairs(8, 7, 1.02, 0.035, 4.25, -3.5);
+        let (warp, inliers, mean_error) =
+            estimate_external_flow_diagnostics(&pairs).expect("well-supported motion");
+        assert_eq!(inliers, pairs.len());
+        assert!((warp[0][0] - 1.02).abs() < 1e-4, "{warp:?}");
+        assert!((warp[1][0] - 0.035).abs() < 1e-4, "{warp:?}");
+        assert!((warp[0][2] - 8.5).abs() < 1e-3, "{warp:?}");
+        assert!((warp[1][2] + 7.0).abs() < 1e-3, "{warp:?}");
+        assert!(mean_error < 1e-3, "mean_error={mean_error}");
+    }
+
+    #[test]
     fn repeated_source_points_are_rejected_as_degenerate() {
         let pairs = [[12.0, 9.0, 15.0, 12.0]; 24];
         assert!(similarity(
