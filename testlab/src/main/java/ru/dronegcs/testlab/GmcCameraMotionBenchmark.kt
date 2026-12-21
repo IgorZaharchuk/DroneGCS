@@ -281,10 +281,10 @@ internal object GmcCameraMotionBenchmark {
                         val trackId = tracks.firstOrNull()?.trackId
                         var stable = false
                         if (trackId != null) {
-                            trackObserved++
                             val first = firstTrackId
                             if (first == null) firstTrackId = trackId
-                            else if (trackId != first) trackIdSwitches++
+                            else if (frameNo >= WARMUP && trackId != first) trackIdSwitches++
+                            if (frameNo >= WARMUP) trackObserved++
                             stable = trackId == firstTrackId
                         } else if (frameNo >= WARMUP) {
                             trackMisses++
