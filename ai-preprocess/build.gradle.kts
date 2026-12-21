@@ -13,6 +13,7 @@ android {
         externalNativeBuild {
             cmake {
                 cppFlags += listOf("-std=c++20")
+                arguments += listOf("-DCMAKE_EXPORT_COMPILE_COMMANDS=ON")
                 if (!litertCcSdkDir.isNullOrBlank()) {
                     arguments += listOf("-DLITERT_CC_SDK_DIR=$litertCcSdkDir")
                 }

@@ -193,6 +193,42 @@ jobs:
       - name: Build DroneGCS and Test Lab debug APKs
         run: gradle --no-daemon :app:assembleDebug :testlab:assembleDebug -Pnpu.libs="$GITHUB_WORKSPACE/build/qairt-2.52.0" -Plitert.cc.sdk="$LITERT_CC_SDK_DIR" -Pdronegcs.gitSha="$GITHUB_SHA"
 
+      - name: Inspect native compile flags for GMC and Vulkan sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t DATABASES < <(find ai-preprocess/.cxx -name compile_commands.json -type f)
+          if [[ ${#DATABASES[@]} -eq 0 ]]; then
+            echo "ERROR: CMake compile_commands.json was not generated"
+            exit 1
+          fi
+          python - "${DATABASES[@]}" <<'PY'
+          import json, pathlib, sys
+          needles = ("vulkan_yuv_preprocessor.cpp", "vulkan_compute_backend.cpp",
+                     "yuv_preprocessor.cpp", "nv21_preprocessor.cpp",
+                     "yolo_score_reducer.cpp")
+          found = set()
+          for name in sys.argv[1:]:
+              entries = json.loads(pathlib.Path(name).read_text())
+              for entry in entries:
+                  source = entry.get("file", "")
+                  if any(source.endswith(item) for item in needles):
+                      command = entry.get("command") or " ".join(entry.get("arguments", []))
+                      print(f"\\nSOURCE: {source}\\nCOMMAND: {command}")
+                      found.add(pathlib.Path(source).name)
+          missing = set(needles) - found
+          if missing:
+              raise SystemExit("Missing compile commands for: " + ", ".join(sorted(missing)))
+          PY
+
+      - name: Upload native compile commands
+        uses: actions/upload-artifact@v4
+        with:
+          name: DroneGCS-native-compile-commands
+          path: ai-preprocess/.cxx/**/compile_commands.json
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Verify Qualcomm HTP libraries are packaged exactly once
         shell: bash
         run: |
