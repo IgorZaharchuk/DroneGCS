@@ -129,6 +129,7 @@ p.write_text(s.replace(old, new))
 PY
 
 python3 scripts/patch_uvc_probe.py
+python3 scripts/patch_uvc_raw_callback.py
 
 python3 - <<'PY'
 from pathlib import Path
