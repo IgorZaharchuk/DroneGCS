@@ -73,6 +73,7 @@ class YuvLetterboxPreprocessor(
                         else -> false
                     }
                 }
+                PixelFormat.YUYV -> false
             }
         } else false
 
@@ -103,6 +104,7 @@ class YuvLetterboxPreprocessor(
                     )
                 } else false
             }
+            PixelFormat.YUYV -> false
         }
 
         lastBackend = when {
