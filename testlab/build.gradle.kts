@@ -1,6 +1,7 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 val qnnLibsDir = providers.gradleProperty("npu.libs").orNull?.takeIf { it.isNotBlank() }
@@ -19,6 +20,7 @@ android {
 
     buildFeatures {
         buildConfig = true
+        compose = true
     }
 
     defaultConfig {
@@ -35,6 +37,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    // Compile the exact Production screens and capture adapters into the separate Test Lab APK.
+    sourceSets["main"].java.srcDir(rootProject.file("app/src/main/java"))
     sourceSets["main"].jniLibs.srcDir(trackerJniStage)
 
     if (qnnLibsDir != null) {
@@ -66,6 +70,19 @@ if (qnnLibsDir != null) {
 }
 
 dependencies {
+    // Production UI and live video inputs are shared verbatim with the Test Lab APK.
+    implementation("androidx.activity:activity-compose:1.13.0")
+    implementation("androidx.fragment:fragment-ktx:1.8.9")
+    implementation("androidx.camera:camera-camera2:1.5.3")
+    implementation("androidx.camera:camera-lifecycle:1.5.3")
+    implementation("androidx.camera:camera-view:1.5.3")
+    val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
+    implementation(composeBom)
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.ui:ui-tooling-preview")
+    debugImplementation("androidx.compose.ui:ui-tooling")
+
+    implementation(project(":libausbc"))
     implementation(project(":ai-core"))
     implementation(project(":ai-preprocess"))
     implementation(project(":ai-yolo"))
