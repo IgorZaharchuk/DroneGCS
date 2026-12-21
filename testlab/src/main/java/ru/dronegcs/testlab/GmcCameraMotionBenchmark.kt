@@ -68,6 +68,9 @@ internal object GmcCameraMotionBenchmark {
         val gpuLk: List<Double>,
         val valid: List<Double>,
         val inlierRatio: List<Double>,
+        val inliers: List<Double>,
+        val ransacCallMs: List<Double>,
+        val trackerUpdateMs: List<Double>,
         val translationError: List<Double>,
         val angleError: List<Double>,
         val scaleError: List<Double>,
@@ -154,6 +157,9 @@ internal object GmcCameraMotionBenchmark {
                 "${r.name}: wall p50/p95/max=${stats(r.wall)} ms; GPU-LK=${stats(r.gpuLk)} ms; " +
                     "validLK p50=${fmt(pct(r.valid, .50))}; RANSAC=${r.ransacSuccess}/${r.measuredFrames}; " +
                     "inlierRatio p50=${fmt(pct(r.inlierRatio, .50) * 100.0)}%; " +
+                    "inliers p50=${fmt(pct(r.inliers, .50))}; " +
+                    "RustRansacDiagnosticCallMs=${stats(r.ransacCallMs)}; " +
+                    "TrackerUpdateInclRansacMs=${stats(r.trackerUpdateMs)}; " +
                     "translationError p50/p95=${stats(r.translationError)} px; " +
                     "angleError p50/p95=${stats(r.angleError)} deg; " +
                     "scaleError p50/p95=${stats(r.scaleError)}%; " +
@@ -199,6 +205,9 @@ internal object GmcCameraMotionBenchmark {
         val gpuLk = ArrayList<Double>(MEASURE)
         val valid = ArrayList<Double>(MEASURE)
         val inlierRatios = ArrayList<Double>(MEASURE)
+        val inlierCounts = ArrayList<Double>(MEASURE)
+        val ransacCallTimes = ArrayList<Double>(MEASURE)
+        val trackerUpdateTimes = ArrayList<Double>(MEASURE)
         val translationErrors = ArrayList<Double>(MEASURE)
         val angleErrors = ArrayList<Double>(MEASURE)
         val scaleErrors = ArrayList<Double>(MEASURE)
@@ -294,9 +303,12 @@ internal object GmcCameraMotionBenchmark {
                             wall += wallMs
                             gpuLk += lkMs
                             valid += validCount.toDouble()
+                            ransacCallTimes += ransacMs
+                            trackerUpdateTimes += trackerMs
                             if (estimate != null && truth != null) {
                                 ransacSuccess++
                                 inlierRatios += estimate.inliers.toDouble() / estimate.pairs.coerceAtLeast(1)
+                                inlierCounts += estimate.inliers.toDouble()
                                 val translationError = hypot(estimate.tx - truth.tx, estimate.ty - truth.ty)
                                 val estimatedAngle = atan2(estimate.b, estimate.a)
                                 val truthAngle = atan2(truth.b, truth.a)
@@ -347,8 +359,9 @@ internal object GmcCameraMotionBenchmark {
             "Incomplete scenario ${scenario.name}: ${wall.size}/$MEASURE measured frames"
         }
         return ScenarioResult(
-            scenario.name, wall, gpuLk, valid, inlierRatios, translationErrors, angleErrors, scaleErrors,
-            warpErrors, ransacSuccess, MEASURE, trackObserved, trackMisses, trackIdSwitches, finalThermal,
+            scenario.name, wall, gpuLk, valid, inlierRatios, inlierCounts, ransacCallTimes, trackerUpdateTimes,
+            translationErrors, angleErrors, scaleErrors, warpErrors, ransacSuccess, MEASURE,
+            trackObserved, trackMisses, trackIdSwitches, finalThermal,
         )
     }
 
