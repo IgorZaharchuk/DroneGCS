@@ -2344,21 +2344,44 @@ jfloatArray output,jint tw,jint th,jfloat pad) {
 }
 extern "C" JNIEXPORT jint JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeProcessGmcFrameDirect(
-JNIEnv* env,jobject,jobject input,jint offset,jint limit,jint rowStride,jint pixelStride,jint width,jint height,
+JNIEnv* env,jobject,jobject input,jint offset,jint limit,jint rowStride,jint width,jint height,
 jfloatArray flow) {
-    if(!input||!flow||width<6||height<6||(pixelStride!=1&&pixelStride!=2)||
-       uint64_t(width)*uint64_t(pixelStride)>uint64_t(rowStride)||offset<0||limit<offset||
+    if(!input||!flow||width<6||height<6||rowStride<width||offset<0||limit<offset||
        env->GetArrayLength(flow)<2000)return -1;
     auto* source=static_cast<const uint8_t*>(env->GetDirectBufferAddress(input));
     const jlong capacity=env->GetDirectBufferCapacity(input);
-    const uint64_t required=uint64_t(height-1)*uint64_t(rowStride)+uint64_t(width-1)*uint64_t(pixelStride)+1u;
+    const uint64_t required=uint64_t(height-1)*uint64_t(rowStride)+uint64_t(width);
     if(!source||capacity<0||limit>capacity||required>uint64_t(limit-offset)||required>UINT32_MAX)return -1;
     std::lock_guard<std::mutex> lock(gMutex);
     Runtime* r=runtime();
     if(!r)return -1;
     int selectedCount=0;
     if(!runGmcCornerPipeline(r,source+offset,static_cast<size_t>(limit-offset),
-        width,height,rowStride,pixelStride,env,&selectedCount,flow)) {
+        width,height,rowStride,1,env,&selectedCount,flow)) {
+        r->gmcPreviousSlot=-1; r->gmcPointCounts[0]=r->gmcPointCounts[1]=0;
+        r->gmcLevelCounts[0]=r->gmcLevelCounts[1]=0;
+        r->lastGmcGpuTimings="gpuTimestamp=failed";
+        return -1;
+    }
+    return selectedCount;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeProcessGmcFrameYuyvDirect(
+JNIEnv* env,jobject,jobject input,jint offset,jint limit,jint rowStride,jint width,jint height,
+jfloatArray flow) {
+    if(!input||!flow||width<6||height<6||(width&1)||width>INT32_MAX/2||
+       rowStride<width*2||offset<0||limit<offset||env->GetArrayLength(flow)<2000)return -1;
+    auto* source=static_cast<const uint8_t*>(env->GetDirectBufferAddress(input));
+    const jlong capacity=env->GetDirectBufferCapacity(input);
+    const uint64_t required=uint64_t(height-1)*uint64_t(rowStride)+uint64_t(width-1)*2u+1u;
+    if(!source||capacity<0||limit>capacity||required>uint64_t(limit-offset)||required>UINT32_MAX)return -1;
+    std::lock_guard<std::mutex> lock(gMutex);
+    Runtime* r=runtime();
+    if(!r)return -1;
+    int selectedCount=0;
+    if(!runGmcCornerPipeline(r,source+offset,static_cast<size_t>(limit-offset),
+        width,height,rowStride,2,env,&selectedCount,flow)) {
         r->gmcPreviousSlot=-1; r->gmcPointCounts[0]=r->gmcPointCounts[1]=0;
         r->gmcLevelCounts[0]=r->gmcLevelCounts[1]=0;
         r->lastGmcGpuTimings="gpuTimestamp=failed";

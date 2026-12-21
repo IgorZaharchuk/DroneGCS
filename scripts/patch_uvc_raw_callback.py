@@ -308,44 +308,24 @@ def patch_camera_uvc(s):
     if "import com.jiangdg.uvc.IRawFrameCallback" not in s:
         anchor = "import com.jiangdg.uvc.UVCCamera\n"
         s = replace_once(s, anchor, anchor + "import com.jiangdg.uvc.IRawFrameCallback\n", "CameraUVC raw callback import")
-    s = replace_once(s, "import com.jiangdg.uvc.IFrameCallback\n", "", "remove legacy IFrameCallback import")
-    s = replace_once(s, "import com.jiangdg.ausbc.callback.IPreviewDataCallBack\n", "", "remove legacy NV21 callback import")
 
-    legacy_callback = """    private val frameCallBack = IFrameCallback { frame ->
-        frame?.apply {
-            frame.position(0)
-            val data = ByteArray(capacity())
-            get(data)
-            mCameraRequest?.apply {
-                if (data.size != previewWidth * previewHeight * 3 / 2) {
-                    return@IFrameCallback
-                }
-                // for preview callback
-                mPreviewDataCbList.forEach { cb ->
-                    cb?.onPreviewData(data, previewWidth, previewHeight, IPreviewDataCallBack.DataFormat.NV21)
-                }
-                // for image
-                if (mNV21DataQueue.size >= MAX_NV21_DATA) {
-                    mNV21DataQueue.removeLast()
-                }
-                mNV21DataQueue.offerFirst(data)
-                // for video
-                // avoid preview size changed
-                putVideoData(data)
-            }
-        }
-    }
-
-"""
-    s = replace_once(s, legacy_callback, "", "remove legacy NV21 frame callback")
-
+    # Production keeps its original NV21 callback unchanged. The separate Test Lab
+    # applicationId uses only the raw packed-YUYV callback.
     legacy_registration = """        // if not opengl render or opengl render with preview callback
         // there should opened
         if (! isNeedGLESRender || mCameraRequest!!.isRawPreviewData || mCameraRequest!!.isCaptureRawImage) {
             mUvcCamera?.setFrameCallback(frameCallBack, UVCCamera.PIXEL_FORMAT_YUV420SP)
         }
 """
-    s = replace_once(s, legacy_registration, "", "remove legacy NV21 callback registration")
+    testlab_registration = """        // Production retains the original NV21 callback. Test Lab bypasses it
+        // and installs the raw packed-YUYV callback from UvcCaptureActivity.
+        if (ctx.packageName != "ru.dronegcs.testlab" &&
+            (! isNeedGLESRender || mCameraRequest!!.isRawPreviewData || mCameraRequest!!.isCaptureRawImage)
+        ) {
+            mUvcCamera?.setFrameCallback(frameCallBack, UVCCamera.PIXEL_FORMAT_YUV420SP)
+        }
+"""
+    s = replace_once(s, legacy_registration, testlab_registration, "select raw UVC path for Test Lab")
 
     method = """    /** Installs the raw UVC transport callback without AUSBC's NV21 conversion path. */
     fun setRawFrameCallback(callback: IRawFrameCallback?) {

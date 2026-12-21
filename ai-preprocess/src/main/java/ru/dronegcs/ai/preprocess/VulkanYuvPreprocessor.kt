@@ -145,13 +145,26 @@ object VulkanYuvPreprocessor {
      */
     fun processGmcFrameDirect(
         luma: ByteBuffer, offset: Int, limit: Int, rowStride: Int,
-        width: Int, height: Int, flowOutput: FloatArray, pixelStride: Int = 1,
+        width: Int, height: Int, flowOutput: FloatArray,
     ): Int = if (NativeYuvPreprocessor.available && luma.isDirect && flowOutput.size >= 2000) {
-        nativeProcessGmcFrameDirect(luma, offset, limit, rowStride, pixelStride, width, height, flowOutput)
+        nativeProcessGmcFrameDirect(luma, offset, limit, rowStride, width, height, flowOutput)
+    } else -1
+
+    /** Packed YUYV GMC path; samples the luma byte at a two-byte pixel stride on GPU. */
+    fun processGmcFrameYuyvDirect(
+        input: ByteBuffer, offset: Int, limit: Int, rowStride: Int,
+        width: Int, height: Int, flowOutput: FloatArray,
+    ): Int = if (NativeYuvPreprocessor.available && input.isDirect && flowOutput.size >= 2000) {
+        nativeProcessGmcFrameYuyvDirect(input, offset, limit, rowStride, width, height, flowOutput)
     } else -1
 
     private external fun nativeProcessGmcFrameDirect(
-        input: ByteBuffer, offset: Int, limit: Int, rowStride: Int, pixelStride: Int,
+        input: ByteBuffer, offset: Int, limit: Int, rowStride: Int,
+        width: Int, height: Int, flowOutput: FloatArray,
+    ): Int
+
+    private external fun nativeProcessGmcFrameYuyvDirect(
+        input: ByteBuffer, offset: Int, limit: Int, rowStride: Int,
         width: Int, height: Int, flowOutput: FloatArray,
     ): Int
 

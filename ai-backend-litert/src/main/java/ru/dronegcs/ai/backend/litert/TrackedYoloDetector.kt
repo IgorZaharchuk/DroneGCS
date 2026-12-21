@@ -209,16 +209,27 @@ class TrackedYoloDetector(
             normalizeFeatures(features)
         }
         val gmcStarted = SystemClock.elapsedRealtimeNanos()
-        val gmcResult = VulkanYuvPreprocessor.processGmcFrameDirect(
-            luma = lumaPlane.buffer,
-            offset = lumaPlane.buffer.position(),
-            limit = lumaPlane.buffer.limit(),
-            rowStride = lumaPlane.rowStride,
-            pixelStride = lumaPlane.pixelStride,
-            width = frame.width,
-            height = frame.height,
-            flowOutput = gmcFlowOutput,
-        )
+        val gmcResult = if (frame.pixelFormat == PixelFormat.YUYV) {
+            VulkanYuvPreprocessor.processGmcFrameYuyvDirect(
+                input = lumaPlane.buffer,
+                offset = lumaPlane.buffer.position(),
+                limit = lumaPlane.buffer.limit(),
+                rowStride = lumaPlane.rowStride,
+                width = frame.width,
+                height = frame.height,
+                flowOutput = gmcFlowOutput,
+            )
+        } else {
+            VulkanYuvPreprocessor.processGmcFrameDirect(
+                luma = lumaPlane.buffer,
+                offset = lumaPlane.buffer.position(),
+                limit = lumaPlane.buffer.limit(),
+                rowStride = lumaPlane.rowStride,
+                width = frame.width,
+                height = frame.height,
+                flowOutput = gmcFlowOutput,
+            )
+        }
         val gmcMs = elapsedMs(gmcStarted)
         if (gmcResult < 0) {
             failGmc("Vulkan GPU GMC dispatch failed: ${VulkanYuvPreprocessor.gmcStatus()}")
