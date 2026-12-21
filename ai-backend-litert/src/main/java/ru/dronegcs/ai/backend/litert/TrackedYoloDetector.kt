@@ -166,8 +166,15 @@ class TrackedYoloDetector(
                 )
             }
             PixelFormat.YUYV -> {
-                throw UnsupportedOperationException(
-                    "Packed YUYV requires the dedicated Vulkan UVC preprocessing path"
+                require(frame.planes.size == 1) { "YUYV frame must contain one packed plane" }
+                val plane = frame.planes.single()
+                require(plane.buffer.isDirect && plane.pixelStride == 2) {
+                    "YUYV input must be a direct packed ByteBuffer with pixelStride=2"
+                }
+                lumaPlane = plane
+                VulkanYuvPreprocessor.runReducedCopyYuyvHtp(
+                    plane.buffer, plane.buffer.position(), plane.buffer.limit(), plane.rowStride,
+                    frame.width, frame.height, frame.rotationDegrees, inputSize, tensor,
                 )
             }
         }
@@ -207,6 +214,7 @@ class TrackedYoloDetector(
             offset = lumaPlane.buffer.position(),
             limit = lumaPlane.buffer.limit(),
             rowStride = lumaPlane.rowStride,
+            pixelStride = lumaPlane.pixelStride,
             width = frame.width,
             height = frame.height,
             flowOutput = gmcFlowOutput,

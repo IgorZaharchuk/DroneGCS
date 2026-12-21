@@ -44,6 +44,28 @@ class YuvLetterboxPreprocessorTest {
     }
 
     @Test
+    fun packedYuyvPreprocessorMatchesReferenceReader() {
+        val frame = FakeFrame(
+            width = 4,
+            height = 2,
+            pixelFormat = PixelFormat.YUYV,
+            planes = listOf(
+                FramePlane(
+                    ByteBuffer.wrap(byteArrayOf(
+                        82, 90.toByte(), 82, 240.toByte(),
+                        82, 90.toByte(), 82, 240.toByte(),
+                        82, 90.toByte(), 82, 240.toByte(),
+                        82, 90.toByte(), 82, 240.toByte(),
+                    )),
+                    rowStride = 8,
+                    pixelStride = 2,
+                ),
+            ),
+        )
+        assertMatchesReference(frame, tolerance = 0.0001f)
+    }
+
+    @Test
     fun rotationIsAppliedBeforeLetterboxAndSwapsSourceDimensions() {
         val frame = FakeFrame(
             width = 4,

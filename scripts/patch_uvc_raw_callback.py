@@ -192,9 +192,17 @@ void UVCPreview::dispatchRawFrame(JNIEnv *env, uvc_frame_t *frame) {
         "\t\t\t\tif (LIKELY(frame_mjpeg)) {\n"
         "\t\t\t\t\tframe = get_frame(frame_mjpeg->width * frame_mjpeg->height * 2);",
         "\t\t\t\tif (LIKELY(frame_mjpeg)) {\n"
-        "\t\t\t\t\tdispatchRawFrame(env, frame_mjpeg);\n"
         "\t\t\t\t\tframe = get_frame(frame_mjpeg->width * frame_mjpeg->height * 2);",
-        "UVCPreview MJPEG raw callback",
+        "UVCPreview remove compressed MJPEG callback",
+    )
+    s = replace_once(
+        s,
+        "\t\t\t\t\tif (LIKELY(!result)) {\n"
+        "\t\t\t\t\t\tframe = draw_preview_one(frame, &mPreviewWindow, uvc_any2rgbx, 4);",
+        "\t\t\t\t\tif (LIKELY(!result)) {\n"
+        "\t\t\t\t\t\tdispatchRawFrame(env, frame);\n"
+        "\t\t\t\t\t\tframe = draw_preview_one(frame, &mPreviewWindow, uvc_any2rgbx, 4);",
+        "UVCPreview decoded MJPEG YUYV callback",
     )
     s = replace_once(
         s,
@@ -298,18 +306,58 @@ edit("libuvc/src/main/java/com/jiangdg/uvc/UVCCamera.java", patch_java)
 
 def patch_camera_uvc(s):
     if "import com.jiangdg.uvc.IRawFrameCallback" not in s:
-        anchor = "import com.jiangdg.uvc.IFrameCallback\n"
+        anchor = "import com.jiangdg.uvc.UVCCamera\n"
         s = replace_once(s, anchor, anchor + "import com.jiangdg.uvc.IRawFrameCallback\n", "CameraUVC raw callback import")
-    anchor = "    fun getNegotiatedPreviewInfo(): String? {"
+    s = replace_once(s, "import com.jiangdg.uvc.IFrameCallback\n", "", "remove legacy IFrameCallback import")
+    s = replace_once(s, "import com.jiangdg.ausbc.callback.IPreviewDataCallBack\n", "", "remove legacy NV21 callback import")
+
+    legacy_callback = """    private val frameCallBack = IFrameCallback { frame ->
+        frame?.apply {
+            frame.position(0)
+            val data = ByteArray(capacity())
+            get(data)
+            mCameraRequest?.apply {
+                if (data.size != previewWidth * previewHeight * 3 / 2) {
+                    return@IFrameCallback
+                }
+                // for preview callback
+                mPreviewDataCbList.forEach { cb ->
+                    cb?.onPreviewData(data, previewWidth, previewHeight, IPreviewDataCallBack.DataFormat.NV21)
+                }
+                // for image
+                if (mNV21DataQueue.size >= MAX_NV21_DATA) {
+                    mNV21DataQueue.removeLast()
+                }
+                mNV21DataQueue.offerFirst(data)
+                // for video
+                // avoid preview size changed
+                putVideoData(data)
+            }
+        }
+    }
+
+"""
+    s = replace_once(s, legacy_callback, "", "remove legacy NV21 frame callback")
+
+    legacy_registration = """        // if not opengl render or opengl render with preview callback
+        // there should opened
+        if (! isNeedGLESRender || mCameraRequest!!.isRawPreviewData || mCameraRequest!!.isCaptureRawImage) {
+            mUvcCamera?.setFrameCallback(frameCallBack, UVCCamera.PIXEL_FORMAT_YUV420SP)
+        }
+"""
+    s = replace_once(s, legacy_registration, "", "remove legacy NV21 callback registration")
+
     method = """    /** Installs the raw UVC transport callback without AUSBC's NV21 conversion path. */
     fun setRawFrameCallback(callback: IRawFrameCallback?) {
         mUvcCamera?.setRawFrameCallback(callback)
     }
 
 """
+    anchor = "    fun getNegotiatedPreviewInfo(): String? {"
     if method not in s:
         s = replace_once(s, anchor, method + anchor, "CameraUVC raw callback API")
     return s
+
 
 edit("libausbc/src/main/java/com/jiangdg/ausbc/camera/CameraUVC.kt", patch_camera_uvc)
 
@@ -321,7 +369,9 @@ import java.nio.ByteBuffer;
 
 /** Original UVC transport frame. The ByteBuffer is valid only during onFrame. */
 public interface IRawFrameCallback {
-    /** format: 0 = packed YUYV, 1 = compressed MJPEG. */
+    int FORMAT_YUYV = 0;
+
+    /** Receives a packed YUYV frame; data is valid only during this callback. */
     void onFrame(ByteBuffer data, int format, int width, int height, long timestampNs, int actualBytes);
 }
 """

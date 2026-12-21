@@ -495,7 +495,7 @@ bool invalidate(Runtime* r,Buffer& b) {
     VkResult vr=vkInvalidateMappedMemoryRanges(r->device,1,&range);
     if(vr!=VK_SUCCESS){r->error=vkError("vkInvalidateMappedMemoryRanges",vr);return false;} return true;
 }
-struct GmcHalfParams { int32_t width,height,rowStride,halfWidth,halfHeight,dstOffset; };
+struct GmcHalfParams { int32_t width,height,rowStride,pixelStride,halfWidth,halfHeight,dstOffset; };
 struct GmcCornerParams { int32_t width,height,stride,srcOffset; };
 struct GmcCompactParams { int32_t width,height,stride; };
 struct GmcSortParams { uint32_t stageSize,compareDistance,descending; };
@@ -504,21 +504,22 @@ struct GmcSelectParams { int32_t width,height,maxCandidates; };
 struct GmcPyrdownParams { int32_t width,height,outputWidth,outputHeight,srcOffset,dstOffset; };
 struct GmcScharrParams { int32_t width,height,srcOffset,dstOffset; };
 struct GmcLkParams { int32_t widths[4],heights[4],offsets[4],levels,pointCount,tileCache,vectorizedLoads,earlyExitMode,metricsEnabled; };
-static_assert(sizeof(GmcHalfParams)==24 && sizeof(GmcCornerParams)==16 && sizeof(GmcCompactParams)==12 &&
+static_assert(sizeof(GmcHalfParams)==28 && sizeof(GmcCornerParams)==16 && sizeof(GmcCompactParams)==12 &&
     sizeof(GmcSortParams)==12 && sizeof(GmcSortLocalParams)==12 && sizeof(GmcSelectParams)==12 &&
     sizeof(GmcPyrdownParams)==24 && sizeof(GmcScharrParams)==16 && sizeof(GmcLkParams)==72,
     "GMC push constant layout mismatch");
 
 bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
-    int width,int height,int rowStride,JNIEnv* env,int* selectedCount,jfloatArray flowOutput) {
+    int width,int height,int rowStride,int pixelStride,JNIEnv* env,int* selectedCount,jfloatArray flowOutput) {
     if(!initGmc(r))return false;
     r->error.clear();
     const int halfWidth=width/2,halfHeight=height/2;
-    if(!luma||width<6||height<6||rowStride<width||halfWidth<3||halfHeight<3||
+    if(!luma||width<6||height<6||(pixelStride!=1&&pixelStride!=2)||
+       uint64_t(width)*uint64_t(pixelStride)>uint64_t(rowStride)||halfWidth<3||halfHeight<3||
        uint64_t(halfWidth)*uint64_t(halfHeight)>2000000ull) {
         r->error="Invalid GMC luma dimensions or frame exceeds 2M half-resolution pixels"; return false;
     }
-    const size_t required=size_t(height-1)*size_t(rowStride)+size_t(width);
+    const size_t required=size_t(height-1)*size_t(rowStride)+size_t(width-1)*size_t(pixelStride)+1u;
     if(inputBytes<required||required>UINT32_MAX){r->error="GMC luma plane bounds or allocation overflow";return false;}
     if(!flowOutput||env->GetArrayLength(flowOutput)<2000){r->error="GMC flow output must contain at least 2000 floats";return false;}
 
@@ -682,7 +683,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
         0,0,nullptr,1,&flowMetricsInit,0,nullptr);
 
-    GmcHalfParams hp{width,height,rowStride,halfWidth,halfHeight,offsets[0]};
+    GmcHalfParams hp{width,height,rowStride,pixelStride,halfWidth,halfHeight,offsets[0]};
     vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcHalfPipeline);
     vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcHalfPipelineLayout,0,1,
         &r->gmcHalfDescriptorSet,0,nullptr);
@@ -966,6 +967,30 @@ const uint8_t* u;jint uPosition,uLimit;jlong uCapacity;jint uRow,uPixel;
 const uint8_t* v;jint vPosition,vLimit;jlong vCapacity;jint vRow,vPixel;
 jint width,height,rotation;float pad;
 };
+
+bool runVulkanYuyvToTensor(Runtime* r,const uint8_t* input,size_t inputBytes,
+    int width,int height,int rowStride,int rotation,int inputSize,float pad) {
+    if(!r||!input||(inputSize!=960&&inputSize!=1280)||width<=0||height<=0||(width&1)||
+       width>INT32_MAX/2||rowStride<width*2||
+       (rotation!=0&&rotation!=90&&rotation!=180&&rotation!=270)||
+       !std::isfinite(pad)||pad<0.f||pad>1.f) {
+        if(r)r->error="Invalid Vulkan packed YUYV input";
+        return false;
+    }
+    const uint64_t required=uint64_t(height-1)*uint64_t(rowStride)+uint64_t(width)*2u;
+    if(required>inputBytes||required>UINT32_MAX) {
+        r->error="Packed YUYV input is shorter than its declared dimensions/stride";
+        return false;
+    }
+    Params p{};
+    p.width=width;p.height=height;p.yStride=rowStride;p.yPixel=2;
+    p.targetWidth=inputSize;p.targetHeight=inputSize;p.rotation=rotation;
+    p.nv21=2;p.nv21Stride=rowStride;p.nv21Offset=0;p.pad=pad;
+    letterbox(&p);
+    if(!ensureBuffer(r,&r->input,static_cast<size_t>(required)))return false;
+    std::memcpy(r->input.mapped,input,static_cast<size_t>(required));
+    return dispatch(r,p,static_cast<uint32_t>(required),nullptr,nullptr);
+}
 
 bool runVulkanYuv420ToTensor(Runtime* r,const Yuv420Input& f,int inputSize) {
     if(!f.y||!f.u||!f.v||(inputSize!=960&&inputSize!=1280)||f.width<=0||f.height<=0||
@@ -1829,6 +1854,49 @@ std::string runReducedCopyNv21Htp(
         " read=" + std::to_string(readMs);
 }
 
+std::string runReducedCopyYuyvHtp(
+    Runtime* r, JNIEnv* env, const uint8_t* input, size_t inputBytes,
+    int width,int height,int rowStride,int rotation,int inputSize,
+    jfloat pad,jfloatArray outputArray) {
+    if(!r||!gReducedCopySession||!outputArray)
+        return "FAIL | Reduced-copy runtime/session/output unavailable";
+    auto& session=*gReducedCopySession;
+    if(session.inputSize!=inputSize||env->GetArrayLength(outputArray)!=static_cast<jsize>(session.outputElements))
+        return "FAIL | Reduced-copy input profile or output tensor shape mismatch";
+    const auto preprocessStart=std::chrono::steady_clock::now();
+    if(!runVulkanYuyvToTensor(r,input,inputBytes,width,height,rowStride,rotation,inputSize,pad))
+        return "FAIL | Vulkan packed YUYV preprocessing failed: "+r->error;
+    const double preprocessMs=std::chrono::duration<double,std::milli>(
+        std::chrono::steady_clock::now()-preprocessStart).count();
+    const auto transferStart=std::chrono::steady_clock::now();
+    auto inputLock=session.inputs[0].Lock(TensorBuffer::LockMode::kWrite);
+    if(!inputLock||!*inputLock)return "FAIL | HTP input Lock(kWrite) failed";
+    std::memcpy(*inputLock,r->output.mapped,session.inputElements*sizeof(float));
+    auto inputUnlock=session.inputs[0].Unlock();
+    if(!inputUnlock)return "FAIL | HTP input Unlock failed after reduced-copy transfer";
+    const double inputTransferMs=std::chrono::duration<double,std::milli>(
+        std::chrono::steady_clock::now()-transferStart).count();
+    const auto runStart=std::chrono::steady_clock::now();
+    auto runResult=session.model->Run(session.inputs,session.outputs);
+    const double runMs=std::chrono::duration<double,std::milli>(
+        std::chrono::steady_clock::now()-runStart).count();
+    if(!runResult)return "FAIL | Qualcomm HTP inference failed";
+    const auto readStart=std::chrono::steady_clock::now();
+    auto outputLock=session.outputs[0].Lock(TensorBuffer::LockMode::kRead);
+    if(!outputLock||!*outputLock)return "FAIL | HTP output Lock(kRead) failed";
+    env->SetFloatArrayRegion(outputArray,0,static_cast<jsize>(session.outputElements),
+        static_cast<const jfloat*>(*outputLock));
+    auto outputUnlock=session.outputs[0].Unlock();
+    if(!outputUnlock)return "FAIL | HTP output Unlock failed";
+    if(env->ExceptionCheck())return "FAIL | JNI failed to copy HTP output tensor";
+    const double readMs=std::chrono::duration<double,std::milli>(
+        std::chrono::steady_clock::now()-readStart).count();
+    return "PASS | path=YUYV->VulkanCHWFP32->oneMemcpy->HTP->YOLOTensor; inputType="+
+        session.inputType+"; persistentSession=yes; nonCpuFullyAccelerated=yes; copiesToHtpInput=1; "+
+        "Stages ms: prep="+std::to_string(preprocessMs)+" write="+std::to_string(inputTransferMs)+
+        " run="+std::to_string(runMs)+" read="+std::to_string(readMs);
+}
+
 std::string runReducedCopyYuv420Htp(
     Runtime* r, JNIEnv* env, const Yuv420Input& frame, int inputSize,
     jfloat pad, jfloatArray outputArray) {
@@ -2097,6 +2165,28 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeRunReducedCopyNv21Htp
 
 
 extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeRunReducedCopyYuyvHtp(
+    JNIEnv* env,jobject,jobject inputBuffer,jint inputOffset,jint inputLimit,
+    jint rowStride,jint width,jint height,jint rotation,jint inputSize,jfloat pad,jfloatArray outputArray) {
+    if(!inputBuffer||!outputArray)return env->NewStringUTF("FAIL | Missing packed YUYV buffer or output tensor");
+    auto* input=static_cast<const uint8_t*>(env->GetDirectBufferAddress(inputBuffer));
+    const jlong capacity=env->GetDirectBufferCapacity(inputBuffer);
+    if(!input||capacity<0||inputOffset<0||inputLimit<inputOffset||inputLimit>capacity)
+        return env->NewStringUTF("FAIL | YUYV input must be a valid direct ByteBuffer range");
+    std::string report;
+#if DRONEGCS_HAS_LITERT_CPP
+    std::lock_guard<std::mutex> lock(gMutex);
+    Runtime* r=runtime();
+    if(!r)report="FAIL | Vulkan runtime unavailable";
+    else report=runReducedCopyYuyvHtp(r,env,input+inputOffset,
+        static_cast<size_t>(inputLimit-inputOffset),width,height,rowStride,rotation,inputSize,pad,outputArray);
+#else
+    report="UNSUPPORTED | LiteRT C++ SDK was not staged for this build";
+#endif
+    return env->NewStringUTF(report.c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeRunReducedCopyYuv420Htp(
     JNIEnv* env, jobject, jobject yb, jint yp, jint yl, jint yrs, jint yps,
     jobject ub, jint up, jint ul, jint urs, jint ups,
@@ -2254,20 +2344,21 @@ jfloatArray output,jint tw,jint th,jfloat pad) {
 }
 extern "C" JNIEXPORT jint JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeProcessGmcFrameDirect(
-JNIEnv* env,jobject,jobject input,jint offset,jint limit,jint rowStride,jint width,jint height,
+JNIEnv* env,jobject,jobject input,jint offset,jint limit,jint rowStride,jint pixelStride,jint width,jint height,
 jfloatArray flow) {
-    if(!input||!flow||width<6||height<6||rowStride<width||offset<0||limit<offset||
+    if(!input||!flow||width<6||height<6||(pixelStride!=1&&pixelStride!=2)||
+       uint64_t(width)*uint64_t(pixelStride)>uint64_t(rowStride)||offset<0||limit<offset||
        env->GetArrayLength(flow)<2000)return -1;
     auto* source=static_cast<const uint8_t*>(env->GetDirectBufferAddress(input));
     const jlong capacity=env->GetDirectBufferCapacity(input);
-    const uint64_t required=uint64_t(height-1)*uint64_t(rowStride)+uint64_t(width);
+    const uint64_t required=uint64_t(height-1)*uint64_t(rowStride)+uint64_t(width-1)*uint64_t(pixelStride)+1u;
     if(!source||capacity<0||limit>capacity||required>uint64_t(limit-offset)||required>UINT32_MAX)return -1;
     std::lock_guard<std::mutex> lock(gMutex);
     Runtime* r=runtime();
     if(!r)return -1;
     int selectedCount=0;
     if(!runGmcCornerPipeline(r,source+offset,static_cast<size_t>(limit-offset),
-        width,height,rowStride,env,&selectedCount,flow)) {
+        width,height,rowStride,pixelStride,env,&selectedCount,flow)) {
         r->gmcPreviousSlot=-1; r->gmcPointCounts[0]=r->gmcPointCounts[1]=0;
         r->gmcLevelCounts[0]=r->gmcLevelCounts[1]=0;
         r->lastGmcGpuTimings="gpuTimestamp=failed";

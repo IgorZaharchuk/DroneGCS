@@ -36,7 +36,7 @@ import com.jiangdg.ausbc.MultiCameraClient
 import com.jiangdg.ausbc.base.CameraFragment
 import com.jiangdg.ausbc.camera.CameraUVC
 import com.jiangdg.ausbc.callback.ICameraStateCallBack
-import com.jiangdg.ausbc.callback.IPreviewDataCallBack
+import com.jiangdg.uvc.IRawFrameCallback
 import com.jiangdg.ausbc.camera.bean.CameraRequest
 import com.jiangdg.ausbc.widget.AspectRatioTextureView
 import java.util.concurrent.atomic.AtomicBoolean
@@ -472,7 +472,7 @@ class UvcCaptureFragment : CameraFragment() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val frameCount = AtomicLong(0)
-    private val aiFrameBufferPool = UvcNv21BufferPool()
+    private val aiFrameBufferPool = UvcYuyvBufferPool()
     private val lastUiUpdate = AtomicLong(0)
     private val fallbackStarted = AtomicBoolean(false)
     @Volatile private var lastFrameSize = 0
@@ -501,39 +501,48 @@ class UvcCaptureFragment : CameraFragment() {
         get() = preferences.getString(UvcCaptureActivity.KEY_ACTIVE_FORMAT, UvcCaptureActivity.FORMAT_MJPEG)
             ?: UvcCaptureActivity.FORMAT_MJPEG
 
-    private val previewCallback = object : IPreviewDataCallBack {
-        override fun onPreviewData(
-            data: ByteArray?,
+    private val rawFrameCallback = object : IRawFrameCallback {
+        override fun onFrame(
+            data: ByteBuffer,
+            format: Int,
             width: Int,
             height: Int,
-            format: IPreviewDataCallBack.DataFormat
+            timestampNs: Long,
+            actualBytes: Int,
         ) {
-            if (data == null) return
+            if (format != IRawFrameCallback.FORMAT_YUYV || width <= 0 || height <= 0) return
             val callbackStartedNanos = SystemClock.elapsedRealtimeNanos()
-
             val receivedCount = frameCount.incrementAndGet()
             if (receivedCount == 1L) {
                 testStartedAtMs = SystemClock.elapsedRealtime()
-                (activity as? UvcCaptureActivity)?.let { AppFileLogger.log(it, "uvc_first_frame", "size=${width}x${height}; format=${format.name}; bytes=${data.size}") }
-                updateStatus("Video stream active; decoded frames are arriving")
+                (activity as? UvcCaptureActivity)?.let {
+                    AppFileLogger.log(it, "uvc_first_frame", "size=${width}x${height}; format=YUYV; bytes=$actualBytes")
+                }
+                updateStatus("Raw YUYV stream active; GPU preprocessing enabled")
                 mainHandler.post { if (isAdded) refreshSupportedModes() }
             }
-            lastFrameSize = data.size
-            lastFrameFormat = format.name
+            lastFrameSize = actualBytes
+            lastFrameFormat = "YUYV"
             val logNow = SystemClock.elapsedRealtime()
             if (logNow - lastFileLogAtMs >= 5_000L) {
                 lastFileLogAtMs = logNow
-                (activity as? UvcCaptureActivity)?.let { AppFileLogger.log(it, "uvc_capture_metrics", "frames=$receivedCount; size=${width}x${height}; format=${format.name}; bytes=${data.size}; long_gaps=$longFrameGaps; worst_interval_ms=%.1f; callback_overhead_ms=%.2f".format(Locale.US, worstFrameIntervalMs, worstCallbackOverheadMs)) }
+                (activity as? UvcCaptureActivity)?.let {
+                    AppFileLogger.log(
+                        it, "uvc_capture_metrics",
+                        "frames=$receivedCount; size=${width}x${height}; format=YUYV; bytes=$actualBytes; " +
+                            "long_gaps=$longFrameGaps; worst_interval_ms=%.1f; callback_overhead_ms=%.2f".format(
+                                Locale.US, worstFrameIntervalMs, worstCallbackOverheadMs
+                            )
+                    )
+                }
             }
 
-            // AUSBC exposes packed NV21 as a heap ByteArray. Copy it into a
-            // bounded direct-buffer pool so JNI/Vulkan can consume it without
-            // per-frame native-buffer allocation; preview remains independent.
-            if (format == IPreviewDataCallBack.DataFormat.NV21) {
-                val processor = aiFrameProcessor
-                if (processor != null) {
-                    aiFrameBufferPool.acquire(data, width, height, callbackStartedNanos)?.let(processor::submit)
-                }
+            // Native preview memory is valid only until this callback returns.
+            // Copy synchronously into a bounded, Kotlin-owned direct-buffer pool.
+            aiFrameProcessor?.let { processor ->
+                aiFrameBufferPool.acquire(
+                    data, actualBytes, width, height, timestampNs, callbackStartedNanos
+                )?.let(processor::submit)
             }
 
             val frameNowNanos = SystemClock.elapsedRealtimeNanos()
@@ -552,7 +561,8 @@ class UvcCaptureFragment : CameraFragment() {
                 lastCallbackFrameNanos = frameNowNanos
             }
 
-            val callbackOverheadMs = (SystemClock.elapsedRealtimeNanos() - callbackStartedNanos) / 1_000_000.0
+            val callbackOverheadMs =
+                (SystemClock.elapsedRealtimeNanos() - callbackStartedNanos) / 1_000_000.0
             worstCallbackOverheadMs = maxOf(worstCallbackOverheadMs, callbackOverheadMs)
             val now = SystemClock.elapsedRealtime()
             val previous = lastUiUpdate.get()
@@ -568,9 +578,7 @@ class UvcCaptureFragment : CameraFragment() {
                 }
                 lastCpuSampleAtMs = now
                 lastProcessCpuTimeMs = processCpuNowMs
-                if (appCpuPercent != null) {
-                    peakAppCpuPercent = maxOf(peakAppCpuPercent, appCpuPercent)
-                }
+                if (appCpuPercent != null) peakAppCpuPercent = maxOf(peakAppCpuPercent, appCpuPercent)
                 mainHandler.post {
                     if (!isAdded || !::frameStatsText.isInitialized) return@post
                     val count = frameCount.get()
@@ -596,12 +604,10 @@ class UvcCaptureFragment : CameraFragment() {
                         ?: Int.MIN_VALUE
                     val batteryTempLabel = if (batteryTempTenths != Int.MIN_VALUE) {
                         "%.1f°C".format(batteryTempTenths / 10.0)
-                    } else {
-                        "n/a"
-                    }
+                    } else "n/a"
                     frameStatsText.text =
                         "Frames: $count  |  FPS: ${"%.1f".format(fps)}  |  Min: $minFpsLabel\n" +
-                            "Frame: ${width}×${height}  |  ${lastFrameFormat}  |  ${lastFrameSize} bytes\n" +
+                            "Frame: ${width}×${height}  |  YUYV  |  ${lastFrameSize} bytes\n" +
                             "Long gaps: ${timingSnapshot.first}  |  ${"%.1f".format(gapsPerMinute)}/min\n" +
                             "Median interval: ${"%.1f".format(timingSnapshot.second)} ms  |  Max: ${"%.1f".format(timingSnapshot.third)} ms\n" +
                             "App CPU: $cpuLabel  |  Peak: $peakCpuLabel\n" +
@@ -813,7 +819,7 @@ class UvcCaptureFragment : CameraFragment() {
                 ensureDetectionOverlayAttached()
                 detectionOverlay.invalidate()
                 startUsbAiProcessor()
-                addPreviewDataCallBack(previewCallback)
+                (getCurrentCamera() as? CameraUVC)?.setRawFrameCallback(rawFrameCallback)
                 val usbDevice = getCurrentCamera()?.device ?: getDefaultCamera()
                 val deviceName = usbDevice?.productName ?: usbDevice?.deviceName ?: "UVC capture device"
                 val vendor = usbDevice?.vendorId?.toString(16)?.padStart(4, '0')
@@ -833,7 +839,7 @@ class UvcCaptureFragment : CameraFragment() {
             }
             ICameraStateCallBack.State.CLOSED -> {
                 (activity as? UvcCaptureActivity)?.let { AppFileLogger.log(it, "uvc_camera_state", "state=CLOSED; message=$msg") }
-                removePreviewDataCallBack(previewCallback)
+                (getCurrentCamera() as? CameraUVC)?.setRawFrameCallback(null)
                 stopUsbAiProcessor()
                 updateStatus("UVC camera closed")
             }
@@ -851,7 +857,7 @@ class UvcCaptureFragment : CameraFragment() {
 
     override fun clear() {
         (activity as? UvcCaptureActivity)?.let { AppFileLogger.log(it, "uvc_fragment_lifecycle", "state=cleared; captured_frames=${frameCount.get()}; ai_frames=${aiResultCount.get()}") }
-        removePreviewDataCallBack(previewCallback)
+        (getCurrentCamera() as? CameraUVC)?.setRawFrameCallback(null)
         stopUsbAiProcessor()
         super.clear()
     }
@@ -1058,21 +1064,29 @@ private class UvcDetectionOverlayView(context: Context) : View(context) {
     }
 }
 
-/** Bounded direct-buffer pool for the AUSBC ByteArray callback. */
-private class UvcNv21BufferPool(
+/** Bounded direct-buffer pool for raw packed YUYV callback frames. */
+private class UvcYuyvBufferPool(
     private val maxBuffers: Int = 3,
 ) {
     private val lock = Any()
     private val available = ArrayDeque<ByteBuffer>()
     private var allocated = 0
 
-    fun acquire(data: ByteArray, width: Int, height: Int, timestampNs: Long): VideoFrame? {
-        require(width > 0 && height > 0 && width % 2 == 0 && height % 2 == 0)
-        require(data.size == width * height * 3 / 2) {
-            "Invalid packed NV21 frame: ${data.size} bytes for ${width}x${height}"
+    fun acquire(
+        source: ByteBuffer,
+        actualBytes: Int,
+        width: Int,
+        height: Int,
+        timestampNs: Long,
+        receivedAtNs: Long,
+    ): VideoFrame? {
+        require(width > 0 && height > 0 && width % 2 == 0 && width <= Int.MAX_VALUE / 2)
+        val requiredBytes = width * height * 2
+        require(actualBytes >= requiredBytes && actualBytes <= source.remaining()) {
+            "Invalid packed YUYV frame: actualBytes=$actualBytes, required=$requiredBytes, remaining=${source.remaining()}"
         }
         val buffer = synchronized(lock) {
-            val reusable = available.firstOrNull { it.capacity() >= data.size }
+            val reusable = available.firstOrNull { it.capacity() >= requiredBytes }
             when {
                 reusable != null -> {
                     available.remove(reusable)
@@ -1080,22 +1094,24 @@ private class UvcNv21BufferPool(
                 }
                 allocated < maxBuffers -> {
                     allocated++
-                    ByteBuffer.allocateDirect(data.size)
+                    ByteBuffer.allocateDirect(requiredBytes)
                 }
                 available.isNotEmpty() -> {
-                    // Replace a free undersized buffer after a UVC resolution change.
-                    available.removeFirst()
-                    ByteBuffer.allocateDirect(data.size)
+                    available.removeFirst().also {
+                        if (it.capacity() < requiredBytes) return@synchronized ByteBuffer.allocateDirect(requiredBytes)
+                    }
                 }
                 else -> null
             }
         } ?: return null
 
         buffer.clear()
-        buffer.limit(data.size)
-        buffer.put(data)
+        buffer.limit(requiredBytes)
+        val view = source.duplicate()
+        view.limit(view.position() + requiredBytes)
+        buffer.put(view)
         buffer.flip()
-        return UvcNv21VideoFrame(buffer, width, height, timestampNs) { release(buffer) }
+        return UvcYuyvVideoFrame(buffer, width, height, timestampNs, receivedAtNs) { release(buffer) }
     }
 
     private fun release(buffer: ByteBuffer) {
@@ -1106,19 +1122,19 @@ private class UvcNv21BufferPool(
     }
 }
 
-/** Direct NV21 frame retained until the inference worker finishes with it. */
-private class UvcNv21VideoFrame(
+/** Kotlin-owned packed YUYV frame retained until the inference worker finishes with it. */
+private class UvcYuyvVideoFrame(
     private val buffer: ByteBuffer,
     override val width: Int,
     override val height: Int,
     override val timestampNs: Long,
+    override val receivedAtNs: Long,
     private val releaseBuffer: (ByteBuffer) -> Unit,
 ) : VideoFrame {
     private val released = AtomicBoolean(false)
-    override val pixelFormat: PixelFormat = PixelFormat.NV21
-    override val receivedAtNs: Long = timestampNs
+    override val pixelFormat: PixelFormat = PixelFormat.YUYV
     override val planes: List<FramePlane> = listOf(
-        FramePlane(buffer, rowStride = width, pixelStride = 1)
+        FramePlane(buffer, rowStride = width * 2, pixelStride = 2)
     )
 
     override fun close() {

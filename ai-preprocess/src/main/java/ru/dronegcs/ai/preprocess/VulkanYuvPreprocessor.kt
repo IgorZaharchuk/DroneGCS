@@ -145,13 +145,13 @@ object VulkanYuvPreprocessor {
      */
     fun processGmcFrameDirect(
         luma: ByteBuffer, offset: Int, limit: Int, rowStride: Int,
-        width: Int, height: Int, flowOutput: FloatArray,
+        width: Int, height: Int, flowOutput: FloatArray, pixelStride: Int = 1,
     ): Int = if (NativeYuvPreprocessor.available && luma.isDirect && flowOutput.size >= 2000) {
-        nativeProcessGmcFrameDirect(luma, offset, limit, rowStride, width, height, flowOutput)
+        nativeProcessGmcFrameDirect(luma, offset, limit, rowStride, pixelStride, width, height, flowOutput)
     } else -1
 
     private external fun nativeProcessGmcFrameDirect(
-        input: ByteBuffer, offset: Int, limit: Int, rowStride: Int,
+        input: ByteBuffer, offset: Int, limit: Int, rowStride: Int, pixelStride: Int,
         width: Int, height: Int, flowOutput: FloatArray,
     ): Int
 
@@ -283,6 +283,17 @@ object VulkanYuvPreprocessor {
         rotationDegrees, outputSize, padValue, output,
     )
 
+    /** Packed UVC YUYV -> Vulkan CHW FP32 -> one FastRPC HTP input copy. */
+    fun runReducedCopyYuyvHtp(
+        input: ByteBuffer, inputOffset: Int, inputLimit: Int, rowStride: Int,
+        width: Int, height: Int, rotationDegrees: Int, outputSize: Int, output: FloatArray,
+        padValue: Float = 114f / 255f,
+    ): String = if (input.isDirect) {
+        nativeRunReducedCopyYuyvHtp(
+            input,inputOffset,inputLimit,rowStride,width,height,rotationDegrees,outputSize,padValue,output,
+        )
+    } else "FAIL | YUYV input must be a direct ByteBuffer"
+
     /** Three CameraX YUV420 planes -> Vulkan CHW FP32 -> one FastRPC HTP input copy. */
     fun runReducedCopyYuv420Htp(
         yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
@@ -316,6 +327,12 @@ object VulkanYuvPreprocessor {
     ): String
 
     private external fun nativeRunReducedCopyNv21Htp(
+        input: ByteBuffer, inputOffset: Int, inputLimit: Int, rowStride: Int,
+        width: Int, height: Int, rotationDegrees: Int, inputSize: Int,
+        padValue: Float, output: FloatArray,
+    ): String
+
+    private external fun nativeRunReducedCopyYuyvHtp(
         input: ByteBuffer, inputOffset: Int, inputLimit: Int, rowStride: Int,
         width: Int, height: Int, rotationDegrees: Int, inputSize: Int,
         padValue: Float, output: FloatArray,
