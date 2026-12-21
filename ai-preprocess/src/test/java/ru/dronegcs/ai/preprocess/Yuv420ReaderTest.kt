@@ -41,6 +41,39 @@ class Yuv420ReaderTest {
     }
 
     @Test
+    fun yuyvReadsPacked422WithBufferOffsetAndRowStride() {
+        // Prefix=2, each row has 4 active YUYV bytes and 2 bytes of padding.
+        // Y=82, U=90, V=240 is a BT.601 limited-range red sample.
+        val bytes = byteArrayOf(
+            7, 7,
+            82, 90.toByte(), 82, 240.toByte(), 99, 99,
+            82, 90.toByte(), 82, 240.toByte(), 88, 88,
+        )
+        val plane = FramePlane(
+            ByteBuffer.wrap(bytes).apply { position(2); limit(bytes.size) },
+            rowStride = 6,
+            pixelStride = 2,
+        )
+        val tensor = reader.toRgbTensor(
+            FakeFrame(2, 2, PixelFormat.YUYV, listOf(plane)),
+        )
+        repeat(4) { index ->
+            assertEquals(1f, tensor.data[index], 0.02f)
+            assertEquals(0f, tensor.data[4 + index], 0.02f)
+            assertEquals(0f, tensor.data[8 + index], 0.02f)
+        }
+    }
+
+    @Test
+    fun rejectsOddWidthYuyv() {
+        val frame = FakeFrame(
+            3, 2, PixelFormat.YUYV,
+            listOf(FramePlane(ByteBuffer.allocate(12), 6, 2)),
+        )
+        assertThrows(IllegalArgumentException::class.java) { reader.toRgbTensor(frame) }
+    }
+
+    @Test
     fun convertsBt601LimitedRangeRedSample() {
         // BT.601 limited-range red: Y=82, U=90, V=240.
         val y = FramePlane(ByteBuffer.wrap(byteArrayOf(82, 82, 82, 82)), 2, 1)
