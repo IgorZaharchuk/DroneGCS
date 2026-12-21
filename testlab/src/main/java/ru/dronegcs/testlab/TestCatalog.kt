@@ -35,7 +35,7 @@ internal object TestCatalog {
         LabTest("gmc-camera-motion-benchmark", "GPU optimization", "Deterministic virtual camera pan, yaw, zoom and combined motion with exact ground truth and Rust RANSAC diagnostics") { context, shouldStop ->
             GmcCameraMotionBenchmark.run(context, shouldStop)
         },
-        LabTest("device-hardware-qualification", "Hardware qualification", "MediaCodec hardware decoders, Vulkan runtime and Android HardwareBuffer capability inventory; no production path changes") { context, shouldStop ->
+        LabTest("device-hardware-qualification", "Hardware qualification", "MediaCodec hardware decoders, Vulkan runtime and Android HardwareBuffer capability inventory; no production path changes") { _, shouldStop ->
             if (shouldStop()) TestOutcome(TestStatus.SKIP, "Cancelled before hardware qualification")
             else DeviceHardwareQualification.run()
         },
