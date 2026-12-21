@@ -1,6 +1,5 @@
 package ru.dronegcs.testlab
 
-import android.content.Context
 import android.hardware.HardwareBuffer
 import android.media.MediaCodecList
 import android.os.Build
@@ -16,7 +15,7 @@ import java.util.Locale
  * that a CameraX HardwareBuffer was imported or that a frame was processed.
  */
 internal object DeviceHardwareQualification {
-    fun run(context: Context): TestOutcome {
+    fun run(): TestOutcome {
         val startedAt = SystemClock.elapsedRealtime()
         val report = buildString {
             appendLine("deviceHardwareQualificationSchema=1")
