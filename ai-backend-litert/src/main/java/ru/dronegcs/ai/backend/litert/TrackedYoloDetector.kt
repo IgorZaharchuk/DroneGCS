@@ -165,11 +165,6 @@ class TrackedYoloDetector(
                     frame.width, frame.height, frame.rotationDegrees, inputSize, tensor,
                 )
             }
-            PixelFormat.YUYV -> {
-                throw UnsupportedOperationException(
-                    "Packed YUYV requires the dedicated Vulkan UVC preprocessing path"
-                )
-            }
         }
         check(nativeReport.startsWith("PASS | ") && nativeReport.contains("inputType=FastRPC") &&
             nativeReport.contains("nonCpuFullyAccelerated=yes") && nativeReport.contains("copiesToHtpInput=1")) {

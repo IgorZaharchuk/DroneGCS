@@ -298,8 +298,8 @@ edit("libuvc/src/main/java/com/jiangdg/uvc/UVCCamera.java", patch_java)
 
 def patch_camera_uvc(s):
     if "import com.jiangdg.uvc.IRawFrameCallback" not in s:
-        anchor = "import com.jiangdg.uvc.IFrameCallback\\n"
-        s = replace_once(s, anchor, anchor + "import com.jiangdg.uvc.IRawFrameCallback\\n", "CameraUVC raw callback import")
+        anchor = "import com.jiangdg.uvc.IFrameCallback\n"
+        s = replace_once(s, anchor, anchor + "import com.jiangdg.uvc.IRawFrameCallback\n", "CameraUVC raw callback import")
     anchor = "    fun getNegotiatedPreviewInfo(): String? {"
     method = """    /** Installs the raw UVC transport callback without AUSBC's NV21 conversion path. */
     fun setRawFrameCallback(callback: IRawFrameCallback?) {
