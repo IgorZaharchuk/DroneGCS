@@ -414,3 +414,60 @@ pub extern "system" fn Java_ru_dronegcs_ai_backend_litert_UltralyticsTrackerNati
     }
     hits.len() as jni::sys::jint
 }
+
+
+/// Test Lab diagnostic entry point for the exact Rust GMC RANSAC implementation.
+/// Input rows are [x_prev, y_prev, x_next, y_next, valid], in half-resolution pixels.
+/// Output is [success, inliers, a, b, tx_full, ty_full, mean_inlier_error_full_px, pair_count].
+#[allow(non_snake_case)]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_ru_dronegcs_ai_backend_litert_UltralyticsTrackerNative_nativeEstimateGmc(
+    mut env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
+    flow_rows: jni::objects::JFloatArray<'_>,
+    output: jni::objects::JFloatArray<'_>,
+) -> jni::sys::jint {
+    use jni::JNIEnv;
+
+    fn fail(env: &mut JNIEnv<'_>, message: &str) -> jni::sys::jint {
+        let _ = env.throw_new("java/lang/IllegalArgumentException", message);
+        -1
+    }
+
+    let flow_len = match env.get_array_length(&flow_rows) {
+        Ok(value) => value as usize,
+        Err(error) => return fail(&mut env, &error.to_string()),
+    };
+    let output_len = match env.get_array_length(&output) {
+        Ok(value) => value as usize,
+        Err(error) => return fail(&mut env, &error.to_string()),
+    };
+    if flow_len > 2000 || flow_len % 5 != 0 || output_len < 8 {
+        return fail(&mut env, "GMC diagnostics require up to 400 five-float flow rows and eight output floats");
+    }
+
+    let mut raw = vec![0.0_f32; flow_len];
+    if let Err(error) = env.get_float_array_region(&flow_rows, 0, &mut raw) {
+        return fail(&mut env, &error.to_string());
+    }
+    let pairs: Vec<[f32; 4]> = raw.chunks_exact(5)
+        .filter(|row| row[4] > 0.5 && row[..4].iter().all(|value| value.is_finite()))
+        .map(|row| [row[0], row[1], row[2], row[3]])
+        .collect();
+
+    let mut result = [0.0_f32; 8];
+    result[7] = pairs.len() as f32;
+    if let Some((warp, inliers, mean_error)) = gmc::estimate_external_flow_diagnostics(&pairs) {
+        result[0] = 1.0;
+        result[1] = inliers as f32;
+        result[2] = warp[0][0] as f32;
+        result[3] = warp[1][0] as f32;
+        result[4] = warp[0][2] as f32;
+        result[5] = warp[1][2] as f32;
+        result[6] = mean_error as f32;
+    }
+    if let Err(error) = env.set_float_array_region(&output, 0, &result) {
+        return fail(&mut env, &error.to_string());
+    }
+    0
+}
