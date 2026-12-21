@@ -21,6 +21,18 @@ after the implementation and its device evidence satisfy the gate.
 - [ ] Tracker-level test proves the chosen unavailable policy: suppress output/reset temporal
       state OR explicitly continue with identity. The policy must match the production spec.
 
+## Synthetic virtual-camera device benchmark
+
+- [x] Test Lab harness added for deterministic pan, fast pan, yaw/roll, zoom, combined
+      manoeuvre and reversing-jitter trajectories. It records exact inter-frame similarity
+      ground truth, GPU LK timings/valid pairs, production Rust RANSAC inliers and residuals,
+      transform error, and synthetic single-object track-ID continuity.
+- [ ] Run the harness on the Galaxy Z Fold 7 and inspect every scenario's CSV before setting
+      numeric accuracy/performance acceptance thresholds.
+- [ ] Extend the controlled affine test with depth-layer parallax, perspective change and
+      rolling-shutter distortion. The current global similarity warp deliberately does not
+      model those effects and is not flight qualification.
+
 ## Build boundary and runtime architecture
 
 - [ ] Move CPU luma/LK reference implementation into a `#[cfg(test)]` module and make Rayon a
