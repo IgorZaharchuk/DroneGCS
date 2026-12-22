@@ -846,3 +846,12 @@
 - The build failed in `:ai-backend-litert:compileReleaseKotlin`: `UltralyticsTrackerSession.kt` referenced `TrackerClassMapping` from `:ai-core` without importing it.
 - Added the missing `ru.dronegcs.ai.core.TrackerClassMapping` import. No behavior or model contract changed.
 - Commit: `2f127a6ac664826e25438276676401115f5225c2`. Awaiting a fresh Android CI result; this fix is not considered validated until the new run passes.
+## 2026-12-22 — Continue complete COCO-to-VisDrone migration
+
+- CI #1120 failed at Kotlin compilation because :ai-backend-litert referenced TrackerClassMapping without importing it. Added the missing import in commit 2f127a6; the next CI #1121 was cancelled while the branch continued changing, so it is not a validation result.
+- Found a remaining COCO-only path missed by the first cleanup: UltralyticsTrackerVideoBenchmark.kt still imported CocoLabels, assumed 80 classes, and referenced legacy YOLO26n FP32/W8A8 profiles. Replaced that benchmark implementation with an explicit SKIP gate until a validated VisDrone model and its actual P3/HTP contract are staged. No COCO model is relabelled as VisDrone.
+- Bounded source-class history per track to 32 transitions in addition to the 2048-track LRU bound; added a unit test for truncation.
+- Connected source-class history to the shared LiteRT tracker adapter when a canonical class mapping is supplied. Matched detections retain original source IDs; predicted outputs (detectionIndex < 0) recover metadata by track ID. Tracker reset, close, and non-increasing source PTS clear history. Canonical output IDs are checked against the supplied mapping.
+- Commits for this tranche: f1961d8 (bounded history), 12704c6 (history test), 8170a78 (tracker metadata integration), 64029c2 (canonical ID verification fix), 67fcc58 (remove legacy COCO benchmark profiles).
+- CI #1127 is running against the benchmark cleanup commit. Earlier CI #1121 was cancelled; neither run is yet a successful build validation.
+- The active VisDroneDetector remains a deliberate readiness gate, not a working inference backend. The uploaded YOLO26s VisDrone checkpoint has been re-confirmed in the workspace by SHA-256, but no safe ONNX export or P3/HTP/device validation has been completed. The old EdgeFirst inspection workflow is a separate candidate inspection and is not evidence that the user's YOLO26s checkpoint is export-ready.
