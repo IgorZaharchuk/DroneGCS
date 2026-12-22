@@ -1036,3 +1036,15 @@
 - Для текущего HEAD `184126406f6fec876d0759893d3624c0c36bbf18` создан Android CI run #1151, ID `51104549784`, status `pending`.
 - Предыдущий run #1144, ID `51101070155`, относится к старому commit `43e417d437dc24d0a2aff9251823d9b031654d95`. Rust tracker tests и AI core/preprocess/YOLO unit tests прошли; Release APK build ещё выполнялся. Этот run не содержит новый exporter и его shape tests.
 - Более ранние queued runs отменялись GitHub до создания job. Нельзя считать их результатом проверки текущего HEAD.
+
+
+
+## 2026-12-22 — добавлен бесплатный Google Colab workflow для экспорта VisDrone YOLO26s
+
+- Добавлен notebook `testlab/notebooks/export_visdrone_yolo26_litert_colab.ipynb` (commit `9f053fe8e44701a9fceccff49525c1a87390ac1b`).
+- Notebook загружает checkpoint непосредственно в Colab через upload widget, сверяет точный SHA-256 `1695b3de737b5884fb8d1616147124ad7514e19c0fd21968c5eee48bc6b1b679`, затем скачивает exporter из закреплённого commit `49d3160d6358475ed156521b118df09f2f3ebc0e`.
+- Зависимости зафиксированы: Ultralytics 8.4.90, LiteRT Torch 0.12.0, ai-edge-litert 2.5.0. Целевой экспорт — FP32 LiteRT, 1024×1024, detections + spatial P3; после экспорта notebook проверяет manifest и ожидаемую форму detections [1,14,21504], а также spatial P3 128×128 без предположения о числе каналов.
+- На скачивание предлагаются только `.tflite` и JSON manifest. Checkpoint не коммитится и не передаётся в GitHub Actions.
+- Важно: notebook пока **не запускался в Colab**. Установка зависимостей, совместимость pinned LiteRT Torch с этим конкретным exporter и фактический export ещё не подтверждены. Это подготовленный воспроизводимый запуск, а не уже полученная модель.
+- CI #1152 (run `51104674673`) был создан для предыдущего HEAD `49d3160...` и оставался pending при последней проверке; этот статус не является проверкой notebook commit. Новый CI после commit `9f053fe...` ещё требуется проверить.
+- Runtime detector/tracker chain, Vulkan YUYV 1024 input profile, HTP P3 ABI и Rust descriptor ABI не менялись. PR #15 остаётся open/Draft/unmerged.
