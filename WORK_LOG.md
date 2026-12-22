@@ -1502,3 +1502,37 @@
 3. Выполнить W8A8 export в Colab, импортировать ZIP в Test Lab и проверить manifest/model hash.
 4. На Fold 7 доказать HTP partition/execute, затем провести paired quality, P3/tracker, latency/frame-age и 3–5 минут thermal tests.
 5. Не переключать Production и не сливать PR #15 до всех gates и явного одобрения пользователя.
+
+## Этап 2026-12-23 — калибровка W8A8 на существующем видео перекрёстка
+
+### Принятое ограничение данных
+
+- По последнему решению пользователя для текущего W8A8 эксперимента используется только существующий закреплённый Testvideo `testvideo-v1.mp4`; новые видео и дополнительный смешанный датасет не требуются.
+- Calibration: ровно 300 кадров, 20 FPS, временной сегмент [0, 15) секунд.
+- Held-out comparison: отдельные 300 кадров, 20 FPS, [20, 35) секунд. Сегменты не пересекаются; они принадлежат одному исходному видео и одной сцене.
+- Это single-scene эксперимент. Он не подтверждает generalization на другие перекрёстки, камеры, освещение или домены. Сам видеоклип не содержит приложенной ground-truth разметки, поэтому без отдельной разметки нельзя заявлять precision/recall/AP; на held-out можно выполнять парное FP32↔W8A8 сравнение и анализ детекций/P3/треков.
+
+### Изменения в коде
+
+- Добавлен `testlab/scripts/prepare_intersection_calibration.py`: загрузка или использование локального `testvideo-v1.mp4`, проверка точного размера 20,549,518 bytes и SHA-256 `5fde84dc...c1ea3f42`, извлечение 300 кадров из [0,15)s и 300 кадров из [20,35)s через ffmpeg с частотой 20 FPS. Изображения и два JSON manifest создаются локально/в Colab; в Git не добавляются.
+- `audit_visdrone_calibration.py` теперь поддерживает отдельный профиль `intersection-single-video-v1`: фиксирует один source/session, проверяет точный pinned video identity, каждый timestamp с шагом 50 ms, 300 кадров в каждом сегменте, SHA-256 каждого изображения, уникальные ID и отсутствие пересечения по ID и image hash между calibration и held-out. Прежний mixed profile не удалён, но для этого W8A8 пакета Android importer его не принимает.
+- W8A8 exporter записывает в sidecar dataset profile, video SHA, calibration segment, held-out manifest SHA, held-out frame count и segment.
+- `VisDroneModelStore` принимает W8A8 package только с утверждённым intersection profile, точными сегментами/счётчиками и pinned video SHA. FP32 по-прежнему хранится только как отдельная reference-модель, не как fallback.
+- Добавлены unit tests для успешного single-video split и отказа при overlap; CI Python syntax-check включает новый extractor.
+- Colab notebook больше не требует вручную собирать calibration ZIP. Он скачивает pinned extractor, получает оба disjoint набора из Testvideo release, запускает audit и экспортирует W8A8. Notebook закреплён за проверенным code commit `12a0afc83b2156ad3e20ee7715819f4b94298922`.
+
+### Проверки и фактический статус
+
+- Последний code/documentation HEAD до этой записи: `9259c7ba388fcc0302936fcfd82ede38a65bb03a`.
+- Android workflow run `51181999626` для этого HEAD: **pending** при обновлении журнала. Более ранние runs по промежуточным коммитам отменены superseding PR updates; они не являются успешными проверками.
+- Локальные Python unit tests, запуск ffmpeg extractor, Colab export, генерация W8A8 модели, импорт пакета, Gradle/NDK build и проверка на SM-F966B в этом этапе не выполнялись.
+- Следовательно, калибровочный набор ещё не создан, W8A8 модель ещё не экспортирована, HTP execution и quality/performance не подтверждены.
+- PR #15 остаётся open / Draft / unmerged; не сливать без отдельной команды пользователя «сливаем».
+
+### Следующие действия
+
+1. Дождаться CI `51181999626`; проверить Python audit tests и оба APK build jobs. Исправлять только по фактическим ошибкам CI.
+2. Запустить обновлённый Colab notebook с пользовательским `yolo26s_visdrone_1024.pt`; проверить, что ffmpeg извлёк ровно 300 + 300 кадров и audit прошёл.
+3. Выполнить W8A8 export, сохранить приватный package/sidecar и импортировать в Test Lab.
+4. На held-out сегменте выполнить paired FP32/W8A8 output/P3/tracker comparison. Не публиковать precision/recall/AP без разметки.
+5. Доказать строгий HTP partition/execute и провести Fold 7 latency/thermal test. Production не переключать до прохождения gates и отдельного одобрения пользователя.
