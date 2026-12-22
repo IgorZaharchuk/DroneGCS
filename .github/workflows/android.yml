@@ -86,20 +86,6 @@ jobs:
           set -euo pipefail
           python testlab/scripts/prepare_yolo26_w8a8_1280.py
 
-      - name: Export separate INT8 calibration candidate (>300 augmented views)
-        shell: bash
-        run: |
-          set -euo pipefail
-          python testlab/scripts/prepare_yolo26n_w8a8_calibration_candidate.py
-
-      - name: Upload INT8 calibration research candidates
-        uses: actions/upload-artifact@v7
-        with:
-          name: YOLO26n-W8A8-calibration-candidates
-          path: build/yolo-calibration-candidate/*.tflite
-          if-no-files-found: error
-          retention-days: 14
-
       - name: Stage YOLO26n models plus virtual video for Test Lab
         run: |
           set -euo pipefail
@@ -115,6 +101,20 @@ jobs:
           curl -fL --retry 3 "https://github.com/IgorZaharchuk/DroneGCS/releases/download/Testvideo/Screen_Recording_20261217_111637_YouTube.mp4" -o testlab/src/main/assets/virtual-video/testvideo-v1.mp4
           test "$(stat -c%s testlab/src/main/assets/virtual-video/testvideo-v1.mp4)" = "20549518"
           echo "5fde84dc63832eb28099b0ed3b690896479feca7ce43d69e339b5fe7c1ea3f42  testlab/src/main/assets/virtual-video/testvideo-v1.mp4" | sha256sum --check
+
+      - name: Export separate INT8 calibration candidate (>300 real video/COCO images)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python testlab/scripts/prepare_yolo26n_w8a8_calibration_candidate.py
+
+      - name: Upload INT8 calibration research candidates
+        uses: actions/upload-artifact@v7
+        with:
+          name: YOLO26n-W8A8-calibration-candidates
+          path: build/yolo-calibration-candidate/*.tflite
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Verify Production-shared resources and assets are mirrored in Test Lab
         run: python scripts/check_testlab_parity.py resources

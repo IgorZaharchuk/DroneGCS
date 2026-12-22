@@ -241,8 +241,8 @@
 
 ## Этап 2026-12-22 — отдельный INT8 calibration candidate
 
-- Добавлен отдельный W8A8 candidate exporter для 960/1280: формирует 384 детерминированных calibration views из 128 COCO128 сцен (оригинал + две photometric exposure/color вариации без геометрических изменений), затем проверяет tensor shapes и INT8 P3.
-- Candidate сохраняется отдельно в `build/yolo-calibration-candidate/` и загружается как отдельный CI artifact. Текущий Production W8A8 asset, который экспортируется старым 128-image pipeline, не заменяется этим candidate до сравнения accuracy на фиксированном holdout. 384 views не выдаются за 384 независимые сцены; это расширение photometric calibration coverage.
+- Добавлен отдельный W8A8 candidate exporter для 960/1280: формирует 448 calibration images — 128 размеченных COCO128 сцен плюс 320 равномерно выбранных кадров из виртуального видео DroneGCS. Видео-кадры имеют пустые labels: они участвуют только в representative-data calibration, не в supervised training.
+- Candidate сохраняется отдельно в `build/yolo-calibration-candidate/` и загружается как отдельный CI artifact. Текущий Production W8A8 asset, который экспортируется старым 128-image pipeline, не заменяется этим candidate до сравнения accuracy на фиксированном holdout.
 - Следующий quality gate: сравнить FP32 baseline, текущий 128-image W8A8 и candidate на одном и том же COCO holdout; проверить mAP50-95, recall, confidence calibration и разницу P3 embeddings на тех же входах. Только после прохождения порогов рассматривать promotion.
 
 
@@ -259,3 +259,5 @@
 - CI #1053 поймал несовместимость AGP 9.6: `SourceDirectories.directories.add()` принимает `String`, а не `File`. Все новые Gradle source-set entries приведены к `.absolutePath`; проверка повторяется на новом HEAD.
 
 - Дополнительно заменён deprecated `PreferenceManager` в AUSBC streaming config на `SharedPreferences` с тем же стандартным именем файла (`<package>_preferences`); при null context getter возвращает default URL, setter безопасно ничего не делает.
+
+- Candidate exporter перенесён после загрузки virtual-video asset, чтобы выборка кадров выполнялась из проверенного по SHA256 файла.
