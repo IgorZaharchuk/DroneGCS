@@ -48,8 +48,7 @@ androidExtension.apply {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    // Compile the exact Production screens and capture adapters into the separate Test Lab APK.
-    sourceSets["main"].java.directories.add(rootProject.file("app/src/main/java").absolutePath)
+    // Test Lab owns its diagnostic screens; shared CV code lives in dedicated modules.
     // Both APKs package the very same tracker .so produced by the Production Gradle task.
     sourceSets["main"].jniLibs.directories.add(rootProject.file("app/build/trackerRustJniLibs").absolutePath)
 
