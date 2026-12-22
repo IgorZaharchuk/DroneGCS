@@ -744,7 +744,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
                 GmcSortParams sp{stageSize,distance,1u};
                 vkCmdPushConstants(r->command,r->gmcSortPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(sp),&sp);
                 vkCmdDispatch(r->command,128,1,1);
-                ++sortDispatchCount;
+        ++sortDispatchCount;
                 vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&sortBarrier,0,nullptr);
             }
         }
@@ -879,8 +879,8 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
             };
             std::ostringstream timing;
             timing.setf(std::ios::fixed); timing.precision(3);
-            timing << "gpuTimestampMs=half:" << elapsedMs(0,1)
-                   << ",corner:" << elapsedMs(1,2)
+            timing << "gpuSubmit=ok;gpuFence=signaled;gpuTimestampMs=half:" << elapsedMs(0,1)
+                   << ",cornerResponse:" << elapsedMs(1,2)
                    << ",compact:" << elapsedMs(2,3)
                    << ",sorting:" << elapsedMs(3,4)
                    << ",select:" << elapsedMs(4,5)
@@ -889,7 +889,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
                    << ",lk:" << elapsedMs(7,8)
                    << ";lkExecuted=" << (lkDispatchCount>0?"yes":"no")
                    << ";lkPoints=" << lkPointCount
-                   << ";dispatches=half:1,corner:1,compact:1,sort:" << sortDispatchCount
+                   << ";dispatches=half:1,cornerResponse:1,compact:1,sort:" << sortDispatchCount
                    << ",select:1,pyramid:" << pyramidDispatchCount
                    << ",scharr:" << scharrDispatchCount << ",lk:" << lkDispatchCount
                    << ";sortMode=" << r->gmcSortMode
