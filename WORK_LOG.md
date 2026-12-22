@@ -595,3 +595,12 @@
 - Upstream commit: `5124a3c6659a0a686761a977a59c99fb3b2215cc` (ветка `main`).
 - Следующий шаг — обновить gitlink submodule в DroneGCS и прогнать CI. Само исправление пока не считается проверенным сборкой; Android APK и физические проверки не подтверждены.
 - PR #15 остаётся draft/open и не слит.
+
+## Этап 2026-12-22 — CI после исправления Android-RootCore
+
+- GitHub Actions run #1091 (`51037331205`) для commit `27f1e30cab7b7a393fd35461ae48561bf00370ac` завершился успешно.
+- Успешно прошли загрузка/подготовка LiteRT SDK, AI core/preprocessing/YOLO unit tests, сборка Production и Test Lab Release APK, проверка native compile flags, проверка упаковки Qualcomm HTP libraries и идентичности tracker binary в обоих APK.
+- Оба Release APK успешно загружены как workflow artifacts.
+- Исправление `Provider<Directory>` в Android-RootCore подтверждено полным CI workflow.
+- Это подтверждение CI-сборки, не физического запуска или проверки на Galaxy Z Fold 7.
+- PR #15 остаётся draft/open; merge не выполнялся.
