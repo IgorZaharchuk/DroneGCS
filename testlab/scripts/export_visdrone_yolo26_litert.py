@@ -34,6 +34,25 @@ EXPECTED_NAMES = [
 ]
 
 
+def expected_detection_candidates(imgsz: int) -> int:
+    if imgsz < 32 or imgsz % 32:
+        raise ValueError("imgsz must be a positive multiple of 32")
+    return sum((imgsz // stride) ** 2 for stride in (8, 16, 32))
+
+
+def validate_source_shapes(detection_shape, p3_shape, imgsz: int) -> None:
+    expected_candidates = expected_detection_candidates(imgsz)
+    if tuple(detection_shape) != (1, 14, expected_candidates):
+        raise RuntimeError(
+            f"Unexpected raw detection shape {tuple(detection_shape)}; "
+            f"expected [1,14,{expected_candidates}]"
+        )
+    if len(p3_shape) != 4 or p3_shape[0] != 1 or p3_shape[1] <= 0:
+        raise RuntimeError(f"Unexpected P3 rank/shape: {tuple(p3_shape)}")
+    if tuple(p3_shape[2:]) != (imgsz // 8, imgsz // 8):
+        raise RuntimeError(f"Expected NCHW stride-8 P3 grid, got {tuple(p3_shape)}")
+
+
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -211,22 +230,7 @@ def main() -> int:
     with torch.inference_mode():
         detections, p3 = wrapper(example)
 
-    expected_candidates = (
-        (args.imgsz // 8) ** 2
-        + (args.imgsz // 16) ** 2
-        + (args.imgsz // 32) ** 2
-    )
-    if tuple(detections.shape) != (1, 14, expected_candidates):
-        raise RuntimeError(
-            f"Unexpected raw detection shape {tuple(detections.shape)}; "
-            f"expected [1,14,{expected_candidates}]"
-        )
-    if p3.ndim != 4 or p3.shape[0] != 1:
-        raise RuntimeError(f"Unexpected P3 rank/shape: {tuple(p3.shape)}")
-    if tuple(p3.shape[2:]) != (args.imgsz // 8, args.imgsz // 8):
-        raise RuntimeError(
-            f"Expected NCHW stride-8 P3 grid, got {tuple(p3.shape)}"
-        )
+    validate_source_shapes(tuple(detections.shape), tuple(p3.shape), args.imgsz)
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     edge_model = litert_torch.convert(wrapper, (example,))
