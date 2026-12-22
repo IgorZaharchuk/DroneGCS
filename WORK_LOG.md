@@ -7,7 +7,7 @@
 - Дата последнего обновления: 2026-12-23.
 - Репозиторий: `IgorZaharchuk/DroneGCS`.
 - Рабочая ветка: `feature/testlab-production-parity`.
-- Последний проверенный HEAD перед этой записью: `4b1d7c9dfda8df573ff83b93ec80a9702c24de4b`; в нём уже находятся W8A8 exporter, calibration audit, pinned export requirements, Colab notebook и CI syntax checks. Эта запись создаёт следующий журналирующий commit.
+- Последний проверенный HEAD перед этой записью: `db52ab0e4d46d11c4a78cc032f727cb3a4165d3b`; в нём уже находятся W8A8 exporter, calibration audit, pinned export requirements, Colab notebook и CI syntax checks. Эта запись создаёт следующий журналирующий commit.
 - PR: #15, draft, открыт; base — `feature/production-gpu-gmc-yolo26`.
 - Слияние запрещено без отдельной команды пользователя: «сливаем».
 - Сборки Android выполняются GitHub Actions; локальная Android/NDK-сборка не требуется.
@@ -1460,7 +1460,8 @@
 ### Проверки и CI
 
 - Изменения записаны в ветку `feature/testlab-production-parity`; PR #15 остаётся open / Draft / unmerged.
-- Android CI runs #123? не подставлять старый номер: для W8A8 source commit `6b607bd` run `51178862025` был отменён superseding PR update; run `51179028294` для следующего notebook commit `f6c322e` был pending при последней проверке. Он содержит изменения W8A8 source tooling; дождаться результата перед заявлением о compile/test success.
+- Промежуточные Android CI runs `51178862025`, `51179007031`, `51179028294`, `51179093696`, `51179152754` и `51179227436` были отменены последующими PR updates (superseded), это не failures сборки и не подтверждение тестов.
+- Последний актуальный Android CI run `51179242368` для source commit `67a1f4e` был `pending` при последней проверке; он содержит calibration audit, W8A8 exporter и workflow syntax/tests. Дождаться полного завершения перед заявлением о compile/test success.
 - Локальные Python unit tests, локальный Gradle/NDK build, LiteRT export, calibration, HTP execution, numerical parity, P3/tracker benchmark и физическая проверка на SM-F966B в этом этапе не запускались.
 - Никаких утверждений о W8A8 quality, HTP delegation или ускорении на устройстве не делается.
 
