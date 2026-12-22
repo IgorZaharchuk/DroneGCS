@@ -7,7 +7,7 @@
 - Дата последнего обновления: 2026-12-22.
 - Репозиторий: `IgorZaharchuk/DroneGCS`.
 - Рабочая ветка: `feature/testlab-production-parity`.
-- HEAD перед последним обновлением журнала: `1c0c0c51cf5f0652401d3512195af04243d33afb`.
+- HEAD при последней сверке журнала: `d8167bfc60982ae01a0e14f7bdc6a2666b6a994d`.
 - PR: #15, draft, открыт; base — `feature/production-gpu-gmc-yolo26`.
 - Слияние запрещено без отдельной команды пользователя: «сливаем».
 - Сборки Android выполняются GitHub Actions; локальная Android/NDK-сборка не требуется.
@@ -948,3 +948,34 @@
 - Android CI run `51099754226` (workflow: Android CI) was created for HEAD `9c942c28dddbf3277d1f1d2a31d77e5a280e37f2`.
 - Status at the latest query: `pending`; conclusion is null. Do not report build success or failure until the run completes.
 - This HEAD contains documentation/PR-description updates only; no model export or runtime implementation was committed.
+
+
+## 2026-12-22 — аудит реального VisDrone HTP/P3/tracker контракта
+
+### Подтверждено по текущему HEAD `d8167bfc60982ae01a0e14f7bdc6a2666b6a994d`
+
+- Текущий Test Lab путь остаётся packed YUYV → ограниченный DirectByteBuffer pool → Vulkan CHW FP32 → persistent FastRPC HTP. Метод `VulkanYuvPreprocessor.runReducedCopyYuyvHtp()` вызывает именно YUYV native entry point; NV21 entry point не является его частью.
+- В `ai-preprocess/src/main/cpp/vulkan_yuv_preprocessor.cpp` уже есть отдельный FastRPC HTP initializer с P3: `initializeFastRpcReducedCopyHtpSessionWithP3()`. Он требует два model outputs: output 0 для detections и output 1 для P3.
+- Текущая native P3 проверка жёстко требует `[1,64,inputSize/8,inputSize/8]`, P3 dtype FP32 или INT8 с per-tensor quantization для INT8. Инициализатор принимает только inputSize 960 или 1280.
+- Текущий Rust tracker в `testlab/tracker-rust/src/lib.rs` жёстко задаёт `DESCRIPTOR_LEN = 256`: четыре sample points × 64 channels. Kotlin `UltralyticsTrackerSession` уже принимает P3 descriptor array и передаёт его в JNI, но это само по себе не снимает native Rust length constraint.
+- Текущая ветка больше не содержит старые `testlab/scripts/prepare_ultralytics_tracker_models.py` и `prepare_yolo26_w8a8_1280.py`; эти пути существуют в исторических commit refs, но отсутствуют в recursive tree актуального HEAD. Исторический exporter нельзя считать действующим workflow.
+- Безопасная статическая инспекция повторно загруженного YOLO26s checkpoint подтвердила 10 классов, `end2end=true`, три Detect scale и модельный input size 1024. В инертном metadata view layer 16 (P3 feed в Detect head) имеет внутренний `cv2.conv` output width 128. Это **не** доказывает форму внешнего LiteRT P3 output: она должна быть измерена после export. Не фиксировать 128 как внешний контракт до этого измерения.
+- Следовательно, нельзя подключить этот checkpoint к текущему HTP/tracker простым изменением `CocoLabels` на `VisDroneLabels`: возможны сразу три реальные несовместимости — input profile 1024 против native 960/1280, P3 channel width против текущих 64, descriptor length против текущих 256. Все три требуют export evidence и/или явной versioned adapter, а не silent reshape/truncate/pad.
+
+### Текущие состояния
+
+- `VisDroneDetector` всё ещё readiness gate: не вызывает HTP inference, `YoloDecoder`, NMS или tracker. Detector → decoder/NMS → tracker → overlay не восстановлен.
+- Checkpoint не экспортирован; внешние LiteRT tensor names/shapes/dtypes/quantization и точный P3 output contract не установлены.
+- Android CI run #1140, ID `51099816573`, для HEAD `d8167bfc60982ae01a0e14f7bdc6a2666b6a994d`: status `pending`, conclusion null на момент сверки. Это не build success.
+- PR #15 остаётся open/Draft/unmerged.
+
+### Следующий инженерный шаг
+
+- Подготовить отдельный VisDrone exporter/inspector, принимающий локальный checkpoint по явному пути и не копирующий веса в Git/Actions artifacts. Экспортировать сначала FP32 LiteRT с detector + P3, проверить реальный tensor contract и provenance. Только после этого определить минимальные изменения HTP input profile, P3 channel handling и Rust descriptor contract.
+- Сохранить Test Lab YUYV → Vulkan → FastRPC HTP путь; не возвращать NV21/Bitmap. Не включать веса в публичный репозиторий и не менять Production runtime на этом этапе.
+
+### Изменения и проверки этого этапа
+
+- Runtime source, model assets, Gradle и workflows не менялись.
+- Выполнен read-only audit Kotlin/C++/Rust interfaces и safe checkpoint metadata. Небезопасный `torch.load(weights_only=False)` не использовался.
+- Android CI/device test не запускались в рамках этого read-only этапа; CI #1140 остаётся отдельным pending workflow.
