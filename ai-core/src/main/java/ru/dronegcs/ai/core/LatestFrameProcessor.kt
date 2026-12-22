@@ -315,14 +315,23 @@ class LatestFrameProcessor(
      * two HTP sessions never overlap.
      */
     fun closeAsync(onClosed: (() -> Unit)? = null) {
+        var alreadyClosed = false
         val abandoned = synchronized(lock) {
-            if (closed) return
-            closed = true
-            val frame = pendingFrame
-            val prepared = pendingPrepared
-            pendingFrame = null
-            pendingPrepared = null
-            frame to prepared
+            if (closed) {
+                alreadyClosed = true
+                null to null
+            } else {
+                closed = true
+                val frame = pendingFrame
+                val prepared = pendingPrepared
+                pendingFrame = null
+                pendingPrepared = null
+                frame to prepared
+            }
+        }
+        if (alreadyClosed) {
+            onClosed?.invoke()
+            return
         }
         abandoned.first?.close()
         abandoned.second?.close()
