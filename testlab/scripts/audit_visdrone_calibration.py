@@ -28,6 +28,13 @@ SCHEMA = "dronegcs.visdrone-calibration.v1"
 ALLOWED_SOURCES = {"visdrone", "walksnail_uvc"}
 MINIMUM_FRAMES = 300
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
+PREPROCESSING_PROFILE = {
+    "id": "dronegcs.bottom-center-square-rgb1024.v1",
+    "crop": "bottom-centred square",
+    "resize": "bilinear half-pixel",
+    "size": 1024,
+    "normalization": "RGB float32 [0,1]",
+}
 
 
 def sha256_file(path: Path) -> str:
@@ -47,6 +54,11 @@ def load_and_audit_manifest(path: Path, *, minimum_frames: int = MINIMUM_FRAMES)
         raise ValueError(f"Invalid calibration manifest JSON: {error}") from error
     if not isinstance(manifest, dict) or manifest.get("schema") != SCHEMA:
         raise ValueError(f"Manifest schema must be {SCHEMA!r}")
+    if manifest.get("preprocessing") != PREPROCESSING_PROFILE:
+        raise ValueError(
+            "Manifest preprocessing must exactly match the runtime profile: "
+            + json.dumps(PREPROCESSING_PROFILE, sort_keys=True)
+        )
     frames = manifest.get("frames")
     if not isinstance(frames, list):
         raise ValueError("Manifest frames must be a JSON array")
@@ -127,6 +139,7 @@ def load_and_audit_manifest(path: Path, *, minimum_frames: int = MINIMUM_FRAMES)
         raise ValueError("Calibration set must cover at least two distinct source sessions")
     return {
         "schema": SCHEMA,
+        "preprocessing": PREPROCESSING_PROFILE,
         "manifest_path": str(manifest_path),
         "manifest_sha256": hashlib.sha256(raw).hexdigest(),
         "frame_count": len(audited),
