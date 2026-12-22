@@ -172,7 +172,7 @@ def audit_split(split_root: Path, archives: list[Path], labels_out: Path | None,
                     ignored_region_rows += 1
                 elif category == OTHERS_ID:
                     others_rows += 1
-                else:
+                elif row["width"] > 0 and row["height"] > 0:
                     class_rows[SOURCE_CLASSES[category]] += 1
                     valid_rows += 1
             if labels_out is not None:
