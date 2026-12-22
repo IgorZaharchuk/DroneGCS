@@ -181,9 +181,33 @@ class UvcCaptureActivity : FragmentActivity() {
             }
             usbLifecycleReceiverRegistered = true
         }
+        DeviceTelemetryManager.start(this)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            (getSystemService(Context.POWER_SERVICE) as PowerManager)
+                .addThermalStatusListener(mainExecutor, thermalStatusListener)
+        }
         mainHandler.removeCallbacks(thermalLogTask)
         logThermalSnapshot()
         mainHandler.postDelayed(thermalLogTask, 5_000L)
+    }
+
+    private val thermalStatusListener = PowerManager.OnThermalStatusChangedListener { status ->
+        val name = when (status) {
+            PowerManager.THERMAL_STATUS_NONE -> "NONE"
+            PowerManager.THERMAL_STATUS_LIGHT -> "LIGHT"
+            PowerManager.THERMAL_STATUS_MODERATE -> "MODERATE"
+            PowerManager.THERMAL_STATUS_SEVERE -> "SEVERE"
+            PowerManager.THERMAL_STATUS_CRITICAL -> "CRITICAL"
+            PowerManager.THERMAL_STATUS_EMERGENCY -> "EMERGENCY"
+            PowerManager.THERMAL_STATUS_SHUTDOWN -> "SHUTDOWN"
+            else -> "UNKNOWN"
+        }
+        lastThermalStatus = status
+        AppFileLogger.log(
+            this, "device_thermal_change",
+            "thermal_status=$name($status);source=PowerManagerListener;event=immediate",
+            if (status >= PowerManager.THERMAL_STATUS_SEVERE) "WARN" else "INFO",
+        )
     }
 
     private fun logThermalSnapshot() {
@@ -223,6 +247,11 @@ class UvcCaptureActivity : FragmentActivity() {
 
     override fun onStop() {
         mainHandler.removeCallbacks(thermalLogTask)
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            (getSystemService(Context.POWER_SERVICE) as PowerManager)
+                .removeThermalStatusListener(thermalStatusListener)
+        }
+        DeviceTelemetryManager.stop()
         if (usbLifecycleReceiverRegistered) {
             unregisterReceiver(usbLifecycleReceiver)
             usbLifecycleReceiverRegistered = false
