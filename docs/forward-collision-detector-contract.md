@@ -51,7 +51,7 @@ The numeric IDs above are **provisional contract examples**, not a declaration t
 - `bicycle`, `motor`, `tricycle`, `awning-tricycle` → `light_vehicle`
 - `car`, `van`, `truck`, `bus` → `road_vehicle`
 
-Keep original dataset class ID/name and optional subclass metadata alongside the canonical ID for training audit and per-source evaluation. Do not let source subclass distinctions leak into runtime association unless a measured threat-assessment benefit justifies it.
+Keep original dataset class ID/name and subclass metadata alongside the canonical ID in detections and track metadata. The canonical group is an additional stable semantic key for class-aware NMS and tracker association; it must not overwrite the source class. A source-class change between frames must not by itself break an otherwise geometrically/motion-consistent track. Preserve source-class history (and per-observation source class where practical) so downstream threat assessment can use subclass information when validated to be useful.
 
 VisDrone does not provide sufficient coverage for `other_drone`, `pole`, `wire`, `branch`, `tree`, `wall` and `fence` in the required forward-FPV operating domain. These need independently licensed sources and/or project-collected forward/oblique FPV data with explicit annotation policy. UAVid semantic segmentation remains a separate scene-context task, not a substitute for instance detections or track IDs.
 
@@ -97,7 +97,7 @@ The runtime-facing detection is model-independent:
 - confidence/score with declared activation and calibration semantics;
 - bounding geometry in a declared coordinate space, mapped to full-frame coordinates before downstream use;
 - optional polygon/mask or oriented geometry only when the model actually supplies and validates it;
-- source class ID/name and subclass metadata for audit (not required by the runtime threat scorer);
+- source class ID/name and subclass metadata retained in detection and track metadata for audit and optional downstream use;
 - optional per-detection feature reference/embedding, with explicit validity.
 
 The model adapter must normalize raw model outputs into this representation before class-aware NMS and tracker association.
@@ -126,7 +126,7 @@ A model is tracker-compatible only after verifying:
 
 The initial migration should prefer preserving the existing 64-channel P3 / 256-value descriptor contract if a suitable model can be trained/exported and validated without degrading detection. If not, introduce an explicitly versioned descriptor adapter and retrain/revalidate tracker association; never truncate, pad or reinterpret descriptors silently.
 
-Canonical class mapping must happen before tracker association because the current tracker requires stable class identity across observations. Tracker must retain stable IDs through detector refresh gaps and ROI boundary transitions; target reacquisition must not silently replace the selected identity.
+Canonical class mapping must happen before class-aware NMS and tracker association. The canonical class is the stable association category; the original source class remains attached as metadata/history and may change between observations without forcing a track break when geometry and motion support continuity. Tracker must retain stable IDs through detector refresh gaps and ROI boundary transitions; target reacquisition must not silently replace the selected identity.
 
 ## 7. Threat assessment contract
 
