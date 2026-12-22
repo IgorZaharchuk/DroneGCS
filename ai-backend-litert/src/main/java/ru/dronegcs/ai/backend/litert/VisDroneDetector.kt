@@ -265,6 +265,17 @@ class VisDroneDetector(
         )
     }
 
+    /**
+     * Reset temporal state between independent Test Lab video scenarios while
+     * keeping the expensive persistent HTP session alive.
+     */
+    @Synchronized
+    fun resetTrackingState() {
+        check(initialized && !closed) { "VisDrone detector is not initialized" }
+        requireNotNull(tracker).reset()
+        VulkanYuvPreprocessor.resetGmcHistory()
+    }
+
     @Synchronized
     override fun close() {
         if (closed) return
