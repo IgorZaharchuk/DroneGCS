@@ -630,3 +630,14 @@
 - Обновлён `docs/forward-collision-detector-contract.md`: разделы VisDrone mapping, detection output contract и P3/tracker contract уточнены в соответствии с этим принципом.
 - Это docs-only изменение. Код, модель, labels, веса, APK и Production runtime не менялись; Android build/CI и физические тесты на Fold 7 не запускались.
 - PR #15 не слит; для слияния по-прежнему требуется явная команда пользователя «сливаем».
+
+
+## Начат Gate 0 — VisDrone-DET source audit и annotation contract (2026-12-22)
+
+- Сверен актуальный HEAD рабочей ветки: `ba1ca80c050610a8effd45a9a72b77a8a07dece8`; PR #15 остаётся draft/open и не слит.
+- Официальный VisDrone README подтверждает отдельные DET архивы train (1.44 GB), val (0.07 GB), test-dev (0.28 GB); test-dev GT доступен. Текущий upstream README revision: `4364e8265275dfa44fd8f767b5180af58580194d`.
+- Уточнён исходный annotation contract по официальному VisDrone toolkit/формату: 8 целочисленных полей `left,top,width,height,score,category,truncation,occlusion`; category 0 = ignored regions, 1..10 = обучаемые классы, 11 = others; GT score 0 означает ignore, 1 — учитывать; truncation 0/1, occlusion 0/1/2.
+- Это важно: «10 классов» — только IDs 1..10. IDs 0 и 11 нельзя ошибочно обучать как дополнительные классы. Ultralytics converter отбрасывает ignored regions; наш аудит/конвертер также явно исключает category 11 и GT score=0, сохраняя исходные 10 source classes.
+- Начата реализация read-only audit и детерминированного YOLO label conversion в `testlab/scripts/audit_visdrone_det.py` с unit tests в `testlab/scripts/test_audit_visdrone_det.py`. Конвертер выдаёт training IDs 0..9 (source ID - 1), не выполняет canonical merge; canonical mapping остаётся runtime-stage до NMS.
+- Архивы пока не скачаны/не проверены локально; archive SHA-256, фактический inventory train/val/test-dev, license/access terms и полный аудит ещё не закрыты. Training/export не запускались.
+- Изменения кода и тестов требуют CI; после коммита должен быть проверен GitHub Actions. Физических проверок Fold 7 на этом этапе нет.
