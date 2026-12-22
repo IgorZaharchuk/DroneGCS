@@ -269,7 +269,12 @@ internal object GmcCameraMotionBenchmark {
                             val parts = item.split(":", limit = 2)
                             if (parts.size == 2) parts[0] to parts[1].toIntOrNull() else null
                         }.toMap()
-                        for (stage in listOf("cornerResponse", "sort", "pyramid", "scharr", "lk")) {
+                        val requiredDispatchStages = if (frameNo == 0) {
+                            listOf("cornerResponse", "sort", "pyramid", "scharr")
+                        } else {
+                            listOf("cornerResponse", "sort", "pyramid", "scharr", "lk")
+                        }
+                        for (stage in requiredDispatchStages) {
                             check((dispatchCounts[stage] ?: 0) > 0) {
                                 "Required Vulkan stage did not dispatch: $stage; $timing"
                             }
