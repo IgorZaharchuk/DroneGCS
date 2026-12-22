@@ -122,7 +122,7 @@ class CameraAiTestActivity : ComponentActivity() {
             scaleType = PreviewView.ScaleType.FILL_CENTER
         }
         statusView = TextView(this).apply {
-            text = "Phone camera AI test\nVisDrone model import required from the UVC Test Lab panel…"
+            text = "Phone camera AI test\nImport the verified VisDrone model from the Test Lab home screen…"
             setTextColor(Color.WHITE)
             textSize = 10f
             typeface = Typeface.MONOSPACE
@@ -537,7 +537,7 @@ class CameraAiTestActivity : ComponentActivity() {
                                 "viewport=${previewView.width}x${previewView.height}; ae_fps=$requestedFpsRange; " +
                                 "timestamp_source=$cameraTimestampSource; rotation=$cameraDisplayRotationDegrees")
                         statusView.text =
-                            "Phone camera AI test\nVerified VisDrone model missing or HTP initialization failed. Import it from the UVC Test Lab panel.\n" +
+                            "Phone camera AI test\nVerified VisDrone model missing or HTP initialization failed. Import it from the Test Lab home screen.\n" +
                             "Requested 1920×1080; negotiated Preview=$actualPreviewSize, " +
                             "Analysis=$actualAnalysisSize; AE FPS range=$requestedFpsRange."
                     } catch (error: Exception) {
