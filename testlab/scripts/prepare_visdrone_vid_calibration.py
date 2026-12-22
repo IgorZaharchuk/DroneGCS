@@ -97,47 +97,35 @@ def find_layout(root: Path):
 
 
 def choose_frames(sequences, count: int, seed: int):
-    rng = random.Random(seed)
-    candidates = []
-    # Round-robin across sequences first, then temporal quantiles within each.
-    per_sequence = []
-    for sequence in sequences:
-        indices = sorted(sequence["images"])
-        per_sequence.append((sequence, indices))
-    selected = []
-    for sequence, indices in per_sequence:
-        selected.append((sequence, indices))
-    total = sum(len(indices) for _, indices in selected)
+    total = sum(len(sequence["images"]) for sequence in sequences)
     if count > total:
         raise ValueError(f"Requested {count} frames, only {total} available")
-    # Deterministic global quantile sampling, then enforce sequence coverage.
+    if count < len(sequences):
+        raise ValueError("Frame budget must cover every sequence at least once")
     chosen = set()
-    for rank in range(count):
-        global_pos = int((rank + 0.5) * total / count)
-        offset = 0
-        for sequence, indices in selected:
-            if global_pos < offset + len(indices):
-                chosen.add((sequence["sequence_id"], indices[global_pos - offset]))
-                break
-            offset += len(indices)
-    # Ensure every sequence is represented when budget permits.
-    if count >= len(sequences):
-        for sequence, indices in selected:
-            if not any(seq == sequence["sequence_id"] for seq, _ in chosen):
-                chosen.add((sequence["sequence_id"], indices[len(indices) // 2]))
-        if len(chosen) > count:
-            chosen = set(sorted(chosen)[:count])
-        if len(chosen) < count:
-            for sequence, indices in selected:
-                for idx in indices:
-                    if (sequence["sequence_id"], idx) not in chosen:
-                        chosen.add((sequence["sequence_id"], idx))
-                        if len(chosen) == count:
-                            break
+    # Reserve one temporally central frame per sequence to guarantee coverage.
+    for sequence in sequences:
+        indices = sorted(sequence["images"])
+        chosen.add((sequence["sequence_id"], indices[len(indices) // 2]))
+    # Fill remaining slots by deterministic global temporal quantiles.
+    lookup = {s["sequence_id"]: s for s in sequences}
+    flattened = [(s["sequence_id"], index) for s in sequences
+                 for index in sorted(s["images"])]
+    remaining = count - len(chosen)
+    for rank in range(remaining):
+        position = min(len(flattened) - 1, int((rank + 0.5) * len(flattened) / remaining))
+        candidate = flattened[position]
+        if candidate not in chosen:
+            chosen.add(candidate)
+    if len(chosen) < count:
+        for candidate in flattened:
+            if candidate not in chosen:
+                chosen.add(candidate)
                 if len(chosen) == count:
                     break
-    lookup = {s["sequence_id"]: s for s in sequences}
-    return [(lookup[sid], index) for sid, index in sorted(chosen)]
+    if len(chosen) != count:
+        raise RuntimeError(f"Deterministic sampler produced {len(chosen)} of {count} requested frames")
+    return [(lookup[sequence_id], index) for sequence_id, index in sorted(chosen)]
 
 
 def build_split(sequences, count: int, seed: int, split: str, output: Path):
