@@ -3,8 +3,10 @@
 
 The checkpoint is loaded with PyTorch's restricted weights-only unpickler.
 No checkpoint code is executed through weights_only=False. The export returns:
-  output0: raw one-to-one YOLO26 detections [1, 14, N] (xyxy pixels + 10 scores)
+  output0: raw one-to-one YOLO26 detections [1, 14, N] + 10 scores
   output1: spatial stride-8 P3 feature map [1, C, H/8, W/8]
+W8A8 normalizes only the four box-coordinate channels to [0,1]; its sidecar
+manifest makes this different output semantic explicit for the runtime adapter.
 
 This is an offline exporter. It never uploads or copies model weights to GitHub.
 Run in a trusted Linux x86_64 environment with Python 3.11/3.12, torch and the
@@ -318,8 +320,10 @@ def main() -> int:
         calibration_samples, calibration_audit = load_w8a8_calibration_samples(
             args.calibration_manifest.resolve(), args.imgsz
         )
-        quantize_static_w8a8(intermediate, args.output, calibration_samples)
-        intermediate.unlink()
+        try:
+            quantize_static_w8a8(intermediate, args.output, calibration_samples)
+        finally:
+            intermediate.unlink(missing_ok=True)
 
     # Inspect the actual exported LiteRT graph rather than assuming output
     # names, dtypes, dimensions or quantization from the PyTorch wrapper.
@@ -424,6 +428,10 @@ def main() -> int:
             "calibration_manifest_sha256": calibration_audit["manifest_sha256"] if calibration_audit else None,
             "calibration_frame_count": calibration_audit["frame_count"] if calibration_audit else 0,
             "calibration_source_counts": calibration_audit["source_counts"] if calibration_audit else {},
+            "calibration_frame_ids": [frame["id"] for frame in calibration_audit["frames"]] if calibration_audit else [],
+            "calibration_sessions": sorted({
+                f"{frame['source']}:{frame['session_id']}" for frame in calibration_audit["frames"]
+            }) if calibration_audit else [],
         },
         "checkpoint_sha256": checkpoint_sha256,
         "ultralytics_version": "8.4.90",
