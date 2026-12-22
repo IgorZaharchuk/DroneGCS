@@ -14,7 +14,7 @@
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:usesCleartextTraffic="false">
 
-        <!-- These are the same live Production screens, compiled from app/src/main/java. -->
+        <!-- Test Lab-only camera and UVC diagnostics. -->
         <activity
             android:name="ru.dronegcs.CameraAiTestActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"
@@ -25,7 +25,7 @@
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="false" />
 
-        <!-- Extended diagnostics and benchmark catalog; opened from the shared home screen. -->
+        <!-- Extended diagnostics and benchmark catalog. -->
         <activity
             android:name=".TestLabActivity"
             android:configChanges="keyboardHidden|orientation|screenSize"
