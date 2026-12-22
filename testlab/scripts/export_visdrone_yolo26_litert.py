@@ -215,7 +215,7 @@ def main() -> int:
     with torch.inference_mode():
         detections, p3 = wrapper(example)
 
-    expected_candidates = 3 * (
+    expected_candidates = (
         (args.imgsz // 8) ** 2
         + (args.imgsz // 16) ** 2
         + (args.imgsz // 32) ** 2
