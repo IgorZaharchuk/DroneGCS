@@ -7,7 +7,7 @@
 - Дата последнего обновления: 2026-12-22.
 - Репозиторий: `IgorZaharchuk/DroneGCS`.
 - Рабочая ветка: `feature/testlab-production-parity`.
-- Актуальный HEAD на 2026-12-22 18:40 (Europe/Stockholm): `91773cfbd7a5a24159e3ca088348f1d2b7482358`.
+- HEAD перед последним обновлением журнала: `1c0c0c51cf5f0652401d3512195af04243d33afb`.
 - PR: #15, draft, открыт; base — `feature/production-gpu-gmc-yolo26`.
 - Слияние запрещено без отдельной команды пользователя: «сливаем».
 - Сборки Android выполняются GitHub Actions; локальная Android/NDK-сборка не требуется.
@@ -916,3 +916,10 @@
 ### Статус проверки
 - Проверены GitHub branch HEAD, PR #15, актуальные UVC activity, VisDrone readiness gate, shared tracker adapter, VisDrone labels/decoder и preprocessing API.
 - Не выполнялись изменения runtime-кода, export checkpoint, Android build или физический тест Fold 7 в этом шаге.
+
+## 2026-12-22 — Журнал скорректирован после сверки актуального тракта
+
+- Коммит `1c0c0c51cf5f0652401d3512195af04243d33afb` добавил сверку текущего YUYV pipeline Test Lab и исправил неоднозначность предыдущего раздела об историческом NV21 detector.
+- После этого journal-only commit отдельного Android CI run для нового HEAD не обнаружено; runtime-код не менялся, сборка не заявляется.
+- Предыдущий Android CI #1136 (`51097909743`) относился к HEAD `91773cfbd7a5a24159e3ca088348f1d2b7482358`, на момент последней проверки был pending. Не переносить его статус на новый docs-only HEAD.
+- Текущий журнал является источником правды по входному тракту: Test Lab использует packed YUYV → Vulkan → FastRPC HTP; исторический NV21 pipeline из PR не является основой VisDrone runtime.
