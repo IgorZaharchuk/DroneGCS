@@ -7,7 +7,7 @@
 - Дата последнего обновления: 2026-12-22.
 - Репозиторий: `IgorZaharchuk/DroneGCS`.
 - Рабочая ветка: `feature/testlab-production-parity`.
-- HEAD при последней сверке журнала: `a6a6d99be9ae6c8a85869f10602fe0fbdb9a98e7`.
+- HEAD при последней сверке журнала: `2eb14b4d417b794c3ce5ee7add19a558a556f7cf`.
 - PR: #15, draft, открыт; base — `feature/production-gpu-gmc-yolo26`.
 - Слияние запрещено без отдельной команды пользователя: «сливаем».
 - Сборки Android выполняются GitHub Actions; локальная Android/NDK-сборка не требуется.
@@ -988,3 +988,27 @@
 - Следовательно, историческая подпись старого DroneGCS script `embed=1 (P3)` не является доказательством spatial P3 output. Нельзя переносить её как рабочую схему экспорта. Нужен явный export wrapper/hook, который возвращает detection tensor и именно stride-8 feature map из входного списка Detect, после чего LiteRT graph нужно независимо проверить.
 - Ultralytics 8.4.90 exporter для LiteRT сам отключает end2end branch, если формат не поддерживает его; это надо подтвердить в конкретном export log и выходном graph. Не подменять этим фактическую проверку output.
 - Это read-only анализ upstream исходников и текущего экспортного API. Runtime-код, скрипты, weights, Gradle и workflows не менялись. Следующий шаг — подготовить воспроизводимый checkpoint-path exporter с явным P3 output wrapper и metadata-only verification; экспорт пока не выполнялся.
+
+
+## 2026-12-22 — добавлен безопасный двухвыходный VisDrone YOLO26 LiteRT exporter
+
+### Реализация
+
+- Добавлен `testlab/scripts/export_visdrone_yolo26_litert.py`.
+- Checkpoint открывается только через `torch.load(weights_only=True)`, с SHA-256 pin и точным allowlist реально обнаруженных PyTorch/Ultralytics globals. `weights_only=False` не используется.
+- Проверяется точный SHA checkpoint `1695b3de737b5884fb8d1616147124ad7514e19c0fd21968c5eee48bc6b1b679`, класс `DetectionModel`, YOLO26 end2end Detect head и порядок всех 10 исходных VisDrone classes.
+- Wrapper получает именно one-to-one branch Detect head и возвращает два выхода:
+  1. raw decoded detections `[1,14,N]` через `Detect._inference(one2one)`, без NMS; xyxy pixel coordinates + 10 sigmoid scores;
+  2. пространственную P3 feature map `one2one["feats"][0]`, не pooled `embed`.
+- Для square input 1024 кандидатное число вычисляется как сумма трёх stride grids, ожидается 21,504. P3 grid ожидается 128×128; channel count считывается из реальной модели, не зашит как 64/128.
+- Экспорт начинается с FP32. После экспорта LiteRT Interpreter обязан прочитать фактические input/output names, shapes, dtypes и quantization parameters. Manifest содержит SHA исходного checkpoint и экспортированной модели. Если граф не имеет ровно двух ожидаемых выходов или формы отличаются от PyTorch wrapper, exporter завершается ошибкой.
+- Веса и полученный LiteRT файл остаются локально у запускающего пользователя; скрипт не загружает их в GitHub или CI.
+- Workflow Android CI добавил exporter в обязательный `py_compile` список.
+
+### Границы проверки
+
+- Текущий Python runtime не содержит Ultralytics, litert-torch и ai-edge-litert; сеть для установки пакетов из него недоступна. Поэтому реальный export и LiteRT Interpreter inspection пока **не запускались**.
+- Exporter и его allowlist пока не прошли исполняемый тест в pinned Ultralytics 8.4.90 environment. Android CI может проверить только синтаксис этого скрипта, не ML export semantics.
+- Следующий шаг — дождаться CI для commit `b12746d20a8b8d77a71a09dffee9e3fdb033855c`, затем запустить exporter в бесплатной локальной/Colab среде с pinned dependencies и предоставленным checkpoint. До реального manifest не менять HTP P3 channel/shape contract или Rust descriptor length.
+- Runtime detector/tracker chain всё ещё не подключена: `VisDroneDetector` остаётся readiness gate. Production не менялся.
+- PR #15 остаётся open/Draft/unmerged.
