@@ -96,6 +96,11 @@ def audit(args: argparse.Namespace) -> dict[str, Any]:
     mask_modes: Counter[str] = Counter()
     image_sizes: Counter[str] = Counter()
     mask_sizes: Counter[str] = Counter()
+    image_formats: Counter[str] = Counter()
+    mask_formats: Counter[str] = Counter()
+    image_bytes = 0
+    mask_bytes = 0
+    dimension_mismatches: list[str] = []
     corrupt_images: list[str] = []
     corrupt_masks: list[str] = []
     overlays_written: list[str] = []
@@ -106,6 +111,8 @@ def audit(args: argparse.Namespace) -> dict[str, Any]:
                 image.verify()
             with Image.open(path) as image:
                 image_sizes[f"{image.width}x{image.height}"] += 1
+                image_formats[str(image.format or path.suffix.lower().lstrip("."))] += 1
+                image_bytes += path.stat().st_size
         except Exception as error:
             corrupt_images.append(f"{path}: {error}")
 
@@ -121,7 +128,14 @@ def audit(args: argparse.Namespace) -> dict[str, Any]:
                 mode, counts = mask_counts(mask)
                 mask_modes[mode] += 1
                 mask_sizes[f"{mask.width}x{mask.height}"] += 1
+                mask_formats[str(mask.format or mask_path.suffix.lower().lstrip("."))] += 1
+                mask_bytes += mask_path.stat().st_size
                 class_pixels.update(counts)
+                with Image.open(image_path) as image:
+                    if image.size != mask.size:
+                        dimension_mismatches.append(
+                            f"{key}: image={image.width}x{image.height}, mask={mask.width}x{mask.height}"
+                        )
             valid_pairs += 1
             if args.overlay_dir and len(overlays_written) < args.overlays:
                 destination = args.overlay_dir / (key.replace("/", "__") + ".png")
@@ -146,6 +160,10 @@ def audit(args: argparse.Namespace) -> dict[str, Any]:
         },
         "image_dimensions": dict(sorted(image_sizes.items())),
         "mask_dimensions": dict(sorted(mask_sizes.items())),
+        "image_formats": dict(sorted(image_formats.items())),
+        "mask_formats": dict(sorted(mask_formats.items())),
+        "source_bytes": {"images": image_bytes, "masks": mask_bytes},
+        "dimension_mismatches": dimension_mismatches,
         "mask_modes": dict(sorted(mask_modes.items())),
         "class_pixel_counts": classes,
         "corrupt_images": corrupt_images,
