@@ -208,6 +208,8 @@ def build_export_wrapper(base_model, *, imgsz: int, normalize_detection_coordina
 def load_w8a8_calibration_samples(manifest_path: Path, imgsz: int):
     """Load audited RGB images using the runtime's bottom-centred square crop."""
     import numpy as np
+    import torch
+    import torch.nn.functional as functional
     from PIL import Image
 
     from audit_visdrone_calibration import load_and_audit_manifest
@@ -224,10 +226,14 @@ def load_w8a8_calibration_samples(manifest_path: Path, imgsz: int):
             left = (width - side) // 2
             top = height - side
             square = image.crop((left, top, left + side, top + side))
-            resized = square.resize((imgsz, imgsz), Image.Resampling.BILINEAR)
-            pixels = np.asarray(resized, dtype=np.float32) / 255.0
-        chw = np.transpose(pixels, (2, 0, 1))[None, ...].copy()
-        samples.append({"args_0": chw})
+            pixels = np.asarray(square, dtype=np.uint8).copy()
+        chw = torch.from_numpy(pixels).permute(2, 0, 1).unsqueeze(0).float() / 255.0
+        # align_corners=False implements the half-pixel bilinear sampling convention
+        # used by the Vulkan preprocessor; antialias is disabled to match runtime.
+        chw = functional.interpolate(
+            chw, size=(imgsz, imgsz), mode="bilinear", align_corners=False, antialias=False
+        )
+        samples.append({"args_0": chw.cpu().numpy()})
     return samples, audit
 
 
@@ -268,6 +274,8 @@ def main() -> int:
 
     if args.imgsz < 32 or args.imgsz % 32:
         parser.error("--imgsz must be a positive multiple of 32")
+    if args.precision == "w8a8" and args.imgsz != 1024:
+        parser.error("The primary W8A8 profile is fixed at 1024x1024")
     if not args.checkpoint.is_file():
         parser.error(f"Checkpoint does not exist: {args.checkpoint}")
     if args.precision == "w8a8" and args.calibration_manifest is None:
@@ -388,9 +396,25 @@ def main() -> int:
     if detection_outputs[0]["shape"] != list(detections.shape):
         raise RuntimeError("Exported detection tensor shape differs from PyTorch source")
 
+    from importlib.metadata import PackageNotFoundError, version
+
+    def package_version(name: str) -> str | None:
+        try:
+            return version(name)
+        except PackageNotFoundError:
+            return None
+
     manifest = {
         "format": "DroneGCS VisDrone YOLO26 detection+P3 LiteRT export",
-        "profile": "visdrone-yolo26s-1024-w8a8" if args.precision == "w8a8" else "visdrone-yolo26s-1024-fp32-reference",
+        "profile": f"visdrone-yolo26s-{args.imgsz}-w8a8" if args.precision == "w8a8" else f"visdrone-yolo26s-{args.imgsz}-fp32-reference",
+        "toolchain": {
+            "python": sys.version.split()[0],
+            "torch": torch.__version__,
+            "ultralytics": package_version("ultralytics"),
+            "litert_torch": package_version("litert-torch"),
+            "ai_edge_litert": package_version("ai-edge-litert"),
+            "ai_edge_quantizer": package_version("ai-edge-quantizer"),
+        },
         "precision": args.precision,
         "quantization": {
             "scheme": "static_wi8_ai8" if args.precision == "w8a8" else "none",
