@@ -30,6 +30,7 @@ object DeviceTelemetryManager {
 
     private val lock = Any()
     private var executor: ScheduledExecutorService? = null
+    @Volatile private var active = false
     private var context: Context? = null
     private var rootSession: RootCoreSession? = null
     private var rootReader: RootObject<RootTelemetryReader>? = null
@@ -43,19 +44,22 @@ object DeviceTelemetryManager {
         synchronized(lock) {
             if (executor != null) return
             this.context = context.applicationContext
+            active = true
             lastCpuSnapshot = null
             lastAppCpuMs = Process.getElapsedCpuTime()
             lastSampleAtMs = SystemClock.elapsedRealtime()
             previousDevfreqCounters.clear()
-            executor = Executors.newSingleThreadScheduledExecutor { runnable ->
-                Thread(runnable, "dronegcs-device-telemetry").apply { isDaemon = true }
-            }.also { worker ->
-                worker.scheduleWithFixedDelay(
-                    { sampleSafely() },
-                    0L,
-                    SAMPLE_INTERVAL_SECONDS,
-                    TimeUnit.SECONDS,
-                )
+            if (executor == null) {
+                executor = Executors.newSingleThreadScheduledExecutor { runnable ->
+                    Thread(runnable, "dronegcs-device-telemetry").apply { isDaemon = true }
+                }.also { worker ->
+                    worker.scheduleWithFixedDelay(
+                        { sampleSafely() },
+                        0L,
+                        SAMPLE_INTERVAL_SECONDS,
+                        TimeUnit.SECONDS,
+                    )
+                }
             }
         }
         AppFileLogger.log(context, "device_telemetry", "sampler=started;interval_s=$SAMPLE_INTERVAL_SECONDS")
@@ -65,22 +69,27 @@ object DeviceTelemetryManager {
         val worker: ScheduledExecutorService?
         val appContext: Context?
         synchronized(lock) {
+            active = false
             worker = executor
-            executor = null
             appContext = context
         }
         if (worker == null) return
         worker.execute {
-            closeRoot()
             if (appContext != null) {
                 AppFileLogger.log(appContext, "device_telemetry", "sampler=stopped")
             }
-            if (context === appContext) context = null
         }
-        worker.shutdown()
+        // Keep the single sampler/session reusable across Activity recreation.
+        // Close the root Binder session after a grace period only if still idle.
+        worker.schedule(
+            { if (!active) closeRoot() },
+            ROOT_RETRY_INTERVAL_MS,
+            TimeUnit.MILLISECONDS,
+        )
     }
 
     private fun sampleSafely() {
+        if (!active) return
         val appContext = context ?: return
         if (!AppFileLogger.isEnabled(appContext)) return
         try {
