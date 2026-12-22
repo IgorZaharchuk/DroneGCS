@@ -1291,3 +1291,21 @@
 - Предшествующие шаги CI прошли: подготовка SDK/QAIRT/LiteRT, Rust tracker extraction/tests (26 passed, 5 ignored), AI core/preprocess/YOLO unit tests. Сборка упала именно на Kotlin compile Test Lab; APK upload и последующие проверки были пропущены.
 - Исправление отправлено отдельным коммитом `6aa227f20c6fe4364c9c9f2287761ddbbdbac41f`. Новый CI для этого HEAD ещё не подтверждён.
 - Кодовый HEAD после исправления: `6aa227f20c6fe4364c9c9f2287761ddbbdbac41f`. PR #15 остаётся Draft/open/unmerged. Локальная Gradle-сборка и запуск на Galaxy Z Fold 7 не выполнялись.
+
+
+## 2026-12-22 — строгая диагностика Vulkan GMC compute stages и сокращение тестов
+
+### Изменения
+- В ai-preprocess/src/main/cpp/vulkan_yuv_preprocessor.cpp расширен timestamp query pool с 8 до 9 точек. GPU timestamps теперь отдельно измеряют sorting, select, pyramid, Scharr и LK; corner response остаётся отдельным интервалом. Ранее sorting и select были объединены в один интервал, а LK мог выглядеть как интервал без фактического dispatch.
+- Добавлены фактические счётчики вызовов vkCmdDispatch для sort, pyramid, Scharr и LK, а также число LK points. Нулевой LK dispatch больше не отправляется; лог явно сообщает lkDispatchCount=0 и lkExecuted=no, если для предыдущего кадра нет точек.
+- GMC camera-motion benchmark теперь требует доступных GPU timestamps и ненулевых dispatch counts для corner response, sorting, pyramid, Scharr и LK на каждом измеряемом кадре. Отсутствие доказательства исполнения переводит тест в FAIL; CPU fallback не добавлялся.
+- CSV GMC benchmark сохраняет полный gpuTimestampMs и dispatches диагностический payload для каждого кадра.
+- VisDroneDetector добавляет gmcGpuStages в diagnostics, а UltralyticsTrackerVideoBenchmark сохраняет полный diagnostics string в отдельной CSV колонке diagnostics_raw.
+- Удалён из Test Catalog и репозитория дублирующий GmcLkMicrobenchmark, который повторял конфигурационные прогоны workgroup/early-exit. Оставлены отдельная GMC camera-motion qualification и полноценный VisDrone HTP + shared Rust tracker benchmark.
+
+### Проверки и ограничения
+- Проверены актуальные исходники после изменений: native Vulkan GMC, GMC camera-motion benchmark, VisDroneDetector, UltralyticsTrackerVideoBenchmark и TestCatalog. Статически подтверждены 9 timestamp queries, отдельные метки пяти обязательных GPU stages, dispatch counters, fail-closed проверки в GMC benchmark, CSV logging и отсутствие удалённого microbenchmark в каталоге.
+- Коммиты: native stage instrumentation b111f48dac080906fcd030257b75cd31049db59e; GMC test logging/validation 255a59f00ba368dc7b577f60b4b1f4bbc5077194; detector diagnostics cb211b7daf2a0651485e0b9788fe398b3276fcbb; VisDrone benchmark CSV ba1a21f3def03be982238202f96d1f5a50a17de5; catalog cleanup 293a261e5976457276b0f7d0f1468b9c88d43441; redundant test deletion f470b9097fc517b832e74811bfaa54fc6df0269c.
+- Локальная C++/Kotlin/Gradle сборка, unit tests и запуск на Galaxy Z Fold 7 в этой сессии не выполнялись. Это пока статически проверенные изменения, а не доказательство корректной работы на GPU.
+- Следующий шаг: дождаться Android CI на новом HEAD, затем запустить GMC camera-motion qualification и VisDrone video benchmark на Fold 7. Проверить CSV: gpuTimestampMs должен содержать отдельные corner, sorting, pyramid, scharr, lk; dispatches должен содержать положительные counts для всех пяти stages на измеряемых кадрах. Сверить GPU timing с реальными runtime логами.
+- PR #15 остаётся open/Draft/unmerged. Не сливать без явной команды пользователя «сливаем».
