@@ -62,6 +62,7 @@ jobs:
           testlab/scripts/test_audit_visdrone_calibration.py
           testlab/scripts/export_visdrone_yolo26_litert.py
           testlab/scripts/prepare_visdrone_vid_calibration.py
+          testlab/scripts/test_prepare_visdrone_vid_calibration.py
       - name: Test read-only segmentation dataset audit
         run: python -m unittest discover -s testlab/scripts -p 'test_*.py'
 
