@@ -7,7 +7,7 @@
 - Дата последнего обновления: 2026-12-22.
 - Репозиторий: `IgorZaharchuk/DroneGCS`.
 - Рабочая ветка: `feature/testlab-production-parity`.
-- Последний кодовый HEAD перед записью этого этапа: `ee8003a397d36562105e603a728352bb70bc9f02`; запись журнала создана commit `af3ec7a52ee732de36ebababe9fe31f1f315beff`.
+- Актуальный HEAD ветки на 2026-12-23: `70f559a395f069d72eab984c7c778b7532eb1046` (документационный commit с планом W8A8); кодовый HEAD до документационного изменения — `0c8d44af97bb14483e0d108e48cfcb37dd4f91e8`.
 - PR: #15, draft, открыт; base — `feature/production-gpu-gmc-yolo26`.
 - Слияние запрещено без отдельной команды пользователя: «сливаем».
 - Сборки Android выполняются GitHub Actions; локальная Android/NDK-сборка не требуется.
@@ -1394,3 +1394,35 @@
 - Sampler теперь переиспользуется между пересозданиями UVC Activity: `onStop` переводит его в idle, не создавая гонку закрытия RootCore-сессии с повторным `onStart`.
 - Если Activity остаётся неактивной 30 секунд, RootCore Binder session закрывается; при повторном `onStart` отложенное закрытие отменяется логически через active-state check.
 - Сэмплы выполняются только пока UVC Activity активна и file logging включён.
+
+
+## Этап 2026-12-23 — спецификация VisDrone W8A8 / Qualcomm HTP
+
+### Проверенное исходное состояние
+- Перед документационным commit кодовый HEAD ветки был `0c8d44af97bb14483e0d108e48cfcb37dd4f91e8`; актуальный HEAD после добавления спецификации — `70f559a395f069d72eab984c7c778b7532eb1046`.
+- `testlab/scripts/export_visdrone_yolo26_litert.py` реализует FP32 экспорт двух выходов YOLO26 (raw detections и spatial P3) и записывает фактические tensor dtype/shape/quantization metadata. W8A8 calibration/export flow в проверенных файлах отсутствует.
+- Colab notebook описывает только 1024 FP32 экспорт.
+- `VisDroneDetector` явно сообщает об инициализации 1024 FP32 двухвыходной FastRPC HTP session; native preprocessing подаёт FP32 input. QAIRT 2.52.0 и LiteRT Qualcomm plugin уже подготавливаются в CI.
+- Для 1024 текущий detection contract — `[1,14,21504]`; P3 — spatial NCHW stride-8, число каналов берётся из фактической модели, а не должно быть захардкожено в новом exporter.
+- Android CI #1238 (run ID `51176573649`) на кодовом HEAD `0c8d44a` был pending при проверке. Documentation commit `70f559a` не меняет Android source; workflow имеет `paths-ignore: **/*.md`, поэтому отдельная сборка от документационного commit не ожидается.
+
+### Зафиксированное решение
+- Добавлен `docs/visdrone-w8a8-validation-plan.md` с модельным профилем, требованиями к calibration data, reproducible export/manifest, HTP partition proof, paired quality evaluation, P3/tracker validation, latency/thermal gates и порядком внедрения.
+- Первый кандидат — 1024 W8A8. FP32 остаётся только Test Lab reference.
+- 960 W8A8 допускается только как отдельный калиброванный и полностью проверенный профиль; автоматического fallback нет.
+- W8A16/W16A32 исследуются только при доказанном регрессе от W8A8 quantization.
+- Никаких Production runtime switches, CPU inference fallback, FP32 Production fallback или COCO assets не добавлялось.
+- Promotion в Production возможен только после заранее установленных порогов качества, P3/tracker, доказательства HTP execution, Fold 7 latency/thermal qualification и отдельного одобрения пользователя.
+
+### Проверки и ограничения
+- Проверены исходники exporter, Colab notebook, detector initialization, Gradle dependency и CI workflow; изменения этого этапа — документация.
+- W8A8 exporter/calibration pipeline ещё не реализован; калибровочный набор и annotated hold-out dataset в репозитории не обнаружены/не проверены как доступные. Нельзя заявлять о созданной или выполненной калибровке.
+- Не выполнялись локальные Gradle/NDK build, Python unit tests, экспорт модели, HTP inference или физические испытания на Z Fold 7 в рамках этого этапа.
+- PR #15 остаётся open/Draft/unmerged. Не сливать без явной команды пользователя «сливаем».
+
+### Следующая реализация
+1. Реализовать audit/validator калибровочного набора с SHA-256, frame IDs, source/session separation и проверкой покрытия; не создавать фиктивные данные.
+2. Добавить отдельный pinned W8A8 exporter/calibration path, сохранив текущий FP32 reference exporter.
+3. Автоматически проверить detection/P3 contract, quantization metadata и numerical parity.
+4. Встроить paired FP32-vs-W8A8 quality/P3/tracker benchmark и строгую HTP partition/execution telemetry в Test Lab.
+5. Только после host tests — выполнить физическую HTP/thermal qualification на SM-F966B.
