@@ -620,3 +620,13 @@
 
 ### Следующий шаг
 - Начать Gate 0: проверить доступные VisDrone-DET архивы и их точные права/происхождение, закрепить split/checksum inventory, затем написать read-only audit + deterministic annotation conversion tests. Не запускать training/export до завершения dataset audit.
+
+## Уточнение 2026-12-22 — source class сохраняется отдельно от canonical group
+
+- Пользователь подтвердил, что объединение VisDrone 10 source classes в 3 canonical groups не должно уничтожать исходную классификацию.
+- Детектор сохраняет исходные class ID/name; canonical group добавляется как отдельное поле. Например: `source_class=bicycle`, `canonical_class=light_vehicle`.
+- Canonical group используется как стабильная категория для class-aware NMS и tracker association. Изменение source class между кадрами само по себе не должно разрывать трек, если геометрия и движение подтверждают непрерывность объекта.
+- Source class и его историю сохранять в detection/track metadata; downstream threat assessment может использовать подкласс, если его практическая польза подтверждена измерениями.
+- Обновлён `docs/forward-collision-detector-contract.md`: разделы VisDrone mapping, detection output contract и P3/tracker contract уточнены в соответствии с этим принципом.
+- Это docs-only изменение. Код, модель, labels, веса, APK и Production runtime не менялись; Android build/CI и физические тесты на Fold 7 не запускались.
+- PR #15 не слит; для слияния по-прежнему требуется явная команда пользователя «сливаем».
