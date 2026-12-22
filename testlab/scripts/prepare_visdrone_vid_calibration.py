@@ -165,14 +165,14 @@ def build_split(sequences, count: int, seed: int, split: str, output: Path):
                 class_counts[item["category_id"]] += 1
         frames.append({
             "id": f"visdrone-vid-{split}-{sequence['sequence_id']}-{frame_index:07d}",
-            "image": str(image.relative_to(output.parent)),
+            "image": str(image.relative_to(output)),
             "source": "visdrone_vid",
             "session_id": sequence["sequence_id"],
             "sequence_id": sequence["sequence_id"],
             "frame_index": frame_index,
             "timestamp_ms": None,
             "sha256": sha256_file(image),
-            "annotation": str(annotation_copy.relative_to(output.parent)),
+            "annotation": str(annotation_copy.relative_to(output)),
             "annotation_sha256": sequence["annotation_sha256"],
             "objects": annotations,
         })
