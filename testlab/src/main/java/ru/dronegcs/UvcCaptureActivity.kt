@@ -1153,7 +1153,13 @@ class UvcCaptureFragment : CameraFragment() {
         if (processor != null && !aiClosePending) {
             aiClosePending = true
             processor.closeAsync {
-                mainHandler.post { aiClosePending = false }
+                mainHandler.post {
+                    aiClosePending = false
+                    if (isAdded && aiStartPending) {
+                        aiStartPending = false
+                        startUsbAiProcessorAfterClose()
+                    }
+                }
             }
         }
     }
