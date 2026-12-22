@@ -289,6 +289,8 @@ def main() -> int:
     try:
         import torch
         import litert_torch
+        import ultralytics
+        from importlib.metadata import PackageNotFoundError, version
     except ImportError as exc:
         print(
             "Missing export dependency. Install the pinned Ultralytics 8.4.90 "
@@ -296,6 +298,29 @@ def main() -> int:
             file=sys.stderr,
         )
         raise exc
+
+    def package_version(name: str) -> str | None:
+        try:
+            return version(name)
+        except PackageNotFoundError:
+            return None
+
+    expected_toolchain = {
+        "ultralytics": "8.4.90",
+        "litert-torch": "0.12.0",
+        "ai-edge-litert": "2.5.0",
+        "Pillow": "12.1.0",
+    }
+    if args.precision == "w8a8":
+        expected_toolchain["ai-edge-quantizer"] = "0.10.1"
+    for package, expected in expected_toolchain.items():
+        actual = package_version(package)
+        if actual != expected:
+            raise RuntimeError(
+                f"Export toolchain mismatch for {package}: expected {expected}, got {actual}"
+            )
+    if ultralytics.__version__ != expected_toolchain["ultralytics"]:
+        raise RuntimeError(f"Ultralytics module version mismatch: {ultralytics.__version__}")
 
     base_model, checkpoint_sha256 = load_checkpoint(
         args.checkpoint.resolve(), args.expected_sha256
@@ -400,14 +425,6 @@ def main() -> int:
         )
     if detection_outputs[0]["shape"] != list(detections.shape):
         raise RuntimeError("Exported detection tensor shape differs from PyTorch source")
-
-    from importlib.metadata import PackageNotFoundError, version
-
-    def package_version(name: str) -> str | None:
-        try:
-            return version(name)
-        except PackageNotFoundError:
-            return None
 
     manifest = {
         "format": "DroneGCS VisDrone YOLO26 detection+P3 LiteRT export",
