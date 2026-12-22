@@ -1102,3 +1102,45 @@
 - Полная цепочка VisDrone inference → decoder/NMS → P3 sampler → tracker → overlay всё ещё не подключена: VisDroneDetector остаётся readiness gate.
 - Следующий шаг: получить зелёный CI для pooling fix, затем реализовать отдельный Test Lab runtime adapter с явным staging пути к локально импортированной модели; подключить raw YUYV → HTP detections/P3 → decoder/NMS → sampled P3 → common tracker → overlay, без NV21/Bitmap/COCO fallback. Не включать веса в Git/CI/APK по умолчанию.
 - PR #15 остаётся draft/open; не сливать без команды пользователя «сливаем».
+
+
+## 2026-12-22 — восстановлена рабочая цепочка VisDrone HTP → decoder/NMS → P3 → tracker
+
+> Этот раздел актуализирует более ранние записи выше, где VisDroneDetector ещё назывался readiness gate. Текущее состояние кода описано ниже.
+
+### Реализация
+- Кодовый HEAD до этой записи: `66a99422fed9d0c51bed9677996cbb127a86d7fc`; PR #15 остаётся Draft/open/unmerged.
+- `VisDroneDetector` теперь реализует общий backend:
+  - вход packed YUYV UVC или CameraX YUV420_888;
+  - GPU GMC по полному исходному кадру;
+  - bottom-centred crop 1024×1024, без Bitmap/NV21;
+  - Vulkan YUV → CHW FP32 и persistent FastRPC HTP inference;
+  - строгая проверка detection output [1,14,21504] и P3 [1,128,128,128];
+  - YOLO decoder с десятью VisDrone source classes, class-group NMS и отдельным recovery candidate set;
+  - выборка четырёх P3 точек на detection, 512 float values на detection;
+  - общий Rust tracker получает crop-mapped full-source boxes, P3 descriptors, GMC flow и canonical class groups;
+  - track outputs возвращаются в общий Detection contract для существующего Test Lab overlay.
+- Для input 1024 добавлена поддержка YUV420 в Vulkan native path. YUYV path 1024 уже поддерживал; HTP initializer также поддерживает 1024.
+- ROI соответствует принятой геометрии для 1920×1080: x=448..1472, y=56..1080. Добавлены plane byte offsets и inverse box mapping для 0/90/180/270 градусов.
+- Большие detection/GMC buffers переиспользуются между кадрами; GMC flow очищается перед каждым кадром.
+- HTP session replacement в UVC Test Lab сериализован: новый backend запускается только после завершения закрытия предыдущего. В LatestFrameProcessor close callbacks теперь ожидают фактического закрытия detector resources; добавлен regression test для повторного close callback.
+
+### Модель и поставка
+- Добавлен Test Lab SAF import для `yolo26s_visdrone_1024.tflite` в private app storage:
+  `files/models/visdrone/yolo26s_visdrone_1024.tflite`.
+- Import принимает только точный SHA-256 `9c58174a1abf03d81ad504d7b78163fe96b5289e06793d5402db75b09c19d2b8`; временный файл проверяется до активации. Модель не добавлена в Git, CI artifacts или APK.
+- UVC diagnostics получил кнопку «Модель»; CameraX Test Lab использует тот же private model path.
+- Production UI остаётся минимальным; общий backend доступен обоим variants, а Test Lab import/UI остаются в Test Lab source set.
+
+### Добавленные тесты и CI
+- `SourcePixelCropTest`: ROI geometry, YUYV/YUV420 byte offsets, inverse 90-degree mapping, invalid crop/rotation.
+- `VisDroneYolo26ProfileTest`: точный output shape/length, 10-class decoder contract, P3 quarter-box sample points и identity crop transform.
+- `LatestFrameProcessorTest`: close callback вызывается после фактического закрытия ресурсов, включая повторный вызов после завершения.
+- Android CI run #1178 (`51119719882`) для code HEAD `66a99422...` на момент этой записи находится в progress на Python/QAIRT setup; unit tests и Release APK build для этого HEAD ещё не подтверждены.
+- Run #1172 для предыдущего code HEAD выполнил AI core/preprocess/YOLO unit tests успешно, но был отменён во время Release APK build после нового push. Run #1163 ранее прошёл unit tests, но Release build упал из-за Maven Central HTTP 429 при скачивании зависимостей; это внешняя rate-limit ошибка, не compile diagnostic.
+- Не запускались локальные Cargo/Android builds в этой сессии. Нет физической проверки HTP, P3 output order, модели, overlay, FPS/latency или качества на Galaxy Z Fold 7.
+
+### Следующий шаг
+- Дождаться CI на актуальном HEAD, исправить compile/test failures, если появятся.
+- После зелёной сборки импортировать зафиксированный TFLite в Test Lab и проверить на Fold 7: HTP full non-CPU delegation, фактические output shapes/order, P3 sampler, tracker association, overlay coordinates, FPS/latency и стабильность с UVC YUYV.
+- Не включать веса в Git/CI/APK и не подключать Test Lab UI к Production. Не сливать PR без команды «сливаем».
