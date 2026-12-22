@@ -996,7 +996,7 @@ bool runVulkanYuyvToTensor(Runtime* r,const uint8_t* input,size_t inputBytes,
 }
 
 bool runVulkanYuv420ToTensor(Runtime* r,const Yuv420Input& f,int inputSize) {
-    if(!f.y||!f.u||!f.v||(inputSize!=960&&inputSize!=1280)||f.width<=0||f.height<=0||
+    if(!f.y||!f.u||!f.v||(inputSize!=960&&inputSize!=1024&&inputSize!=1280)||f.width<=0||f.height<=0||
        (f.rotation!=0&&f.rotation!=90&&f.rotation!=180&&f.rotation!=270)){r->error="Invalid Vulkan YUV420 input";return false;}
     const int cw=(f.width+1)/2,ch=(f.height+1)/2;
     auto fits=[](jint pos,jint lim,jlong cap,int w,int h,int row,int pixel){
@@ -1602,8 +1602,9 @@ std::string initializeReducedCopyHtpSession(
         const auto dimensions = p3Type->Layout().Dimensions();
         if (dimensions.size() != 4 || dimensions[0] != 1 ||
             (dimensions[1] != 64 && dimensions[1] != 128) ||
+            (inputSize == 1024 && dimensions[1] != 128) ||
             dimensions[2] != expectedGrid || dimensions[3] != expectedGrid) {
-            return "FAIL | P3 output shape does not match supported NCHW [1,64|128,inputSize/8,inputSize/8]";
+            return "FAIL | P3 output shape does not match the declared NCHW stride-8 contract";
         }
         const size_t expectedP3Elements = static_cast<size_t>(dimensions[1]) *
             static_cast<size_t>(expectedGrid) * static_cast<size_t>(expectedGrid);
@@ -1660,6 +1661,15 @@ std::string initializeReducedCopyHtpSession(
     if (!outputType) return "FAIL | HTP output tensor type query failed";
     if (outputType->ElementType() != ElementType::Float32) {
         return "UNSUPPORTED | Reduced-copy HTP session requires an FP32 model output";
+    }
+    if (includeP3) {
+        const auto detectionDimensions = outputType->Layout().Dimensions();
+        const int grid = inputSize / 8;
+        const int expectedCandidates = grid * grid + (grid / 2) * (grid / 2) + (grid / 4) * (grid / 4);
+        if (detectionDimensions.size() != 3 || detectionDimensions[0] != 1 ||
+            detectionDimensions[1] != 14 || detectionDimensions[2] != expectedCandidates) {
+            return "FAIL | VisDrone detection output must be NCHW [1,14,sum(stride-8/16/32 grids)]";
+        }
     }
     auto outputElements = outputType->Layout().NumElements();
     auto outputTensorBytes = outputType->Bytes();
