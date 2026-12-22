@@ -50,6 +50,23 @@ object VisDroneYolo26Profile {
         }
     }
 
+    /**
+     * Restore the W8A8 export's normalized xyxy planes to the model-pixel
+     * coordinate contract consumed by YoloDecoder. Scores and P3 are untouched.
+     */
+    fun restoreNormalizedDetectionCoordinates(values: FloatArray) {
+        require(values.size == DETECTION_ATTRIBUTES * DETECTION_CANDIDATES) {
+            "VisDrone detection buffer does not match [1,14,21504]"
+        }
+        for (channel in 0 until 4) {
+            val offset = channel * DETECTION_CANDIDATES
+            for (candidate in 0 until DETECTION_CANDIDATES) {
+                val value = values[offset + candidate]
+                if (value.isFinite()) values[offset + candidate] = value * INPUT_SIZE
+            }
+        }
+    }
+
     /** Identity transform for the exact 1024x1024 source crop used by Test Lab. */
     fun cropTransform(): LetterboxTransform = LetterboxTransform(
         sourceWidth = INPUT_SIZE,
