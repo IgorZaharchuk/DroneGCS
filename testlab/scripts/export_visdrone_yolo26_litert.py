@@ -471,6 +471,12 @@ def main() -> int:
             "calibration_sessions": sorted({
                 f"{frame['source']}:{frame['session_id']}" for frame in calibration_audit["frames"]
             }) if calibration_audit else [],
+            "calibration_sequence_ids": calibration_audit["sequence_ids"] if calibration_audit else [],
+            "calibration_sequence_count": calibration_audit["sequence_count"] if calibration_audit else 0,
+            "calibration_class_object_counts": calibration_audit["class_object_counts"] if calibration_audit else {},
+            "held_out_sequence_ids": calibration_audit["held_out"]["sequence_ids"] if calibration_audit and calibration_audit["held_out"] else [],
+            "held_out_sequence_count": calibration_audit["held_out"]["sequence_count"] if calibration_audit and calibration_audit["held_out"] else 0,
+            "held_out_class_object_counts": calibration_audit["held_out"]["class_object_counts"] if calibration_audit and calibration_audit["held_out"] else {},
         },
         "checkpoint_sha256": checkpoint_sha256,
         "exported_at_utc": datetime.now(timezone.utc).isoformat(),
