@@ -139,7 +139,7 @@ internal object GmcCameraMotionBenchmark {
             check(VulkanYuvPreprocessor.setGmcLkEarlyExit(false))
             csv.bufferedWriter().use { writer ->
                 writer.appendLine(
-                    "scenario,frame,warp_cpu_ms,wall_ms,gpu_lk_ms,valid_lk,ransac_ok,ransac_pairs,ransac_inliers,inlier_ratio," +
+                    "scenario,frame,warp_cpu_ms,wall_ms,gpu_lk_ms,gpu_pipeline_diagnostics,valid_lk,ransac_ok,ransac_pairs,ransac_inliers,inlier_ratio," +
                         "ransac_mean_inlier_error_px,gt_a,gt_b,gt_tx,gt_ty,est_a,est_b,est_tx,est_ty," +
                         "translation_error_px,angle_error_deg,scale_error_pct,warp_mae_px,ransac_call_ms," +
                         "tracker_update_ms,track_id,track_stable,thermal"
@@ -259,6 +259,21 @@ internal object GmcCameraMotionBenchmark {
                         val wallMs = elapsedMs(start)
                         check(selected >= 0) { "GPU GMC failed: ${VulkanYuvPreprocessor.gmcStatus()}" }
                         val timing = VulkanYuvPreprocessor.gmcTimingInfo()
+                        check(timing.startsWith("gpuTimestampMs=") &&
+                            !timing.contains("unsupported") && !timing.contains("read-failed")) {
+                            "GPU timestamp evidence unavailable: $timing"
+                        }
+                        val dispatchText = timing.substringAfter(";dispatches=", "").substringBefore(";")
+                        check(dispatchText.isNotBlank()) { "Missing Vulkan dispatch counters: $timing" }
+                        val dispatchCounts = dispatchText.split(",").mapNotNull { item ->
+                            val parts = item.split(":", limit = 2)
+                            if (parts.size == 2) parts[0] to parts[1].toIntOrNull() else null
+                        }.toMap()
+                        for (stage in listOf("corner", "sort", "pyramid", "scharr", "lk")) {
+                            check((dispatchCounts[stage] ?: 0) > 0) {
+                                "Required Vulkan stage did not dispatch: $stage; $timing"
+                            }
+                        }
                         val lkMs = Regex("(?:^|[,;])lk:([0-9]+\\.[0-9]+)").find(timing)
                             ?.groupValues?.get(1)?.toDoubleOrNull()
                             ?: error("Missing GPU LK timestamp: $timing")
@@ -328,7 +343,7 @@ internal object GmcCameraMotionBenchmark {
                             }
                             writer.appendLine(
                                 listOf(
-                                    scenario.name, frameNo - WARMUP, fmt(warpCpuMs), fmt(wallMs), fmt(lkMs), validCount,
+                                    scenario.name, frameNo - WARMUP, fmt(warpCpuMs), fmt(wallMs), fmt(lkMs), csv(timing), validCount,
                                     if (estimate == null) 0 else 1,
                                     estimate?.pairs ?: 0, estimate?.inliers ?: 0,
                                     estimate?.let { fmt(it.inliers.toDouble() / it.pairs.coerceAtLeast(1)) } ?: "",
@@ -493,5 +508,6 @@ internal object GmcCameraMotionBenchmark {
     private fun stats(values: List<Double>) =
         "${fmt(pct(values, .50))}/${fmt(pct(values, .95))}/${fmt(values.maxOrNull() ?: 0.0)}"
 
+    private fun csv(value: String) = "\"" + value.replace("\"", "\"\"") + "\""
     private fun fmt(value: Double) = String.format(Locale.US, "%.3f", value)
 }
