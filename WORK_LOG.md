@@ -7,7 +7,7 @@
 - Дата последнего обновления: 2026-12-22.
 - Репозиторий: `IgorZaharchuk/DroneGCS`.
 - Рабочая ветка: `feature/testlab-production-parity`.
-- HEAD при последней сверке журнала: `f58aaf844a2e357bcd65b82f74559ff8507d2b4f`.
+- HEAD при последней сверке журнала: `e27b89f940d901bcbca6f37f30818fab3e175535`.
 - PR: #15, draft, открыт; base — `feature/production-gpu-gmc-yolo26`.
 - Слияние запрещено без отдельной команды пользователя: «сливаем».
 - Сборки Android выполняются GitHub Actions; локальная Android/NDK-сборка не требуется.
@@ -1079,6 +1079,7 @@
 - `b04671ddde4ca4fec82198795fbed6326c164dcf` — Rust tracker accepts 128-channel descriptors and tests.
 - `170b47a95f0edbdfb8b6602a958410b799e80860` — corrected the HTP initializer's 1024 profile guard after source reinspection.
 - `f58aaf844a2e357bcd65b82f74559ff8507d2b4f` — descriptor constants/documentation.
+- `e27b89f940d901bcbca6f37f30818fab3e175535` — clarified invalid descriptor-size handling and added an explicit regression test for the legacy 256-value descriptor, alongside the 512-value VisDrone test.
 - Static source re-read confirms the final initializer accepts 960/1024/1280 and P3 validation accepts 64/128 channels. No local Cargo/Android build was run. GitHub Actions run for these commits was not returned by the workflow-run lookup at the time of this log entry; Rust tests and Android Release builds are therefore **not yet verified**.
 - Test Lab detector remains a readiness gate; this change does not yet wire model loading → HTP inference → decoder/NMS → P3 sampling → tracker → overlay. No physical Fold 7 HTP execution or performance measurement has occurred.
 - PR #15 remains draft/open and unmerged.
