@@ -7,7 +7,7 @@
 - Дата последнего обновления: 2026-12-22.
 - Репозиторий: `IgorZaharchuk/DroneGCS`.
 - Рабочая ветка: `feature/testlab-production-parity`.
-- HEAD при последней сверке журнала: `cf09d8ac70cb2930f501ede1d3db88fd02aa972e`.
+- HEAD при последней сверке журнала: `184126406f6fec876d0759893d3624c0c36bbf18`.
 - PR: #15, draft, открыт; base — `feature/production-gpu-gmc-yolo26`.
 - Слияние запрещено без отдельной команды пользователя: «сливаем».
 - Сборки Android выполняются GitHub Actions; локальная Android/NDK-сборка не требуется.
@@ -1029,3 +1029,10 @@
 - Manifest exporter дополнен этими деталями; pad указан как runtime default, поскольку вызывающий код может передать другое значение.
 - Важное незакрытое ограничение подтверждено повторно: `runVulkanYuyvToTensor()` сейчас разрешает только inputSize 960/1280. Одобренный ROI 1024×1024 пока нельзя подключить к этому native entry point без изменения профиля.
 - Эти проверки read-only, кроме manifest metadata. HTP implementation и tracker ABI не менялись.
+
+
+### CI queue status на момент сверки
+
+- Для текущего HEAD `184126406f6fec876d0759893d3624c0c36bbf18` создан Android CI run #1151, ID `51104549784`, status `pending`.
+- Предыдущий run #1144, ID `51101070155`, относится к старому commit `43e417d437dc24d0a2aff9251823d9b031654d95`. Rust tracker tests и AI core/preprocess/YOLO unit tests прошли; Release APK build ещё выполнялся. Этот run не содержит новый exporter и его shape tests.
+- Более ранние queued runs отменялись GitHub до создания job. Нельзя считать их результатом проверки текущего HEAD.
