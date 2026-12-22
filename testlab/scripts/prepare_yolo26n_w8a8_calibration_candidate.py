@@ -90,8 +90,9 @@ def export_candidate(input_size: int, data_yaml: Path) -> None:
     shapes = [tuple(int(v) for v in item["shape"]) for item in inputs + outputs]
     if len(inputs) != 1 or len(outputs) != 2 or shapes != [expected_input, expected_detections, expected_p3]:
         raise RuntimeError(f"Unexpected candidate tensor shapes at {input_size}: {shapes}")
-    if np.dtype(outputs[1]["dtype"]) != np.dtype(np.int8):
-        raise RuntimeError(f"Candidate P3 must remain INT8, got {outputs[1]["dtype"]}")
+    p3_dtype = outputs[1]["dtype"]
+    if np.dtype(p3_dtype) != np.dtype(np.int8):
+        raise RuntimeError(f"Candidate P3 must remain INT8, got {p3_dtype}")
     print(f"Verified research candidate {destination}: {shapes}; bytes={destination.stat().st_size}")
 
 def main() -> None:
