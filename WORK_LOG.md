@@ -1189,3 +1189,17 @@
 - Следующий шаг: дождаться CI для текущего HEAD, скачать свежий Test Lab APK, открыть главный экран → Import VisDrone model → выбрать `yolo26s_visdrone_1024.tflite`; затем открыть phone camera AI test. На устройстве отдельно подтвердить успешный импорт и HTP initialization/inference.
 - PR #15 остаётся open/Draft/unmerged. Не сливать без явной команды пользователя «сливаем».
 
+
+## 2026-12-22 — упрощена запись файловых логов Test Lab
+
+### Изменения
+- `testlab/src/main/java/ru/dronegcs/AppFileLogger.kt` переведён с ручной записи через MediaStore на стандартный `java.util.logging.Logger` + `FileHandler`.
+- Логи пишутся в отдельные файлы `dronegcs-%g.log` в app-specific Documents/DroneGCS/logs; включены стандартное дописывание и ротация: 4 MiB × 3 файла.
+- Сохранены существующий API `AppFileLogger.log/isEnabled/setEnabled` и фоновая очередь, чтобы вызовы из camera/UI потоков не ждали диск. Удалены самодельные MediaStore/IS_PENDING/recovery/retention/file-writer механизмы.
+- Старые `.pending-*` файлы в Downloads не мигрируются и не удаляются; изменение влияет на новые записи.
+
+### Проверки и ограничения
+- Проверены актуальные branch и исходник до изменения: `feature/testlab-production-parity`, HEAD `195091172977118ceb5cdc2105c724ef6e4d8054`.
+- Коммит реализации: `b6e34e32bb906c66f1227877901300797796816e`.
+- Android build, unit tests и запуск на Z Fold 7 ещё не выполнялись; совместимость FileHandler и фактическое расположение файла должны быть подтверждены CI и устройством.
+- PR #15 остаётся open/Draft/unmerged. Не сливать без явной команды пользователя «сливаем».
