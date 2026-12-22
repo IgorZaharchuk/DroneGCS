@@ -13,6 +13,7 @@ import argparse
 import hashlib
 import json
 import random
+import shutil
 from collections import Counter
 from pathlib import Path
 
@@ -145,7 +146,17 @@ def build_split(sequences, count: int, seed: int, split: str, output: Path):
     selected = choose_frames(sequences, count, seed)
     frames, class_counts = [], Counter()
     for sequence, frame_index in selected:
-        image = sequence["images"][frame_index]
+        source_image = sequence["images"][frame_index]
+        image_dir = output / "images" / split / sequence["sequence_id"]
+        image_dir.mkdir(parents=True, exist_ok=True)
+        image = image_dir / source_image.name
+        if not image.exists():
+            shutil.copy2(source_image, image)
+        annotation_dir = output / "annotations" / split
+        annotation_dir.mkdir(parents=True, exist_ok=True)
+        annotation_copy = annotation_dir / (sequence["sequence_id"] + ".txt")
+        if not annotation_copy.exists():
+            shutil.copy2(sequence["annotation"], annotation_copy)
         with Image.open(image) as im:
             im.verify()
         annotations = sequence["annotations"].get(frame_index, [])
@@ -161,7 +172,7 @@ def build_split(sequences, count: int, seed: int, split: str, output: Path):
             "frame_index": frame_index,
             "timestamp_ms": None,
             "sha256": sha256_file(image),
-            "annotation": str(sequence["annotation"].relative_to(output.parent)),
+            "annotation": str(annotation_copy.relative_to(output.parent)),
             "annotation_sha256": sequence["annotation_sha256"],
             "objects": annotations,
         })
