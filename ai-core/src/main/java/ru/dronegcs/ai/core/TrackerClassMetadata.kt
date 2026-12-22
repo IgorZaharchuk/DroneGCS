@@ -2,7 +2,7 @@ package ru.dronegcs.ai.core
 
 /**
  * Converts detector source IDs to tracker association IDs while leaving the
- * source Detection objects untouched. A null mapping preserves legacy behavior.
+ * source Detection objects untouched.
  */
 object TrackerClassMapping {
     fun toTrackerClassId(sourceClassId: Int, classGroupIds: List<Int>?): Int {
@@ -22,15 +22,17 @@ data class TrackClassMetadata(
 
 /**
  * Keeps source taxonomy separate from the canonical ID used for association.
- * The bounded access-ordered map prevents unbounded growth during long sessions.
+ * Both track count and per-track transition history are bounded for long sessions.
  */
 class TrackClassHistory(
     private val maxTracks: Int = 2048,
+    private val maxClassHistoryPerTrack: Int = 32,
 ) {
     private val tracks = LinkedHashMap<Long, TrackClassMetadata>(16, 0.75f, true)
 
     init {
         require(maxTracks > 0) { "maxTracks must be positive" }
+        require(maxClassHistoryPerTrack > 0) { "maxClassHistoryPerTrack must be positive" }
     }
 
     @Synchronized
@@ -46,7 +48,7 @@ class TrackClassHistory(
         val history = when {
             previous == null -> listOf(sourceClassId)
             previous.sourceClassHistory.lastOrNull() == sourceClassId -> previous.sourceClassHistory
-            else -> previous.sourceClassHistory + sourceClassId
+            else -> (previous.sourceClassHistory + sourceClassId).takeLast(maxClassHistoryPerTrack)
         }
         val metadata = TrackClassMetadata(canonicalClassId, history)
         tracks[trackId] = metadata
