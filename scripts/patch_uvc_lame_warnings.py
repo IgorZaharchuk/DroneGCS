@@ -6,11 +6,7 @@ source = Path("uvc/libnative/src/main/cpp/module/mp3/lame/VbrTag.c")
 text = source.read_text()
 
 old = "#define SHIFT_IN_BITS_VALUE(x,n,v) ( x = (x << (n)) | ( (v) & ~(-1 << (n)) ) )"
-new = (
-    "#define SHIFT_IN_BITS_VALUE(x,n,v) \\\\n"
-    "    ((x) = (unsigned char)((((unsigned int)(unsigned char)(x)) << (n)) | \\\\n"
-    "        ((unsigned int)(v) & ((1u << (n)) - 1u))))"
-)
+new = "#define SHIFT_IN_BITS_VALUE(x,n,v) ((x) = (unsigned char)((((unsigned int)(unsigned char)(x)) << (n)) | ((unsigned int)(v) & ((1u << (n)) - 1u))))"
 if old in text:
     text = text.replace(old, new)
 elif new not in text:
