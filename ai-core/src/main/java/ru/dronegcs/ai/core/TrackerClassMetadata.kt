@@ -68,3 +68,48 @@ class TrackClassHistory(
         tracks.clear()
     }
 }
+
+/**
+ * Resolves the original source subclass for a tracker hit recovered from pre-NMS
+ * candidates. The native tracker reports the recovered box but intentionally
+ * has no regular-detection index. Confidence must match the candidate score and
+ * the best geometric match must be unambiguous; otherwise no class transition
+ * is inferred.
+ */
+fun matchRecoverySourceClass(
+    outputBox: NormalizedBox,
+    outputConfidence: Float,
+    canonicalClassId: Int,
+    recoveryCandidates: List<Detection>,
+    classGroupIds: List<Int>,
+    minimumIou: Float = 0.25f,
+    minimumIouMargin: Float = 0.05f,
+): Int? {
+    require(outputConfidence.isFinite() && outputConfidence in 0f..1f)
+    require(canonicalClassId >= 0)
+    require(minimumIou in 0f..1f && minimumIouMargin in 0f..1f)
+    val ranked = recoveryCandidates.asSequence()
+        .filter { kotlin.math.abs(it.confidence - outputConfidence) <= 1e-4f }
+        .filter { TrackerClassMapping.toTrackerClassId(it.classId, classGroupIds) == canonicalClassId }
+        .map { candidate -> candidate.classId to boxIou(outputBox, candidate.box) }
+        .filter { it.second >= minimumIou }
+        .sortedByDescending { it.second }
+        .take(2)
+        .toList()
+    val best = ranked.firstOrNull() ?: return null
+    val second = ranked.getOrNull(1)
+    if (second != null && best.second - second.second < minimumIouMargin) return null
+    return best.first
+}
+
+private fun boxIou(first: NormalizedBox, second: NormalizedBox): Float {
+    val left = maxOf(first.left, second.left)
+    val top = maxOf(first.top, second.top)
+    val right = minOf(first.right, second.right)
+    val bottom = minOf(first.bottom, second.bottom)
+    val intersection = (right - left).coerceAtLeast(0f) * (bottom - top).coerceAtLeast(0f)
+    val firstArea = (first.right - first.left) * (first.bottom - first.top)
+    val secondArea = (second.right - second.left) * (second.bottom - second.top)
+    val union = firstArea + secondArea - intersection
+    return if (union > 0f) intersection / union else 0f
+}
