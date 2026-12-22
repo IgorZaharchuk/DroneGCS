@@ -80,6 +80,7 @@ class VisDroneDetector(
         val gmcFlow = gmcFlowRows
         gmcFlow.fill(0f)
 
+        val gmcStartedNs = SystemClock.elapsedRealtimeNanos()
         val gmcValidCount: Int
         val htpReport: String
         when (frame.pixelFormat) {
@@ -164,7 +165,10 @@ class VisDroneDetector(
                 "NV21 is not part of the active VisDrone Test Lab path; use packed YUYV or YUV_420_888",
             )
         }
+        val gmcWallMs = (SystemClock.elapsedRealtimeNanos() - gmcStartedNs) / 1_000_000.0
+        val htpWallMs = extractElapsedMs(htpReport)
         check(htpReport.startsWith("PASS | ")) { "VisDrone HTP inference failed: $htpReport" }
+        val decodeStartedNs = SystemClock.elapsedRealtimeNanos()
         val outputTensor = YoloOutputTensor(
             shape = intArrayOf(
                 1,
@@ -178,6 +182,8 @@ class VisDroneDetector(
             output = outputTensor,
             transform = VisDroneYolo26Profile.cropTransform(),
         )
+        val decodeWallMs = (SystemClock.elapsedRealtimeNanos() - decodeStartedNs) / 1_000_000.0
+        val p3StartedNs = SystemClock.elapsedRealtimeNanos()
         val p3Points = VisDroneYolo26Profile.p3SamplePoints(decoded.trackerCandidates)
         val p3Descriptors = if (decoded.trackerCandidates.isEmpty()) {
             FloatArray(0)
@@ -193,6 +199,7 @@ class VisDroneDetector(
             }
         }
 
+        val p3WallMs = (SystemClock.elapsedRealtimeNanos() - p3StartedNs) / 1_000_000.0
         // Decoder boxes are crop-local. The tracker receives full-source normalized
         // boxes, while P3 sample points remain in the model's 128x128 grid.
         val trackerCandidates = decoded.trackerCandidates.map {
@@ -201,6 +208,7 @@ class VisDroneDetector(
         val recoveryCandidates = decoded.recoveryCandidates.map {
             it.copy(box = crop.toSource(it.box, frame.rotationDegrees))
         }
+        val trackerStartedNs = SystemClock.elapsedRealtimeNanos()
         val tracked = requireNotNull(tracker).update(
             ptsNs = frame.timestampNs,
             frameWidth = frame.width,
@@ -211,6 +219,8 @@ class VisDroneDetector(
             gmcFlowRows = gmcFlow,
             classGroupIds = VisDroneLabels.canonicalGroupIds,
         )
+        val trackerWallMs = (SystemClock.elapsedRealtimeNanos() - trackerStartedNs) / 1_000_000.0
+        val resultMappingStartedNs = SystemClock.elapsedRealtimeNanos()
         val detections = tracked.mapNotNull { hit ->
             val sourceDetection = trackerCandidates.getOrNull(hit.detectionIndex)
             val sourceClassId = hit.sourceClassId
@@ -239,7 +249,20 @@ class VisDroneDetector(
             )
         }
         val completedNs = SystemClock.elapsedRealtimeNanos()
+        val resultMappingWallMs = (completedNs - resultMappingStartedNs) / 1_000_000.0
+        val processingWallMs = (completedNs - inferenceStartedNs) / 1_000_000.0
+        val captureToResultMs = if (frame.receivedAtNs > 0L && completedNs >= frame.receivedAtNs) {
+            (completedNs - frame.receivedAtNs) / 1_000_000.0
+        } else Double.NaN
+        val queueWaitMs = if (frame.receivedAtNs > 0L && inferenceStartedNs >= frame.receivedAtNs) {
+            (inferenceStartedNs - frame.receivedAtNs) / 1_000_000.0
+        } else Double.NaN
         val diagnostics = buildString {
+            append("pipelineMs=%.2f;captureToResultMs=%.2f;queueWaitMs=%.2f;gmcWallMs=%.2f;htpWallMs=%.2f;decodeWallMs=%.2f;p3WallMs=%.2f;trackerWallMs=%.2f;resultMapMs=%.2f;".format(
+                processingWallMs, captureToResultMs, queueWaitMs, gmcWallMs, htpWallMs,
+                decodeWallMs, p3WallMs, trackerWallMs, resultMappingWallMs,
+            ))
+            append(htpReport)
             append(htpReport)
             append("; decoderCandidates=${decoded.candidatesScanned}")
             append("; aboveFloor=${decoded.candidatesAboveThreshold}")
@@ -250,7 +273,7 @@ class VisDroneDetector(
             append("; gmcValidPairs=$gmcValidCount")
             append("; gmcGpuStages=")
             append(VulkanYuvPreprocessor.gmcTimingInfo())
-            append("; decodeMs=%.2f".format(
+            append("; decodeStagesMs=%.2f".format(
                 decoded.scoreScanMs + decoded.boxMapMs + decoded.nmsMs,
             ))
         }
@@ -265,6 +288,12 @@ class VisDroneDetector(
             sourceRotationDegrees = frame.rotationDegrees,
             frameReceivedNs = frame.receivedAtNs,
         )
+    }
+
+    private fun extractElapsedMs(report: String): Double {
+        val match = Regex("(?:^|[; ])(?:elapsed|total|runWall)Ms=([0-9]+(?:\\.[0-9]+)?)")
+            .find(report) ?: return Double.NaN
+        return match.groupValues[1].toDoubleOrNull() ?: Double.NaN
     }
 
     /**
