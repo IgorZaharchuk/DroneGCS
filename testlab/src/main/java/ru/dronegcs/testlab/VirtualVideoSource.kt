@@ -168,6 +168,7 @@ internal class VirtualVideoSource(
     }
 
     private fun imageToYuv420(image: android.media.Image, presentationTimeUs: Long): VideoFrame {
+        val copyStartedNs = SystemClock.elapsedRealtimeNanos()
         val crop = image.cropRect
         val frameWidth = crop.width()
         val frameHeight = crop.height()
@@ -177,6 +178,7 @@ internal class VirtualVideoSource(
         val y = copyPlane(image.planes[0], crop.left, crop.top, frameWidth, frameHeight)
         val u = copyPlane(image.planes[1], crop.left / 2, crop.top / 2, frameWidth / 2, frameHeight / 2)
         val v = copyPlane(image.planes[2], crop.left / 2, crop.top / 2, frameWidth / 2, frameHeight / 2)
+        conversionWallNs += SystemClock.elapsedRealtimeNanos() - copyStartedNs
         val timestamp = presentationTimeUs * 1_000L
         return object : VideoFrame {
             override val width = frameWidth
