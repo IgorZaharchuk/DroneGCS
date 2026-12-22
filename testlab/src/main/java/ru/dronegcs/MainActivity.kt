@@ -50,14 +50,22 @@ class MainActivity : ComponentActivity() {
     private val usbDevices = androidx.compose.runtime.mutableStateOf<List<UsbDevice>>(emptyList())
     private val fileLoggingEnabled = androidx.compose.runtime.mutableStateOf(false)
     private val visDroneModelImported = androidx.compose.runtime.mutableStateOf(false)
+    private val fp32ReferenceImported = androidx.compose.runtime.mutableStateOf(false)
 
     private val modelImportLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             try {
                 val model = VisDroneModelStore.importModel(this, uri)
-                visDroneModelImported.value = true
-                AppFileLogger.log(this, "visdrone_model_import", "sha256=${VisDroneModelStore.EXPECTED_SHA256}; bytes=${model.length()}; source=home")
-                Toast.makeText(this, "VisDrone-модель проверена и импортирована", Toast.LENGTH_LONG).show()
+                visDroneModelImported.value = VisDroneModelStore.hasW8a8Model(this)
+                fp32ReferenceImported.value = VisDroneModelStore.hasFp32Reference(this)
+                val profile = VisDroneModelStore.profile(model)
+                AppFileLogger.log(this, "visdrone_model_import", "profile=$profile; sha256=${VisDroneModelStore.sha256(model)}; bytes=${model.length()}; source=home")
+                val message = if (profile == "W8A8") {
+                    "VisDrone W8A8 проверена и готова к HTP-тестам"
+                } else {
+                    "FP32 reference сохранена отдельно; для live AI нужен W8A8 package"
+                }
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
             } catch (error: Throwable) {
                 AppFileLogger.log(this, "visdrone_model_import_failed", error.message ?: error.javaClass.simpleName, "ERROR")
                 Toast.makeText(this, "Импорт модели отклонён: ${error.message}", Toast.LENGTH_LONG).show()
@@ -78,7 +86,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         fileLoggingEnabled.value = AppFileLogger.isEnabled(this)
-        visDroneModelImported.value = VisDroneModelStore.modelFile(this).isFile
+        visDroneModelImported.value = VisDroneModelStore.hasW8a8Model(this)
+        fp32ReferenceImported.value = VisDroneModelStore.hasFp32Reference(this)
         AppFileLogger.log(this, "app_created", "version=0.1.0; device=${Build.MODEL}")
         refreshUsbDevices()
         setContent {
@@ -87,7 +96,8 @@ class MainActivity : ComponentActivity() {
                     devices = usbDevices.value,
                     fileLoggingEnabled = fileLoggingEnabled.value,
                     visDroneModelImported = visDroneModelImported.value,
-                    onImportVisDroneModel = { modelImportLauncher.launch(arrayOf("application/octet-stream", "application/x-tflite", "*/*")) },
+                    fp32ReferenceImported = fp32ReferenceImported.value,
+                    onImportVisDroneModel = { modelImportLauncher.launch(arrayOf("application/zip", "application/octet-stream", "application/x-tflite", "*/*")) },
                     onFileLoggingChanged = { enabled ->
                         AppFileLogger.setEnabled(this, enabled)
                         fileLoggingEnabled.value = enabled
@@ -150,6 +160,7 @@ private fun UsbDiagnosticsScreen(
     devices: List<UsbDevice>,
     fileLoggingEnabled: Boolean,
     visDroneModelImported: Boolean,
+    fp32ReferenceImported: Boolean,
     onImportVisDroneModel: () -> Unit,
     onFileLoggingChanged: (Boolean) -> Unit,
     onRefresh: () -> Unit,
@@ -191,11 +202,14 @@ private fun UsbDiagnosticsScreen(
             }
 
             Button(onClick = onImportVisDroneModel) {
-                Text(if (visDroneModelImported) "VisDrone model imported — replace" else "Import VisDrone model")
+                Text(if (visDroneModelImported) "W8A8 model imported — replace" else "Import W8A8 package / FP32 reference")
             }
             Text(
-                if (visDroneModelImported) "Verified VisDrone model is stored in this Test Lab app."
-                else "Import the verified yolo26s_visdrone_1024.tflite model before starting AI tests.",
+                when {
+                    visDroneModelImported -> "Verified 1024 W8A8 model is active for HTP inference."
+                    fp32ReferenceImported -> "FP32 reference is stored separately. Live AI requires a W8A8 .zip package; no FP32 fallback is used."
+                    else -> "Import the calibrated W8A8 .zip package before starting live AI. A FP32 .tflite is reference-only."
+                },
                 style = MaterialTheme.typography.bodySmall,
             )
 
