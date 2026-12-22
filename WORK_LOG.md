@@ -281,3 +281,37 @@
 - Для Z Fold 7 сначала сравнить компактные segmentation-модели и runtime/backend на реальном HTP/GPU пути; измерить end-to-end latency, frame age, память, thermal, качество границ и recall тонких/малых препятствий. Не предполагать заранее, что любая LiteRT segmentation-модель будет эффективно исполняться на HTP.
 - До утверждения архитектуры собрать реальные UVC-кадры с разных дистанций, высот, углов, освещения и фонов; разметить отдельный holdout. Проверять отдельно стены/фасады, стволы и тонкие столбы/опоры, ветви/листву, провода и свободные проходы. Для проводов и тонких объектов предусмотреть отдельную оценку recall, так как coarse segmentation может их терять.
 - Статус: принято как направление и внесено в план; код, веса, датасеты и Production не менялись. CI #1063 для HEAD b43b37c всё ещё pending; физическая проверка на Z Fold 7 для этого направления не проводилась.
+
+
+## Аудит датасетов 2026-12-22 — semantic segmentation и depth
+
+### Подтверждённые схемы и пригодность
+- UAVid 2020 — основной кандидат для aerial/oblique urban segmentation: 4K UAV video, 42 sequences (20 train / 7 val / 15 test), 8 semantic classes: building, road, static car, tree, low vegetation, human, moving car, background clutter. Это image-level semantic labeling без instance separation. В опубликованной taxonomy нет отдельных wall/pole/fence. Официальная страница рекомендует UAVid2020 и сообщает о test ground truth availability. Источники: https://uavid.nl/ ; https://research.utwente.nl/en/datasets/uavid-dataset/
+- Semantic Drone Dataset — полезен для дополнительных понятий tree, grass, other vegetation, paved area, roof, wall, fence, fence-pole, window, door, obstacle; pixel-accurate masks. Но это nadir/top-down imagery домов на высоте 5–30 м, 400 public training images и 200 private test images. Поэтому не считать его представительным для forward/oblique FPV. fence-pole не эквивалентен generic utility/lighting pole; не переименовывать в pole без собственной проверки. Источник: https://ivc.tugraz.at/research-project/semantic-drone-dataset/
+- Cityscapes — полезен для wall, pole, pole group, fence, building, vegetation, road, sidewalk и traffic infrastructure. Официальный набор содержит 5,000 finely annotated frames и 20,000 coarsely annotated frames; автомобильная перспектива отличается от UAV. Fine split по Ultralytics documentation: 2,975 train / 500 val / 1,525 test. Источники: https://www.cityscapes-dataset.com/ ; https://www.cityscapes-dataset.com/dataset-overview/ ; https://docs.ultralytics.com/datasets/semantic/cityscapes
+- UAVid-depth существует как отдельный self-supervised monocular-depth набор на основе UAVid videos. Для части test frames есть reference depth из photogrammetric point clouds; это не означает плотную метрическую ground truth для всех кадров. Также опубликован под NC-SA условиями. Источник: https://b2find.eudat.eu/dataset/26f15d45-d352-5987-8730-00fecec9ac0f
+
+### Лицензии — существенный блокер для коммерческого применения
+- UAVid и UAVid-depth: CC BY-NC-SA 4.0 — attribution, non-commercial, share-alike. Не считать допустимым использование для коммерческого продукта или распространение производной модели без отдельного разрешения.
+- Semantic Drone Dataset: собственные условия TU Graz разрешают non-commercial research/teaching/publication/personal experimentation; запрещают коммерческое использование датасета и derivative works, а также распространение датасета/модификаций. Производные абстрактные модели допускаются при условии, что по ним нельзя восстановить данные, но non-commercial ограничение остаётся.
+- Cityscapes: non-commercial license; доступ только после регистрации, условия предусматривают научную/исследовательскую цель и аффилиацию с организацией, ведущей научную деятельность; запрещено коммерческое использование датасета и derivative works. Нельзя считать его пригодным для коммерческого DroneGCS релиза без отдельного письменного разрешения.
+- Практический вывод: эти три набора годятся для исследовательского Test Lab benchmark/прототипа только при соблюдении их условий. Для модели, предназначенной для коммерческого использования/распространения, нужен отдельный license clearance или собственный dataset с правами на обучение и распространение. До такого решения не переносить обученные на этих данных веса в Production. Источники лицензий: https://uavid.nl/ ; https://ivc.tugraz.at/research-project/semantic-drone-dataset/ ; https://www.cityscapes-dataset.com/license/
+
+### Предлагаемая внутренняя taxonomy и mapping policy
+- building: UAVid building; Semantic Drone roof — отдельный класс/не автоматически building; Cityscapes building.
+- wall: Semantic Drone wall + Cityscapes wall; UAVid не размечает отдельно.
+- tree: UAVid tree + Semantic Drone tree; Cityscapes vegetation слишком широкая категория, не использовать как точный tree label.
+- low_vegetation: UAVid low vegetation + Semantic Drone grass/other vegetation только после визуального согласования; не смешивать автоматически с tree.
+- pole: Cityscapes pole; Semantic Drone fence-pole сохранять как отдельную source label/кандидат, не сливать с utility pole.
+- fence: Semantic Drone fence + Cityscapes fence.
+- road_ground: UAVid road + Cityscapes road/sidewalk с сохранением раздельных source labels до решения о слиянии; Semantic Drone paved area не всегда равно road.
+- obstacle: Semantic Drone obstacle слишком общий класс; держать отдельно/ignore до изучения примеров и определения annotation policy.
+- free_space не создавать как произвольную смесь семантических классов. Сначала выводить traversability из проверенной taxonomy и геометрии; unknown/void — ignore label, а не обучаемый класс.
+- Для всех источников хранить исходный label ID/name и явный mapping в canonical IDs. Необозначенные в исходном датасете классы всегда переводить в ignore (255), никогда не генерировать фиктивные маски/аннотации.
+
+### Следующий инженерный шаг
+- Получить/проверить архивы и их фактическую структуру; написать read-only dataset audit, который считает изображения/маски, размеры, уникальные label IDs, частоты классов, пустые/повреждённые пары и визуализирует overlay. Не изменять исходные данные.
+- Разделять UAVid по sequence, Semantic Drone по house/location, Cityscapes по официальным split; собственные UVC кадры делить по flight/session/location, а не случайными соседними кадрами.
+- Собрать отдельный DroneGCS UVC holdout с forward/oblique camera perspective, включить стены/фасады, деревья/стволы, тонкие столбы/опоры, заборы, ветви/провода и свободные проходы. Тонкие объекты оценивать отдельным recall/IoU и не полагаться только на mIoU.
+- Не начинать supervised mixed-dataset training до проверки реальных label masks и прав использования. YOLO detection/Production/CameraX не менять; никакие веса и APK на этом этапе не создавались.
+- Статус: публичные официальные схемы/условия изучены по страницам источников; архивы локально не скачивались и не проверялись, юридическое заключение не получено, CI и физические тесты к этому аудиту не относятся.
