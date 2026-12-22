@@ -1320,3 +1320,22 @@
 - Follow-up correctness fix: the first GMC frame intentionally seeds temporal history and cannot execute LK. The qualification therefore requires LK dispatch from frame 1 onward, while still requiring timestamp slots to be present on the seed frame. Commit: 66bd19e484f3862d10cf9132d020f15facac7ff3.
 
 - CI status refresh: runs #1209–#1211 were cancelled by subsequent pushes. Android CI #1212 (run ID 51163989670) targets the latest journal HEAD 84138c9c0529ad79be52673ec9b833e8f8e8c621 and is pending; this is the run to use for compile validation.
+
+## Этап 2026-12-23 — сквозные тайминги, thermal и публикация логов
+
+### Изменения в коде
+- `VisDroneDetector` измеряет monotonic wall time по этапам: ожидание от callback arrival до начала обработки (`queueWaitMs`), полный detector processing (`pipelineMs`), GMC wall time, HTP/preprocess+write+run+read wall time, decode/NMS, P3 sampling, Rust tracker update и mapping результата. Также записывается `captureToResultMs`; это callback-arrival → detector result, а не UVC sensor latency.
+- В AI diagnostics сохранены исходные HTP stage metrics и GPU GMC timestamps/dispatch counters. `trackerWallMs` — общий wall time Rust tracker update; внутренние RANSAC и association пока не разделены, поскольку текущий JNI API не отдаёт отдельные тайминги.
+- UVC UI теперь считает возраст от `VideoFrame.receivedAtNs` (время callback arrival), а не полагается на source timestamp; дополнительно пишет `overlay_delivery_ms` и `capture_to_overlay_ms` раз в секунду.
+- Добавлена запись Android thermal status и battery temperature каждые 5 секунд, пока открыт UVC экран и включено файловое логирование. Battery temperature обозначается отдельно и не выдаётся за температуру SoC.
+- Формат файла изменён на одну компактную строку на событие: timestamp, severity, event/details. Лишнее многострочное оформление JDK SimpleFormatter убрано; строки с пользовательскими переводами строк нормализуются.
+- Ротация исходных файлов остаётся ограниченной: 4 MiB × 3 файла. Текущий `dronegcs-0.log` публикуется через MediaStore в `Download/DroneGCS/dronegcs-live.log` сразу при включении, затем каждые 15 секунд и при выключении логирования. Для старых Android ниже API 29 публичная публикация этим механизмом не выполняется; app-private log остаётся.
+- Логгер не пишет per-frame события: AI и overlay summary ограничены одним событием в секунду, thermal — одним событием в 5 секунд; ошибки/события жизненного цикла остаются событийными.
+
+### Проверки и ограничения
+- Изменения внесены напрямую в `feature/testlab-production-parity`; PR #15 остаётся открытым и не слитым.
+- На момент записи локальная Android/NDK-сборка и физическая проверка Fold 7 не выполнялись. CI для самого последнего HEAD ещё требуется дождаться; отдельные промежуточные workflow отменялись новыми push.
+- Сквозные значения фиксируются как wall-clock elapsed; они не суммируются с вложенными GPU timestamp интервалами. GPU-подтверждение остаётся в `gmcGpuStages`.
+- Публичный live-файл отражает текущий активный ротационный сегмент; предыдущие сегменты остаются в app-private ротации и должны попадать в полный архив сессии. Публикация/доступ к Downloads и сохранение URI требуют runtime-проверки на Fold 7.
+- Внутренние RANSAC и Rust association timing пока объединены в `trackerWallMs`; отдельные тайминги потребуют расширить Rust/JNI API.
+- Не проверено, что фактический runtime APK на Fold 7 обновлён до этих коммитов; старые установленные APK не содержат новые поля.
