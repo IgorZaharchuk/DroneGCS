@@ -871,3 +871,13 @@
 - Replaced the stale reference with the shared `VisDroneDetector` readiness gate. Updated UVC AI status/log text so it no longer claims a YOLO26n COCO runtime is initializing; the UI now reports that VisDrone inference remains gated until a validated export is staged.
 - Preserved the intentional no-COCO-fallback behavior. This is a compile fix and status correction, not a claim that VisDrone inference is operational.
 - Validation: pending Android CI on this commit.
+
+
+## 2026-12-22 — Recover old detector pipeline as migration reference
+
+- Retrieved the deleted `TrackedYoloDetector.kt` implementation from PR #15's full patch (not by restoring it to the branch). This confirms the prior runtime sequence: direct NV21/YUV420 frame input → Vulkan CHW preprocessing → persistent FastRPC HTP inference → profiled YOLO decode/NMS → optional P3 descriptor sampling → Vulkan GPU GMC → shared `UltralyticsTrackerSession` → tracked overlay detections.
+- The old implementation is not safe to restore unchanged: it hardcodes 80 COCO classes, COCO labels, 1280 input, an 80-class output buffer, COCO-specific INT8 P3 quantization (scale 0.020, zero point -114), and a P3 64-channel descriptor contract. None of those model-specific values may be carried into VisDrone without actual export evidence.
+- The reusable native API has both a one-output FastRPC HTP initializer and a separate detection+P3 initializer. This matters because the inspected EdgeFirst VisDrone ONNX candidate exposes only the detection output and no external P3 tensor; its model graph does not qualify for the old P3 path. A VisDrone export with a validated P3 output would be a different model contract and must be inspected independently.
+- The old pipeline is therefore retained only as an architectural reference. No COCO source, model, config, weight, cache, or fallback has been restored. No new detector implementation was committed in this step.
+- Next engineering gate: choose and safely export the exact VisDrone checkpoint; inspect actual LiteRT input/output tensor types, shapes, quantization and preprocessing parity; determine whether a valid P3 output exists. Then implement the matching one-output or detection+P3 adapter, wire canonical class groups into the tracker, and integrate the approved bottom-centred 1024×1024 ROI into the live preprocessing path. Until then, `VisDroneDetector` remains a readiness gate and inference is not operational.
+- No Android CI or physical Z Fold 7 test was run for this documentation-only audit.
