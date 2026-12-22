@@ -313,6 +313,14 @@ def main() -> int:
             "height": args.imgsz,
             "width": args.imgsz,
         },
+        "preprocessing": {
+            "source": "packed YUYV",
+            "color_conversion": "BT.601 limited-range YUYV to RGB",
+            "tensor_layout": "NCHW",
+            "resize": "bilinear half-pixel",
+            "letterbox": "centered",
+            "pad_value": 114.0 / 255.0,
+        },
         "outputs": {
             "detections": detection_outputs[0],
             "detections_contract": {
