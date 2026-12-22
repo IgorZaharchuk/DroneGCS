@@ -242,17 +242,39 @@ internal object VisDroneModelStore {
         require(quantization.optString("calibration_manifest_sha256").matches(Regex("[0-9a-f]{64}"))) {
             "W8A8 calibration manifest SHA-256 is missing or invalid"
         }
-        val sourceCounts = quantization.getJSONObject("calibration_source_counts")
-        require(sourceCounts.optInt("visdrone", 0) > 0 && sourceCounts.optInt("walksnail_uvc", 0) > 0) {
-            "W8A8 calibration must include both VisDrone and real Walksnail/UVC frames"
+        require(quantization.optString("calibration_dataset_profile") == "intersection-single-video-v1") {
+            "W8A8 candidate must use the approved single-intersection calibration protocol"
         }
+        require(quantization.optString("calibration_source_video_sha256") ==
+            "5fde84dc63832eb28099b0ed3b690896479feca7ce43d69e339b5fe7c1ea3f42") {
+            "W8A8 calibration was not built from the pinned testvideo-v1.mp4"
+        }
+        val calibrationSegment = quantization.getJSONObject("calibration_segment")
+        require(calibrationSegment.optInt("start_ms", -1) == 0 &&
+            calibrationSegment.optInt("end_ms", -1) == 15000 &&
+            calibrationSegment.optInt("target_frames", -1) == 300 &&
+            calibrationSegment.optInt("sampling_fps", -1) == 20
+        ) { "W8A8 calibration must use testvideo-v1.mp4 [0,15s) at 20 FPS" }
+        require(quantization.optInt("held_out_frame_count", 0) == 300 &&
+            quantization.optString("held_out_manifest_sha256").matches(Regex("[0-9a-f]{64}"))
+        ) { "W8A8 package must record the disjoint 300-frame held-out evaluation set" }
+        val heldOutSegment = quantization.getJSONObject("held_out_segment")
+        require(heldOutSegment.optInt("start_ms", -1) == 20000 &&
+            heldOutSegment.optInt("end_ms", -1) == 35000 &&
+            heldOutSegment.optInt("target_frames", -1) == 300 &&
+            heldOutSegment.optInt("sampling_fps", -1) == 20
+        ) { "Held-out evaluation must use testvideo-v1.mp4 [20,35s) at 20 FPS" }
+        val sourceCounts = quantization.getJSONObject("calibration_source_counts")
+        require(sourceCounts.optInt("intersection_video", 0) == 300 &&
+            sourceCounts.length() == 1
+        ) { "W8A8 calibration must contain exactly 300 frames from the intersection video" }
         val frameIds = quantization.getJSONArray("calibration_frame_ids")
-        require(frameIds.length() >= 300) { "W8A8 manifest has fewer than 300 calibration frame IDs" }
+        require(frameIds.length() == 300) { "W8A8 manifest must contain exactly 300 calibration frame IDs" }
         val uniqueFrameIds = HashSet<String>()
         for (index in 0 until frameIds.length()) uniqueFrameIds.add(frameIds.getString(index))
         require(uniqueFrameIds.size == frameIds.length()) { "W8A8 manifest contains duplicate calibration frame IDs" }
-        require(quantization.getJSONArray("calibration_sessions").length() >= 2) {
-            "W8A8 calibration must cover at least two source sessions"
+        require(quantization.getJSONArray("calibration_sessions").length() == 1) {
+            "W8A8 calibration must identify exactly one source video/session"
         }
 
         val preprocessing = quantization.getJSONObject("calibration_preprocessing")
