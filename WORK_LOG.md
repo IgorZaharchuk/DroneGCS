@@ -685,3 +685,27 @@
 - dronefreak YOLO11n model card: https://huggingface.co/dronefreak/visdrone-yolo11n
 - На момент записи branch HEAD = `f448a50cfbc440817ce6ec5c594b4882e67b7b0b`; GitHub Actions run `51060079503` для этого SHA находится в pending. Предыдущий run `51052918314` относится к старому SHA `75a397b...` и не заменяет проверку актуального HEAD.
 - Это docs-only запись: Android build/CI и физический тест Fold 7 для неё не требуются. Модельный download, graph inspection и HTP execution ещё не выполнялись.
+
+## Уточнение по EdgeFirst VisDrone YOLO26n: input variants и ONNX contract (2026-12-22)
+
+- Повторно изучена актуальная model card `EdgeFirst/visdrone-yolo26-det` и документация EdgeFirst Model Metadata / Ultralytics export.
+- Важное уточнение по вариантам:
+  - `1280/` — full-frame weights, один проход 1280×1280.
+  - `1344x768/` — веса обучались на 640×640 tiles, но inference выполняется одним проходом по полному кадру 1344×768. Это не тот же checkpoint, что 1280 full-frame.
+  - `tiled/` — tiled inference/SAHI: кадр режется на 640×640 patches, каждый прогоняется отдельно, затем результаты объединяются; latency зависит от количества tiles.
+- Опубликованные Nano ONNX FP32 val metrics:
+  - 1280 full-frame: APs 20.68%, AP 29.14%, AP50 47.93%.
+  - 1344×768 tiled-trained/full-frame-inference: APs 21.57%, AP 30.49%, AP50 49.68%.
+  - 640 full-frame: APs 10.32%, AP 18.38%, AP50 32.52%.
+  Это self-reported результаты EdgeFirst на VisDrone2019-DET val (548 изображений), не независимый DroneGCS benchmark и не forward-FPV/Fold 7 метрики.
+- В model card перечислены ONNX FP16 и FP32 artifacts для обоих вариантов, а также INT8 TFLite и аппаратно-специфичные QNN артефакты. Для QNN прямо указано: offline-compiled Hexagon v73 context binary, загружается только на Qualcomm Dragonwing IQ-9075; не использовать как готовую модель для Galaxy Z Fold 7.
+- EdgeFirst указывает, что ONNX содержит встроенную `edgefirst` metadata property и `labels`; это позволит извлечь training session/dataset/calibration/converter provenance и class names после получения файла.
+- Общая документация EdgeFirst metadata описывает logical outputs и физические tensors; Ultralytics YOLO26 output зависит от export path: raw one-to-many обычно `[1, 4+nc, N]`, end-to-end NMS-free — `[1, max_det, 6]`. Для 10 VisDrone classes raw output обычно имеет 14 каналов, но это только ожидаемая форма по общему export contract, не подтверждённая инспекцией конкретного EdgeFirst файла.
+- Model card не подтверждает наличие P3 feature output в публикуемых ONNX. Поэтому до получения файла считать P3 отсутствующим/неизвестным; не рассчитывать на совместимость с существующим tracker descriptor `[1,64,160,160]`. Если P3 не экспортирован, это отдельная адаптация/пересмотр tracker descriptor, не повод синтезировать или переинтерпретировать tensor.
+- Для первого технического benchmark держать два независимых кандидата: 1280 full-frame и 1344×768 tiled-trained/full-frame-inference. Не объединять их в один вариант. Сравнить на одинаковом FPV holdout с учётом small-object recall, end-to-end latency, peak memory и thermal stability.
+- Текущая среда выполнения не смогла получить бинарный ONNX с Hugging Face (сетевое разрешение имени недоступно); файл не скачан, SHA-256 и фактические input/output tensors не проверены. Следующий шаг — запуск read-only inspector на бинарном артефакте в GitHub Actions runner либо в доступной пользователю среде. Не заявлять, что P3/HTP/реальный output contract уже проверены.
+- Источники:
+  - https://huggingface.co/EdgeFirst/visdrone-yolo26-det
+  - https://doc.edgefirst.ai/test/models/metadata/
+  - https://docs.ultralytics.com/guides/end2end-detection/
+- Изменение только в WORK_LOG.md; Android build/CI не запускался по правилу docs-only. На момент проверки branch HEAD до этой записи: `a1ad25c50cbd3f3d1bef56be3e28e0d354b4685e`; run `51062458223` для этого docs commit был pending. Production/Test Lab runtime, model assets, APK и физические проверки Fold 7 не менялись.
