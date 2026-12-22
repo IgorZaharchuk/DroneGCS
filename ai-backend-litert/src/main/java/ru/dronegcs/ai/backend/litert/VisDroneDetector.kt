@@ -78,15 +78,15 @@ class VisDroneDetector(
             "W8A8 model manifest is missing: ${manifestFile.absolutePath}"
         }
         val manifest = JSONObject(manifestFile.readText(Charsets.UTF_8))
-        check(manifest.optString("profile") == "visdrone-yolo26s-1024-w8a8") {
+        check(manifest.optString("profile") == VisDroneYolo26Profile.W8A8_PROFILE_ID) {
             "Unexpected VisDrone model profile: ${manifest.optString("profile")}"
         }
         check(manifest.optString("precision") == "w8a8") {
             "The live detector accepts only the W8A8 profile"
         }
-        check(manifest.optString("checkpoint_sha256") ==
-            "1695b3de737b5884fb8d1616147124ad7514e19c0fd21968c5eee48bc6b1b679"
-        ) { "W8A8 model was exported from an unexpected VisDrone checkpoint" }
+        check(manifest.optString("checkpoint_sha256") == VisDroneYolo26Profile.SOURCE_CHECKPOINT_SHA256) {
+            "W8A8 model was exported from an unexpected VisDrone checkpoint"
+        }
         val expectedModelSha = manifest.optString("model_sha256")
         check(expectedModelSha.matches(Regex("[0-9a-f]{64}")) && expectedModelSha == sha256(model)) {
             "W8A8 model SHA-256 does not match its sidecar manifest"
