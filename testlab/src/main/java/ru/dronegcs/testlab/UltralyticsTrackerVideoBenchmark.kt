@@ -172,11 +172,14 @@ internal object UltralyticsTrackerVideoBenchmark {
                 if (thermalStatus >= 3) throw IllegalStateException(
                     "Thermal guard in " + scenario.name + " frame=" + frameNo + ": " + thermalName(thermalStatus),
                 )
-                val pose = scenario.pose(frameNo, source.sourceWidth, source.sourceHeight)
                 val videoDecodeStarted = SystemClock.elapsedRealtimeNanos()
                 val decoded = source.nextFrameOrNull()
                     ?: throw IllegalStateException("Video ended at frame " + frameNo + " in " + scenario.name)
                 val videoDecodeMs = (SystemClock.elapsedRealtimeNanos() - videoDecodeStarted) / 1_000_000.0
+                require(decoded.width == source.sourceWidth && decoded.height == source.sourceHeight) {
+                    "Decoded video dimensions differ from MediaFormat metadata"
+                }
+                val pose = scenario.pose(frameNo, decoded.width, decoded.height)
                 val plane = decoded.planes.single()
                 val warpStarted = SystemClock.elapsedRealtimeNanos()
                 val warped = warpNv21(
