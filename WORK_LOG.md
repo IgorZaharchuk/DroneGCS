@@ -7,7 +7,7 @@
 - Дата последнего обновления: 2026-12-22.
 - Репозиторий: `IgorZaharchuk/DroneGCS`.
 - Рабочая ветка: `feature/testlab-production-parity`.
-- HEAD при последней сверке журнала: `ee8003a397d36562105e603a728352bb70bc9f02`.
+- Последний кодовый HEAD перед записью этого этапа: `ee8003a397d36562105e603a728352bb70bc9f02`; запись журнала создана commit `af3ec7a52ee732de36ebababe9fe31f1f315beff`.
 - PR: #15, draft, открыт; base — `feature/production-gpu-gmc-yolo26`.
 - Слияние запрещено без отдельной команды пользователя: «сливаем».
 - Сборки Android выполняются GitHub Actions; локальная Android/NDK-сборка не требуется.
