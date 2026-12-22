@@ -38,7 +38,7 @@ def export_and_verify(model_name: str, input_size: int) -> None:
             "embed": 1,
             "device": "cpu",
         }
-        export_args["end2end"] = False
+        export_args["nms"] = None
         exported = Path(model.export(**export_args))
         if not exported.is_file():
             raise FileNotFoundError(f"Ultralytics did not produce {exported}")

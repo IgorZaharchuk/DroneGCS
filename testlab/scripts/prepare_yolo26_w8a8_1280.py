@@ -39,7 +39,7 @@ def export_model(input_size: int, destination: Path) -> None:
             imgsz=input_size,
             batch=1,
             embed=1,
-            end2end=False,
+            nms=None,
             device="cpu",
             quantize=8,
             data="coco128.yaml",

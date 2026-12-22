@@ -130,6 +130,7 @@ PY
 
 python3 scripts/patch_uvc_probe.py
 python3 scripts/patch_uvc_raw_callback.py
+python3 scripts/patch_uvc_lame_warnings.py
 
 python3 - <<'PY'
 from pathlib import Path
