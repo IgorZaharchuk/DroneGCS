@@ -1550,3 +1550,39 @@
 - Workflow теперь после проверки SHA-256 исходного Testvideo запускает ffmpeg extractor на том же файле из CI assets, создаёт calibration/evaluation manifests во временном каталоге runner и выполняет полный audit. Извлечённые изображения не коммитятся и не публикуются как artifacts.
 - Это должно подтвердить точные 300 + 300 кадров, timestamps и disjointness на реальном pinned MP4, а не только синтаксис Python. W8A8 export всё равно требует приватный checkpoint и запускается отдельно в Colab.
 - Изменение workflow: commit `35d811800cc1c76b1adfebb76233783cbadf798b`. Результат CI для него ещё не получен.
+
+
+## Этап 2026-12-23 — переход W8A8 calibration на официальный VisDrone-VID
+
+### Решение и источник данных
+- Пользователь подтвердил замену single-intersection calibration на официальные VisDrone-VID train/val.
+- Официальный репозиторий VisDrone публикует VID train archive (7.53 GB) и val archive (1.49 GB), оба с Google Drive links: https://github.com/VisDrone/VisDrone-Dataset.
+- Train используется только для calibration; val — отдельный held-out split. Пересечение sequence IDs запрещено. testvideo-v1.mp4 остаётся отдельным target-scene тестом, не calibration source.
+- Архивы не скачивались и реальная структура zip не была проверена на извлечённых данных в рамках этого этапа.
+
+### Изменения в исходниках
+- Добавлен testlab/scripts/prepare_visdrone_vid_calibration.py: принимает распакованные train/val roots, проверяет структуру sequences/annotations, парсит исходные 10-полевые VID annotations, детерминированно выбирает кадры с покрытием последовательностей, копирует выбранные изображения и аннотации в bundle и записывает SHA-256, frame index, source class IDs/names и object metadata.
+- Обновлён audit_visdrone_calibration.py: новый профиль visdrone-vid-train-val-v1, минимум 300 кадров на split, проверка image/annotation SHA-256, split labels, уникальных IDs и отсутствия sequence/frame/image overlap.
+- Обновлён W8A8 exporter: sidecar manifest записывает train/val sequence IDs/counts и исходные class object counts.
+- Обновлён VisDroneModelStore.kt: импорт W8A8 теперь требует VID train/val profile и sequence-disjointness вместо intersection-only source SHA/segment.
+- Colab notebook переключён на официальные Google Drive archive IDs: train 1NSNapZQHar22OYzQYuXCugA3QlMndzvw, val 1xuG7Z3IhVfGGKMe3Yj6RnrFHqo_d2a1B; скрипты pinned к code commit 98545993795db9b1e0a5782907bbfae147a52ae2.
+- Обновлён docs/visdrone-w8a8-validation-plan.md; intersection-only protocol явно superseded.
+
+### Что реально проверено
+- Проверены GitHub branch HEAD, PR #15 и файлы до внесения изменений; рабочая ветка осталась feature/testlab-production-parity.
+- Кодовые изменения отправлены последовательными GitHub commits. Python syntax/tests, реальный ZIP extraction, Colab export, Android build/CI, W8A8 import, HTP execution, quality/P3/tracker comparison и Fold 7 runtime в этой сессии не запускались.
+- Colab notebook cell structure была исправлена после первой правки; требуется проверить notebook JSON/cell execution end-to-end.
+- Ожидается CI на итоговый HEAD. Не считать W8A8 package квалифицированным до реального dataset audit, export, held-out quality и Fold 7 HTP proof.
+
+### Следующие действия
+- [ ] Проверить официальный ZIP layout на реальном архиве: sequence directory names, annotation filenames, frame index base and field semantics. Если layout отличается, адаптировать loader fail-closed.
+- [ ] Добавить/запустить unit tests на sampler, parser, annotation integrity, sequence leakage и class counts.
+- [ ] Проверить notebook JSON и выполнить Colab flow на реальных архивных данных.
+- [ ] Убедиться, что manifest schema совпадает между exporter, Kotlin importer и notebook assertions.
+- [ ] Дождаться CI и проверить точные jobs/steps.
+- [ ] Выполнить FP32-vs-W8A8 held-out evaluation и затем HTP/thermal qualification на SM-F966B.
+- [ ] Не сливать PR #15 без отдельной команды пользователя «сливаем».
+
+### Текущая точка записи
+- HEAD до этого WORK_LOG commit: 4c68e003734130223171588ca75a6ec79e0dbc5e.
+- PR #15 остаётся Draft/open/unmerged.
