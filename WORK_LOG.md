@@ -1597,3 +1597,11 @@
 - No local Python tests, real VisDrone archive extraction, Colab export, Android build, HTP/device test or quality evaluation is claimed.
 
 - Current branch HEAD before this log update: ee79987bb5123de9c58ad5bb39c82ae7882feb42.
+
+
+### Финальная фиксация notebook и CI на 2026-12-23
+- Исправлен порядок Colab notebook: восстановлена отдельная загрузка и SHA-256 проверка checkpoint; затем идут официальные train/val archive download, extraction, calibration prep/audit, W8A8 export, manifest assertions и ZIP packaging.
+- Проверен JSON notebook через JSON.parse; 16 cells, типы code/markdown согласованы. Это не execution notebook.
+- Последний проверенный PR snapshot: #15 open, Draft, merged=false; head совпадает с branch HEAD.
+- Android CI run #1307 (51183929704) для HEAD 9bca7a11e8d3f5acd95cc0cfc72fc12a95924821 находится в pending. Предыдущие промежуточные PR runs были cancelled из-за последовательных обновлений ветки; run #1301 был failure из-за временного YAML step name с colon, уже удалённого. Не выдавать ни один из этих runs за успешную проверку.
+- До завершения #1307 нет CI подтверждения текущего Android build/test. Реальный VisDrone archive/Colab export и Fold 7 HTP/quality checks всё ещё не выполнялись.
