@@ -14,7 +14,9 @@ type Warp = [[f64; 3]; 2];
 #[cfg(test)]
 const IDENTITY: Warp = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
 
+// Four sampled P3 points from the legacy 64-channel or VisDrone 128-channel feature map.
 const DESCRIPTOR_LEN: usize = 256;
+const VISDRONE_DESCRIPTOR_LEN: usize = 512;
 const DEFAULT_DT_SECONDS: f64 = 1.0 / 30.0;
 
 #[derive(Debug, Clone, Copy)]
@@ -59,7 +61,7 @@ impl std::error::Error for TrackerError {}
 /// Stateful upstream Ultralytics Tracker core, without an external ReID model.
 ///
 /// Input detections and P3 descriptor rows must have identical ordering. Each
-/// descriptor is the four-point, 64-channel P3 vector (256 FP32 values).
+/// descriptor is four-point P3: 64 channels (256 FP32 values) or VisDrone 128 channels (512).
 /// Timestamp is source presentation time in nanoseconds, not processing time.
 pub struct Tracker {
     inner: ultralytics_tracker::UltralyticsTracker,
@@ -117,9 +119,13 @@ impl Tracker {
                     });
                 }
                 let row_len = values.len() / detections.len();
-                if row_len != DESCRIPTOR_LEN && row_len != 512 {
+                if row_len != DESCRIPTOR_LEN && row_len != VISDRONE_DESCRIPTOR_LEN {
                     return Err(TrackerError::InvalidDescriptorLength {
-                        expected: detections.len() * if row_len > DESCRIPTOR_LEN { 512 } else { DESCRIPTOR_LEN },
+                        expected: detections.len() * if row_len > DESCRIPTOR_LEN {
+                            VISDRONE_DESCRIPTOR_LEN
+                        } else {
+                            DESCRIPTOR_LEN
+                        },
                         actual: values.len(),
                     });
                 }
