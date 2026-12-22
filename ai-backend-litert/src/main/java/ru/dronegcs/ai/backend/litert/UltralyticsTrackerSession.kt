@@ -93,7 +93,7 @@ class UltralyticsTrackerSession(
         return List(count) { index ->
             val base = index * 7
             val detectionIndex = outputRows[base].toInt()
-            val trackerClassId = outputRows[base + 6].toInt()
+            val nativeClassId = outputRows[base + 6].toInt()
             val trackId = outputIds[index]
             val metadata = if (classGroupIds == null) {
                 null
@@ -101,17 +101,17 @@ class UltralyticsTrackerSession(
                 val sourceClassId = detections.getOrNull(detectionIndex)?.classId
                     ?: error("Tracker returned out-of-range detection index: $detectionIndex")
                 val expectedCanonicalId = trackerClassId(sourceClassId)
-                check(expectedCanonicalId == trackerClassId) {
-                    "Tracker class $trackerClassId does not match canonical class $expectedCanonicalId"
+                check(expectedCanonicalId == nativeClassId) {
+                    "Tracker class $nativeClassId does not match canonical class $expectedCanonicalId"
                 }
-                sourceClassHistory.observe(trackId, sourceClassId, trackerClassId)
+                sourceClassHistory.observe(trackId, sourceClassId, nativeClassId)
             } else {
                 sourceClassHistory.get(trackId)
             }
             NativeTrackedDetection(
                 detectionIndex, outputRows[base + 1], outputRows[base + 2],
                 outputRows[base + 3], outputRows[base + 4], trackId,
-                outputRows[base + 5], trackerClassId,
+                outputRows[base + 5], nativeClassId,
                 sourceClassId = if (detectionIndex >= 0 && classGroupIds != null) {
                     detections[detectionIndex].classId
                 } else {
