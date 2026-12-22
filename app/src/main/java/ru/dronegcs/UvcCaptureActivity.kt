@@ -529,7 +529,7 @@ class UvcCaptureFragment : CameraFragment() {
             lastFrameSize = actualBytes
             lastFrameFormat = "YUYV"
             val logNow = SystemClock.elapsedRealtime()
-            if (logNow - lastFileLogAtMs >= 5_000L) {
+            if (logNow - lastFileLogAtMs >= 1_000L) {
                 lastFileLogAtMs = logNow
                 (activity as? UvcCaptureActivity)?.let {
                     AppFileLogger.log(
@@ -643,7 +643,7 @@ class UvcCaptureFragment : CameraFragment() {
             lastFrameSize = data.size
             lastFrameFormat = format.name
             val logNow = SystemClock.elapsedRealtime()
-            if (logNow - lastFileLogAtMs >= 5_000L) {
+            if (logNow - lastFileLogAtMs >= 1_000L) {
                 lastFileLogAtMs = logNow
                 (activity as? UvcCaptureActivity)?.let { AppFileLogger.log(it, "uvc_capture_metrics", "frames=$receivedCount; size=${width}x${height}; format=${format.name}; bytes=${data.size}; long_gaps=$longFrameGaps; worst_interval_ms=%.1f; callback_overhead_ms=%.2f".format(Locale.US, worstFrameIntervalMs, worstCallbackOverheadMs)) }
             }
@@ -1033,7 +1033,7 @@ class UvcCaptureFragment : CameraFragment() {
                 val ageMs = (result.inferenceCompletedNs - result.frameTimestampNs)
                     .coerceAtLeast(0L) / 1_000_000.0
                 val processor = aiFrameProcessor
-                if (now - lastAiFileLogAtMs >= 5_000L) {
+                if (now - lastAiFileLogAtMs >= 1_000L) {
                     lastAiFileLogAtMs = now
                     (activity as? UvcCaptureActivity)?.let { AppFileLogger.log(it, "uvc_ai_metrics", "fps=${fps?.let { value -> "%.1f".format(Locale.US, value) } ?: "warming"}; frame_age_ms=%.1f; submitted=${processor?.submittedFrames ?: 0}; replaced=${processor?.replacedFrames ?: 0}; processed=${processor?.processedFrames ?: 0}; failed=${processor?.failedFrames ?: 0}; dropped=${processor?.droppedFrames ?: 0}; detections=${result.detections.size}; frame=${result.sourceWidth}x${result.sourceHeight}; backend=${result.diagnostics ?: "n/a"}".format(Locale.US, ageMs)) }
                 }

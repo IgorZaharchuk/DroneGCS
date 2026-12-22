@@ -43,6 +43,10 @@ object AppFileLogger {
                 appContext = context.applicationContext
                 enabled = preferences(context).getBoolean(PREF_ENABLED, false)
                 initialized = true
+                val app = appContext!!
+                // A process killed while a MediaStore stream is open cannot clear IS_PENDING.
+                // Recover those rows before opening today's active log.
+                executor.execute { recoverPendingFiles(app) }
                 if (enabled) executor.execute { openWriterIfNeeded() }
             }
             return enabled
@@ -100,6 +104,60 @@ object AppFileLogger {
         } catch (error: Throwable) {
             Log.e(TAG, "Unable to write diagnostics event", error)
             closeCurrentFile()
+        }
+    }
+
+    private fun recoverPendingFiles(context: Context) {
+        val resolver = context.contentResolver
+        val projection = arrayOf(
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+        )
+        val pending = mutableListOf<Pair<Uri, String>>()
+        try {
+            resolver.query(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                projection,
+                "${MediaStore.MediaColumns.RELATIVE_PATH}=? AND ${MediaStore.MediaColumns.IS_PENDING}=1",
+                arrayOf(RELATIVE_DIR),
+                null,
+            )?.use { cursor ->
+                val idColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                val nameColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+                while (cursor.moveToNext()) {
+                    pending += Uri.withAppendedPath(
+                        MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                        cursor.getLong(idColumn).toString(),
+                    ) to cursor.getString(nameColumn)
+                }
+            }
+
+            pending.forEach { (uri, name) ->
+                runCatching {
+                    // Preserve the partial log and mark why it ended without a normal close.
+                    resolver.openOutputStream(uri, "wa")?.use { stream ->
+                        stream.write(
+                            ("\n# RECOVERED after unclean shutdown at ${java.time.Instant.now()}\n")
+                                .toByteArray(Charsets.UTF_8)
+                        )
+                    }
+                    val updated = resolver.update(
+                        uri,
+                        ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) },
+                        null,
+                        null,
+                    )
+                    if (updated > 0) {
+                        Log.w(TAG, "Recovered pending diagnostics file: $name")
+                    } else {
+                        Log.e(TAG, "Pending diagnostics file was not finalized: $name")
+                    }
+                }.onFailure { error ->
+                    Log.e(TAG, "Unable to recover pending diagnostics file: $name", error)
+                }
+            }
+        } catch (error: Throwable) {
+            Log.e(TAG, "Unable to scan pending diagnostics files", error)
         }
     }
 

@@ -383,10 +383,16 @@ class CameraAiTestActivity : ComponentActivity() {
                             val dropped = processorStats?.replacedFrames ?: 0L
                             val submitted = processorStats?.submittedFrames ?: 0L
                             val detections = result.detections
-                            if (now - lastFileLogAtMs >= 5_000L) {
+                            if (now - lastFileLogAtMs >= 1_000L) {
                                 lastFileLogAtMs = now
                                 AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_ai_metrics",
-                                    "capture_fps=%.1f; ai_fps=%.1f; inference_ms=%.1f; preprocess_ms=%s; frame_age_ms=%s; submitted=$submitted; replaced=$dropped; detections=${detections.size}; frame=${result.sourceWidth}x${result.sourceHeight}; backend=${result.diagnostics ?: "n/a"}".format(Locale.US, captureFps, fps, aiWorkMs, preprocessMs.formatOrNA(), frameAgeMs.formatOrNA()))
+                                    "capture_fps=%.1f; ai_fps=%.1f; inference_ms=%.1f; preprocess_ms=%s; frame_age_ms=%s; " +
+                                        "sensor_to_analyzer_ms=%s; analyzer_to_preprocess_ms=%s; preprocess_to_inference_ms=%s; " +
+                                        "submitted=$submitted; replaced=$dropped; acquired=${acquiredFrameCount.get()}; rejected=${rejectedFrameCount.get()}; " +
+                                        "detections=${detections.size}; frame=${result.sourceWidth}x${result.sourceHeight}; backend=${result.diagnostics ?: "n/a"}".format(
+                                        Locale.US, captureFps, fps, aiWorkMs, preprocessMs.formatOrNA(), frameAgeMs.formatOrNA(),
+                                        cameraToAnalyzerMs.formatOrNA(), analyzerToPreprocessMs.formatOrNA(),
+                                        preprocessToInferenceMs.formatOrNA()))
                             }
                             runOnUiThread {
                                 detectionOverlay.setDetections(

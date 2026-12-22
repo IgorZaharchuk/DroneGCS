@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build debug and Test Lab APKs
+    name: Build Production and Test Lab release APKs
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -194,7 +194,7 @@ jobs:
         run: gradle --no-daemon :ai-core:testDebugUnitTest :ai-preprocess:testDebugUnitTest :ai-yolo:testDebugUnitTest
 
       - name: Build DroneGCS and Test Lab debug APKs
-        run: gradle --no-daemon :app:assembleDebug :testlab:assembleDebug -Pnpu.libs="$GITHUB_WORKSPACE/build/qairt-2.52.0" -Plitert.cc.sdk="$LITERT_CC_SDK_DIR" -Pdronegcs.gitSha="$GITHUB_SHA"
+        run: gradle --no-daemon :app:assembleRelease :testlab:assembleRelease -Pnpu.libs="$GITHUB_WORKSPACE/build/qairt-2.52.0" -Plitert.cc.sdk="$LITERT_CC_SDK_DIR" -Pdronegcs.gitSha="$GITHUB_SHA"
 
       - name: Inspect native compile flags for GMC and Vulkan sources
         shell: bash
@@ -206,22 +206,38 @@ jobs:
             exit 1
           fi
           python - "${DATABASES[@]}" <<'PY'
-          import json, pathlib, sys
+          import json, pathlib, re, sys
           needles = ("vulkan_yuv_preprocessor.cpp", "vulkan_compute_backend.cpp",
                      "yuv_preprocessor.cpp", "nv21_preprocessor.cpp",
                      "yolo_score_reducer.cpp")
           found = set()
+          dependency_units = 0
+          unoptimized_dependencies = []
+          yuv_command = None
           for name in sys.argv[1:]:
               entries = json.loads(pathlib.Path(name).read_text())
               for entry in entries:
                   source = entry.get("file", "")
+                  command = entry.get("command") or " ".join(entry.get("arguments", []))
                   if any(source.endswith(item) for item in needles):
-                      command = entry.get("command") or " ".join(entry.get("arguments", []))
                       print(f"\\nSOURCE: {source}\\nCOMMAND: {command}")
                       found.add(pathlib.Path(source).name)
+                  if any(token in source.lower() for token in ("litert_cc_sdk", "abseil", "flatbuffers")):
+                      dependency_units += 1
+                      if not re.search(r"(?<!\\S)-O[123sz](?!\\S)", command):
+                          unoptimized_dependencies.append(source)
+                  if source.endswith("vulkan_yuv_preprocessor.cpp"):
+                      yuv_command = command
           missing = set(needles) - found
           if missing:
               raise SystemExit("Missing compile commands for: " + ", ".join(sorted(missing)))
+          if dependency_units == 0:
+              raise SystemExit("No LiteRT/Abseil/FlatBuffers compile units found in Release compile database")
+          if unoptimized_dependencies:
+              raise SystemExit("Unoptimized native dependencies: " + ", ".join(unoptimized_dependencies[:20]))
+          if yuv_command is None or "-fno-fast-math" not in yuv_command:
+              raise SystemExit("vulkan_yuv_preprocessor.cpp must explicitly disable fast-math for finite-value guards")
+          print(f"Release optimization verified for {dependency_units} LiteRT/Abseil/FlatBuffers translation units")
           PY
 
       - name: Upload native compile commands
@@ -237,7 +253,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for APK in app/build/outputs/apk/debug/*.apk testlab/build/outputs/apk/debug/*.apk; do
+          for APK in app/build/outputs/apk/release/*.apk testlab/build/outputs/apk/release/*.apk; do
             test -f "$APK"
             APK_LIBS="$(mktemp)"
             trap 'rm -f "$APK_LIBS"' EXIT
@@ -264,22 +280,22 @@ jobs:
       - name: Verify identical tracker binary in Production and Test Lab APKs
         run: >-
           python scripts/check_testlab_parity.py tracker-apks
-          app/build/outputs/apk/debug/app-debug.apk
-          testlab/build/outputs/apk/debug/testlab-debug.apk
+          app/build/outputs/apk/release/app-release.apk
+          testlab/build/outputs/apk/release/testlab-release.apk
 
       - name: Upload DroneGCS debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: DroneGCS-LiteRT-QNN-debug
-          path: app/build/outputs/apk/debug/*.apk
+          name: DroneGCS-LiteRT-QNN-release
+          path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error
           retention-days: 14
 
       - name: Upload DroneGCS Test Lab APK
         uses: actions/upload-artifact@v4
         with:
-          name: DroneGCS-Test-Lab-debug
-          path: testlab/build/outputs/apk/debug/*.apk
+          name: DroneGCS-Test-Lab-release
+          path: testlab/build/outputs/apk/release/*.apk
           if-no-files-found: error
           retention-days: 14
 

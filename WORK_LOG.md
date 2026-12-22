@@ -166,3 +166,19 @@
 - Изменения записаны в ветку; CI и runtime ещё не подтверждены на момент этой записи.
 - Требуется проверить, что имя Test Lab APK совпадает с путём workflow artifact (testlab-debug.apk), обе APK собираются, ресурсная проверка проходит, tracker SHA-256 совпадают.
 - Физическая проверка на Z Fold 7 не выполнялась в рамках этого этапа.
+
+
+## Этап 2026-12-22 — Release APK и восстановление диагностических логов
+
+### Решение по сборке
+- Production и Test Lab переводятся на Android Release APK; Debug APK больше не является основным полевым артефактом.
+- Release оставляет диагностический код и подробные stack traces: R8/minify и shrinkResources отключены, native debug symbols сохраняются.
+- APK подписывается debug signing key только для установки/полевого тестирования. Это не production signing key и не готовая публикационная подпись.
+- CMake Release должен включать оптимизацию для LiteRT/Abseil/FlatBuffers; workflow проверяет фактические compile_commands.json. JVM unit tests остаются на Debug task, поскольку это отдельный тестовый этап.
+- Для vulkan_yuv_preprocessor.cpp явно отключается fast-math: std::isfinite guards должны оставаться корректными.
+
+### Диагностические логи
+- Периодические USB capture/AI и CameraX AI metric events учащаются с 5 до 1 секунды. В CameraX event дополнительно записываются sensor→analyzer, analyzer→preprocess и preprocess→inference задержки, а также acquire/reject counters.
+- Файл вида .pending-...-dronegcs-....log.txt — это незавершённая MediaStore-запись с IS_PENDING=1. При штатном закрытии AppFileLogger сбрасывает флаг, но при убийстве процесса/аварийном завершении closeCurrentFile не вызывается, и Android оставляет запись под временным именем.
+- На следующем запуске AppFileLogger теперь ищет pending entries в Downloads/DroneGCS, добавляет маркер восстановления и пытается финализировать их, сохраняя уже записанную часть лога.
+- Проверка CI и физическое поведение recovery/Release APK пока не подтверждены. После CI проверить APK на Fold 7, в том числе аварийное завершение процесса с включённым логированием и восстановление pending файла при следующем запуске.
