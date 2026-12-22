@@ -43,7 +43,7 @@ The agreed functional taxonomy is:
 
 The numeric IDs above are **provisional contract examples**, not a declaration that existing model channel order already matches them. Freeze numeric IDs only in a versioned taxonomy manifest and model artifact metadata.
 
-**Naming note:** `light_vehicle` is the currently agreed name, but it includes tricycles. Before freezing the manifest, decide whether to retain this historical name or rename it to a semantically broader `light_vehicle` / `small_road_vehicle`. Do not change runtime IDs or labels implicitly during model export.
+**Naming decision:** `light_vehicle` is the approved canonical name. It intentionally groups bicycles, motorcycles, mopeds, scooters, tricycles and comparable light personal transport; source-specific subclasses remain metadata only. Freeze its numeric ID only in the versioned taxonomy manifest.
 
 ### VisDrone mapping
 
