@@ -147,6 +147,11 @@ object AppFileLogger {
             handler.flush()
             val directory = logDirectory(context)
             val prefs = preferences(context)
+            val legacyUri = prefs.getString(PREF_DOWNLOAD_URI, null)
+            if (legacyUri != null && prefs.getString("$PREF_DOWNLOAD_URI.0", null) == null) {
+                prefs.edit().putString("$PREF_DOWNLOAD_URI.0", legacyUri)
+                    .remove(PREF_DOWNLOAD_URI).apply()
+            }
             for (index in 0 until FILE_COUNT) {
                 val source = File(directory, "dronegcs-$index.log")
                 val preferenceKey = "$PREF_DOWNLOAD_URI.$index"
