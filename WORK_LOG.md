@@ -528,3 +528,13 @@
 ### Следующий шаг
 - Согласовать имя canonical класса для малых/лёгких транспортных средств (`two_wheeler` или более точное `light_vehicle`).
 - Затем перейти к Gate 0: уточнить manifest schema и conformance tests на основе текущих реальных tensor outputs/HTP экспортёров, не меняя Production runtime.
+
+
+## Этап 2026-12-22 — утверждено имя canonical класса light_vehicle
+
+- По решению пользователя canonical runtime label `two_wheeler` заменён на `light_vehicle`.
+- `light_vehicle` объединяет bicycle, motorcycle, moped, scooter, tricycle и сопоставимый лёгкий транспорт.
+- VisDrone mapping: `bicycle`, `motor`, `tricycle`, `awning-tricycle` → `light_vehicle`; исходные class ID/name и subclass metadata сохраняются для аудита.
+- Обновлены taxonomy table, VisDrone mapping, naming decision и Gate 0 в `docs/forward-collision-detector-contract.md`.
+- Runtime taxonomy manifest и код пока не создавались/не менялись; numeric class ID остаются provisional до фиксации versioned manifest.
+- Изменение docs-only. Android build / CI не запускались; физические проверки на Fold 7 не выполнялись.
