@@ -331,6 +331,7 @@ internal object UltralyticsTrackerVideoBenchmark {
     }
 
     private fun fmt(value: Double) = String.format(Locale.US, "%.4f", value)
+    private fun fmt(value: Float) = fmt(value.toDouble())
     private fun csv(value: String) = "\"" + value.replace("\"", "\"\"") + "\""
     private fun stats(values: List<Double>): String {
         if (values.isEmpty()) return "n/a"
