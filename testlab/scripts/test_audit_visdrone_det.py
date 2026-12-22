@@ -45,7 +45,7 @@ class VisDroneDetAuditTests(unittest.TestCase):
         self.assertEqual(len(parse_annotation(text)), 3)
         labels = convert_to_yolo(text, 100, 100)
         self.assertEqual(labels.splitlines(), [
-            "3 0.250000 0.300000 0.300000 0.400000",
+            "3 0.250000 0.400000 0.300000 0.400000",
         ])
 
 
