@@ -184,6 +184,8 @@ def load_and_audit_manifest(path: Path, *, minimum_frames: int = MINIMUM_FRAMES)
         "source_counts": dict(sorted(source_counts.items())),
         "dimensions": dict(sorted(dimensions.items())),
         "held_out": heldout_info,
+        "source_video_sha256": (manifest.get("source_video") or {}).get("sha256"),
+        "calibration_segment": manifest.get("calibration_segment"),
         "frames": audited,
     }
 
