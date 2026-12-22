@@ -542,6 +542,7 @@ class UvcCaptureFragment : CameraFragment() {
     private var lastDisplayedFrameCount = 0L
     private var lastFileLogAtMs = 0L
     private var lastAiFileLogAtMs = 0L
+    private var lastOverlayFileLogAtMs = 0L
     private var lastDisplayedAt = 0L
     @Volatile private var testStartedAtMs = 0L
     private var lastCpuSampleAtMs = 0L
@@ -1130,8 +1131,12 @@ class UvcCaptureFragment : CameraFragment() {
                 val detections = result.detections.take(5).joinToString(", ") {
                     "${it.label}#${it.trackId ?: "—"} ${(it.confidence * 100).toInt()}%"
                 }.ifEmpty { "none" }
-                val ageMs = (result.inferenceCompletedNs - result.frameTimestampNs)
-                    .coerceAtLeast(0L) / 1_000_000.0
+                val ageMs = if (result.frameReceivedNs > 0L) {
+                    (result.inferenceCompletedNs - result.frameReceivedNs).coerceAtLeast(0L) / 1_000_000.0
+                } else {
+                    (result.inferenceCompletedNs - result.frameTimestampNs).coerceAtLeast(0L) / 1_000_000.0
+                }
+                val resultReadyNs = SystemClock.elapsedRealtimeNanos()
                 val processor = aiFrameProcessor
                 if (now - lastAiFileLogAtMs >= 1_000L) {
                     lastAiFileLogAtMs = now
@@ -1151,6 +1156,19 @@ class UvcCaptureFragment : CameraFragment() {
                     if (isAdded && generation == aiModelGeneration && ::aiStatsText.isInitialized) {
                         ensureDetectionOverlayAttached()
                         detectionOverlay.setDetections(result.detections, result.sourceWidth, result.sourceHeight, result.sourceRotationDegrees)
+                        val overlayDeliveryMs = (SystemClock.elapsedRealtimeNanos() - resultReadyNs) / 1_000_000.0
+                        val captureToOverlayMs = if (result.frameReceivedNs > 0L) {
+                            (SystemClock.elapsedRealtimeNanos() - result.frameReceivedNs) / 1_000_000.0
+                        } else Double.NaN
+                        if (now - lastOverlayFileLogAtMs >= 1_000L) {
+                            lastOverlayFileLogAtMs = now
+                            AppFileLogger.log(
+                                requireContext(), "uvc_overlay_metrics",
+                                "overlay_delivery_ms=%.2f;capture_to_overlay_ms=%.2f;processed=${processor?.processedFrames ?: 0};replaced=${processor?.replacedFrames ?: 0}".format(
+                                    Locale.US, overlayDeliveryMs, captureToOverlayMs,
+                                ),
+                            )
+                        }
                         val overlayState = "Overlay: attached=${detectionOverlay.parent === previewContainer} " +
                             "${detectionOverlay.width}×${detectionOverlay.height} px | boxes=${result.detections.size}"
                         latestAiReport = "$text\n$overlayState"
