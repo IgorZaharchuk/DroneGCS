@@ -1,6 +1,6 @@
 # VisDrone YOLO26s W8A8 / HTP validation plan
 
-**Status:** engineering specification; no quantized model export or Production switch is implemented by this document.
+**Status:** W8A8 calibration audit and export path are now implemented in source; export has not yet been executed because no calibration bundle is present. Runtime import/coordinate adapter, HTP proof and Production promotion are still outstanding.
 
 ## Goal
 
@@ -9,13 +9,17 @@ Qualify a repeatable **1024×1024 W8A8** VisDrone YOLO26s profile for Qualcomm H
 ## Current repository baseline (checked on 2026-12-23)
 
 - Branch: `feature/testlab-production-parity`.
-- HEAD at inspection: `0c8d44af97bb14483e0d108e48cfcb37dd4f91e8`.
-- `testlab/scripts/export_visdrone_yolo26_litert.py` exports the two-output YOLO26 one-to-one graph and currently converts a FP32 PyTorch wrapper to LiteRT. It records actual input/output dtype, shape and quantization metadata in a JSON sidecar.
-- `testlab/notebooks/export_visdrone_yolo26_litert_colab.ipynb` currently documents the 1024 FP32 export only.
+- Code baseline before W8A8 implementation: `ffa79d20e4050cc632be2f017eed2cf961a04097`. The branch has since received the W8A8 tooling commits; see the latest WORK_LOG entry for the exact source HEAD and CI run.
+- `testlab/scripts/export_visdrone_yolo26_litert.py` now supports the original FP32 reference export and a separate calibrated static W8A8 path using `ai-edge-quantizer`. W8A8 preserves FP32 graph-boundary input/output tensors for the current native ABI, while quantizing internal weights/activations. The exporter checks for internal INT8 tensors and records toolchain, calibration provenance and tensor metadata. The export path has not yet been executed.
+
+- `testlab/scripts/audit_visdrone_calibration.py` and tests validate at least 300 unique, SHA-256-verified images from both VisDrone and real Walksnail/UVC sources, with distinct source sessions and safe relative paths.
+- `testlab/scripts/requirements-visdrone-export.txt` pins Ultralytics 8.4.90, LiteRT Torch 0.12.0, LiteRT 2.5.0 and AI Edge Quantizer 0.10.1 for the offline export environment.
+- `testlab/notebooks/export_visdrone_yolo26_litert_colab.ipynb` now documents the 1024 W8A8 export and calibration ZIP workflow.
 - `ai-backend-litert` depends on LiteRT 2.4.1 and the Qualcomm plugin; CI stages QAIRT 2.52.0 libraries.
 - `VisDroneDetector` currently describes and initializes a 1024 FP32 two-output FastRPC HTP session. The current native preprocessor supplies FP32 input. There is no checked-in W8A8 calibration/export flow in the inspected paths.
 - The model contract is two outputs: raw one-to-one detections `[1,14,N]` and spatial NCHW stride-8 P3. At 1024, N is 21,504. P3 channels must be read from the actual exported model; do not assume a channel count in new tooling.
 - No checkpoint, calibrated model, calibration images or generated model weights are to be committed to GitHub or bundled as a public CI artifact.
+- W8A8 detection box coordinates are normalized to [0,1] before quantization to protect class-score precision. The FP32 reference keeps model-pixel coordinates. The current Android decoder expects model-pixel coordinates, so a manifest-driven W8A8 runtime adapter is mandatory before the candidate can be imported/run in Test Lab.
 
 ## Model profile and experiment order
 
@@ -99,10 +103,10 @@ Until then, keep the current Production profile unchanged. Do not add a silent r
 
 ## Implementation sequence
 
-1. Add a calibration-manifest validator and dataset audit (hashes, unique frames, source/session split, dimensions, class/size coverage when labels exist).
-2. Add a pinned, reproducible W8A8 export/calibration path beside the existing FP32 reference exporter. Do not alter the FP32 exporter semantics.
-3. Add graph/tensor-manifest validation for input, detections and P3, including exact quantization metadata and numerical comparison against FP32.
-4. Extend Test Lab model import/selection and diagnostics to identify profile/model/calibration hashes and report HTP partition/execution proof.
+1. [x] Add a calibration-manifest validator and dataset audit (hashes, unique frames, source/session split, dimensions; class/size coverage remains a separate annotated-data audit).
+2. [x] Add a pinned W8A8 export/calibration path beside the existing FP32 reference exporter. The path is source-implemented but not yet executed.
+3. [ ] Complete graph/tensor-manifest numerical validation against FP32; current exporter checks boundary dtypes, shapes and presence of internal INT8 tensors, but no paired numeric comparison has run.
+4. [ ] Extend Test Lab model import/selection and diagnostics to identify profile/model/calibration hashes, adapt normalized detection coordinates and report HTP partition/execution proof.
 5. Add paired FP32-vs-W8A8 quality and P3/tracker comparison tooling.
 6. Run export and host-side tests; then run the physical SM-F966B HTP/thermal qualification. Only evidence from these stages can authorize a Production profile proposal.
 
