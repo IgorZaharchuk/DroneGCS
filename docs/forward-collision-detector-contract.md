@@ -218,3 +218,567 @@ The audited code currently provides detection, tracking and GMC, but does not ye
 The current Production/Test Lab detector paths still contain COCO-specific assumptions (80 classes, `CocoLabels`, `[1,84,N]` output); the generic decoder/reducer/NMS/core detection abstractions are more reusable. P3 64-channel / 256-descriptor / model-specific quantization are the principal integration constraints to resolve.
 
 This specification is a design baseline. No model, weights, runtime code, APK or production behavior is changed by adding it.
+
+
+## 12. Manifest schema v1 — proposed Gate 0 baseline
+
+The following JSON Schema is the proposed structural contract for exported detector manifests. It is intentionally model-neutral: tensor names and dimensions are declared by each artifact, not guessed from filenames or hardcoded as YOLO/COCO assumptions. Schema validation is necessary but not sufficient; cross-field and runtime conformance checks below are mandatory.
+
+**Status:** schema shape proposed for review; taxonomy numeric IDs and taxonomy version are not frozen by this document. The class list in an actual manifest must be ordered and contiguous from zero; JSON Schema alone cannot reliably enforce that invariant.
+
+        {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "https://dronegcs.ru/schemas/model-manifest-1.0.0.json",
+          "title": "DroneGCS detector model manifest",
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "manifest_schema_version",
+            "contract_version",
+            "taxonomy",
+            "model",
+            "provenance",
+            "input",
+            "outputs",
+            "decoder",
+            "nms",
+            "tracker",
+            "profiles"
+          ],
+          "properties": {
+            "manifest_schema_version": {
+              "const": "1.0.0"
+            },
+            "contract_version": {
+              "type": "string",
+              "minLength": 1
+            },
+            "taxonomy": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "version",
+                "classes"
+              ],
+              "properties": {
+                "version": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "classes": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "id",
+                      "name"
+                    ],
+                    "properties": {
+                      "id": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "name": {
+                        "type": "string",
+                        "pattern": "^[a-z][a-z0-9_]*$"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "model": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "model_id",
+                "architecture",
+                "task"
+              ],
+              "properties": {
+                "model_id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "architecture": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "task": {
+                  "const": "object_detection"
+                }
+              }
+            },
+            "provenance": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "checkpoint",
+                "datasets",
+                "exporter"
+              ],
+              "properties": {
+                "checkpoint": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "uri",
+                    "revision",
+                    "sha256"
+                  ],
+                  "properties": {
+                    "uri": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "revision": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "sha256": {
+                      "type": "string",
+                      "pattern": "^[a-fA-F0-9]{64}$"
+                    }
+                  }
+                },
+                "datasets": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "name",
+                      "version",
+                      "license"
+                    ],
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "version": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "split": {
+                        "type": "string"
+                      },
+                      "license": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "access_terms": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    }
+                  }
+                },
+                "exporter": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "name",
+                    "version",
+                    "command"
+                  ],
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "version": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "command": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "converter_version": {
+                      "type": "string"
+                    },
+                    "quantizer_version": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "artifact_sha256": {
+                  "type": "string",
+                  "pattern": "^[a-fA-F0-9]{64}$"
+                }
+              }
+            },
+            "input": {
+              "$ref": "#/$defs/tensor"
+            },
+            "outputs": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/tensor"
+              }
+            },
+            "decoder": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "format",
+                "class_count",
+                "score_activation",
+                "box_encoding",
+                "coordinate_space",
+                "class_order"
+              ],
+              "properties": {
+                "format": {
+                  "enum": [
+                    "raw_channel_first",
+                    "raw_channel_last",
+                    "nms_detections"
+                  ]
+                },
+                "class_count": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "score_activation": {
+                  "enum": [
+                    "none",
+                    "sigmoid",
+                    "softmax"
+                  ]
+                },
+                "box_encoding": {
+                  "enum": [
+                    "xywh",
+                    "xyxy"
+                  ]
+                },
+                "coordinate_space": {
+                  "enum": [
+                    "input_pixels",
+                    "normalized_input",
+                    "source_pixels",
+                    "normalized_source"
+                  ]
+                },
+                "class_order": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "uniqueItems": true
+                },
+                "source_to_canonical": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "source_class_id",
+                      "canonical_class_id"
+                    ],
+                    "properties": {
+                      "source_class_id": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "source_class_name": {
+                        "type": "string"
+                      },
+                      "canonical_class_id": {
+                        "type": "integer",
+                        "minimum": 0
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "nms": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "mode",
+                "class_aware"
+              ],
+              "properties": {
+                "mode": {
+                  "enum": [
+                    "external",
+                    "embedded"
+                  ]
+                },
+                "class_aware": {
+                  "type": "boolean"
+                },
+                "confidence_threshold": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "iou_threshold": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "max_detections": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "tracker": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "descriptor"
+              ],
+              "properties": {
+                "descriptor": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "present",
+                    "length",
+                    "sampling",
+                    "normalization",
+                    "similarity"
+                  ],
+                  "properties": {
+                    "present": {
+                      "type": "boolean"
+                    },
+                    "length": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "sampling": {
+                      "type": "string"
+                    },
+                    "normalization": {
+                      "type": "string"
+                    },
+                    "similarity": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            },
+            "profiles": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "profile_id",
+                  "width",
+                  "height",
+                  "backend"
+                ],
+                "properties": {
+                  "profile_id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "width": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "height": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "backend": {
+                    "enum": [
+                      "litert_cpu",
+                      "litert_gpu",
+                      "qualcomm_htp"
+                    ]
+                  },
+                  "device_validation": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "$defs": {
+            "tensor": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "name",
+                "shape",
+                "layout",
+                "dtype"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "shape": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 1
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "N",
+                          "C",
+                          "H",
+                          "W"
+                        ]
+                      }
+                    ]
+                  }
+                },
+                "layout": {
+                  "enum": [
+                    "NCHW",
+                    "NHWC",
+                    "NC",
+                    "N6",
+                    "unknown_declared"
+                  ]
+                },
+                "dtype": {
+                  "enum": [
+                    "float32",
+                    "float16",
+                    "int8",
+                    "uint8",
+                    "int32"
+                  ]
+                },
+                "quantization": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "scheme",
+                    "scales",
+                    "zero_points"
+                  ],
+                  "properties": {
+                    "scheme": {
+                      "enum": [
+                        "none",
+                        "per_tensor",
+                        "per_axis"
+                      ]
+                    },
+                    "scales": {
+                      "type": "array",
+                      "items": {
+                        "type": "number",
+                        "exclusiveMinimum": 0
+                      }
+                    },
+                    "zero_points": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer"
+                      }
+                    },
+                    "axis": {
+                      "type": "integer"
+                    }
+                  }
+                },
+                "semantic": {
+                  "type": "string"
+                },
+                "color_order": {
+                  "enum": [
+                    "RGB",
+                    "BGR"
+                  ]
+                },
+                "normalization": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+
+### Manifest invariants not expressible by the schema alone
+
+1. taxonomy.classes IDs are unique, contiguous 0..C-1, and array order equals model output channel order. Names are unique; v1 canonical names include person, light_vehicle, road_vehicle, other_drone, pole, wire, branch, tree, wall, fence when the model actually supports them. A model may declare a supported subset; it must not claim unsupported classes.
+2. decoder.class_count equals taxonomy.classes.length; decoder.class_order exactly equals the ordered taxonomy IDs. Every source_to_canonical.canonical_class_id exists. Source IDs/names remain provenance metadata and are never mistaken for canonical IDs.
+3. Every tensor name is unique within the model interface. All dimensions are positive integers or explicitly named symbolic dimensions. For a selected profile, symbols resolve to concrete dimensions before interpreter allocation.
+4. Quantization scheme none requires empty scales/zero_points; per_tensor requires exactly one scale and one zero point; per_axis requires equal nonzero scale/zero-point counts and a valid axis. Scales must be finite and positive; zero points must fit the declared dtype.
+5. decoder.format raw_channel_first requires a detection tensor with declared channel/class dimensions consistent with 4 + C (or an explicitly declared extra-objectness field in a future schema version). nms_detections must declare its row layout/column semantics through tensor semantic; no implicit conversion between [1,4+C,N] and [1,K,6] is allowed.
+6. External NMS requires a raw detection output and explicit thresholds/max detections. Embedded NMS must declare that the graph already performs suppression; the adapter must not run a second NMS.
+7. If tracker.descriptor.present is false, length must be zero and no P3/embedding output may be selected. If true, length must be positive and the descriptor output, extraction, normalization and similarity contract must be declared. Descriptor length must equal the adapter's produced vector length exactly.
+8. For the current tracker adapter only, the legacy compatibility profile is P3 [1,64,H/8,W/8] and four sampled 64-value points → 256 values. INT8 scale 0.020, zero-point -114 is not a schema default; it is accepted only when the artifact metadata and target HTP runtime report those exact values. Any different P3 contract requires a new adapter/version and explicit tracker validation.
+9. Every declared profile must resolve all symbolic dimensions and match the actual interpreter tensor metadata for that profile. A profile is not HTP-supported merely because the manifest says qualcomm_htp; a device validation record and successful execution are required before it can be marked qualified.
+10. Checkpoint and final model artifact hashes are mandatory provenance gates. Dataset license/access terms must be reviewed independently; a syntactically valid license string does not grant usage or redistribution rights.
+
+## 13. Adapter conformance test plan
+
+Run the same manifest and artifact conformance suite for Test Lab candidates before any Production plan is considered.
+
+### A. Static manifest tests (host-side, fast)
+
+- JSON parses as UTF-8 and validates against the pinned Draft 2020-12 schema.
+- Reject unknown fields, missing required fields, unsupported schema versions and invalid hashes.
+- Check contiguous/unique taxonomy IDs, unique names, ordered class channels, class-count equality and complete source-to-canonical references.
+- Check tensor-name uniqueness, dimension resolution, dtype/layout enums and quantization cardinality/ranges.
+- Check decoder format ↔ output tensor semantics ↔ NMS mode consistency.
+- Check descriptor presence/length/output declaration consistency and profile completeness.
+- Verify checkpoint/artifact SHA-256 against the actual files; record exporter/converter/quantizer versions and exact command.
+
+### B. LiteRT artifact inspection tests (export/CI host)
+
+- Load each .tflite artifact and enumerate actual input/output tensor names, shapes, layouts, dtypes and quantization metadata.
+- Compare actual metadata exactly with the selected manifest profile; fail closed on missing, reordered or extra outputs unless explicitly declared.
+- Verify expected input shape, color order and normalization contract; run allocation and one deterministic smoke inference.
+- Verify all output values are finite and dimensions match declared decoder semantics; test candidate count and class-channel count rather than assuming 80.
+- Verify P3 tensor identity, shape, dtype, scale/zero point and descriptor extraction length independently from detection output.
+- Emit a machine-readable conformance report containing artifact hash, manifest hash, interpreter version and per-check results.
+
+### C. Adapter behavior tests (JVM/native unit tests)
+
+- Synthetic raw channel-first, raw channel-last and declared NMS-row fixtures decode to the same canonical detections.
+- VisDrone mapping merges pedestrian/people → person, bicycle/motor/tricycle/awning-tricycle → light_vehicle, and car/van/truck/bus → road_vehicle before class-aware NMS.
+- Overlapping bicycle and motor boxes collapse through canonical class-aware NMS; mapping-after-NMS fixture must demonstrate why that ordering is rejected.
+- Preserve source class ID/name metadata while emitting canonical IDs; reject unknown source IDs unless an explicit ignore policy is declared.
+- Cover score activation (none/sigmoid/softmax), xywh/xyxy, coordinate transforms, letterbox/ROI inverse mapping, clipping, NaN/Inf and degenerate boxes.
+- Reject tensor rank/shape/layout/dtype/quantization mismatch; never infer or silently coerce.
+- Verify embedded NMS is not applied twice and external NMS is applied exactly once.
+- Verify descriptor sampling, normalization, length and invalid/missing P3 handling; no truncation, padding or reinterpretation.
+
+### D. HTP / Fold 7 qualification tests (device-required)
+
+- Confirm the actual selected LiteRT/QNN/HTP delegate and report backend; CPU fallback is a hard failure for an HTP-qualified profile.
+- Confirm input/output tensor metadata and quantization at the HTP boundary, including the actual P3 scale/zero point.
+- Run repeated inference and compare finite outputs and canonical detections against the CPU/reference adapter within declared tolerances.
+- Measure preprocessing, FastRPC transfer, HTP execution, output decode, P3 sampling and tracker stages separately; record E2E frame age p50/p95.
+- Exercise empty detections, maximum candidates, malformed metadata, dropped/stale frames and tracker refresh gaps.
+- Verify descriptor continuity/IDF1/HOTA and selected-target lock on a versioned forward-FPV holdout; run controlled sustained/thermal tests on Galaxy Z Fold 7.
+
+### E. Mandatory negative fixtures
+
+The suite must prove rejection of: old COCO C=80 assumptions when manifest says another count; [1,84,N] supplied for a non-80 taxonomy; candidate (1,300,6) interpreted as raw channels; wrong class order; missing source mapping; duplicate/non-contiguous IDs; incorrect P3 channel count; changed P3 quantization; descriptor length mismatch; unknown output tensor; unsupported profile; checksum mismatch; and undeclared CPU fallback.
+
+### Gate 0 exit criteria
+
+- Schema and invariants reviewed and approved; taxonomy numeric IDs/version explicitly frozen in a separate decision.
+- At least one candidate artifact has complete provenance and passes static + LiteRT inspection tests.
+- HTP/P3 feasibility is reported from actual device/runtime evidence, not inferred from schema or model-card claims.
+- No Production runtime/model/asset change is implied by passing these documentation/design checks.
