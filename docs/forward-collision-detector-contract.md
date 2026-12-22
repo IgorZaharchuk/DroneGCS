@@ -643,7 +643,10 @@ The following JSON Schema is the proposed structural contract for exported detec
                           "N",
                           "C",
                           "H",
-                          "W"
+                          "W",
+                          "A",
+                          "K",
+                          "D"
                         ]
                       }
                     ]
@@ -653,7 +656,8 @@ The following JSON Schema is the proposed structural contract for exported detec
                   "enum": [
                     "NCHW",
                     "NHWC",
-                    "NC",
+                    "NCH",
+                    "NHC",
                     "N6",
                     "unknown_declared"
                   ]
@@ -784,3 +788,50 @@ The suite must prove rejection of: old COCO C=80 assumptions when manifest says 
 - At least one candidate artifact has complete provenance and passes static + LiteRT inspection tests.
 - HTP/P3 feasibility is reported from actual device/runtime evidence, not inferred from schema or model-card claims.
 - No Production runtime/model/asset change is implied by passing these documentation/design checks.
+
+
+## 14. Production artifact inspection — observed baseline
+
+### Artifact identity and evidence
+
+A real Production APK artifact was downloaded from successful GitHub Actions run [50974421948](https://github.com/IgorZaharchuk/DroneGCS/actions/runs/50974421948), branch feature/testlab-production-parity, source commit d766c335792ad72ebb3b033ea3239fc35976fa16. The APK contains the exact asset used by the Production staging step:
+
+- Asset: yolo26n-1280-w8a8-ultralytics-tracker.tflite
+- Size: 3,346,880 bytes
+- SHA-256: bda09b25b59f7ba8b33494d2bf0c4eb4e50e21d5008b97f1d66adc7686f4860c
+
+The asset was extracted from the APK and its FlatBuffer input/output tensor metadata was independently inspected. The CI export log for the same run reports the same artifact size and SHA-256. This is an observed baseline artifact, not proof that the pending workflow for the current HEAD has completed.
+
+### Observed main-subgraph tensors
+
+| Role | Tensor name | Shape | Layout | Dtype | Quantization |
+|---|---|---:|---|---|---|
+| Input | serving_default_args_0 | [1, 3, 1280, 1280] | NCHW | FP32 | none |
+| Detection output | serving_default_output_0_output | [1, 84, 33600] | NCH | FP32 | none |
+| P3 output | serving_default_output_1_output_quantized | [1, 64, 160, 160] | NCHW | INT8 | per-tensor scale 0.02013753168284893; zero-point -114 |
+
+Export log provenance observed for this run:
+
+- Model/checkpoint identifier: yolo26n.pt (checkpoint file SHA-256 was not recorded by the workflow).
+- Ultralytics: 8.4.248.
+- litert_torch: 0.12.0.
+- Input profile: 1280, batch 1, CPU export, embed=1, NMS disabled, quantize=8.
+- Calibration argument: data=coco128.yaml, fraction=1.0; export log warns that only 128 calibration images were found.
+- Model artifact SHA-256 is recorded above. The source checkpoint hash, exact checkpoint revision, dataset/license provenance and exporter environment lock are still missing and must be captured before a complete provenance manifest can pass Gate 0.
+
+### Interpretation and compatibility
+
+- Detection output remains raw channel-first YOLO layout: 4 box channels + 80 class channels. This confirms the current Production detector's COCO-specific 80-class assumption is still present in the model artifact.
+- P3 remains [1,64,160,160] INT8; four 64-value samples yield the current 256-value tracker descriptor.
+- The observed P3 scale is 0.02013753168284893, not exactly 0.020. The current runtime's tolerance check accepts it. The manifest must store the exact exported value and the adapter must compare against manifest-defined quantization, not use a rounded global default.
+- Input tensor name/shape/dtype and output tensor names were read from the FlatBuffer. Color order and numerical input normalization are not encoded in these tensor names/shapes; those must be declared from the preprocessing implementation and verified with a reference input/output test, not guessed from NCHW.
+- The workflow's export verifier allocates the interpreter and checks shapes/dtypes/quantization. It does not currently execute a deterministic inference sample, so an inference smoke test remains an explicit missing conformance test.
+- The inspected successful artifact was built from commit d766c335... The current branch export script later changed only the deprecated end2end=False argument to nms=None, and the shared Production detector source hash is unchanged. Nevertheless, do not claim byte-identical current-HEAD output until the current-HEAD CI run produces and verifies its own artifact.
+
+### Manifest completeness decision
+
+Do not publish a fully populated production manifest yet: checkpoint SHA-256/revision, complete dataset/license provenance, explicit input color/normalization, and current-HEAD artifact confirmation are still absent. The snapshot above is sufficient to ground the tensor portion of a future manifest, but it does not pass the full provenance gate.
+
+### Schema refinement
+
+The schema now permits NCH layouts for channel-first detection tensors and symbolic A/K/D dimensions for candidate/row/descriptor axes. A three-dimensional [N,C,A] tensor must not be mislabeled as generic NC.
