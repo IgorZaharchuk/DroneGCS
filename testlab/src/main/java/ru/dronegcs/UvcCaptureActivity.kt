@@ -11,6 +11,7 @@ import android.hardware.usb.UsbManager
 import android.graphics.Color
 import android.os.Bundle
 import android.os.BatteryManager
+import android.os.PowerManager
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Handler
@@ -79,6 +80,14 @@ class UvcCaptureActivity : FragmentActivity() {
     private var activeUsbDeviceId: Int? = null
     private var pendingFormatRetry: Runnable? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var lastThermalStatus: Int? = null
+    private val thermalLogTask = object : Runnable {
+        override fun run() {
+            if (isFinishing || isDestroyed) return
+            logThermalSnapshot()
+            mainHandler.postDelayed(this, 5_000L)
+        }
+    }
 
     private val permissionReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: Context, intent: android.content.Intent) {
@@ -172,6 +181,39 @@ class UvcCaptureActivity : FragmentActivity() {
             }
             usbLifecycleReceiverRegistered = true
         }
+        mainHandler.removeCallbacks(thermalLogTask)
+        logThermalSnapshot()
+        mainHandler.postDelayed(thermalLogTask, 5_000L)
+    }
+
+    private fun logThermalSnapshot() {
+        if (!AppFileLogger.isEnabled(this)) return
+        val batteryIntent = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val batteryTenthsC = batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
+            ?: Int.MIN_VALUE
+        val batteryC = if (batteryTenthsC != Int.MIN_VALUE) {
+            "%.1f".format(java.util.Locale.US, batteryTenthsC / 10.0)
+        } else "unavailable"
+        val thermalStatus = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            (getSystemService(Context.POWER_SERVICE) as PowerManager).currentThermalStatus
+        } else -1
+        val thermalName = when (thermalStatus) {
+            PowerManager.THERMAL_STATUS_NONE -> "NONE"
+            PowerManager.THERMAL_STATUS_LIGHT -> "LIGHT"
+            PowerManager.THERMAL_STATUS_MODERATE -> "MODERATE"
+            PowerManager.THERMAL_STATUS_SEVERE -> "SEVERE"
+            PowerManager.THERMAL_STATUS_CRITICAL -> "CRITICAL"
+            PowerManager.THERMAL_STATUS_EMERGENCY -> "EMERGENCY"
+            PowerManager.THERMAL_STATUS_SHUTDOWN -> "SHUTDOWN"
+            else -> "UNKNOWN"
+        }
+        val changed = lastThermalStatus != thermalStatus
+        lastThermalStatus = thermalStatus
+        AppFileLogger.log(
+            this, "device_thermal",
+            "thermal_status=$thermalName($thermalStatus);battery_temp_c=$batteryC;sample_interval_s=5;status_changed=$changed",
+            if (thermalStatus >= PowerManager.THERMAL_STATUS_SEVERE) "WARN" else "INFO",
+        )
     }
 
     override fun onResume() {
@@ -180,6 +222,7 @@ class UvcCaptureActivity : FragmentActivity() {
     }
 
     override fun onStop() {
+        mainHandler.removeCallbacks(thermalLogTask)
         if (usbLifecycleReceiverRegistered) {
             unregisterReceiver(usbLifecycleReceiver)
             usbLifecycleReceiverRegistered = false
