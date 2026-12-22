@@ -51,7 +51,7 @@ jobs:
           python -m pip install "ultralytics[export-litert]==8.4.248" remotezip==0.12.3
 
       - name: Cache YOLO P3 LiteRT research models for Ultralytics Tracker
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             testlab/src/main/assets/yolo26n-960-ultralytics-tracker.tflite
@@ -65,7 +65,7 @@ jobs:
           python testlab/scripts/prepare_ultralytics_tracker_models.py
 
       - name: Cache YOLO26n W8A8 960/1280 P3 LiteRT research models
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             testlab/src/main/assets/yolo26n-960-w8a8-ultralytics-tracker.tflite
@@ -98,7 +98,7 @@ jobs:
         run: python scripts/check_testlab_parity.py resources
 
       - name: Cache Qualcomm QAIRT 2.52.0 libraries
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: build/qairt-2.52.0/arm64-v8a
           key: qairt-2.52.0.261104-arm64-v1-${{ hashFiles('scripts/prepare_qairt.py') }}
@@ -145,7 +145,7 @@ jobs:
           packages: "platform-tools"
 
       - name: Cache Android SDK packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ${{ env.ANDROID_HOME }}/platforms/android-37.2
@@ -164,7 +164,7 @@ jobs:
           gradle-version: "9.6.0"
 
       - name: Cache prepared customized AUSBC modules
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path:
             uvc/libausbc
@@ -241,7 +241,7 @@ jobs:
           PY
 
       - name: Upload native compile commands
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: DroneGCS-native-compile-commands
           path: ai-preprocess/.cxx/**/compile_commands.json
@@ -284,7 +284,7 @@ jobs:
           testlab/build/outputs/apk/release/testlab-release.apk
 
       - name: Upload DroneGCS Release APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: DroneGCS-LiteRT-QNN-release
           path: app/build/outputs/apk/release/*.apk
@@ -292,7 +292,7 @@ jobs:
           retention-days: 14
 
       - name: Upload DroneGCS Test Lab Release APK
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: DroneGCS-Test-Lab-release
           path: testlab/build/outputs/apk/release/*.apk

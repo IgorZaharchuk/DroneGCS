@@ -1,3 +1,7 @@
+import com.android.build.api.dsl.ApplicationExtension
+import org.gradle.api.file.RelativePath
+import org.gradle.api.tasks.Sync
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -10,7 +14,8 @@ val droneGcsGitSha = providers.gradleProperty("dronegcs.gitSha")
     .getOrElse("unknown")
 val qnnStage = layout.buildDirectory.dir("qnnJniLibs")
 
-android {
+val androidExtension = extensions.getByType<ApplicationExtension>()
+androidExtension.apply {
     namespace = "ru.dronegcs.testlab"
     compileSdk = 37
     compileSdkMinor = 2
@@ -44,12 +49,12 @@ android {
     }
 
     // Compile the exact Production screens and capture adapters into the separate Test Lab APK.
-    sourceSets["main"].java.srcDir(rootProject.file("app/src/main/java"))
+    sourceSets["main"].java.directories.add(rootProject.file("app/src/main/java"))
     // Both APKs package the very same tracker .so produced by the Production Gradle task.
-    sourceSets["main"].jniLibs.srcDir(rootProject.file("app/build/trackerRustJniLibs"))
+    sourceSets["main"].jniLibs.directories.add(rootProject.file("app/build/trackerRustJniLibs"))
 
     if (qnnLibsDir != null) {
-        sourceSets["main"].jniLibs.srcDir(qnnStage.get().asFile)
+        sourceSets["main"].jniLibs.directories.add(qnnStage.get().asFile)
     }
 
     packaging {
@@ -65,7 +70,7 @@ android {
 }
 
 if (qnnLibsDir != null) {
-    val stageQnnLibs by tasks.registering(Sync::class) {
+    val stageQnnLibs = tasks.register<Sync>("stageQnnLibs") {
         from(qnnLibsDir) {
             include("**/libQnn*.so")
             eachFile { relativePath = RelativePath(true, name) }

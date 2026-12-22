@@ -218,3 +218,13 @@
 - Результат CI для этого этапа фиксируется после нового workflow.
 - Предупреждения Gradle/AGP legacy DSL, AUSBC Android API, SDK Manager CLI, Node actions и OpenCL CMake не подавлены и не считаются исправленными; их следует устранять отдельными совместимыми миграциями.
 - LAME `fabs(int)` и tautological array-pointer diagnostics требуют сверки с фактически собранными исходниками: предупреждающие строки CI #1049 не совпали с исходными line offsets upstream snapshot. Не делать текстовые замены по предположительным строкам.
+
+
+## Этап 2026-12-22 — дополнительная чистка предупреждений Gradle и LAME
+
+- Убран заведомо всегда истинный null-check для VBRTAGDATA.toc: это фиксированный массив, а наличие TOC в потоке уже проверено через TOC_FLAG. Уточнены устаревшие комментарии в заголовке.
+- В собственных Gradle scripts заменены deprecated Project.android на типизированные ApplicationExtension / LibraryExtension, устаревший delegated task registration — на tasks.register, а srcDir(...) — на directories.add(...).
+- Удалён устаревший android.sourceset.disallowProvider=false после перевода наших source-set путей на конкретные File entries. Совместимые флаги android.builtInKotlin=false и android.newDsl=false оставлены: их удаление требует отдельной миграции Kotlin plugin и AGP DSL.
+- GitHub Actions cache обновлён до actions/cache@v6, artifact upload — до actions/upload-artifact@v7 (Node.js 24). Сохранён include-hidden-files: true для compile_commands.json.
+- Не менялись production model weights/calibration dataset: предупреждение о 128 INT8 calibration images остаётся до получения >300 разнообразных calibration images и подтверждения mAP/recall. Не подавлялись сторонние AUSBC/Android deprecation warnings и OpenCL CMake developer warning.
+- Полный результат проверки всех изменений — workflow для коммита этого этапа; до его завершения не считать Gradle/API миграции подтверждёнными.

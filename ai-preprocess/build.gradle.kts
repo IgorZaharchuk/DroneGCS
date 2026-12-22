@@ -1,3 +1,5 @@
+import com.android.build.api.dsl.LibraryExtension
+
 plugins {
     id("com.android.library")
     id("org.jetbrains.kotlin.android")
@@ -5,7 +7,8 @@ plugins {
 
 val litertCcSdkDir = providers.gradleProperty("litert.cc.sdk").orNull
 
-android {
+val androidExtension = extensions.getByType<LibraryExtension>()
+androidExtension.apply {
     namespace = "ru.dronegcs.ai.preprocess"
     compileSdk = 37
     defaultConfig {

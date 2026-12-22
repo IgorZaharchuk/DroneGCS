@@ -55,9 +55,9 @@ androidExtension.apply {
         }
     }
 
-    sourceSets["main"].jniLibs.srcDir(trackerJniStage)
+    sourceSets["main"].jniLibs.directories.add(trackerJniStage.get().asFile)
     if (qnnLibsDir != null) {
-        sourceSets["main"].jniLibs.srcDir(qnnStage.get().asFile)
+        sourceSets["main"].jniLibs.directories.add(qnnStage.get().asFile)
     }
 }
 
