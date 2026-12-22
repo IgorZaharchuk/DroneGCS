@@ -31,7 +31,7 @@ The agreed functional taxonomy is:
 | Canonical ID (symbolic) | Label | Meaning |
 |---|---|---|
 | 0 | `person` | Person or group represented by a dataset instance |
-| 1 | `two_wheeler` | Bicycle, motorcycle, moped, scooter, tricycle and comparable light personal transport |
+| 1 | `light_vehicle` | Bicycle, motorcycle, moped, scooter, tricycle and comparable light personal transport |
 | 2 | `road_vehicle` | Car, van, truck, bus and comparable road vehicles |
 | 3 | `other_drone` | Other UAVs/drones |
 | 4 | `pole` | Poles and narrow upright supports |
@@ -43,12 +43,12 @@ The agreed functional taxonomy is:
 
 The numeric IDs above are **provisional contract examples**, not a declaration that existing model channel order already matches them. Freeze numeric IDs only in a versioned taxonomy manifest and model artifact metadata.
 
-**Naming note:** `two_wheeler` is the currently agreed name, but it includes tricycles. Before freezing the manifest, decide whether to retain this historical name or rename it to a semantically broader `light_vehicle` / `small_road_vehicle`. Do not change runtime IDs or labels implicitly during model export.
+**Naming note:** `light_vehicle` is the currently agreed name, but it includes tricycles. Before freezing the manifest, decide whether to retain this historical name or rename it to a semantically broader `light_vehicle` / `small_road_vehicle`. Do not change runtime IDs or labels implicitly during model export.
 
 ### VisDrone mapping
 
 - `pedestrian`, `people` → `person`
-- `bicycle`, `motor`, `tricycle`, `awning-tricycle` → `two_wheeler`
+- `bicycle`, `motor`, `tricycle`, `awning-tricycle` → `light_vehicle`
 - `car`, `van`, `truck`, `bus` → `road_vehicle`
 
 Keep original dataset class ID/name and optional subclass metadata alongside the canonical ID for training audit and per-source evaluation. Do not let source subclass distinctions leak into runtime association unless a measured threat-assessment benefit justifies it.
@@ -189,7 +189,7 @@ A migration gate is not passed by model-card metrics or CI alone. It requires da
 ## 10. Migration sequence
 
 ### Gate 0 — contract and provenance
-- Approve taxonomy naming and freeze numeric IDs/version.
+- Taxonomy naming is approved: `light_vehicle`. Freeze numeric IDs/version in the versioned manifest.
 - Select candidate training data and document license/access/derivative/redistribution rights.
 - Freeze model manifest schema and adapter conformance tests.
 - Decide whether preserving the current YOLO26n P3 contract is feasible.
