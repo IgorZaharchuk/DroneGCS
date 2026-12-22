@@ -537,7 +537,7 @@ class CameraAiTestActivity : ComponentActivity() {
                                 "viewport=${previewView.width}x${previewView.height}; ae_fps=$requestedFpsRange; " +
                                 "timestamp_source=$cameraTimestampSource; rotation=$cameraDisplayRotationDegrees")
                         statusView.text =
-                            "Phone camera AI test\nVisDrone detector pending validated model export…\n" +
+                            "Phone camera AI test\nVerified VisDrone model missing or HTP initialization failed. Import it from the UVC Test Lab panel.\n" +
                             "Requested 1920×1080; negotiated Preview=$actualPreviewSize, " +
                             "Analysis=$actualAnalysisSize; AE FPS range=$requestedFpsRange."
                     } catch (error: Exception) {
