@@ -857,3 +857,10 @@
 - The active VisDroneDetector remains a deliberate readiness gate, not a working inference backend. The uploaded YOLO26s VisDrone checkpoint has been re-confirmed in the workspace by SHA-256, but no safe ONNX export or P3/HTP/device validation has been completed. The old EdgeFirst inspection workflow is a separate candidate inspection and is not evidence that the user's YOLO26s checkpoint is export-ready.
 - Added a temporary GitHub Actions cleanup workflow with Actions-write permission scoped to one job. It found and deleted all four remaining legacy COCO YOLO26n model cache entries (the two retired FP32 P3 and two W8A8 P3 keys). The cleanup job completed successfully; QAIRT, Android SDK, and AUSBC caches were not targeted.
 - The temporary cache-cleanup workflow is removed after its successful one-time run; only its audit result remains in this work log.
+## 2026-12-22 — Preserve VisDrone source subclasses on NMS recovery
+
+- Review of the Rust tracker output showed that regular matched hits carry a detection index, but NMS-recovered hits intentionally return `detectionIndex = -1`. The first metadata integration therefore retained the prior source subclass for recovery hits and could miss a genuine source-class transition.
+- Added a conservative recovery-candidate resolver in `ai-core`: it requires matching confidence, the same canonical class group, minimum IoU 0.25, and an unambiguous best-IoU margin of 0.05. Ambiguous or unsupported matches do not guess a source subclass.
+- The LiteRT tracker adapter now resolves source subclass metadata for recovered hits and records valid transitions in the same bounded track history. Native association still uses canonical class IDs; original source classes remain metadata only.
+- Added unit tests for successful recovery matching, ambiguous overlapping candidates, and confidence mismatch. Android CI is required to validate the Kotlin changes; no local Gradle/Android build has been claimed.
+- Commits: `ca13175` (recovery source-class resolver), `4a2aa67` (tests), `d857cbd` (LiteRT adapter integration).
