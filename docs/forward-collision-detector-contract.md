@@ -835,3 +835,42 @@ Do not publish a fully populated production manifest yet: checkpoint SHA-256/rev
 ### Schema refinement
 
 The schema now permits NCH layouts for channel-first detection tensors and symbolic A/K/D dimensions for candidate/row/descriptor axes. A three-dimensional [N,C,A] tensor must not be mislabeled as generic NC.
+
+
+## 13. VisDrone migration decision — 2026-12-22
+
+**Decision:** VisDrone2019-DET is the primary labeled detection dataset for the replacement detector in both Test Lab and Production. COCO is no longer the target taxonomy or calibration source for this detector.
+
+### Training and label policy
+
+- Train/fine-tune a new detector against the original 10 VisDrone-DET source classes. A COCO-pretrained checkpoint may be used only as an initialization checkpoint if provenance and license terms are recorded; it does not make the resulting detector a COCO detector. The final classification head, training labels, validation metrics and deployment manifest must describe VisDrone.
+- Do not use COCO128 or COCO labels for VisDrone model calibration. INT8 calibration must use a pinned, representative sample from the approved VisDrone training distribution (or separately approved forward-FPV data), with source IDs and hashes recorded.
+- Preserve the original VisDrone class ID/name through evaluation and export metadata. Map source scores to the approved canonical classes **before class-aware NMS and tracker association**:
+  - pedestrian + people → person
+  - bicycle + motor + tricycle + awning-tricycle → light_vehicle
+  - car + van + truck + bus → road_vehicle
+- The adapter must combine source-class scores into canonical scores using a documented, tested rule (initial candidate: maximum source score per canonical class); retain the winning source class as audit metadata. Do not silently relabel after NMS.
+- VisDrone does not train the remaining FPV obstacle classes (other_drone, pole, wire, branch, tree, wall, fence). These remain explicitly unsupported by the VisDrone-only detector until independently sourced/annotated forward-FPV data is added. Do not fabricate labels or claim full obstacle coverage.
+
+### Dataset provenance and rights
+
+- Pin the exact VisDrone2019-DET archive/source revision, split, file inventory and per-archive SHA-256. Keep train/validation/test-dev separated; do not use test-dev for training or calibration.
+- The official VisDrone repository and current Ultralytics dataset documentation do not state a clear dataset license for VisDrone2019-DET. Non-commercial intent alone is not a license grant. Record the rights/access terms obtained from the dataset owner before redistributing images, annotations or derived dataset bundles.
+- Record Ultralytics/framework/exporter versions and the license terms applicable to training code and resulting artifacts separately from dataset rights.
+- References: https://github.com/VisDrone/VisDrone-Dataset and https://docs.ultralytics.com/datasets/detect/visdrone/
+
+### Model/export/runtime acceptance
+
+- Do not assume a 14-channel detection tensor, a particular tensor layout, a 64-channel P3 tensor, or the legacy P3 INT8 scale. Inspect the actual exported artifact and generate its manifest from measured tensor metadata.
+- Prefer preserving the current P3 64-channel / 256-value descriptor contract only if the VisDrone-trained export actually supplies it and quality/HTP tests pass. Otherwise version the descriptor contract and revalidate tracker association; no truncation, padding or reinterpretation.
+- Verify deterministic inference, raw output semantics, canonical score aggregation, pre-NMS mapping, NMS, P3 sampling, tracker identity and HTP-only execution on the target Fold 7.
+- Compare 960 and 1280 profiles on the same held-out data, reporting per-source and canonical metrics, small-object recall, false positives and tracking continuity.
+
+### Staged rollout
+
+1. **Gate 0 — dataset and training contract:** complete provenance/rights audit, pin splits, implement a read-only VisDrone annotation audit and deterministic conversion tests, freeze taxonomy/manifest semantics.
+2. **Gate 1 — Test Lab candidate:** train/export the VisDrone model, add manifest-driven adapter and conformance tests, validate P3/tracker/HTP and physical Fold 7 performance. Production remains on its current artifact during this gate.
+3. **Gate 2 — Production cutover plan:** after Gate 1 passes, prepare a separate, reviewable Production diff and rollback plan. The user's direction authorizes VisDrone as the target for Production too, but does not authorize an unverified or automatic cutover.
+4. **Gate 3 — controlled Production rollout:** perform only after the cutover plan and evidence are reviewed; preserve the old artifact for rollback until acceptance.
+
+No model weights, dataset files, runtime code, Gradle configuration, workflow, APK or Production behavior are changed by recording this decision.
