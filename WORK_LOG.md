@@ -1543,3 +1543,10 @@
 - В финальной проверке Colab notebook обнаружен и исправлен отсутствовавший `zipfile` import в ячейке упаковки model+manifest. Уточнён текст: runtime adapter уже реализован в Test Lab, но экспорт/импорт на фактической W8A8 модели ещё не проверены.
 - Code HEAD с этой поправкой: `4bece595bba43920804fab2c419fe755a5510be1`.
 - Новый workflow для последнего HEAD ожидает запуска/завершения; до проверки jobs статус остаётся unverified. Предыдущий run `51182079684` относился к HEAD до этой notebook-only поправки.
+
+
+### CI расширен до фактической проверки извлечения кадров
+
+- Workflow теперь после проверки SHA-256 исходного Testvideo запускает ffmpeg extractor на том же файле из CI assets, создаёт calibration/evaluation manifests во временном каталоге runner и выполняет полный audit. Извлечённые изображения не коммитятся и не публикуются как artifacts.
+- Это должно подтвердить точные 300 + 300 кадров, timestamps и disjointness на реальном pinned MP4, а не только синтаксис Python. W8A8 export всё равно требует приватный checkpoint и запускается отдельно в Colab.
+- Изменение workflow: commit `35d811800cc1c76b1adfebb76233783cbadf798b`. Результат CI для него ещё не получен.
