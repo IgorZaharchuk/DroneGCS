@@ -19,6 +19,8 @@ SCHEMA = "dronegcs.visdrone-calibration.v1"
 MIXED_SOURCES = {"visdrone", "walksnail_uvc"}
 INTERSECTION_SOURCE = "intersection_video"
 INTERSECTION_PROFILE = "intersection-single-video-v1"
+INTERSECTION_VIDEO_SHA256 = "5fde84dc63832eb28099b0ed3b690896479feca7ce43d69e339b5fe7c1ea3f42"
+INTERSECTION_VIDEO_BYTES = 20549518
 MINIMUM_FRAMES = 300
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 PREPROCESSING_PROFILE = {
@@ -133,12 +135,16 @@ def load_and_audit_manifest(path: Path, *, minimum_frames: int = MINIMUM_FRAMES)
         heldout = manifest.get("held_out")
         if not isinstance(video, dict) or not isinstance(segment, dict) or not isinstance(heldout, dict):
             raise ValueError("Intersection manifest requires source_video, calibration_segment and held_out")
-        if video.get("id") != "testvideo-v1.mp4" or not isinstance(video.get("sha256"), str):
-            raise ValueError("Unexpected intersection source video identity")
+        if (video.get("id") != "testvideo-v1.mp4" or
+            video.get("sha256") != INTERSECTION_VIDEO_SHA256 or
+            video.get("bytes") != INTERSECTION_VIDEO_BYTES):
+            raise ValueError("Unexpected intersection source video identity or checksum")
         if segment != {"start_ms": 0, "end_ms": 15000, "target_frames": 300, "sampling_fps": 20}:
             raise ValueError("Calibration segment must be exactly 0..15 seconds at 20 FPS")
         if len(audited) != 300:
             raise ValueError("Intersection calibration must contain exactly 300 frames")
+        if [frame["timestamp_ms"] for frame in audited] != list(range(0, 15000, 50)):
+            raise ValueError("Calibration frames must be sampled at 20 FPS across [0,15)s")
         heldout_path = (manifest_path.parent / str(heldout.get("manifest", ""))).resolve(strict=True)
         if manifest_path.parent not in heldout_path.parents:
             raise ValueError("Held-out manifest must remain inside the calibration bundle")
@@ -152,6 +158,8 @@ def load_and_audit_manifest(path: Path, *, minimum_frames: int = MINIMUM_FRAMES)
             raise ValueError("Held-out set must come from the same single intersection video")
         if len(heldout_frames) != 300:
             raise ValueError("Held-out set must contain exactly 300 frames")
+        if [frame["timestamp_ms"] for frame in heldout_frames] != list(range(20000, 35000, 50)):
+            raise ValueError("Held-out frames must be sampled at 20 FPS across [20,35)s")
         if ids & heldout_ids or digests & heldout_digests:
             raise ValueError("Calibration and held-out frames overlap")
         heldout_segment = heldout_data.get("evaluation_segment")
