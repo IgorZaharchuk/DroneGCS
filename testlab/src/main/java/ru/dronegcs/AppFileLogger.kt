@@ -16,7 +16,9 @@ import java.util.concurrent.TimeUnit
 import java.util.logging.FileHandler
 import java.util.logging.Level
 import java.util.logging.Logger
-import java.util.logging.SimpleFormatter
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * Compact, asynchronous diagnostics.
@@ -116,7 +118,11 @@ object AppFileLogger {
                 FILE_COUNT,
                 true,
             )
-            handler.formatter = SimpleFormatter()
+            handler.formatter = object : java.util.logging.Formatter() {
+                private val timestamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
+                override fun format(record: java.util.logging.LogRecord): String =
+                    "${timestamp.format(Date(record.millis))} ${record.level.name} ${record.message}\n"
+            }
             handler.level = Level.ALL
             logger.addHandler(handler)
             fileLogger = logger
