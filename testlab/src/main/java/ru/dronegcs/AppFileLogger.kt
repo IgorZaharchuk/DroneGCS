@@ -35,6 +35,7 @@ object AppFileLogger {
     private const val MAX_FILE_BYTES = 4 * 1024 * 1024
     private const val FILE_COUNT = 3
     private const val DOWNLOAD_NAME = "dronegcs-live.log"
+    private val DOWNLOAD_NAMES = listOf("dronegcs-live.log", "dronegcs-1.log", "dronegcs-2.log")
 
     private val executor: ScheduledExecutorService =
         Executors.newSingleThreadScheduledExecutor { runnable ->
@@ -144,19 +145,30 @@ object AppFileLogger {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         try {
             handler.flush()
-            val source = File(logDirectory(context), "dronegcs-0.log")
-            if (!source.isFile) return
+            val directory = logDirectory(context)
             val prefs = preferences(context)
-            var uri = prefs.getString(PREF_DOWNLOAD_URI, null)?.let(Uri::parse)
-            if (uri == null || !canWrite(context, uri)) {
-                uri = createDownloadLog(context)
-                prefs.edit().putString(PREF_DOWNLOAD_URI, uri.toString()).apply()
+            for (index in 0 until FILE_COUNT) {
+                val source = File(directory, "dronegcs-$index.log")
+                val preferenceKey = "$PREF_DOWNLOAD_URI.$index"
+                val savedUri = prefs.getString(preferenceKey, null)?.let(Uri::parse)
+                if (!source.isFile) {
+                    if (savedUri != null) {
+                        runCatching { context.contentResolver.delete(savedUri, null, null) }
+                        prefs.edit().remove(preferenceKey).apply()
+                    }
+                    continue
+                }
+                var uri = savedUri
+                if (uri == null || !canWrite(context, uri)) {
+                    uri = createDownloadLog(context, DOWNLOAD_NAMES[index])
+                    prefs.edit().putString(preferenceKey, uri.toString()).apply()
+                }
+                context.contentResolver.openOutputStream(uri, "wt")?.use { output ->
+                    FileInputStream(source).use { input -> input.copyTo(output) }
+                } ?: error("Unable to publish ${source.name} to Downloads")
             }
-            context.contentResolver.openOutputStream(uri, "wt")?.use { output ->
-                FileInputStream(source).use { input -> input.copyTo(output) }
-            } ?: error("Unable to open Downloads log output")
         } catch (error: Throwable) {
-            Log.e(TAG, "Unable to publish diagnostic log to Download/DroneGCS", error)
+            Log.e(TAG, "Unable to publish diagnostic logs to Download/DroneGCS", error)
         }
     }
 
@@ -165,9 +177,9 @@ object AppFileLogger {
             context.contentResolver.openOutputStream(uri, "wa")?.use { true } ?: false
         }.getOrDefault(false)
 
-    private fun createDownloadLog(context: Context): Uri {
+    private fun createDownloadLog(context: Context, displayName: String): Uri {
         val values = ContentValues().apply {
-            put(MediaStore.Downloads.DISPLAY_NAME, DOWNLOAD_NAME)
+            put(MediaStore.Downloads.DISPLAY_NAME, displayName)
             put(MediaStore.Downloads.MIME_TYPE, "text/plain")
             put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/DroneGCS")
             put(MediaStore.Downloads.IS_PENDING, 1)
