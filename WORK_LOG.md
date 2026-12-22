@@ -1309,3 +1309,10 @@
 - Локальная C++/Kotlin/Gradle сборка, unit tests и запуск на Galaxy Z Fold 7 в этой сессии не выполнялись. Это пока статически проверенные изменения, а не доказательство корректной работы на GPU.
 - Следующий шаг: дождаться Android CI на новом HEAD, затем запустить GMC camera-motion qualification и VisDrone video benchmark на Fold 7. Проверить CSV: gpuTimestampMs должен содержать отдельные corner, sorting, pyramid, scharr, lk; dispatches должен содержать положительные counts для всех пяти stages на измеряемых кадрах. Сверить GPU timing с реальными runtime логами.
 - PR #15 остаётся open/Draft/unmerged. Не сливать без явной команды пользователя «сливаем».
+
+
+### Follow-up: explicit queue completion and timestamp validation
+- Native GMC timing payload now starts with gpuSubmit=ok and gpuFence=signaled; these markers are emitted only after vkQueueSubmit and vkWaitForFences both succeed and timestamp query results are read successfully.
+- The corner stage is named cornerResponse in the payload. The GMC qualification validates all five stage timestamps (cornerResponse, sorting, pyramid, Scharr, LK) and requires positive dispatch counts for cornerResponse, sort, pyramid, Scharr and LK on measured frames.
+- Follow-up commits: a72dac233e2c5ead7cedfedac5782965ba216568 (explicit GPU submit/fence markers and stage label); 79f30e385141f888ce398d3587a568a65a63e181 (test requires submit/fence proof and all five stage timestamps).
+- Android CI run #1209 (51163869994) for the latest branch HEAD is pending. No compile or device pass is claimed until it completes.
