@@ -505,3 +505,26 @@
 - Код, labels, веса, APK и runtime этим документационным решением не менялись. Android build/CI не запускались: изменение только Markdown, что соответствует принятому правилу проекта.
 - PR #15 остаётся без слияния; сливать только после отдельной команды пользователя «сливаем».
 
+
+
+## Этап 2026-12-22 — единый detector / threat contract
+
+### Документ подготовлен
+- Добавлен `docs/forward-collision-detector-contract.md` (commit `a1ff3d69bf61b802ffe34f843aeff809f6b2a6f6`).
+- Зафиксированы назначение Forward Collision Perception, canonical taxonomy и VisDrone mapping, требования к versioned model manifest, input/output tensor contract, canonical mapping до class-aware NMS, P3/descriptor/tracker compatibility, threat assessment, resource scheduling, метрики и последовательные acceptance gates.
+- Спецификация охватывает общий целевой контракт для Test Lab и Production, но не означает, что миграция уже выполнена или что Production cutover разрешён к немедленному запуску.
+- Указано, что нынешние P3 64 channels / descriptor 256 / INT8 scale 0.020, zero-point -114 — ограничения текущей реализации, а не универсальные свойства новой модели. Их нужно описывать в manifest и проверять на целевом HTP.
+- Указано, что threat assessment ещё отсутствует в runtime: текущие detection/tracking/GMC не дают сами по себе validated 3D swept-volume collision prediction.
+- Зафиксирована последовательность: Gate 0 contract/provenance → Gate 1 Test Lab adapter + physical validation → Gate 2 отдельный Production plan и approval → Gate 3 Production rollout.
+- `two_wheeler` сохранён как ранее согласованное имя, но отмечена семантическая неоднозначность из-за включения трициклов. До фиксации taxonomy manifest требуется отдельно решить, оставить его или переименовать в `light_vehicle` / `small_road_vehicle`; самовольно менять runtime taxonomy нельзя.
+
+### Проверки и статус
+- Перед записью сверены branch HEAD и актуальный WORK_LOG. Исходный HEAD: `86308372bcacb119247507c5ad3e03f797735efe`.
+- Спецификация добавлена отдельным Markdown-файлом; код, labels, model weights, Gradle, workflow, APK и runtime не менялись.
+- Android build / CI не запускались: этап docs-only, по принятому правилу проекта сборка не требуется.
+- Физические проверки на Galaxy Z Fold 7 не выполнялись.
+- PR #15 остаётся draft/open и не слит; слияние только по явной команде пользователя «сливаем».
+
+### Следующий шаг
+- Согласовать имя canonical класса для малых/лёгких транспортных средств (`two_wheeler` или более точное `light_vehicle`).
+- Затем перейти к Gate 0: уточнить manifest schema и conformance tests на основе текущих реальных tensor outputs/HTP экспортёров, не меняя Production runtime.
