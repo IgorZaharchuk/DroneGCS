@@ -271,7 +271,7 @@ object VulkanYuvPreprocessor {
 
     /**
      * Samples four P3 feature-map points per detection from the most recent HTP inference.
-     * Coordinates are in the 120x120 stride-8 feature grid; output is [detection, point, channel].
+     * Coordinates are in the inputSize/8 stride-8 grid (128x128 for VisDrone 1024); output is [detection, point, channel].
      */
     fun sampleP3Features(points: FloatArray, features: FloatArray): String =
         nativeSampleP3Features(points, features)
@@ -307,7 +307,7 @@ object VulkanYuvPreprocessor {
         )
     } else "FAIL | YUYV input must be a direct ByteBuffer"
 
-    /** Three CameraX YUV420 planes -> Vulkan CHW FP32 -> one FastRPC HTP input copy. */
+    /** Three CameraX YUV420 planes -> Vulkan CHW FP32 -> one FastRPC HTP input copy. Plane positions may be advanced to a source crop origin. */
     fun runReducedCopyYuv420Htp(
         yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
         uBuffer: ByteBuffer, uPosition: Int, uLimit: Int, uRowStride: Int, uPixelStride: Int,
