@@ -1350,3 +1350,35 @@
 ### Дополнение: ротационные сегменты в Downloads
 - Публикация в `Download/DroneGCS` расширена на все три сегмента ротации (4 MiB каждый), а не только на активный. URI сохраняются отдельно для каждого сегмента; существующий URI прежнего `dronegcs-live.log` мигрируется при первом обновлении. Исходная ротация app-private остаётся источником данных.
 - Последний source commit: `4363b392bb4b15554191e46c95a9e9ecc6bab1a7`. CI для этого последнего изменения ещё ожидает запуска/завершения; не считать сборку подтверждённой до результата.
+
+
+## Этап 2026-12-23 — периодическая телеметрия устройства через RootCore
+
+### Сделано в коде (CI и устройство ещё не подтверждены)
+- Добавлен `DeviceTelemetryManager` в Test Lab. Сэмплирование каждые 5 секунд на протяжении активности UVC экрана; при выключенном file logging сбор/запись пропускается.
+- Подключён уже имеющийся submodule `external/Android-RootCore`, закреплённый на commit `5124a3c6659a0a686761a977a59c99fb3b2215cc` (RootCore 0.13.0). Новая копия или повторная зависимость не добавлялись.
+- Добавлен root-side `RootTelemetryReader`: только чтение заранее заданных `/proc` и sysfs интерфейсов; нет параметра произвольного пути и нет запуска shell-команд.
+- RootCore policy выдаёт только `CREATE` и `INVOKE`, без `READ` и `WRITE`. RootCore сам по себе не является sandbox для вызовов: вызываемый код приложения доверенный, поэтому root helper должен оставаться фиксированным и read-only.
+- Логируются:
+  - CPU total/per-core utilization по разнице счётчиков `/proc/stat`;
+  - CPU cpufreq текущие значения по CPU/policy (sysfs raw kHz);
+  - app CPU time, нормализованный на число ядер;
+  - app PSS и system total/available RAM;
+  - Adreno/KGSL utilization: прямой `gpu_busy_percentage`, иначе delta `gpubusy`, если интерфейс доступен;
+  - GPU current frequency как raw значение с источником;
+  - GPU/HTP/NPU devfreq counters/frequency/governor/load там, где драйвер их публикует; busy/total delta используется для utilization, если оба счётчика есть;
+  - thermal zone type/temp (raw значения и имена зон), Android thermal status и battery temperature.
+- При недоступности root-прав или конкретного sysfs интерфейса записывается `unavailable`; RootCore повторно запрашивается не чаще одного раза за 30 секунд. Первое root-разрешение может показать запрос менеджера root.
+- Для Android thermal status добавлен отдельный callback: изменение логируется сразу, не ожидая очередного 5-секундного snapshot.
+- Телеметрия подключена к lifecycle `UvcCaptureActivity`; Test Lab only. Production APK/Activity не изменялись.
+
+### Ограничения до проверки на устройстве
+- Наличие конкретных KGSL/devfreq/HTP sysfs nodes на SM8750 не подтверждено этим изменением. Если драйвер не экспортирует счётчик, лог честно покажет `unavailable`; GPU/HTP цифры не синтезируются.
+- `gpu_freq_raw` и thermal zone temperatures сохраняются как raw sysfs значения вместе с источником/именем зоны; единицы/семантику конкретного драйвера нужно подтвердить на Fold 7.
+- RootCore root grant, загрузка класса из app ClassLoader, чтение реальных KGSL/HTP nodes, стабильность Binder сэмплирования и накладные расходы ещё не проверены на физическом Z Fold 7.
+- На момент записи Android CI run #1231 (`51176104533`) был pending. Успешная компиляция/сборка для этого кода пока не заявляется.
+
+### Следующий шаг
+- Дождаться CI #1231; исправить compile/test failures, если появятся.
+- Установить Test Lab APK на SM-F966B, выдать RootCore разрешение и проверить лог: root uid, cpu/per-core, KGSL utilization/frequency, devfreq HTP, thermal zones, RAM.
+- По фактическому выводу sysfs уточнить whitelist и подписи/единицы счётчиков. Не объявлять GPU/HTP telemetry complete, пока конкретные метрики не подтверждены на устройстве.
