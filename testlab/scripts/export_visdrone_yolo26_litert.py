@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Export a VisDrone YOLO26 checkpoint to a two-output LiteRT model.
+"""Export a VisDrone YOLO26 checkpoint as FP32 reference or calibrated W8A8 LiteRT.
 
 The checkpoint is loaded with PyTorch's restricted weights-only unpickler.
 No checkpoint code is executed through weights_only=False. The export returns:
@@ -165,7 +165,7 @@ def load_checkpoint(path: Path, expected_sha256: str):
     return model, actual_sha256
 
 
-def build_export_wrapper(base_model):
+def build_export_wrapper(base_model, *, imgsz: int, normalize_detection_coordinates: bool = False):
     import torch
     from torch import nn
 
@@ -173,6 +173,8 @@ def build_export_wrapper(base_model):
         def __init__(self, model):
             super().__init__()
             self.model = model
+            self.imgsz = imgsz
+            self.normalize_detection_coordinates = normalize_detection_coordinates
 
         def forward(self, image):
             result = self.model(image)
@@ -192,10 +194,67 @@ def build_export_wrapper(base_model):
                 raise RuntimeError("Expected three YOLO26 detection feature levels")
             p3 = features[0]
             raw_detections = self.model.model[-1]._inference(one2one)
+            if self.normalize_detection_coordinates:
+                # A single INT8 activation scale must not let 0..1024 box values
+                # erase the much smaller 0..1 class-score channels.
+                coordinates = raw_detections[:, :4] / float(self.imgsz)
+                raw_detections = torch.cat((coordinates, raw_detections[:, 4:]), dim=1)
             return raw_detections, p3
 
     return _DetectionAndP3(base_model).eval()
 
+
+
+def load_w8a8_calibration_samples(manifest_path: Path, imgsz: int):
+    """Load audited RGB images using the runtime's bottom-centred square crop."""
+    import numpy as np
+    from PIL import Image
+
+    from audit_visdrone_calibration import load_and_audit_manifest
+
+    audit = load_and_audit_manifest(manifest_path)
+    root = Path(audit["manifest_path"]).parent
+    samples = []
+    for frame in audit["frames"]:
+        image_path = (root / frame["image"]).resolve(strict=True)
+        with Image.open(image_path) as source:
+            image = source.convert("RGB")
+            width, height = image.size
+            side = min(width, height)
+            left = (width - side) // 2
+            top = height - side
+            square = image.crop((left, top, left + side, top + side))
+            resized = square.resize((imgsz, imgsz), Image.Resampling.BILINEAR)
+            pixels = np.asarray(resized, dtype=np.float32) / 255.0
+        chw = np.transpose(pixels, (2, 0, 1))[None, ...].copy()
+        samples.append({"args_0": chw})
+    return samples, audit
+
+
+def quantize_static_w8a8(source_model: Path, output_model: Path, calibration_samples) -> None:
+    """Apply LiteRT's calibrated static INT8 weights + INT8 activations recipe."""
+    try:
+        from ai_edge_quantizer import qtyping, quantizer, recipe
+    except ImportError as error:
+        raise RuntimeError(
+            "W8A8 export requires the pinned ai-edge-quantizer package; "
+            "install testlab/scripts/requirements-visdrone-export.txt"
+        ) from error
+
+    qt = quantizer.Quantizer(str(source_model))
+    qt.load_quantization_recipe(recipe.static_wi8_ai8())
+    # Keep graph boundary tensors FP32: Vulkan preprocessing and the existing
+    # FastRPC/P3 ABI currently exchange FP32 buffers. Internal graph ops are W8A8.
+    for operation in (qtyping.TFLOperationName.INPUT, qtyping.TFLOperationName.OUTPUT):
+        qt.update_quantization_recipe(
+            regex=".*",
+            operation_name=operation,
+            algorithm_key=recipe.AlgorithmName.NO_QUANTIZE,
+        )
+    calibration_result = qt.calibrate({"serving_default": calibration_samples})
+    qt.quantize(calibration_result=calibration_result).export_model(
+        str(output_model), overwrite=True
+    )
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -203,12 +262,18 @@ def main() -> int:
     parser.add_argument("--expected-sha256", required=True)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--imgsz", type=int, default=1024)
+    parser.add_argument("--precision", choices=("fp32", "w8a8"), default="fp32")
+    parser.add_argument("--calibration-manifest", type=Path)
     args = parser.parse_args()
 
     if args.imgsz < 32 or args.imgsz % 32:
         parser.error("--imgsz must be a positive multiple of 32")
     if not args.checkpoint.is_file():
         parser.error(f"Checkpoint does not exist: {args.checkpoint}")
+    if args.precision == "w8a8" and args.calibration_manifest is None:
+        parser.error("--calibration-manifest is required for W8A8")
+    if args.precision == "fp32" and args.calibration_manifest is not None:
+        parser.error("--calibration-manifest is only valid with --precision w8a8")
 
     try:
         import torch
@@ -224,7 +289,11 @@ def main() -> int:
     base_model, checkpoint_sha256 = load_checkpoint(
         args.checkpoint.resolve(), args.expected_sha256
     )
-    wrapper = build_export_wrapper(base_model)
+    wrapper = build_export_wrapper(
+        base_model,
+        imgsz=args.imgsz,
+        normalize_detection_coordinates=args.precision == "w8a8",
+    )
     example = torch.zeros((1, 3, args.imgsz, args.imgsz), dtype=torch.float32)
 
     with torch.inference_mode():
@@ -234,7 +303,15 @@ def main() -> int:
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     edge_model = litert_torch.convert(wrapper, (example,))
-    edge_model.export(args.output)
+    intermediate = args.output.with_name(args.output.stem + ".fp32-intermediate.tflite")
+    edge_model.export(intermediate if args.precision == "w8a8" else args.output)
+    calibration_audit = None
+    if args.precision == "w8a8":
+        calibration_samples, calibration_audit = load_w8a8_calibration_samples(
+            args.calibration_manifest.resolve(), args.imgsz
+        )
+        quantize_static_w8a8(intermediate, args.output, calibration_samples)
+        intermediate.unlink()
 
     # Inspect the actual exported LiteRT graph rather than assuming output
     # names, dtypes, dimensions or quantization from the PyTorch wrapper.
@@ -277,6 +354,17 @@ def main() -> int:
 
     inputs = [describe(item) for item in input_details]
     outputs = [describe(item) for item in output_details]
+    if inputs[0]["dtype"] != "float32":
+        raise RuntimeError(f"Expected FP32 graph input for the existing Vulkan/FastRPC ABI, got {inputs[0]['dtype']}")
+    if any(item["dtype"] != "float32" for item in outputs):
+        raise RuntimeError("Detection and P3 graph outputs must remain FP32 for the existing native ABI")
+    tensor_details = interpreter.get_tensor_details()
+    internal_int8_tensors = [
+        describe(item) for item in tensor_details
+        if str(item["dtype"]) == "<class 'numpy.int8'>"
+    ]
+    if args.precision == "w8a8" and not internal_int8_tensors:
+        raise RuntimeError("W8A8 recipe produced no internal INT8 tensors; refusing false-positive export")
     detection_outputs = [
         item for item in outputs
         if len(item["shape"]) == 3 and item["shape"][0] == 1 and item["shape"][1] == 14
@@ -302,6 +390,17 @@ def main() -> int:
 
     manifest = {
         "format": "DroneGCS VisDrone YOLO26 detection+P3 LiteRT export",
+        "profile": "visdrone-yolo26s-1024-w8a8" if args.precision == "w8a8" else "visdrone-yolo26s-1024-fp32-reference",
+        "precision": args.precision,
+        "quantization": {
+            "scheme": "static_wi8_ai8" if args.precision == "w8a8" else "none",
+            "graph_boundary_dtype": "float32",
+            "internal_int8_tensor_count": len(internal_int8_tensors),
+            "internal_int8_tensors": internal_int8_tensors,
+            "calibration_manifest_sha256": calibration_audit["manifest_sha256"] if calibration_audit else None,
+            "calibration_frame_count": calibration_audit["frame_count"] if calibration_audit else 0,
+            "calibration_source_counts": calibration_audit["source_counts"] if calibration_audit else {},
+        },
         "checkpoint_sha256": checkpoint_sha256,
         "ultralytics_version": "8.4.90",
         "input": inputs[0],
@@ -314,12 +413,12 @@ def main() -> int:
             "width": args.imgsz,
         },
         "preprocessing": {
-            "source": "packed YUYV",
-            "color_conversion": "BT.601 limited-range YUYV to RGB",
+            "source": "packed YUYV or RGB calibration frame",
+            "color_conversion": "BT.601 limited-range YUYV to RGB at runtime; RGB calibration images are already RGB",
             "tensor_layout": "NCHW",
-            "resize": "bilinear half-pixel",
-            "letterbox": "centered",
-            "pad_value_default": 114.0 / 255.0,
+            "crop": "bottom-centred square, matching SourcePixelCrop.bottomCenteredSquare",
+            "resize": "bilinear half-pixel to 1024x1024",
+            "normalization": "RGB float32 [0,1]",
         },
         "outputs": {
             "detections": detection_outputs[0],
@@ -327,7 +426,7 @@ def main() -> int:
                 "layout": "NCHW",
                 "shape_semantics": "[1, 4+10, N]",
                 "box_format": "xyxy",
-                "box_units": "model_pixels",
+                "box_units": "normalized_0_1" if args.precision == "w8a8" else "model_pixels",
                 "scores": "sigmoid probabilities",
                 "nms": "not applied",
                 "branch": "one2one",
