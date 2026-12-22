@@ -32,6 +32,7 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import androidx.fragment.app.FragmentActivity
+import androidx.activity.result.contract.ActivityResultContracts
 import com.jiangdg.ausbc.MultiCameraClient
 import com.jiangdg.ausbc.base.CameraFragment
 import com.jiangdg.ausbc.camera.CameraUVC
@@ -471,6 +472,20 @@ class UvcCaptureFragment : CameraFragment() {
     @Volatile private var aiLastResultCount = 0L
     private lateinit var previewView: AspectRatioTextureView
 
+    private val modelImportLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && isAdded) {
+            try {
+                val model = VisDroneModelStore.import(requireContext(), uri)
+                Toast.makeText(requireContext(), "VisDrone модель проверена и импортирована", Toast.LENGTH_LONG).show()
+                AppFileLogger.log(requireContext(), "visdrone_model_import", "sha256=${VisDroneModelStore.EXPECTED_SHA256}; bytes=${model.length()}")
+                startUsbAiProcessor()
+            } catch (error: Throwable) {
+                AppFileLogger.log(requireContext(), "visdrone_model_import_failed", error.message ?: error.javaClass.simpleName, "ERROR")
+                Toast.makeText(requireContext(), "Импорт модели отклонён: ${error.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val frameCount = AtomicLong(0)
     private val aiFrameBufferPool = UvcNv21BufferPool()
@@ -827,7 +842,16 @@ class UvcCaptureFragment : CameraFragment() {
                 showDiagnosticsButton.visibility = View.VISIBLE
             }
         }
+        val importModelButton = Button(context).apply {
+            text = "Модель"
+            textSize = 10f
+            minHeight = dp(40)
+            minWidth = dp(58)
+            setPadding(dp(5), 0, dp(5), 0)
+            setOnClickListener { modelImportLauncher.launch(arrayOf("*/*")) }
+        }
         panelHeader.addView(panelTitle)
+        panelHeader.addView(importModelButton)
         panelHeader.addView(copyDiagnosticsButton)
         panelHeader.addView(hideDiagnosticsButton)
         val panelContent = LinearLayout(context).apply {
@@ -1012,9 +1036,17 @@ class UvcCaptureFragment : CameraFragment() {
         aiResultCount.set(0)
         aiLastResultAtMs = SystemClock.elapsedRealtime()
         aiLastResultCount = 0
-        aiStatsText.text = "USB AI: VisDrone runtime is gated pending validated model export…"
-        AppFileLogger.log(requireContext(), "uvc_ai_initializing", "generation=$generation; model=VisDrone-DET; backend=LiteRT/HTP pending validated export")
-        val detector = VisDroneDetector { stage ->
+        val modelFile = VisDroneModelStore.modelFile(requireContext())
+        aiStatsText.text = if (modelFile.isFile) {
+            "USB AI: initializing VisDrone YOLO26s / HTP…"
+        } else {
+            "USB AI: import the verified VisDrone YOLO26s .tflite model using the Model button."
+        }
+        AppFileLogger.log(requireContext(), "uvc_ai_initializing", "generation=$generation; model=VisDrone-YOLO26s; backend=FastRPC HTP + P3 + Rust tracker")
+        val detector = VisDroneDetector(
+            modelPath = modelFile.absolutePath,
+            nativeLibraryDir = requireContext().applicationInfo.nativeLibraryDir,
+        ) { stage ->
             AppFileLogger.log(requireContext(), "uvc_ai_initialization_stage", "generation=$generation; $stage")
         }
         aiFrameProcessor = LatestFrameProcessor(
