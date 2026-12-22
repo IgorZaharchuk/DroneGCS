@@ -52,6 +52,30 @@ class LatestFrameProcessorTest {
     }
 
     @Test
+    fun invokesCloseCallbackWhenProcessorWasAlreadyClosed() {
+        val initialized = CountDownLatch(1)
+        val detectorClosed = CountDownLatch(1)
+        val detector = object : Detector {
+            override val backendName = "test"
+            override fun initialize() { initialized.countDown() }
+            override fun detect(frame: VideoFrame) =
+                InferenceResult(frame.timestampNs, 1L, 2L, emptyList())
+            override fun close() { detectorClosed.countDown() }
+        }
+        val processor = LatestFrameProcessor(detector, {})
+        assertTrue(initialized.await(2, TimeUnit.SECONDS))
+
+        val firstClose = CountDownLatch(1)
+        processor.closeAsync { firstClose.countDown() }
+        assertTrue(firstClose.await(2, TimeUnit.SECONDS))
+        assertTrue(detectorClosed.await(2, TimeUnit.SECONDS))
+
+        val secondClose = CountDownLatch(1)
+        processor.closeAsync { secondClose.countDown() }
+        assertTrue(secondClose.await(2, TimeUnit.SECONDS))
+    }
+
+    @Test
     fun closesFrameSubmittedAfterProcessorClosed() {
         val detector = object : Detector {
             override val backendName = "test"
