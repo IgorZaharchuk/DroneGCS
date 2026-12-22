@@ -77,3 +77,43 @@ for relative in ("widget/CaptureMediaView.kt", "widget/CircleProgressView.kt"):
 
 replace_once("utils/CrashUtils.kt", "pi.versionCode", "pi.longVersionCode")
 print("Applied safe AUSBC Android API updates")
+
+# AndroidX/platform PreferenceManager is deprecated; preserve its documented
+# default file name while using Context.getSharedPreferences directly.
+config = ROOT / "pusher/config/AusbcConfig.kt"
+config_text = config.read_text()
+config_text = config_text.replace("import android.preference.PreferenceManager\n", "import android.content.SharedPreferences\n")
+old_get = """    fun getServerURL(context: Context?): String? {
+        return PreferenceManager.getDefaultSharedPreferences(context)
+            .getString(SERVER_URL, DEFAULT_SERVER_URL)
+    }"""
+new_get = """    private fun defaultPreferences(context: Context?): SharedPreferences? {
+        val appContext = context?.applicationContext ?: return null
+        return appContext.getSharedPreferences("${appContext.packageName}_preferences", Context.MODE_PRIVATE)
+    }
+
+    fun getServerURL(context: Context?): String? {
+        return defaultPreferences(context)?.getString(SERVER_URL, DEFAULT_SERVER_URL) ?: DEFAULT_SERVER_URL
+    }"""
+old_set = """    fun setServerURL(context: Context?, value: String?) {
+        PreferenceManager.getDefaultSharedPreferences(context)
+            .edit()
+            .putString(SERVER_URL, if (TextUtils.isEmpty(value)) DEFAULT_SERVER_URL else value)
+            .apply()
+    }"""
+new_set = """    fun setServerURL(context: Context?, value: String?) {
+        defaultPreferences(context)?.edit()
+            ?.putString(SERVER_URL, if (TextUtils.isEmpty(value)) DEFAULT_SERVER_URL else value)
+            ?.apply()
+    }"""
+if old_get in config_text:
+    config_text = config_text.replace(old_get, new_get)
+elif "private fun defaultPreferences(context: Context?)" not in config_text:
+    raise SystemExit("AusbcConfig PreferenceManager getter anchor not found")
+if old_set in config_text:
+    config_text = config_text.replace(old_set, new_set)
+elif "defaultPreferences(context)?.edit()" not in config_text:
+    raise SystemExit("AusbcConfig PreferenceManager setter anchor not found")
+if "PreferenceManager" in config_text:
+    raise SystemExit("Deprecated PreferenceManager reference remains in AusbcConfig")
+config.write_text(config_text)

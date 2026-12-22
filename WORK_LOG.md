@@ -257,3 +257,5 @@
 - Дополнительно: `patch_uvc_android_api.py` включён в cache invalidation для подготовленного AUSBC; исправлена Python-строка диагностики INT8 candidate, чтобы сохранить корректный синтаксис f-string.
 
 - CI #1053 поймал несовместимость AGP 9.6: `SourceDirectories.directories.add()` принимает `String`, а не `File`. Все новые Gradle source-set entries приведены к `.absolutePath`; проверка повторяется на новом HEAD.
+
+- Дополнительно заменён deprecated `PreferenceManager` в AUSBC streaming config на `SharedPreferences` с тем же стандартным именем файла (`<package>_preferences`); при null context getter возвращает default URL, setter безопасно ничего не делает.
