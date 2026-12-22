@@ -3,6 +3,7 @@ package ru.dronegcs
 import android.content.Context
 import android.net.Uri
 import org.json.JSONObject
+import ru.dronegcs.ai.yolo.VisDroneYolo26Profile
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -20,9 +21,8 @@ import java.util.zip.ZipInputStream
 internal object VisDroneModelStore {
     const val EXPECTED_SHA256 =
         "9c58174a1abf03d81ad504d7b78163fe96b5289e06793d5402db75b09c19d2b8"
-    const val EXPECTED_CHECKPOINT_SHA256 =
-        "1695b3de737b5884fb8d1616147124ad7514e19c0fd21968c5eee48bc6b1b679"
-    const val W8A8_PROFILE = "visdrone-yolo26s-1024-w8a8"
+    const val EXPECTED_CHECKPOINT_SHA256 = VisDroneYolo26Profile.SOURCE_CHECKPOINT_SHA256
+    const val W8A8_PROFILE = VisDroneYolo26Profile.W8A8_PROFILE_ID
     private const val W8A8_MODEL_NAME = "yolo26s_visdrone_1024_w8a8.tflite"
     private const val FP32_MODEL_NAME = "yolo26s_visdrone_1024_fp32_reference.tflite"
     private const val MANIFEST_NAME = "$W8A8_MODEL_NAME.json"
