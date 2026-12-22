@@ -979,3 +979,12 @@
 - Runtime source, model assets, Gradle и workflows не менялись.
 - Выполнен read-only audit Kotlin/C++/Rust interfaces и safe checkpoint metadata. Небезопасный `torch.load(weights_only=False)` не использовался.
 - Android CI/device test не запускались в рамках этого read-only этапа; CI #1140 остаётся отдельным pending workflow.
+
+
+## 2026-12-22 — уточнение механизма экспорта P3 по Ultralytics 8.4.90
+
+- Проверены upstream исходники Ultralytics tag `v8.4.90`: `BaseModel._predict_once(embed=...)` применяет `adaptive_avg_pool2d(..., (1,1))` к выбранным layer outputs и возвращает pooled embeddings. Это не spatial P3 map.
+- В том же upstream `Detect.forward()` в export mode возвращает detection tensor; в обычном режиме возвращает пару `(detections, preds)`, где `preds["feats"]` содержит feature maps Detect head. Сам `Exporter` выставляет `Detect.export=True` перед dry run.
+- Следовательно, историческая подпись старого DroneGCS script `embed=1 (P3)` не является доказательством spatial P3 output. Нельзя переносить её как рабочую схему экспорта. Нужен явный export wrapper/hook, который возвращает detection tensor и именно stride-8 feature map из входного списка Detect, после чего LiteRT graph нужно независимо проверить.
+- Ultralytics 8.4.90 exporter для LiteRT сам отключает end2end branch, если формат не поддерживает его; это надо подтвердить в конкретном export log и выходном graph. Не подменять этим фактическую проверку output.
+- Это read-only анализ upstream исходников и текущего экспортного API. Runtime-код, скрипты, weights, Gradle и workflows не менялись. Следующий шаг — подготовить воспроизводимый checkpoint-path exporter с явным P3 output wrapper и metadata-only verification; экспорт пока не выполнялся.
