@@ -270,7 +270,6 @@ class VisDroneDetector(
                 decodeWallMs, p3WallMs, trackerWallMs, resultMappingWallMs,
             ))
             append(htpReport)
-            append(htpReport)
             append("; decoderCandidates=${decoded.candidatesScanned}")
             append("; aboveFloor=${decoded.candidatesAboveThreshold}")
             append("; trackerCandidates=${decoded.trackerCandidates.size}")
