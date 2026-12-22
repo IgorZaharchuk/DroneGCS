@@ -782,3 +782,15 @@
 - Важно: это первый кодовый шаг, не готовая VisDrone интеграция. Текущий CameraAiTestActivity напрямую создаёт Production TrackedYoloDetector (COCO/80 classes), а testlab собирает shared app source. Следующий шаг — выделить отдельный Test Lab VisDrone detector/profile и подключить ROI в существующий GPU preprocessing без NV21/Bitmap/дополнительной копии; Production detector оставить нетронутым.
 - Текущий checkpoint yolo26s_visdrone_1024.pt не обнаружен среди доступных файлов текущего рабочего окружения. Ранее сообщённые hash/metadata не заменяют бинарный файл для безопасного export probe. До экспорта не выполнять torch.load(weights_only=False) и не встраивать checkpoint в Git/APK.
 - Android CI для этих Kotlin changes должен проверить :ai-preprocess:testDebugUnitTest и обе Release APK; результат CI пока не подтверждён. Физический запуск на Z Fold 7 не выполнялся. PR #15 остаётся draft/open и не слит.
+
+## Этап: физическое разделение Test Lab и Production
+
+- Коммит: `4ba67da6cffcbfc105d947d17449a0b14211418f`.
+- Ветка: `feature/testlab-production-parity`.
+- Test Lab теперь владеет исходниками диагностического интерфейса и инструментов: `MainActivity` (USB/UVC-панель), `CameraAiTestActivity`, `UvcCaptureActivity`, `DeviceDiagnostics`, `AppFileLogger`. Они перемещены в `:testlab` и больше не компилируются из `:app`.
+- `:testlab` больше не подключает весь каталог `app/src/main/java`; это устраняет случайное попадание тестовых Activity в Production APK.
+- В `:app` создан отдельный минимальный Compose-экран-заготовка. Production-манифест содержит только launcher Activity; удалены camera permission, USB host feature и регистрации тестовых Activity.
+- Из Production Gradle dependencies удалены CameraX, Fragment и AUSBC/UVC. Общие AI-модули и единый Rust tracker JNI build остаются подключёнными к Production и Test Lab.
+- Test Lab сохраняет CameraX, AUSBC/UVC, диагностические экраны, root/device telemetry и тестовый каталог.
+- Проверка исходников/манифестов выполнена чтением GitHub после коммита. Android CI для нового коммита ещё не подтверждён; физическая проверка на Z Fold 7 не выполнялась.
+- Production APK намеренно остаётся минимальной оболочкой и не предназначен для полётной эксплуатации до завершения Test Lab и отдельной приёмки.
