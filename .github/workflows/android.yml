@@ -193,7 +193,7 @@ jobs:
       - name: Run AI core, preprocessing and YOLO unit tests
         run: gradle --no-daemon :ai-core:testDebugUnitTest :ai-preprocess:testDebugUnitTest :ai-yolo:testDebugUnitTest
 
-      - name: Build DroneGCS and Test Lab debug APKs
+      - name: Build DroneGCS and Test Lab Release APKs
         run: gradle --no-daemon :app:assembleRelease :testlab:assembleRelease -Pnpu.libs="$GITHUB_WORKSPACE/build/qairt-2.52.0" -Plitert.cc.sdk="$LITERT_CC_SDK_DIR" -Pdronegcs.gitSha="$GITHUB_SHA"
 
       - name: Inspect native compile flags for GMC and Vulkan sources
@@ -283,7 +283,7 @@ jobs:
           app/build/outputs/apk/release/app-release.apk
           testlab/build/outputs/apk/release/testlab-release.apk
 
-      - name: Upload DroneGCS debug APK
+      - name: Upload DroneGCS Release APK
         uses: actions/upload-artifact@v4
         with:
           name: DroneGCS-LiteRT-QNN-release
@@ -291,7 +291,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Upload DroneGCS Test Lab APK
+      - name: Upload DroneGCS Test Lab Release APK
         uses: actions/upload-artifact@v4
         with:
           name: DroneGCS-Test-Lab-release

@@ -184,3 +184,23 @@
 - Проверка CI и физическое поведение recovery/Release APK пока не подтверждены. После CI проверить APK на Fold 7, в том числе аварийное завершение процесса с включённым логированием и восстановление pending файла при следующем запуске.
 
 - Уточнено имя новых файлов: `dronegcs-YYYY-MM-DD.log.txt`, чтобы оно совпадало с фактическим text/plain расширением MediaStore и не создавало второй файл из-за поиска по `.log`.
+
+
+## Этап 2026-12-22 — разбор предупреждений CI #1049
+
+### Подтверждённый результат
+- CI #1049 завершился success на commit d766c335792ad72ebb3b033ea3239fc35976fa16.
+- Опубликованы Release artifacts: DroneGCS-LiteRT-QNN-release (122650421 bytes), DroneGCS-Test-Lab-release (163132176 bytes), DroneGCS-native-compile-commands (20774 bytes).
+- Resource parity, tracker binary SHA-256 parity, Kotlin/Rust/native build and APK packaging steps завершились успешно.
+- Названия двух workflow steps оставались от Debug-сборки; исправлены на Release, чтобы не путать интерфейс Actions с фактическими задачами assembleRelease и release artifact paths.
+
+### Классификация предупреждений
+- Реальные сторонние C warnings: LAME VbrTag.c signed negative shift (undefined behavior), tautological array-pointer comparison, fabs(int). Это legacy MP3 код из uvc/libnative; не относится к YUV/HTP/GMC горячему пути, но signed shift требует отдельного безопасного исправления/проверки.
+- LiteRT export: калибровка INT8 использует 128 изображений, тогда как exporter рекомендует более 300. Это не ошибка сборки, но потенциально влияет на качество quantization; увеличить калибровочный набор и повторно сравнить accuracy прежде чем менять production model.
+- Ultralytics: end2end=False deprecated; заменить на nms=None в скрипте экспорта после проверки совместимости закреплённой версии.
+- Android/Gradle: deprecated legacy variant APIs, android DSL и gradle.properties flags; обновлять отдельно, не подавлять все предупреждения глобально.
+- AUSBC 3.6.0 и Android framework: много deprecated API warnings в upstream UVC library; обновление должно быть отдельной задачей с USB regression tests.
+- Остальное: Node punycode/url.parse, sdkmanager CLI, OpenCL FetchContent_Populate, Rust dead_code и cache miss — в основном tooling/dependency maintenance, не runtime failure.
+- Dataset coco128 path warning самоустраняется скачиванием архива; затем найдено 128 calibration images.
+- Не подавлять предупреждения глобально: сначала устранять реальные UB и недостаточную калибровку, затем обновлять build tooling/upstream dependencies.
+- Следующие задачи: проверить фактические Release APK на Z Fold 7; отдельно улучшить INT8 calibration dataset и устранить LAME signed-shift UB с регрессионным тестом.
