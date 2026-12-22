@@ -89,6 +89,7 @@ internal class VirtualVideoSource(
             "Test video size mismatch: expected $TEST_VIDEO_BYTES, got ${partial.length()}"
         }
         check(sha256(partial) == TEST_VIDEO_SHA256) { "Test video SHA-256 mismatch" }
+        target.delete()
         check(partial.renameTo(target)) { "Unable to activate downloaded test video" }
         return target
     }
