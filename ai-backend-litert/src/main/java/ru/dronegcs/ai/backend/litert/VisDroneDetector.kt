@@ -80,7 +80,8 @@ class VisDroneDetector(
         val gmcFlow = gmcFlowRows
         gmcFlow.fill(0f)
 
-        val gmcStartedNs = SystemClock.elapsedRealtimeNanos()
+        var gmcWallMs = 0.0
+        var htpWallMs = 0.0
         val gmcValidCount: Int
         val htpReport: String
         when (frame.pixelFormat) {
@@ -90,6 +91,7 @@ class VisDroneDetector(
                 require(plane.pixelStride == 2 && plane.buffer.isDirect) {
                     "YUYV frame must use a direct buffer with pixelStride=2"
                 }
+                val gmcStartedNs = SystemClock.elapsedRealtimeNanos()
                 gmcValidCount = VulkanYuvPreprocessor.processGmcFrameYuyvDirect(
                     input = plane.buffer,
                     offset = plane.buffer.position(),
@@ -100,7 +102,9 @@ class VisDroneDetector(
                     flowOutput = gmcFlow,
                 )
                 check(gmcValidCount >= 0) { "GPU YUYV GMC failed" }
+                gmcWallMs = (SystemClock.elapsedRealtimeNanos() - gmcStartedNs) / 1_000_000.0
                 val inputOffset = plane.buffer.position() + crop.yuyvByteOffset(plane.rowStride)
+                val htpStartedNs = SystemClock.elapsedRealtimeNanos()
                 htpReport = VulkanYuvPreprocessor.runReducedCopyYuyvHtp(
                     input = plane.buffer,
                     inputOffset = inputOffset,
@@ -112,6 +116,7 @@ class VisDroneDetector(
                     outputSize = VisDroneYolo26Profile.INPUT_SIZE,
                     output = output,
                 )
+                htpWallMs = (SystemClock.elapsedRealtimeNanos() - htpStartedNs) / 1_000_000.0
             }
 
             PixelFormat.YUV_420_888 -> {
@@ -127,6 +132,7 @@ class VisDroneDetector(
                 require(listOf(y, u, v).all { it.buffer.isDirect }) {
                     "YUV_420_888 planes must be direct ByteBuffers"
                 }
+                val gmcStartedNs = SystemClock.elapsedRealtimeNanos()
                 gmcValidCount = VulkanYuvPreprocessor.processGmcFrameDirect(
                     luma = y.buffer,
                     offset = y.buffer.position(),
@@ -137,6 +143,8 @@ class VisDroneDetector(
                     flowOutput = gmcFlow,
                 )
                 check(gmcValidCount >= 0) { "GPU YUV420 GMC failed" }
+                gmcWallMs = (SystemClock.elapsedRealtimeNanos() - gmcStartedNs) / 1_000_000.0
+                val htpStartedNs = SystemClock.elapsedRealtimeNanos()
                 htpReport = VulkanYuvPreprocessor.runReducedCopyYuv420Htp(
                     yBuffer = y.buffer,
                     yPosition = y.buffer.position() + crop.yPlaneByteOffset(y.rowStride, y.pixelStride),
@@ -159,14 +167,13 @@ class VisDroneDetector(
                     outputSize = VisDroneYolo26Profile.INPUT_SIZE,
                     output = output,
                 )
+                htpWallMs = (SystemClock.elapsedRealtimeNanos() - htpStartedNs) / 1_000_000.0
             }
 
             PixelFormat.NV21 -> error(
                 "NV21 is not part of the active VisDrone Test Lab path; use packed YUYV or YUV_420_888",
             )
         }
-        val gmcWallMs = (SystemClock.elapsedRealtimeNanos() - gmcStartedNs) / 1_000_000.0
-        val htpWallMs = extractElapsedMs(htpReport)
         check(htpReport.startsWith("PASS | ")) { "VisDrone HTP inference failed: $htpReport" }
         val decodeStartedNs = SystemClock.elapsedRealtimeNanos()
         val outputTensor = YoloOutputTensor(
@@ -288,12 +295,6 @@ class VisDroneDetector(
             sourceRotationDegrees = frame.rotationDegrees,
             frameReceivedNs = frame.receivedAtNs,
         )
-    }
-
-    private fun extractElapsedMs(report: String): Double {
-        val match = Regex("(?:^|[; ])(?:elapsed|total|runWall)Ms=([0-9]+(?:\\.[0-9]+)?)")
-            .find(report) ?: return Double.NaN
-        return match.groupValues[1].toDoubleOrNull() ?: Double.NaN
     }
 
     /**
