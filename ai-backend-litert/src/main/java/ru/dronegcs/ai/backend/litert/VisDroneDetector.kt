@@ -1,6 +1,7 @@
 package ru.dronegcs.ai.backend.litert
 
 import android.os.SystemClock
+import org.json.JSONObject
 import ru.dronegcs.ai.core.Detection
 import ru.dronegcs.ai.core.Detector
 import ru.dronegcs.ai.core.InferenceResult
@@ -13,6 +14,7 @@ import ru.dronegcs.ai.yolo.VisDroneLabels
 import ru.dronegcs.ai.yolo.VisDroneYolo26Profile
 import ru.dronegcs.ai.yolo.YoloOutputTensor
 import java.io.File
+import java.security.MessageDigest
 
 /**
  * Shared VisDrone YOLO26s backend. Test Lab supplies a privately imported model
@@ -30,6 +32,7 @@ class VisDroneDetector(
     private var closed = false
     private var initialized = false
     private var tracker: UltralyticsTrackerSession? = null
+    private var detectionCoordinatesNormalized = false
     private val decoder = VisDroneYolo26Profile.createDecoder()
     // Reuse large per-frame buffers; HTP and GMC are serialized by LatestFrameProcessor.
     private val detectionOutput = FloatArray(
@@ -38,16 +41,17 @@ class VisDroneDetector(
     private val gmcFlowRows = FloatArray(400 * 5)
 
     override val backendName: String =
-        "VisDrone YOLO26s / 10 source classes / LiteRT FastRPC HTP + P3 + Rust tracker"
+        "VisDrone YOLO26s W8A8 / 10 source classes / LiteRT FastRPC HTP + P3 + Rust tracker"
 
     override fun initialize() {
         check(!closed) { "VisDrone detector is closed" }
         check(!initialized) { "VisDrone detector is already initialized" }
         val model = File(modelPath)
         check(model.isFile && model.length() > 0L) {
-            "VisDrone LiteRT model is missing: $modelPath. Import the verified yolo26s_visdrone_1024.tflite from the Test Lab panel."
+            "VisDrone W8A8 model is missing: $modelPath. Import the verified W8A8 model package (.zip) from the Test Lab panel."
         }
-        onInitializationStage("VisDrone: initializing 1024 FP32 two-output FastRPC HTP session")
+        detectionCoordinatesNormalized = validateW8a8Manifest(model)
+        onInitializationStage("VisDrone: validating 1024 W8A8 model and initializing two-output FastRPC HTP session")
         val report = VulkanYuvPreprocessor.initializeFastRpcReducedCopyHtpSessionWithP3(
             modelPath = model.absolutePath,
             nativeLibraryDir = nativeLibraryDir,
@@ -65,6 +69,68 @@ class VisDroneDetector(
             VulkanYuvPreprocessor.shutdown()
             throw error
         }
+    }
+
+
+    private fun validateW8a8Manifest(model: File): Boolean {
+        val manifestFile = File(model.parentFile, model.name + ".json")
+        check(manifestFile.isFile && manifestFile.length() > 0L) {
+            "W8A8 model manifest is missing: ${manifestFile.absolutePath}"
+        }
+        val manifest = JSONObject(manifestFile.readText(Charsets.UTF_8))
+        check(manifest.optString("profile") == "visdrone-yolo26s-1024-w8a8") {
+            "Unexpected VisDrone model profile: ${manifest.optString("profile")}"
+        }
+        check(manifest.optString("precision") == "w8a8") {
+            "The live detector accepts only the W8A8 profile"
+        }
+        check(manifest.optString("checkpoint_sha256") ==
+            "1695b3de737b5884fb8d1616147124ad7514e19c0fd21968c5eee48bc6b1b679"
+        ) { "W8A8 model was exported from an unexpected VisDrone checkpoint" }
+        val expectedModelSha = manifest.optString("model_sha256")
+        check(expectedModelSha.matches(Regex("[0-9a-f]{64}")) && expectedModelSha == sha256(model)) {
+            "W8A8 model SHA-256 does not match its sidecar manifest"
+        }
+        val quantization = manifest.getJSONObject("quantization")
+        check(quantization.optString("scheme") == "static_wi8_ai8") {
+            "W8A8 model does not declare static INT8 weights + INT8 activations"
+        }
+        check(quantization.optString("graph_boundary_dtype") == "float32") {
+            "W8A8 model graph boundary must be FP32 for the native HTP ABI"
+        }
+        val outputs = manifest.getJSONObject("outputs")
+        val detectionTensor = outputs.getJSONObject("detections")
+        check(detectionTensor.optString("dtype") == "float32") {
+            "W8A8 detection output must remain FP32 at the graph boundary"
+        }
+        val detectionShape = detectionTensor.getJSONArray("shape")
+        check(detectionShape.length() == 3 && detectionShape.getInt(0) == 1 &&
+            detectionShape.getInt(1) == 14 && detectionShape.getInt(2) == 21_504
+        ) { "W8A8 detection output must be [1,14,21504]" }
+        val coordinateUnits = outputs.getJSONObject("detections_contract").optString("box_units")
+        check(coordinateUnits == "normalized_0_1") {
+            "Unsupported W8A8 detection coordinate contract: $coordinateUnits"
+        }
+        val p3 = outputs.getJSONObject("p3")
+        check(p3.optString("dtype") == "float32") { "W8A8 P3 output must remain FP32" }
+        val p3Shape = p3.getJSONArray("shape")
+        check(p3Shape.length() == 4 && p3Shape.getInt(0) == 1 &&
+            p3Shape.getInt(1) > 0 && p3Shape.getInt(2) == 128 && p3Shape.getInt(3) == 128
+        ) { "W8A8 P3 output must be [1,C,128,128]" }
+        return true
+    }
+
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().buffered().use { source ->
+            val buffer = ByteArray(1024 * 1024)
+            while (true) {
+                val count = source.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
 
     @Synchronized
@@ -175,6 +241,9 @@ class VisDroneDetector(
             )
         }
         check(htpReport.startsWith("PASS | ")) { "VisDrone HTP inference failed: $htpReport" }
+        if (detectionCoordinatesNormalized) {
+            VisDroneYolo26Profile.restoreNormalizedDetectionCoordinates(output)
+        }
         val decodeStartedNs = SystemClock.elapsedRealtimeNanos()
         val outputTensor = YoloOutputTensor(
             shape = intArrayOf(
