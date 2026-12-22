@@ -24,7 +24,8 @@ class VisDroneVidPreparationTest(unittest.TestCase):
             seq_dir.mkdir(parents=True)
             rows = []
             for frame_index in range(1, 4):
-                Image.new("RGB", (48, 32), (seq_index * 30, frame_index * 20, 10)).save(
+                source_tag = sum(ord(char) for char in root.name) % 180
+                Image.new("RGB", (48, 32), ((seq_index * 30 + source_tag) % 255, frame_index * 20, 10)).save(
                     seq_dir / f"{frame_index:07d}.jpg"
                 )
                 rows.append(f"{frame_index},1,2,3,10,12,1,{(seq_index % 10) + 1},0,0")
