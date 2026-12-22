@@ -62,6 +62,26 @@ class VisDroneYolo26ProfileTest {
     }
 
     @Test
+    fun restoresW8a8NormalizedCoordinatesWithoutChangingScores() {
+        val values = FloatArray(14 * 21_504)
+        values[0] = 0.1f
+        values[21_504] = 0.2f
+        values[2 * 21_504] = 0.8f
+        values[3 * 21_504] = 0.9f
+        values[4 * 21_504] = 0.7f
+        values[5 * 21_504] = Float.NaN
+
+        VisDroneYolo26Profile.restoreNormalizedDetectionCoordinates(values)
+
+        assertEquals(102.4f, values[0], 0.001f)
+        assertEquals(204.8f, values[21_504], 0.001f)
+        assertEquals(819.2f, values[2 * 21_504], 0.01f)
+        assertEquals(921.6f, values[3 * 21_504], 0.01f)
+        assertEquals(0.7f, values[4 * 21_504], 0f)
+        assertEquals(true, values[5 * 21_504].isNaN())
+    }
+
+    @Test
     fun createsIdentityTransformForThe1024SquareCrop() {
         val transform = VisDroneYolo26Profile.cropTransform()
         assertEquals(1024, transform.sourceWidth)
