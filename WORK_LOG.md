@@ -1316,3 +1316,5 @@
 - The corner stage is named cornerResponse in the payload. The GMC qualification validates all five stage timestamps (cornerResponse, sorting, pyramid, Scharr, LK) and requires positive dispatch counts for cornerResponse, sort, pyramid, Scharr and LK on measured frames.
 - Follow-up commits: a72dac233e2c5ead7cedfedac5782965ba216568 (explicit GPU submit/fence markers and stage label); 79f30e385141f888ce398d3587a568a65a63e181 (test requires submit/fence proof and all five stage timestamps).
 - Android CI run #1209 (51163869994) for the latest branch HEAD is pending. No compile or device pass is claimed until it completes.
+
+- Follow-up correctness fix: the first GMC frame intentionally seeds temporal history and cannot execute LK. The qualification therefore requires LK dispatch from frame 1 onward, while still requiring timestamp slots to be present on the seed frame. Commit: 66bd19e484f3862d10cf9132d020f15facac7ff3.
