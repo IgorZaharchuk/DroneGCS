@@ -3,6 +3,8 @@ package ru.dronegcs.ai.backend.litert
 import ru.dronegcs.ai.core.Detection
 import ru.dronegcs.ai.core.TrackerClassMapping
 import ru.dronegcs.ai.core.TrackClassHistory
+import ru.dronegcs.ai.core.NormalizedBox
+import ru.dronegcs.ai.core.matchRecoverySourceClass
 import java.io.Closeable
 
 data class NativeTrackedDetection(
@@ -95,6 +97,27 @@ class UltralyticsTrackerSession(
             val detectionIndex = outputRows[base].toInt()
             val nativeClassId = outputRows[base + 6].toInt()
             val trackId = outputIds[index]
+            val recoveredSourceClassId = if (classGroupIds != null && detectionIndex < 0) {
+                val outputBox = runCatching {
+                    NormalizedBox(
+                        (outputRows[base + 1] / frameWidth).coerceIn(0f, 1f),
+                        (outputRows[base + 2] / frameHeight).coerceIn(0f, 1f),
+                        (outputRows[base + 3] / frameWidth).coerceIn(0f, 1f),
+                        (outputRows[base + 4] / frameHeight).coerceIn(0f, 1f),
+                    )
+                }.getOrNull()
+                outputBox?.let {
+                    matchRecoverySourceClass(
+                        outputBox = it,
+                        outputConfidence = outputRows[base + 5],
+                        canonicalClassId = nativeClassId,
+                        recoveryCandidates = recoveryCandidates,
+                        classGroupIds = classGroupIds,
+                    )
+                }
+            } else {
+                null
+            }
             val metadata = if (classGroupIds == null) {
                 null
             } else if (detectionIndex >= 0) {
@@ -105,6 +128,8 @@ class UltralyticsTrackerSession(
                     "Tracker class $nativeClassId does not match canonical class $expectedCanonicalId"
                 }
                 sourceClassHistory.observe(trackId, sourceClassId, nativeClassId)
+            } else if (recoveredSourceClassId != null) {
+                sourceClassHistory.observe(trackId, recoveredSourceClassId, nativeClassId)
             } else {
                 sourceClassHistory.get(trackId)
             }
