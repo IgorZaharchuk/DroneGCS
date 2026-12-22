@@ -94,6 +94,9 @@ jobs:
           test "$(stat -c%s testlab/src/main/assets/virtual-video/testvideo-v1.mp4)" = "20549518"
           echo "5fde84dc63832eb28099b0ed3b690896479feca7ce43d69e339b5fe7c1ea3f42  testlab/src/main/assets/virtual-video/testvideo-v1.mp4" | sha256sum --check
 
+      - name: Verify Production-shared resources and assets are mirrored in Test Lab
+        run: python scripts/check_testlab_parity.py resources
+
       - name: Cache Qualcomm QAIRT 2.52.0 libraries
         uses: actions/cache@v4
         with:
@@ -258,14 +261,11 @@ jobs:
             trap - EXIT
           done
 
-      - name: Verify production tracker native library is packaged exactly once
-        shell: bash
-        run: |
-          set -euo pipefail
-          APK="app/build/outputs/apk/debug/app-debug.apk"
-          test -f "$APK"
-          count="$(unzip -Z1 "$APK" | awk '$1 == "lib/arm64-v8a/libdronegcs_ultralytics_tracker.so" { count++ } END { print count + 0 }')"
-          test "$count" -eq 1
+      - name: Verify identical tracker binary in Production and Test Lab APKs
+        run: >-
+          python scripts/check_testlab_parity.py tracker-apks
+          app/build/outputs/apk/debug/app-debug.apk
+          testlab/build/outputs/apk/debug/testlab-debug.apk
 
       - name: Upload DroneGCS debug APK
         uses: actions/upload-artifact@v4

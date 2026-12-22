@@ -9,9 +9,6 @@ val droneGcsGitSha = providers.gradleProperty("dronegcs.gitSha")
     .orElse(providers.environmentVariable("GITHUB_SHA"))
     .getOrElse("unknown")
 val qnnStage = layout.buildDirectory.dir("qnnJniLibs")
-val trackerRustDir = layout.projectDirectory.dir("tracker-rust")
-val trackerJniStage = layout.buildDirectory.dir("trackerRustJniLibs")
-val trackerRustTarget = "aarch64-linux-android"
 
 android {
     namespace = "ru.dronegcs.testlab"
@@ -39,7 +36,8 @@ android {
 
     // Compile the exact Production screens and capture adapters into the separate Test Lab APK.
     sourceSets["main"].java.srcDir(rootProject.file("app/src/main/java"))
-    sourceSets["main"].jniLibs.srcDir(trackerJniStage)
+    // Both APKs package the very same tracker .so produced by the Production Gradle task.
+    sourceSets["main"].jniLibs.srcDir(rootProject.file("app/build/trackerRustJniLibs"))
 
     if (qnnLibsDir != null) {
         sourceSets["main"].jniLibs.srcDir(qnnStage.get().asFile)
@@ -69,6 +67,9 @@ if (qnnLibsDir != null) {
     tasks.named("preBuild") { dependsOn(stageQnnLibs) }
 }
 
+// Test Lab consumes the one tracker build from :app; no second Cargo build or target tree.
+tasks.named("preBuild") { dependsOn(":app:buildProductionUltralyticsTracker") }
+
 dependencies {
     // Production UI and live video inputs are shared verbatim with the Test Lab APK.
     implementation("androidx.activity:activity-compose:1.13.0")
@@ -93,29 +94,3 @@ dependencies {
     implementation("com.google.ai.edge.litert:litert:2.4.1")
     implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.1")
 }
-
-val trackerNdkLinker = android.ndkDirectory.resolve(
-    "toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang",
-)
-val buildUltralyticsTracker by tasks.registering(Exec::class) {
-    group = "build"
-    description = "Build the Test Lab-only Rust Ultralytics Tracker for Android arm64"
-    workingDir(trackerRustDir.asFile)
-    environment("CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER", trackerNdkLinker.absolutePath)
-    commandLine("cargo", "build", "--release", "--target", trackerRustTarget)
-    inputs.files(fileTree(trackerRustDir) { exclude("target/**") })
-    outputs.file(
-        trackerJniStage.map { it.file("arm64-v8a/libdronegcs_ultralytics_tracker.so") },
-    )
-    doLast {
-        copy {
-            from(
-                trackerRustDir.file(
-                    "target/aarch64-linux-android/release/libdronegcs_ultralytics_tracker.so",
-                ).asFile,
-            )
-            into(trackerJniStage.get().dir("arm64-v8a").asFile)
-        }
-    }
-}
-tasks.named("preBuild") { dependsOn(buildUltralyticsTracker) }

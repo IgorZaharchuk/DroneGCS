@@ -150,3 +150,19 @@
 - В workflow `.github/workflows/android.yml` включить `include-hidden-files: true` для native compile commands artifact. Не ослаблять native flags inspection и не превращать её в warning: фактическая проверка compiler invocations должна остаться обязательной.
 - После фикса дождаться полного CI success и проверить, что оба APK artifacts и native compile commands artifact опубликованы.
 - До нового CI результата не считать сборку/публикацию закрытой.
+
+
+## Этап 2026-12-22 — механический контроль Production/Test Lab parity
+
+### Изменения в коде
+- Test Lab больше не запускает собственную Cargo-компиляцию tracker в testlab/tracker-rust/target. Задача :testlab:preBuild зависит от единственной задачи :app:buildProductionUltralyticsTracker, а Test Lab APK получает тот же staged .so, что и Production APK.
+- Добавлен scripts/check_testlab_parity.py:
+  - режим resources проверяет, что каждый файл из Production app/src/main/res и app/src/main/assets существует в Test Lab по тому же относительному пути и совпадает побайтно;
+  - режим tracker-apks извлекает tracker из обоих APK, требует ровно одну копию в каждом и сравнивает SHA-256.
+- Workflow запускает проверку ресурсов после подготовки моделей/assets и до сборки; сравнение tracker APK выполняется после обеих сборок.
+- Дополнительные исследовательские assets Test Lab разрешены: проверяется именно Production-подмножество. Это сохраняет отдельные Test Lab модели и virtual-video.
+
+### Статус проверки
+- Изменения записаны в ветку; CI и runtime ещё не подтверждены на момент этой записи.
+- Требуется проверить, что имя Test Lab APK совпадает с путём workflow artifact (testlab-debug.apk), обе APK собираются, ресурсная проверка проходит, tracker SHA-256 совпадают.
+- Физическая проверка на Z Fold 7 не выполнялась в рамках этого этапа.
