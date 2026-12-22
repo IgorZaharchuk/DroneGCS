@@ -161,8 +161,9 @@ object AppFileLogger {
     }
 
     private fun canWrite(context: Context, uri: Uri): Boolean =
-        runCatching { context.contentResolver.openOutputStream(uri, "wa")?.close(); true }
-            .getOrDefault(false)
+        runCatching {
+            context.contentResolver.openOutputStream(uri, "wa")?.use { true } ?: false
+        }.getOrDefault(false)
 
     private fun createDownloadLog(context: Context): Uri {
         val values = ContentValues().apply {
