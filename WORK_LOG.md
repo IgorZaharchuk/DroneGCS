@@ -806,3 +806,15 @@
 - Tracker association пока не переведён на canonical IDs: сначала нужно согласовать передачу canonical ID в tracker без потери source-class metadata/history. Не подменять source class canonical ID в Detection.
 - HTP/QNN, P3 и preprocessing ROI ещё не интегрированы в модельный runtime; не использовать COCO P3 quantization contract для VisDrone.
 - CI для коммита запущен автоматически; результат ожидается. Физический Z Fold 7 не проверялся.
+
+## 2026-12-22 — VisDrone CI correction and canonical NMS completion
+
+- Android CI #1114 (`51073107039`) for `499d84f` failed before Android compilation, in `python -m unittest discover -s testlab/scripts -p 'test_*.py'`.
+- Exact failures: the audit counted a zero-area source-class row as a valid training row; a zero-area conversion fixture expected a Y center inconsistent with its source coordinates.
+- Fixed valid-row accounting to exclude zero-width/zero-height boxes while retaining them in the raw audit counters. Corrected the fixture coordinates. Commits: `5fd7102b129c10345ac96c754cbb92d7897dcb19`, `205815058e5679877c4bb7be30271b734f9a434a`.
+- Found and fixed a second NMS wiring gap: canonical `classGroupIds` had been passed to loose recovery NMS but not to the regular tracker-candidate NMS. Both passes now use the same configured canonical grouping. Added a decoder test proving pedestrian/people duplicates collapse in both candidate sets while retaining the winning source class. Commits: `d8ebff106c4d6aa744919377a4fb53c6ccf2c0e1`, `bb64381bdcd246d7bfabeedcc206d0182689a4a2`.
+- Current branch head verified as `bb64381bdcd246d7bfabeedcc206d0182689a4a2`. No new Actions run for the corrective commits was visible at the time of this update; therefore the fixes are committed but not yet CI-verified.
+- Tracker association remains exact source-class matching in Rust. Next change must pass canonical IDs to association while preserving source class and subclass history in the app-visible track metadata. Do not treat this as complete yet.
+- `TrackedYoloDetector` remains COCO/80-class. No VisDrone model has been wired into Test Lab, and no Production cutover has occurred.
+- The approved bottom-centred 1024×1024 ROI helper exists and is unit-tested, but is not yet applied to the live Vulkan YUV→HTP path. HTP/P3 export contract for the chosen VisDrone checkpoint is still a prerequisite.
+- No physical Fold 7 test was performed during this step.
