@@ -137,6 +137,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        visDroneModelImported.value = VisDroneModelStore.hasW8a8Model(this)
+        fp32ReferenceImported.value = VisDroneModelStore.hasFp32Reference(this)
         refreshUsbDevices()
     }
 
