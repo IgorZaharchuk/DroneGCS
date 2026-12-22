@@ -604,3 +604,19 @@
 - Исправление `Provider<Directory>` в Android-RootCore подтверждено полным CI workflow.
 - Это подтверждение CI-сборки, не физического запуска или проверки на Galaxy Z Fold 7.
 - PR #15 остаётся draft/open; merge не выполнялся.
+
+
+## Этап 2026-12-22 — принято решение перейти с COCO на VisDrone
+
+- Пользователь утвердил VisDrone2019-DET как основную целевую detection-базу для новой модели в Test Lab и Production. COCO больше не является целевой taxonomy/calibration базой этого детектора.
+- COCO-pretrained checkpoint допустим только как initialization для transfer learning; итоговая модель должна быть обучена/дообучена на исходных 10 классах VisDrone. COCO128 и COCO labels запрещены как calibration set для VisDrone-модели.
+- Сохранено разделение исходных VisDrone class ID/name и canonical runtime labels. Mapping выполняется до class-aware NMS и tracker: pedestrian+people→person; bicycle+motor+tricycle+awning-tricycle→light_vehicle; car+van+truck+bus→road_vehicle. Предварительное правило агрегации score — max по source classes внутри canonical class; требует unit tests и проверки качества.
+- VisDrone не покрывает other_drone, pole, wire, branch, tree, wall, fence в нужном forward-FPV домене. Нельзя заявлять эти классы поддержанными без отдельной разметки/источников.
+- Отмечен licensing gap: официальные материалы VisDrone/Ultralytics не дают ясного license grant для VisDrone2019-DET. До распространения dataset/annotations/derived bundles нужно получить и зафиксировать условия правообладателя; non-commercial intent сам по себе не заменяет лицензию.
+- Обновлён `docs/forward-collision-detector-contract.md`, раздел 13: training/data policy, canonical mapping, manifest/P3/HTP acceptance и Gate 0–3.
+- Это docs-only фиксация решения. Dataset, weights, model assets, runtime, Gradle, workflow и APK не менялись; Android build/CI не запускались. Физических тестов на Fold 7 в этом этапе нет.
+- Production migration разрешена как целевое направление, но cutover не автоматический: сначала Gate 0, затем Test Lab Gate 1 и проверка качества/HTP/P3/tracker; после этого отдельный Production diff и rollback plan.
+- PR #15 остаётся draft/open и не слит; команда «сливаем» не поступала.
+
+### Следующий шаг
+- Начать Gate 0: проверить доступные VisDrone-DET архивы и их точные права/происхождение, закрепить split/checksum inventory, затем написать read-only audit + deterministic annotation conversion tests. Не запускать training/export до завершения dataset audit.
