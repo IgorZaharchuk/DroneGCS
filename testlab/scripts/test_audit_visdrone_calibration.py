@@ -95,6 +95,68 @@ class VisDroneCalibrationAuditTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "at least 3"):
                 load_and_audit_manifest(manifest, minimum_frames=3)
 
+    def _intersection_bundle(self, root: Path) -> Path:
+        source_video = {
+            "id": "testvideo-v1.mp4",
+            "sha256": "5fde84dc63832eb28099b0ed3b690896479feca7ce43d69e339b5fe7c1ea3f42",
+            "bytes": 20549518,
+        }
+        def make_frames(folder: str, prefix: str, start_ms: int):
+            image_root = root / folder
+            image_root.mkdir()
+            frames = []
+            for index in range(300):
+                image_path = image_root / f"frame-{index:04d}.png"
+                Image.new("RGB", (64, 48), ((index + (0 if start_ms == 0 else 300)) % 256,
+                    (index // 256) % 256, (index // 16) % 256)).save(image_path)
+                frames.append({
+                    "id": f"{prefix}-{index:04d}",
+                    "image": f"{folder}/{image_path.name}",
+                    "source": "intersection_video",
+                    "session_id": "testvideo-v1",
+                    "timestamp_ms": start_ms + index * 50,
+                    "sha256": hashlib.sha256(image_path.read_bytes()).hexdigest(),
+                })
+            return frames
+        evaluation = {
+            "schema": SCHEMA, "dataset_profile": "intersection-single-video-v1",
+            "preprocessing": PREPROCESSING_PROFILE, "source_video": source_video,
+            "evaluation_segment": {"start_ms": 20000, "end_ms": 35000, "target_frames": 300, "sampling_fps": 20},
+            "frames": make_frames("frames-evaluation", "eval", 20000),
+        }
+        (root / "evaluation.json").write_text(json.dumps(evaluation), encoding="utf-8")
+        calibration = {
+            "schema": SCHEMA, "dataset_profile": "intersection-single-video-v1",
+            "preprocessing": PREPROCESSING_PROFILE, "source_video": source_video,
+            "calibration_segment": {"start_ms": 0, "end_ms": 15000, "target_frames": 300, "sampling_fps": 20},
+            "held_out": {"manifest": "evaluation.json"},
+            "frames": make_frames("frames-calibration", "calib", 0),
+        }
+        manifest = root / "calibration.json"
+        manifest.write_text(json.dumps(calibration), encoding="utf-8")
+        return manifest
+
+    def test_intersection_protocol_requires_disjoint_300_frame_split(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            manifest = self._intersection_bundle(Path(temporary))
+            report = load_and_audit_manifest(manifest)
+            self.assertEqual(report["dataset_profile"], "intersection-single-video-v1")
+            self.assertEqual(report["source_counts"], {"intersection_video": 300})
+            self.assertEqual(report["session_count"], 1)
+            self.assertEqual(report["held_out"]["frame_count"], 300)
+            self.assertEqual(report["calibration_segment"]["start_ms"], 0)
+
+    def test_intersection_protocol_rejects_calibration_evaluation_overlap(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            manifest = self._intersection_bundle(root)
+            calibration = json.loads(manifest.read_text())
+            evaluation = json.loads((root / "evaluation.json").read_text())
+            evaluation["frames"][0]["id"] = calibration["frames"][0]["id"]
+            (root / "evaluation.json").write_text(json.dumps(evaluation), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "overlap"):
+                load_and_audit_manifest(manifest)
+
 
 if __name__ == "__main__":
     unittest.main()
