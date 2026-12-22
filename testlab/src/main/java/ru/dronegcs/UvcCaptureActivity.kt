@@ -1139,11 +1139,12 @@ class UvcCaptureFragment : CameraFragment() {
         aiLastResultAtMs = SystemClock.elapsedRealtime()
         aiLastResultCount = 0
         val modelFile = VisDroneModelStore.modelFile(requireContext())
-        aiStatsText.text = if (modelFile.isFile) {
-            "USB AI: initializing VisDrone YOLO26s W8A8 / HTP…"
-        } else {
-            "USB AI: import the verified W8A8 model package (.zip). FP32 is reference-only; no inference fallback."
+        if (!VisDroneModelStore.hasW8a8Model(requireContext())) {
+            aiStatsText.text = "USB AI: import the verified W8A8 model package (.zip). FP32 is reference-only; no inference fallback."
+            AppFileLogger.log(requireContext(), "uvc_ai_start_rejected", "generation=$generation; reason=W8A8 model package missing")
+            return
         }
+        aiStatsText.text = "USB AI: initializing VisDrone YOLO26s W8A8 / HTP…"
         AppFileLogger.log(requireContext(), "uvc_ai_initializing", "generation=$generation; model=VisDrone-YOLO26s-W8A8; backend=FastRPC HTP + P3 + Rust tracker")
         val detector = VisDroneDetector(
             modelPath = modelFile.absolutePath,
