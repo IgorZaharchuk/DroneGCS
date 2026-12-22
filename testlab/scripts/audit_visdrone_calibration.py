@@ -225,6 +225,7 @@ def load_and_audit_manifest(path: Path, *, minimum_frames: int = MINIMUM_FRAMES)
             "sequence_ids": sorted(heldout_sequence_ids),
             "sequence_count": len(heldout_sequence_ids),
             "class_object_counts": heldout_data.get("class_object_counts", {}),
+            "segment": None,
         }
     elif profile == "mixed-visdrone-camera-v1":
         if set(source_counts) != MIXED_SOURCES:
