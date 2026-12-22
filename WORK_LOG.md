@@ -247,8 +247,7 @@
 ## Этап 2026-12-22 — AUSBC Android API deprecations
 
 - Добавлен идемпотентный `scripts/patch_uvc_android_api.py` для закреплённого AUSBC 3.6.0.
-- Удалены недостижимые при minSdk 29 ветки MediaCodec `inputBuffers`/`outputBuffers`; используются `getInputBuffer()` / `getOutputBuffer()`.
-- Старый AudioTrack constructor заменён на `AudioTrack.Builder` с эквивалентными USAGE_MEDIA / CONTENT_TYPE_MUSIC, sample rate, channel mask, encoding, buffer size и transfer mode.
+- Удалены недостижимые при minSdk 29 ветки MediaCodec `inputBuffers`/`outputBuffers`; используются `getInputBuffer()` / `getOutputBuffer()`.- Старый AudioTrack constructor заменён на `AudioTrack.Builder` с эквивалентными USAGE_MEDIA / CONTENT_TYPE_MUSIC, sample rate, channel mask, encoding, buffer size и transfer mode.
 - `Resources.getColor()` заменён на `ContextCompat.getColor()` в двух custom views; `PackageInfo.versionCode` — на `longVersionCode`.
 - Скрипт вызывается при подготовке AUSBC и включён в cache key. Legacy AUSBC camera strategy types (CameraInfo/CameraStatus/ICameraStrategy), `getRunningServices`, screen wake lock и некоторые display/codec constants требуют более крупной API миграции и не были замаскированы suppress-аннотациями.
 
@@ -447,8 +446,7 @@
 
 ### Разрешение и критерии эксперимента
 - Это уточнение имеет приоритет над более ранним предварительным пунктом «начать с 640»: 640×640 не использовать как фиксированный рабочий режим и не считать предпочтительным baseline.
-- Сравнить ROI preprocessing с входами модели 1280 и 960; 640 оставить только нижним диагностическим ориентиром, если потребуется контроль цены вычислений. Полный preview не уменьшать.
-- На одинаковом наборе forward-FPV/UVC кадров сравнить полный кадр и центральные ROI с несколькими разумными границами. Измерять preprocessing и HTP latency, E2E/frame age p50/p95, CPU/GPU/HTP, RAM/buffer copies, thermal, а также recall мелких/тонких препятствий и стабильность выбранного track ID.
+- Сравнить ROI preprocessing с входами модели 1280 и 960; 640 оставить только нижним диагностическим ориентиром, если потребуется контроль цены вычислений. Полный preview не уменьшать.- На одинаковом наборе forward-FPV/UVC кадров сравнить полный кадр и центральные ROI с несколькими разумными границами. Измерять preprocessing и HTP latency, E2E/frame age p50/p95, CPU/GPU/HTP, RAM/buffer copies, thermal, а также recall мелких/тонких препятствий и стабильность выбранного track ID.
 - ROI считается улучшением только если снижает end-to-end вычислительную стоимость/задержку без неприемлемой потери recall для столбов, проводов, ветвей, стволов и других препятствий, пересекающих траекторию. Отдельно проверять кроны/нависающие ветви в ближней зоне.
 - Не назначать ROI 70% или границу 2 м окончательными параметрами до измерений на Fold 7 и размеченном holdout.
 
@@ -647,8 +645,7 @@
 
 - Повторная сверка официального описания GT и опубликованного raw split metadata выявила три нулевых по площади bbox в train. Поэтому read-only parser теперь допускает width/height = 0 для корректного аудита исходного набора, но продолжает отклонять отрицательные размеры.
 - YOLO conversion исключает zero-area boxes из training labels; audit отдельно считает их в `zero_area_box_rows`. Исходные annotations не переписываются.
-- Уточнено различие category 0 (ignored regions), category 11 (others) и GT score=0. В 10-class training labels допускаются только source category 1..10 с score=1 и ненулевой площадью; canonical 3-group mapping не применяется.
-- Добавлен unit test на zero-area rows и отрицательные размеры. Изменения требуют повторного CI; текущий workflow run для предыдущего commit `75a397b...` ещё выполняется и не покрывает этот correction.
+- Уточнено различие category 0 (ignored regions), category 11 (others) и GT score=0. В 10-class training labels допускаются только source category 1..10 с score=1 и ненулевой площадью; canonical 3-group mapping не применяется.- Добавлен unit test на zero-area rows и отрицательные размеры. Изменения требуют повторного CI; текущий workflow run для предыдущего commit `75a397b...` ещё выполняется и не покрывает этот correction.
 - Источники: официальный формат аннотации из ответа команды VisDrone и проверка raw split metadata; Ultralytics подтверждает 10-class protocol и исключение ignored/others. Архивы train/val пока не загружены и не прошли локальный audit; training/export не запускались.
 
 
@@ -773,3 +770,13 @@
 - **Технически P3 экспорт поддерживается Ultralytics; наличие P3 в конкретном EdgeFirst VisDrone checkpoint пока не доказано и публичный .pt не найден.** Это не архитектурный тупик, а вопрос доступа к исходному checkpoint и его экспортируемости.
 - Документационные/исследовательские изменения only; Android build/CI не запускался. Production, Test Lab runtime/assets, PR merge state и физические проверки Fold 7 не менялись.
 - Источники: https://docs.ultralytics.com/modes/export/ ; https://huggingface.co/EdgeFirst/visdrone-yolo26-det ; https://doc.edgefirst.ai/latest/models/ultralytics/ ; https://edgefirst.studio/public/p-a30/exp-be1/trainings
+
+## Этап 2026-12-22 — начальная геометрия VisDrone ROI для Test Lab
+
+- Пользователь утвердил для горизонтального кадра 1920×1080 квадратный ROI 1024×1024, центрированный по X и максимально смещённый вниз: left=448, top=56, right=1472, bottom=1080. Боковые области вне ROI зарезервированы под телеметрию ArduPilot и не должны участвовать в детекции; полный видеопоток остаётся без обрезки.
+- В ai-preprocess добавлен SourcePixelCrop: проверяет границы/чётность 4:2:0, строит bottom-centered square crop и переводит crop-local normalized boxes обратно в normalized coordinates полного исходного кадра.
+- Добавлены четыре unit tests: точная геометрия 1920×1080 → 1024×1024, обратное преобразование координат, отказ при неподходящей высоте и нечётном размере.
+- Коммиты: e3d57cfc29df29970ff4311ac95466231549f00f (geometry helper), 2952567cf947e15d0eb535f9d0620e0a149caaa1 (unit tests). Изменения только в общей библиотеке preprocessing и пока не подключены к detector runtime; Production поведение не меняется.
+- Важно: это первый кодовый шаг, не готовая VisDrone интеграция. Текущий CameraAiTestActivity напрямую создаёт Production TrackedYoloDetector (COCO/80 classes), а testlab собирает shared app source. Следующий шаг — выделить отдельный Test Lab VisDrone detector/profile и подключить ROI в существующий GPU preprocessing без NV21/Bitmap/дополнительной копии; Production detector оставить нетронутым.
+- Текущий checkpoint yolo26s_visdrone_1024.pt не обнаружен среди доступных файлов текущего рабочего окружения. Ранее сообщённые hash/metadata не заменяют бинарный файл для безопасного export probe. До экспорта не выполнять torch.load(weights_only=False) и не встраивать checkpoint в Git/APK.
+- Android CI для этих Kotlin changes должен проверить :ai-preprocess:testDebugUnitTest и обе Release APK; результат CI пока не подтверждён. Физический запуск на Z Fold 7 не выполнялся. PR #15 остаётся draft/open и не слит.
