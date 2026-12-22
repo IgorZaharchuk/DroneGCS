@@ -165,26 +165,17 @@ class VisDroneDetector(
             )
         }
         check(htpReport.startsWith("PASS | ")) { "VisDrone HTP inference failed: $htpReport" }
-        VisDroneYolo26Profile.validateDetectionOutput(
-            YoloOutputTensor(
-                shape = intArrayOf(
-                    1,
-                    VisDroneYolo26Profile.DETECTION_ATTRIBUTES,
-                    VisDroneYolo26Profile.DETECTION_CANDIDATES,
-                ),
-                values = output,
+        val outputTensor = YoloOutputTensor(
+            shape = intArrayOf(
+                1,
+                VisDroneYolo26Profile.DETECTION_ATTRIBUTES,
+                VisDroneYolo26Profile.DETECTION_CANDIDATES,
             ),
+            values = output,
         )
-
+        VisDroneYolo26Profile.validateDetectionOutput(outputTensor)
         val decoded = decoder.decodeProfiled(
-            output = YoloOutputTensor(
-                shape = intArrayOf(
-                    1,
-                    VisDroneYolo26Profile.DETECTION_ATTRIBUTES,
-                    VisDroneYolo26Profile.DETECTION_CANDIDATES,
-                ),
-                values = output,
-            ),
+            output = outputTensor,
             transform = VisDroneYolo26Profile.cropTransform(),
         )
         val p3Points = VisDroneYolo26Profile.p3SamplePoints(decoded.trackerCandidates)
