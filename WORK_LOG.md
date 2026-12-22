@@ -263,10 +263,10 @@
 - Candidate exporter перенесён после загрузки virtual-video asset, чтобы выборка кадров выполнялась из проверенного по SHA256 файла.
 
 
-## Этап 2026-12-22 — исправление CI #1061: неполные COCO128 labels
+## Этап 2026-12-22 — исправление CI #1061: COCO128 annotations и calibration-only dataset
 
 - CI #1061 (`50980913599`) на HEAD `648f64da7493e67783a411cefdd583633a17e212` завершился failure на шаге `Export separate INT8 calibration candidate`; предыдущие экспорты YOLO26n FP32/W8A8 и staging virtual-video прошли.
-- Причина: `prepare_yolo26n_w8a8_calibration_candidate.py` требовал все 128 COCO128 label-файлов и падал на отсутствующем `datasets/coco128/labels/train2017/000000000250.txt`.
-- Исправлен exporter: COCO128 изображения остаются в representative calibration set; существующие labels копируются, для отсутствующих создаются пустые файлы. Labels не являются входом quantization calibration и не должны блокировать её. Видео frames по-прежнему получают пустые labels; supervised training не выполняется.
-- Candidate по-прежнему исследовательский, Production model/runtime не меняются. Нужно подтвердить новый CI: сборку 448-image dataset, оба candidate экспорта 960/1280, последующую Android Release сборку и публикацию artifacts.
-- На Fold 7 этот этап не проверялся.
+- Причина не в случайной порче runner cache: официальный COCO128 archive имеет известную upstream-ошибку соответствия изображений и labels. В частности, для `000000000250.jpg` отсутствует `000000000250.txt`; в архиве также отмечены другие пропущенные/осиротевшие пары (Ultralytics issue #21615). Поэтому нельзя восстанавливать отсутствующие annotations пустыми файлами или объявлять изображения размеченными.
+- Предыдущий workaround с генерацией пустых COCO/video label-файлов отменён. Calibration candidate — только representative-data calibration, не supervised training: exporter копирует изображения, но не копирует и не генерирует ни одного label-файла. COCO128 в журнале и выводе скрипта обозначается как unlabeled calibration imagery, не как 128 labeled scenes.
+- В candidate остаётся 448 реальных изображений: 128 COCO128 + 320 равномерно выбранных кадров проверенного virtual-video. Production model/runtime не меняются. Следующий gate — CI должен пройти оба candidate экспорта 960/1280, Release APK build и artifact upload; затем отдельное сравнение accuracy до возможного promotion.
+- Физическая проверка на Z Fold 7 не выполнялась.
