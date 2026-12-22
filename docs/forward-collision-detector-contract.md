@@ -317,7 +317,8 @@ The following JSON Schema is the proposed structural contract for exported detec
               "required": [
                 "checkpoint",
                 "datasets",
-                "exporter"
+                "exporter",
+                "artifact_sha256"
               ],
               "properties": {
                 "checkpoint": {
@@ -619,7 +620,8 @@ The following JSON Schema is the proposed structural contract for exported detec
                 "name",
                 "shape",
                 "layout",
-                "dtype"
+                "dtype",
+                "semantic"
               ],
               "properties": {
                 "name": {
