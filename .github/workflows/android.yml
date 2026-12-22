@@ -78,6 +78,20 @@ jobs:
           set -euo pipefail
           python testlab/scripts/prepare_yolo26_w8a8_1280.py
 
+      - name: Export separate INT8 calibration candidate (>300 augmented views)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python testlab/scripts/prepare_yolo26n_w8a8_calibration_candidate.py
+
+      - name: Upload INT8 calibration research candidates
+        uses: actions/upload-artifact@v7
+        with:
+          name: YOLO26n-W8A8-calibration-candidates
+          path: build/yolo-calibration-candidate/*.tflite
+          if-no-files-found: error
+          retention-days: 14
+
       - name: Stage YOLO26n models plus virtual video for Test Lab
         run: |
           set -euo pipefail

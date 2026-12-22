@@ -237,3 +237,10 @@
 - Скрипт запускается сразу после распаковки LiteRT SDK в CI. Изменения не затрагивают Android runtime и UVC USB data path.
 - Предупреждения Kotlin deprecated API в AUSBC остаются отдельной миграцией: pinned AUSBC 3.6.0 помечает устаревшими публичные CameraInfo/CameraStatus/CameraRequest APIs, но внутренние UVC/Camera1/Camera2 strategies всё ещё зависят от этих типов. Удалять их или подавлять предупреждения глобально небезопасно; нужен отдельный API migration с тестами USB discovery/permission/open/preview/close.
 - INT8 calibration candidate будет сформирован отдельно от Production: текущие 128 COCO128 сцен не будут заменены моделью на аугментированных данных без quality gate. Сначала подготовить >300 детерминированных calibration views, затем сравнить candidate с текущей моделью на фиксированном holdout.
+
+
+## Этап 2026-12-22 — отдельный INT8 calibration candidate
+
+- Добавлен отдельный W8A8 candidate exporter для 960/1280: формирует 384 детерминированных calibration views из 128 COCO128 сцен (оригинал + две photometric exposure/color вариации без геометрических изменений), затем проверяет tensor shapes и INT8 P3.
+- Candidate сохраняется отдельно в `build/yolo-calibration-candidate/` и загружается как отдельный CI artifact. Текущий Production W8A8 asset, который экспортируется старым 128-image pipeline, не заменяется этим candidate до сравнения accuracy на фиксированном holdout. 384 views не выдаются за 384 независимые сцены; это расширение photometric calibration coverage.
+- Следующий quality gate: сравнить FP32 baseline, текущий 128-image W8A8 и candidate на одном и том же COCO holdout; проверить mAP50-95, recall, confidence calibration и разницу P3 embeddings на тех же входах. Только после прохождения порогов рассматривать promotion.
