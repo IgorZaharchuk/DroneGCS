@@ -248,6 +248,8 @@ class VisDroneDetector(
             append("; p3Channels=${VisDroneYolo26Profile.P3_CHANNELS}")
             append("; p3Descriptors=${p3Descriptors.size}")
             append("; gmcValidPairs=$gmcValidCount")
+            append("; gmcGpuStages=")
+            append(VulkanYuvPreprocessor.gmcTimingInfo())
             append("; decodeMs=%.2f".format(
                 decoded.scoreScanMs + decoded.boxMapMs + decoded.nmsMs,
             ))
