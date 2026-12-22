@@ -1,6 +1,6 @@
 # VisDrone YOLO26s W8A8 / HTP validation plan
 
-**Status:** W8A8 calibration audit/export, private package import, and normalized-coordinate runtime adapter are implemented in source. Android CI is still pending; no calibration bundle has been supplied or exported, and HTP/quality/thermal qualification plus Production promotion remain outstanding.
+**Status:** W8A8 exporter, single-intersection calibration extractor/audit, private package import, and normalized-coordinate runtime adapter are implemented in source. The extractor targets the already-used `testvideo-v1.mp4`; it has not yet been executed in Colab or on a workstation. Android CI, model export, HTP/quality/thermal qualification and Production promotion remain outstanding.
 
 ## Goal
 
@@ -12,7 +12,7 @@ Qualify a repeatable **1024×1024 W8A8** VisDrone YOLO26s profile for Qualcomm H
 - Code baseline before W8A8 implementation: `ffa79d20e4050cc632be2f017eed2cf961a04097`. The branch has since received the W8A8 tooling commits; see the latest WORK_LOG entry for the exact source HEAD and CI run.
 - `testlab/scripts/export_visdrone_yolo26_litert.py` now supports the original FP32 reference export and a separate calibrated static W8A8 path using `ai-edge-quantizer`. W8A8 preserves FP32 graph-boundary input/output tensors for the current native ABI, while quantizing internal weights/activations. The exporter checks for internal INT8 tensors and records toolchain, calibration provenance and tensor metadata. The export path has not yet been executed.
 
-- `testlab/scripts/audit_visdrone_calibration.py` and tests validate at least 300 unique, SHA-256-verified images from both VisDrone and real Walksnail/UVC sources, with distinct source sessions and safe relative paths.
+- `testlab/scripts/prepare_intersection_calibration.py` downloads or accepts the pinned Testvideo release, verifies its exact size/SHA-256, then extracts 300 frames at 20 FPS from [0,15)s and a disjoint 300-frame held-out segment from [20,35)s. `testlab/scripts/audit_visdrone_calibration.py` validates the exact video identity, frame timestamps, image hashes, unique IDs, one-session profile, held-out manifest hash and no frame-ID/image-hash overlap. The approved interim profile is explicitly single-scene and makes no cross-scene generalization claim.
 - `testlab/scripts/requirements-visdrone-export.txt` pins Ultralytics 8.4.90, LiteRT Torch 0.12.0, LiteRT 2.5.0 and AI Edge Quantizer 0.10.1 for the offline export environment.
 - `testlab/notebooks/export_visdrone_yolo26_litert_colab.ipynb` now documents the 1024 W8A8 export and calibration ZIP workflow.
 - `ai-backend-litert` depends on LiteRT 2.4.1 and the Qualcomm plugin; CI stages QAIRT 2.52.0 libraries.
@@ -32,11 +32,11 @@ FP32 is a reference in Test Lab, not a Production fallback. No CPU inference fal
 
 ## Calibration data requirements
 
-- Start with at least 300–500 representative, unique frames; increase the set if class/scale/lighting coverage is inadequate.
-- Include both VisDrone-like aerial imagery and real target-camera imagery from the intended Walksnail/UVC pipeline. Cover day/night or low light where relevant, exposure variation, motion blur, compression, altitude/distance and small/far objects.
-- Ensure all ten original VisDrone source classes are represented where practical. Explicitly audit small-object and rare-class coverage; do not let abundant road scenes dominate calibration.
-- Calibration images may be unlabeled, but every frame must have a stable ID, source, video/session ID, dimensions, preprocessing version and SHA-256. Do not fabricate or synthetically relabel real calibration examples.
-- Keep calibration and quality-evaluation sets disjoint by source video/session, not merely by adjacent frame. Use a separate annotated evaluation set for recall/precision and box matching.
+- **Interim calibration approved by the user:** use only the existing pinned intersection clip `testvideo-v1.mp4`; 300 unique frames sampled at 20 FPS from [0,15)s. Do not add a second video or another source for this experiment.
+- **Held-out evaluation:** reserve 300 frames from [20,35)s of that same clip. The audit enforces exact frame timestamps, source-video SHA-256, unique frame IDs/image hashes and no overlap between calibration and held-out manifests.
+- This is a deliberately narrow single-scene calibration. It can establish whether the W8A8 graph behaves acceptably on this intersection sequence only; it cannot establish cross-scene, lighting or domain generalization. A broader dataset is a later qualification stage, not a prerequisite for this interim experiment.
+- Frames remain unlabeled for calibration. The held-out segment still needs annotated or otherwise independently validated ground truth before making precision/recall/AP claims; the existing virtual-camera benchmark does not provide object ground truth.
+- Every frame records stable ID, source, video/session ID, timestamp, dimensions and SHA-256. Preprocessing remains bottom-centred square crop, bilinear half-pixel resize to 1024, RGB float32 [0,1].
 - COCO, COCO128, COCO weights, COCO calibration assets and COCO rollback paths are prohibited. The project is VisDrone-only.
 
 ## Export and artifact contract
@@ -103,8 +103,8 @@ Until then, keep the current Production profile unchanged. Do not add a silent r
 
 ## Implementation sequence
 
-1. [x] Add a calibration-manifest validator and dataset audit (hashes, unique frames, source/session split, dimensions; class/size coverage remains a separate annotated-data audit).
-2. [x] Add a pinned W8A8 export/calibration path beside the existing FP32 reference exporter. The path is source-implemented but not yet executed.
+1. [x] Add a calibration-manifest validator and dataset audit, including the approved intersection-only 0–15s / held-out 20–35s split and hash/ID disjointness.
+2. [x] Add a pinned W8A8 export/calibration path and deterministic video-frame extractor beside the existing FP32 reference exporter. The path is source-implemented but not yet executed.
 3. [ ] Complete graph/tensor-manifest numerical validation against FP32; current exporter checks boundary dtypes, shapes and presence of internal INT8 tensors, but no paired numeric comparison has run.
 4. [x] Extend Test Lab import to validate a W8A8 package and store FP32 separately; live inference requires W8A8 and restores normalized xyxy before decoder.
 5. [ ] Add/verify strict HTP partition and per-inference execution proof; no physical SM-F966B evidence exists yet.
