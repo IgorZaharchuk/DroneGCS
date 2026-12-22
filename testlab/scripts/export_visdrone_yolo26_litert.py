@@ -146,10 +146,6 @@ def load_checkpoint(path: Path, expected_sha256: str):
     return model, actual_sha256
 
 
-class DetectionAndP3:
-    """Factory placeholder; the real torch.nn.Module is built after torch import."""
-
-
 def build_export_wrapper(base_model):
     import torch
     from torch import nn
