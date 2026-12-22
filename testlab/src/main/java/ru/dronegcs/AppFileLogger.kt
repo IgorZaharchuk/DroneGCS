@@ -70,6 +70,7 @@ object AppFileLogger {
                 if (value) {
                     openLoggerIfNeeded()
                     writeLine(Level.INFO, "logging", "enabled; destination=Download/DroneGCS/$DOWNLOAD_NAME")
+                    publishSnapshot()
                 } else {
                     writeLine(Level.INFO, "logging", "disabled")
                     publishSnapshot()
@@ -128,7 +129,7 @@ object AppFileLogger {
             fileLogger = logger
             fileHandler = handler
             snapshotTask = executor.scheduleWithFixedDelay(
-                { publishSnapshot() }, 30, 30, TimeUnit.SECONDS,
+                { publishSnapshot() }, 15, 15, TimeUnit.SECONDS,
             )
             Log.i(TAG, "Diagnostics enabled; live snapshot target=Download/DroneGCS/$DOWNLOAD_NAME")
         } catch (error: Throwable) {
