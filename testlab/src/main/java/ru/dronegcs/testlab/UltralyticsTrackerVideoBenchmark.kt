@@ -99,7 +99,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                 detector.initialize()
                 csvFile.bufferedWriter().use { writer ->
                     writer.appendLine(
-                        "scenario,frame,pts_ms,warp_ms,detector_ms,inference_ms,htp_prep_ms,htp_write_ms," +
+                        "scenario,frame,pts_ms,video_decode_ms,warp_ms,detector_ms,inference_ms,frame_age_ms,htp_prep_ms,htp_write_ms," +
                             "htp_run_ms,htp_read_ms,decode_ms,decoder_candidates,above_floor,tracker_candidates," +
                             "recovery_candidates,p3_descriptors,gmc_valid_pairs,thermal,track_event,track_id," +
                             "source_class_id,source_class,canonical_class_id,source_class_history,confidence," +
@@ -166,8 +166,10 @@ internal object UltralyticsTrackerVideoBenchmark {
                     "Thermal guard in " + scenario.name + " frame=" + frameNo + ": " + thermalName(thermalStatus),
                 )
                 val pose = scenario.pose(frameNo, source.sourceWidth, source.sourceHeight)
+                val videoDecodeStarted = SystemClock.elapsedRealtimeNanos()
                 val decoded = source.nextFrameOrNull()
                     ?: throw IllegalStateException("Video ended at frame " + frameNo + " in " + scenario.name)
+                val videoDecodeMs = (SystemClock.elapsedRealtimeNanos() - videoDecodeStarted) / 1_000_000.0
                 val plane = decoded.planes.single()
                 val warpStarted = SystemClock.elapsedRealtimeNanos()
                 val warped = warpNv21(
@@ -204,8 +206,9 @@ internal object UltralyticsTrackerVideoBenchmark {
                         writer.appendLine(
                             listOf(
                                 csv(scenario.name), (frameNo - WARMUP).toString(),
-                                fmt(decoded.timestampNs / 1_000_000.0), fmt(warpMs), fmt(detectorMs),
+                                fmt(decoded.timestampNs / 1_000_000.0), fmt(videoDecodeMs), fmt(warpMs), fmt(detectorMs),
                                 fmt((result.inferenceCompletedNs - result.inferenceStartedNs) / 1_000_000.0),
+                                if (result.frameReceivedNs > 0L) fmt((result.inferenceCompletedNs - result.frameReceivedNs) / 1_000_000.0) else "",
                                 metric(diagnostics, "prep"), metric(diagnostics, "write"),
                                 metric(diagnostics, "run"), metric(diagnostics, "read"),
                                 metric(diagnostics, "decodeMs"), metric(diagnostics, "decoderCandidates"),
