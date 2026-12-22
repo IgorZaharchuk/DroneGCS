@@ -247,8 +247,7 @@
 ## Этап 2026-12-22 — AUSBC Android API deprecations
 
 - Добавлен идемпотентный `scripts/patch_uvc_android_api.py` для закреплённого AUSBC 3.6.0.
-- Удалены недостижимые при minSdk 29 ветки MediaCodec `inputBuffers`/`outputBuffers`; используются `getInputBuffer()` / `getOutputBuffer()`.- Старый AudioTrack constructor заменён на `AudioTrack.Builder` с эквивалентными USAGE_MEDIA / CONTENT_TYPE_MUSIC, sample rate, channel mask, encoding, buffer size и transfer mode.
-- `Resources.getColor()` заменён на `ContextCompat.getColor()` в двух custom views; `PackageInfo.versionCode` — на `longVersionCode`.
+- Удалены недостижимые при minSdk 29 ветки MediaCodec `inputBuffers`/`outputBuffers`; используются `getInputBuffer()` / `getOutputBuffer()`.- Старый AudioTrack constructor заменён на `AudioTrack.Builder` с эквивалентными USAGE_MEDIA / CONTENT_TYPE_MUSIC, sample rate, channel mask, encoding, buffer size и transfer mode.- `Resources.getColor()` заменён на `ContextCompat.getColor()` в двух custom views; `PackageInfo.versionCode` — на `longVersionCode`.
 - Скрипт вызывается при подготовке AUSBC и включён в cache key. Legacy AUSBC camera strategy types (CameraInfo/CameraStatus/ICameraStrategy), `getRunningServices`, screen wake lock и некоторые display/codec constants требуют более крупной API миграции и не были замаскированы suppress-аннотациями.
 
 - Дополнительно: `patch_uvc_android_api.py` включён в cache invalidation для подготовленного AUSBC; исправлена Python-строка диагностики INT8 candidate, чтобы сохранить корректный синтаксис f-string.
@@ -446,9 +445,9 @@
 
 ### Разрешение и критерии эксперимента
 - Это уточнение имеет приоритет над более ранним предварительным пунктом «начать с 640»: 640×640 не использовать как фиксированный рабочий режим и не считать предпочтительным baseline.
-- Сравнить ROI preprocessing с входами модели 1280 и 960; 640 оставить только нижним диагностическим ориентиром, если потребуется контроль цены вычислений. Полный preview не уменьшать.- На одинаковом наборе forward-FPV/UVC кадров сравнить полный кадр и центральные ROI с несколькими разумными границами. Измерять preprocessing и HTP latency, E2E/frame age p50/p95, CPU/GPU/HTP, RAM/buffer copies, thermal, а также recall мелких/тонких препятствий и стабильность выбранного track ID.
-- ROI считается улучшением только если снижает end-to-end вычислительную стоимость/задержку без неприемлемой потери recall для столбов, проводов, ветвей, стволов и других препятствий, пересекающих траекторию. Отдельно проверять кроны/нависающие ветви в ближней зоне.
-- Не назначать ROI 70% или границу 2 м окончательными параметрами до измерений на Fold 7 и размеченном holdout.
+- Сравнить ROI preprocessing с входами модели 1280 и 960; 640 оставить только нижним диагностическим ориентиром, если потребуется контроль цены вычислений. Полный preview не уменьшать.
+- На одинаковом наборе forward-FPV/UVC кадров сравнить полный кадр и центральные ROI с несколькими разумными границами. Измерять preprocessing и HTP latency, E2E/frame age p50/p95, CPU/GPU/HTP, RAM/buffer copies, thermal, а также recall мелких/тонких препятствий и стабильность выбранного track ID.
+- ROI считается улучшением только если снижает end-to-end вычислительную стоимость/задержку без неприемлемой потери recall для столбов, проводов, ветвей, стволов и других препятствий, пересекающих траекторию. Отдельно проверять кроны/нависающие ветви в ближней зоне.- Не назначать ROI 70% или границу 2 м окончательными параметрами до измерений на Fold 7 и размеченном holdout.
 
 ### Статус и ограничения
 - Пользователь подтвердил этот compute-first подход. На данном этапе зафиксировано архитектурное решение; код, модели, веса и APK не менялись.
@@ -645,9 +644,9 @@
 
 - Повторная сверка официального описания GT и опубликованного raw split metadata выявила три нулевых по площади bbox в train. Поэтому read-only parser теперь допускает width/height = 0 для корректного аудита исходного набора, но продолжает отклонять отрицательные размеры.
 - YOLO conversion исключает zero-area boxes из training labels; audit отдельно считает их в `zero_area_box_rows`. Исходные annotations не переписываются.
-- Уточнено различие category 0 (ignored regions), category 11 (others) и GT score=0. В 10-class training labels допускаются только source category 1..10 с score=1 и ненулевой площадью; canonical 3-group mapping не применяется.- Добавлен unit test на zero-area rows и отрицательные размеры. Изменения требуют повторного CI; текущий workflow run для предыдущего commit `75a397b...` ещё выполняется и не покрывает этот correction.
+- Уточнено различие category 0 (ignored regions), category 11 (others) и GT score=0. В 10-class training labels допускаются только source category 1..10 с score=1 и ненулевой площадью; canonical 3-group mapping не применяется.
+- Добавлен unit test на zero-area rows и отрицательные размеры. Изменения требуют повторного CI; текущий workflow run для предыдущего commit `75a397b...` ещё выполняется и не покрывает этот correction.
 - Источники: официальный формат аннотации из ответа команды VisDrone и проверка raw split metadata; Ultralytics подтверждает 10-class protocol и исключение ignored/others. Архивы train/val пока не загружены и не прошли локальный audit; training/export не запускались.
-
 
 ## Gate 0 guardrail — explicit split roles (2026-12-22)
 
