@@ -63,7 +63,12 @@ object AppFileLogger {
 
     fun log(context: Context, event: String, details: String = "", level: String = "INFO") {
         if (!isEnabled(context)) return
-        val severity = runCatching { Level.parse(level.uppercase()) }.getOrDefault(Level.INFO)
+        val severity = when (level.uppercase()) {
+            "WARN", "WARNING" -> Level.WARNING
+            "ERROR", "SEVERE" -> Level.SEVERE
+            "DEBUG", "FINE" -> Level.FINE
+            else -> Level.INFO
+        }
         val message = if (details.isBlank()) event else "$event | $details"
         executor.execute { writeLine(severity, event, message) }
     }
