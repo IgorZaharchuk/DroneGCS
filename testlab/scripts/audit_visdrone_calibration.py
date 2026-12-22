@@ -1,19 +1,10 @@
 #!/usr/bin/env python3
-"""Read-only audit for representative VisDrone YOLO26 W8A8 calibration frames.
+"""Read-only audit for VisDrone YOLO26 W8A8 calibration manifests.
 
-Manifest schema:
-{
-  "schema": "dronegcs.visdrone-calibration.v1",
-  "frames": [{
-    "id": "stable-frame-id",
-    "image": "frames/frame-0001.jpg",
-    "source": "visdrone" | "walksnail_uvc",
-    "session_id": "source-video-or-capture-session",
-    "sha256": "<sha256 of image bytes>"
-  }]
-}
-
-Paths are relative to the manifest. The audit never modifies images or manifest.
+The temporary intersection-only protocol uses exactly one source video:
+300 calibration frames from 0..15 s and 300 held-out frames from 20..35 s.
+The held-out manifest is required and checked for frame-ID and image-hash
+overlap. This is a single-scene calibration, not a generalization claim.
 """
 from __future__ import annotations
 
@@ -25,7 +16,9 @@ from pathlib import Path
 from typing import Any
 
 SCHEMA = "dronegcs.visdrone-calibration.v1"
-ALLOWED_SOURCES = {"visdrone", "walksnail_uvc"}
+MIXED_SOURCES = {"visdrone", "walksnail_uvc"}
+INTERSECTION_SOURCE = "intersection_video"
+INTERSECTION_PROFILE = "intersection-single-video-v1"
 MINIMUM_FRAMES = 300
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 PREPROCESSING_PROFILE = {
@@ -45,32 +38,29 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def load_and_audit_manifest(path: Path, *, minimum_frames: int = MINIMUM_FRAMES) -> dict[str, Any]:
-    manifest_path = path.resolve(strict=True)
-    raw = manifest_path.read_bytes()
+def _read_manifest(path: Path) -> tuple[dict[str, Any], bytes]:
+    resolved = path.resolve(strict=True)
+    raw = resolved.read_bytes()
     try:
-        manifest = json.loads(raw)
+        data = json.loads(raw)
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise ValueError(f"Invalid calibration manifest JSON: {error}") from error
-    if not isinstance(manifest, dict) or manifest.get("schema") != SCHEMA:
+    if not isinstance(data, dict) or data.get("schema") != SCHEMA:
         raise ValueError(f"Manifest schema must be {SCHEMA!r}")
-    if manifest.get("preprocessing") != PREPROCESSING_PROFILE:
-        raise ValueError(
-            "Manifest preprocessing must exactly match the runtime profile: "
-            + json.dumps(PREPROCESSING_PROFILE, sort_keys=True)
-        )
-    frames = manifest.get("frames")
-    if not isinstance(frames, list):
+    if data.get("preprocessing") != PREPROCESSING_PROFILE:
+        raise ValueError("Manifest preprocessing does not exactly match runtime profile")
+    if not isinstance(data.get("frames"), list):
         raise ValueError("Manifest frames must be a JSON array")
+    return data, raw
+
+
+def _audit_frames(manifest_path: Path, data: dict[str, Any], *, minimum_frames: int):
+    from PIL import Image
+
+    root = manifest_path.resolve(strict=True).parent
+    frames = data["frames"]
     if len(frames) < minimum_frames:
-        raise ValueError(f"Need at least {minimum_frames} calibration frames; found {len(frames)}")
-
-    try:
-        from PIL import Image
-    except ImportError as error:
-        raise RuntimeError("Pillow is required to audit calibration images") from error
-
-    root = manifest_path.parent
+        raise ValueError(f"Need at least {minimum_frames} frames; found {len(frames)}")
     ids: set[str] = set()
     digests: set[str] = set()
     sessions: set[str] = set()
@@ -82,33 +72,28 @@ def load_and_audit_manifest(path: Path, *, minimum_frames: int = MINIMUM_FRAMES)
         prefix = f"frames[{index}]"
         if not isinstance(frame, dict):
             raise ValueError(f"{prefix} must be an object")
-        frame_id = frame.get("id")
-        source = frame.get("source")
-        session_id = frame.get("session_id")
-        relative = frame.get("image")
-        expected_digest = frame.get("sha256")
-        for field, value in (("id", frame_id), ("source", source), ("session_id", session_id),
-                             ("image", relative), ("sha256", expected_digest)):
+        fields = ("id", "image", "source", "session_id", "sha256")
+        for field in fields:
+            value = frame.get(field)
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{prefix}.{field} must be a non-empty string")
+        frame_id, relative = frame["id"], frame["image"]
         if frame_id in ids:
             raise ValueError(f"Duplicate frame id: {frame_id}")
         ids.add(frame_id)
-        if source not in ALLOWED_SOURCES:
-            raise ValueError(f"{prefix}.source must be one of {sorted(ALLOWED_SOURCES)}")
         if Path(relative).is_absolute():
-            raise ValueError(f"{prefix}.image must be relative to the manifest")
+            raise ValueError(f"{prefix}.image must be relative to manifest")
         image_path = (root / relative).resolve(strict=True)
         if root not in image_path.parents:
-            raise ValueError(f"{prefix}.image escapes the manifest directory")
+            raise ValueError(f"{prefix}.image escapes manifest directory")
         if not image_path.is_file() or image_path.suffix.lower() not in IMAGE_EXTENSIONS:
-            raise ValueError(f"{prefix}.image is not a supported image file: {relative}")
-        actual_digest = sha256_file(image_path)
-        if actual_digest.lower() != expected_digest.lower():
+            raise ValueError(f"{prefix}.image is not a supported image: {relative}")
+        actual = sha256_file(image_path)
+        if actual.lower() != frame["sha256"].lower():
             raise ValueError(f"{prefix}.sha256 mismatch for {relative}")
-        if actual_digest in digests:
+        if actual in digests:
             raise ValueError(f"Duplicate image bytes detected at {relative}")
-        digests.add(actual_digest)
+        digests.add(actual)
         try:
             with Image.open(image_path) as image:
                 image.verify()
@@ -116,37 +101,89 @@ def load_and_audit_manifest(path: Path, *, minimum_frames: int = MINIMUM_FRAMES)
                 width, height = image.size
                 image.convert("RGB")
         except Exception as error:
-            raise ValueError(f"{prefix}.image is corrupt or unreadable: {relative}: {error}") from error
+            raise ValueError(f"{prefix}.image is corrupt: {relative}: {error}") from error
         if width < 32 or height < 32:
             raise ValueError(f"{prefix}.image is too small: {width}x{height}")
-        sessions.add(f"{source}:{session_id}")
-        source_counts[source] += 1
+        sessions.add(f"{frame['source']}:{frame['session_id']}")
+        source_counts[frame["source"]] += 1
         dimensions[f"{width}x{height}"] += 1
         audited.append({
-            "id": frame_id,
-            "image": relative,
-            "source": source,
-            "session_id": session_id,
-            "sha256": actual_digest,
-            "width": width,
-            "height": height,
+            "id": frame_id, "image": relative, "source": frame["source"],
+            "session_id": frame["session_id"], "sha256": actual,
+            "width": width, "height": height,
+            "timestamp_ms": frame.get("timestamp_ms"),
         })
+    return audited, ids, digests, sessions, source_counts, dimensions
 
-    missing_sources = ALLOWED_SOURCES - set(source_counts)
-    if missing_sources:
-        raise ValueError(f"Calibration set must include both VisDrone and real UVC/Walksnail frames; missing {sorted(missing_sources)}")
-    if len(sessions) < 2:
-        raise ValueError("Calibration set must cover at least two distinct source sessions")
+
+def load_and_audit_manifest(path: Path, *, minimum_frames: int = MINIMUM_FRAMES) -> dict[str, Any]:
+    manifest_path = path.resolve(strict=True)
+    manifest, raw = _read_manifest(manifest_path)
+    audited, ids, digests, sessions, source_counts, dimensions = _audit_frames(
+        manifest_path, manifest, minimum_frames=minimum_frames
+    )
+    profile = manifest.get("dataset_profile", "mixed-visdrone-camera-v1")
+    if profile == INTERSECTION_PROFILE:
+        if set(source_counts) != {INTERSECTION_SOURCE}:
+            raise ValueError("Intersection calibration must contain only intersection_video frames")
+        if len(sessions) != 1:
+            raise ValueError("Intersection calibration must come from exactly one source video/session")
+        video = manifest.get("source_video")
+        segment = manifest.get("calibration_segment")
+        heldout = manifest.get("held_out")
+        if not isinstance(video, dict) or not isinstance(segment, dict) or not isinstance(heldout, dict):
+            raise ValueError("Intersection manifest requires source_video, calibration_segment and held_out")
+        if video.get("id") != "testvideo-v1.mp4" or not isinstance(video.get("sha256"), str):
+            raise ValueError("Unexpected intersection source video identity")
+        if segment != {"start_ms": 0, "end_ms": 15000, "target_frames": 300, "sampling_fps": 20}:
+            raise ValueError("Calibration segment must be exactly 0..15 seconds at 20 FPS")
+        if len(audited) != 300:
+            raise ValueError("Intersection calibration must contain exactly 300 frames")
+        heldout_path = (manifest_path.parent / str(heldout.get("manifest", ""))).resolve(strict=True)
+        if manifest_path.parent not in heldout_path.parents:
+            raise ValueError("Held-out manifest must remain inside the calibration bundle")
+        heldout_data, heldout_raw = _read_manifest(heldout_path)
+        heldout_frames, heldout_ids, heldout_digests, heldout_sessions, heldout_sources, _ = _audit_frames(
+            heldout_path, heldout_data, minimum_frames=minimum_frames
+        )
+        if heldout_data.get("dataset_profile") != INTERSECTION_PROFILE:
+            raise ValueError("Held-out manifest must use intersection-single-video-v1")
+        if set(heldout_sources) != {INTERSECTION_SOURCE} or len(heldout_sessions) != 1:
+            raise ValueError("Held-out set must come from the same single intersection video")
+        if len(heldout_frames) != 300:
+            raise ValueError("Held-out set must contain exactly 300 frames")
+        if ids & heldout_ids or digests & heldout_digests:
+            raise ValueError("Calibration and held-out frames overlap")
+        heldout_segment = heldout_data.get("evaluation_segment")
+        if heldout_segment != {"start_ms": 20000, "end_ms": 35000, "target_frames": 300, "sampling_fps": 20}:
+            raise ValueError("Held-out segment must be exactly 20..35 seconds at 20 FPS")
+        if heldout_data.get("source_video") != video:
+            raise ValueError("Calibration and held-out manifests refer to different source videos")
+        heldout_info = {
+            "manifest": heldout.get("manifest"),
+            "manifest_sha256": hashlib.sha256(heldout_raw).hexdigest(),
+            "frame_count": len(heldout_frames),
+            "segment": heldout_segment,
+        }
+    elif profile == "mixed-visdrone-camera-v1":
+        if set(source_counts) != MIXED_SOURCES:
+            raise ValueError("Mixed calibration must include both VisDrone and real UVC/Walksnail frames")
+        if len(sessions) < 2:
+            raise ValueError("Mixed calibration must cover at least two distinct source sessions")
+        heldout_info = None
+    else:
+        raise ValueError(f"Unsupported calibration dataset_profile: {profile!r}")
+
     return {
-        "schema": SCHEMA,
+        "schema": SCHEMA, "dataset_profile": profile,
         "preprocessing": PREPROCESSING_PROFILE,
         "manifest_path": str(manifest_path),
         "manifest_sha256": hashlib.sha256(raw).hexdigest(),
-        "frame_count": len(audited),
-        "unique_image_count": len(digests),
+        "frame_count": len(audited), "unique_image_count": len(digests),
         "session_count": len(sessions),
         "source_counts": dict(sorted(source_counts.items())),
         "dimensions": dict(sorted(dimensions.items())),
+        "held_out": heldout_info,
         "frames": audited,
     }
 
@@ -165,9 +202,9 @@ def main() -> None:
     if args.json:
         destination = args.json.resolve()
         if destination == args.manifest.resolve() or args.manifest.resolve().parent in destination.parents:
-            parser.error("--json must not overwrite the manifest or be written inside its image tree")
+            parser.error("--json must not overwrite manifest or be written inside image tree")
         destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text(rendered + "\\n", encoding="utf-8")
+        destination.write_text(rendered + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":
