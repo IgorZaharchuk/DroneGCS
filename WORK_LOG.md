@@ -586,3 +586,12 @@
 - Commit исправления: `a6c987b04af7d66d61a6d4a9a61ce3467eda7d9c`.
 - Повторная GitHub Actions проверка после исправления ещё не подтверждена. Не считать сборку исправленной до полного успешного workflow и публикации обоих APK artifacts.
 - PR #15 остаётся draft/open и не слит; слияние только по явной команде пользователя «сливаем».
+
+## Этап 2026-12-22 — исправление Gradle SourceSet в Android-RootCore
+
+- Разобран run #1089 (`51026874606`), job `157540762589`. LiteRT SDK download/patch теперь проходит; Rust tracker tests прошли (21 passed, 5 ignored).
+- Сборка остановилась на конфигурации `external/Android-RootCore/root-core/build.gradle.kts`: современный Android Gradle Plugin запрещает передавать `Provider<Directory>` в Android SourceSet API (`assets.srcDir`).
+- В upstream репозитории `IgorZaharchuk/Android-RootCore` исправлено объявление assets source directory: теперь передаётся конкретный `File` через `generatedRootCoreAssets.get().asFile`. Существующая явная зависимость `preBuild -> extractRootCoreBootstrapDex` сохранена, поэтому генерация assets остаётся упорядоченной до сборки.
+- Upstream commit: `5124a3c6659a0a686761a977a59c99fb3b2215cc` (ветка `main`).
+- Следующий шаг — обновить gitlink submodule в DroneGCS и прогнать CI. Само исправление пока не считается проверенным сборкой; Android APK и физические проверки не подтверждены.
+- PR #15 остаётся draft/open и не слит.
