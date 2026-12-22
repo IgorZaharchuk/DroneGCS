@@ -244,3 +244,12 @@
 - Добавлен отдельный W8A8 candidate exporter для 960/1280: формирует 384 детерминированных calibration views из 128 COCO128 сцен (оригинал + две photometric exposure/color вариации без геометрических изменений), затем проверяет tensor shapes и INT8 P3.
 - Candidate сохраняется отдельно в `build/yolo-calibration-candidate/` и загружается как отдельный CI artifact. Текущий Production W8A8 asset, который экспортируется старым 128-image pipeline, не заменяется этим candidate до сравнения accuracy на фиксированном holdout. 384 views не выдаются за 384 независимые сцены; это расширение photometric calibration coverage.
 - Следующий quality gate: сравнить FP32 baseline, текущий 128-image W8A8 и candidate на одном и том же COCO holdout; проверить mAP50-95, recall, confidence calibration и разницу P3 embeddings на тех же входах. Только после прохождения порогов рассматривать promotion.
+
+
+## Этап 2026-12-22 — AUSBC Android API deprecations
+
+- Добавлен идемпотентный `scripts/patch_uvc_android_api.py` для закреплённого AUSBC 3.6.0.
+- Удалены недостижимые при minSdk 29 ветки MediaCodec `inputBuffers`/`outputBuffers`; используются `getInputBuffer()` / `getOutputBuffer()`.
+- Старый AudioTrack constructor заменён на `AudioTrack.Builder` с эквивалентными USAGE_MEDIA / CONTENT_TYPE_MUSIC, sample rate, channel mask, encoding, buffer size и transfer mode.
+- `Resources.getColor()` заменён на `ContextCompat.getColor()` в двух custom views; `PackageInfo.versionCode` — на `longVersionCode`.
+- Скрипт вызывается при подготовке AUSBC и включён в cache key. Legacy AUSBC camera strategy types (CameraInfo/CameraStatus/ICameraStrategy), `getRunningServices`, screen wake lock и некоторые display/codec constants требуют более крупной API миграции и не были замаскированы suppress-аннотациями.
