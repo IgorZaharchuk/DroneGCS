@@ -1144,3 +1144,10 @@
 - Дождаться CI на актуальном HEAD, исправить compile/test failures, если появятся.
 - После зелёной сборки импортировать зафиксированный TFLite в Test Lab и проверить на Fold 7: HTP full non-CPU delegation, фактические output shapes/order, P3 sampler, tracker association, overlay coordinates, FPS/latency и стабильность с UVC YUYV.
 - Не включать веса в Git/CI/APK и не подключать Test Lab UI к Production. Не сливать PR без команды «сливаем».
+
+
+### Follow-up after runtime integration log
+- Последний code commit: `d026918c739b9562309d225c81ff5a04854f7ff1` — `VisDroneDetector` теперь создаёт один `YoloOutputTensor`, валидирует его и передаёт тот же объект decoder; это убирает повторное создание wrapper на каждом кадре без изменения tensor contract.
+- CI run #1178 для предыдущего code HEAD был отменён после следующего push. Run #1179 для commit `7a441b0...` находился в Python/QAIRT setup; run #1180 для code HEAD `d026918...` был pending. Ни один из них на момент записи не подтвердил unit tests или Release APK build для последнего code HEAD.
+- Run #1172 подтвердил AI core/preprocess/YOLO unit tests, но Release APK build был отменён до завершения.
+- Это follow-up не меняет модель, ROI, decoder, P3 или tracker semantics. Физический HTP runtime на Fold 7 по-прежнему не проверен.
