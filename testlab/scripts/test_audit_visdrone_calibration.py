@@ -107,8 +107,9 @@ class VisDroneCalibrationAuditTests(unittest.TestCase):
             frames = []
             for index in range(300):
                 image_path = image_root / f"frame-{index:04d}.png"
-                Image.new("RGB", (64, 48), ((index + (0 if start_ms == 0 else 300)) % 256,
-                    (index // 256) % 256, (index // 16) % 256)).save(image_path)
+                unique_index = index + (0 if start_ms == 0 else 300)
+                Image.new("RGB", (64, 48), (unique_index % 256,
+                    (unique_index // 256) % 256, (unique_index // 16) % 256)).save(image_path)
                 frames.append({
                     "id": f"{prefix}-{index:04d}",
                     "image": f"{folder}/{image_path.name}",
