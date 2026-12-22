@@ -252,7 +252,7 @@ object DeviceTelemetryManager {
             if (name != "cpu" && !name.matches(Regex("cpu[0-9]+"))) return@forEach
             val values = tokens.drop(1).mapNotNull { it.toLongOrNull() }
             if (values.size < 4) return@forEach
-            val all = values.sum()
+            val all = values.take(8).sum()
             val idleValue = values[3] + (values.getOrNull(4) ?: 0L)
             if (name == "cpu") {
                 total = all
