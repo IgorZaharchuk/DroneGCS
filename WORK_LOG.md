@@ -1586,3 +1586,14 @@
 ### Текущая точка записи
 - HEAD до этого WORK_LOG commit: 4c68e003734130223171588ca75a6ec79e0dbc5e.
 - PR #15 остаётся Draft/open/unmerged.
+
+
+### Дополнение 2026-12-23 — тесты, CI workflow и финальная сверка notebook
+- Добавлен test_prepare_visdrone_vid_calibration.py: sampler exact count/sequence coverage, VID annotation parsing with original class IDs, valid disjoint train/val audit, and explicit sequence-leakage rejection.
+- Android CI syntax step now includes the VID preparation script and its tests; unittest discovery runs the new test file. The old intersection extraction/audit stage was removed from Android CI; the pinned intersection clip remains staged only as the separate Test Lab target-scene asset.
+- Colab notebook JSON parsed successfully through GitHub fetch; all 16 cells have valid code/markdown types. The download, extraction, prep, audit, export and verification cells are present. This is structural JSON inspection only, not Colab execution.
+- A workflow attempt for intermediate commit b56e994a failed before creating jobs because a temporary YAML step name contained an unquoted colon. That invalid step was removed in b17fa277; later workflow runs for intermediate commits were cancelled as newer commits arrived.
+- Latest observed Android CI run #1305 (51183801684) is pending for commit ee79987bb5123de9c58ad5bb39c82ae7882feb42. It has not yet produced a success result at this log update.
+- No local Python tests, real VisDrone archive extraction, Colab export, Android build, HTP/device test or quality evaluation is claimed.
+
+- Current branch HEAD before this log update: ee79987bb5123de9c58ad5bb39c82ae7882feb42.
