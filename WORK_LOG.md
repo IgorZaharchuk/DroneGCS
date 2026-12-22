@@ -247,7 +247,8 @@
 ## Этап 2026-12-22 — AUSBC Android API deprecations
 
 - Добавлен идемпотентный `scripts/patch_uvc_android_api.py` для закреплённого AUSBC 3.6.0.
-- Удалены недостижимые при minSdk 29 ветки MediaCodec `inputBuffers`/`outputBuffers`; используются `getInputBuffer()` / `getOutputBuffer()`.- Старый AudioTrack constructor заменён на `AudioTrack.Builder` с эквивалентными USAGE_MEDIA / CONTENT_TYPE_MUSIC, sample rate, channel mask, encoding, buffer size и transfer mode.
+- Удалены недостижимые при minSdk 29 ветки MediaCodec `inputBuffers`/`outputBuffers`; используются `getInputBuffer()` / `getOutputBuffer()`.
+- Старый AudioTrack constructor заменён на `AudioTrack.Builder` с эквивалентными USAGE_MEDIA / CONTENT_TYPE_MUSIC, sample rate, channel mask, encoding, buffer size и transfer mode.
 - `Resources.getColor()` заменён на `ContextCompat.getColor()` в двух custom views; `PackageInfo.versionCode` — на `longVersionCode`.
 - Скрипт вызывается при подготовке AUSBC и включён в cache key. Legacy AUSBC camera strategy types (CameraInfo/CameraStatus/ICameraStrategy), `getRunningServices`, screen wake lock и некоторые display/codec constants требуют более крупной API миграции и не были замаскированы suppress-аннотациями.
 
