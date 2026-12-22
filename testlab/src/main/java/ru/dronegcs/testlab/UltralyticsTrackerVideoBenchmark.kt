@@ -104,7 +104,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                             "recovery_candidates,p3_descriptors,gmc_valid_pairs,thermal,track_event,track_id," +
                             "source_class_id,source_class,canonical_class_id,source_class_history,confidence," +
                             "left,top,right,bottom,camera_scale,camera_angle_deg,camera_shift_x,camera_shift_y," +
-                            "gt_delta_scale,gt_delta_angle_deg,gt_delta_tx,gt_delta_ty,observed_track_age_frames,gap_frames_since_previous_observation"
+                            "gt_delta_scale,gt_delta_angle_deg,gt_delta_tx,gt_delta_ty,observed_track_age_frames,gap_frames_since_previous_observation,diagnostics_raw"
                     )
                     scenarios.forEachIndexed { index, scenario ->
                         if (shouldStop()) throw IllegalStateException("Cancelled before " + scenario.name)
@@ -232,6 +232,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                                 delta?.get(0)?.let(::fmt).orEmpty(), delta?.get(1)?.let(::fmt).orEmpty(),
                                 delta?.get(2)?.let(::fmt).orEmpty(), delta?.get(3)?.let(::fmt).orEmpty(),
                                 observedAge?.toString().orEmpty(), gapFrames?.toString().orEmpty(),
+                                csv(diagnostics),
                             ).joinToString(","),
                         )
                     }
