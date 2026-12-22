@@ -1151,3 +1151,25 @@
 - CI run #1178 для предыдущего code HEAD был отменён после следующего push. Run #1179 для commit `7a441b0...` находился в Python/QAIRT setup; run #1180 для code HEAD `d026918...` был pending. Ни один из них на момент записи не подтвердил unit tests или Release APK build для последнего code HEAD.
 - Run #1172 подтвердил AI core/preprocess/YOLO unit tests, но Release APK build был отменён до завершения.
 - Это follow-up не меняет модель, ROI, decoder, P3 или tracker semantics. Физический HTP runtime на Fold 7 по-прежнему не проверен.
+
+## 2026-12-22 — CI #1181: успешная сборка VisDrone Test Lab
+
+### Подтверждено GitHub Actions
+- PR #15, ветка `feature/testlab-production-parity`, HEAD на момент проверки: `c45d4bfa647c052afff01d8b3e676ba9999b1179`; последний code commit: `d026918c739b9562309d225c81ff5a04854f7ff1`.
+- Android CI run #1181, ID `51120725528`: completed / success.
+- Единственная job `Build Production and Test Lab release APKs` завершилась успешно; все steps success.
+- Успешно выполнены AI core/preprocessing/YOLO unit tests, Production и Test Lab Release APK builds, native compiler flags inspection, публикация native compile commands, проверка количества HTP libraries, проверка идентичности tracker binary в двух APK.
+- Опубликованы artifacts: `DroneGCS-Test-Lab-release` (ID `17574982045`), `DroneGCS-LiteRT-QNN-release` (ID `17573818579`), `DroneGCS-native-compile-commands` (ID `17575975675`). Артефакты на момент проверки не expired.
+
+### Что это подтверждает и чего не подтверждает
+- Подтверждены компиляция и упаковка обоих Release APK, автоматические unit tests и CI-проверки упаковки.
+- Это **не** instrumented/device test: HTP delegate initialization, фактический порядок detection/P3 outputs, инференс модели на Snapdragon 8 Elite, P3 sampling, tracker association, overlay, FPS/latency и thermal stability на Z Fold 7 ещё не подтверждены на устройстве.
+- Проверенная модель остаётся внешним пользовательским файлом с SHA-256 `9c58174a1abf03d81ad504d7b78163fe96b5289e06793d5402db75b09c19d2b8`; она не включена в APK/CI artifacts.
+
+### Следующий шаг
+- Скачать artifact `DroneGCS-Test-Lab-release` из run #1181, установить Test Lab Release APK на Galaxy Z Fold 7 и импортировать `yolo26s_visdrone_1024.tflite` через кнопку «Модель». Import должен принять только ожидаемый SHA-256.
+- После импорта запустить Test Lab на USB YUYV источнике и проверить HTP initialization/inference, обе выходные тензорные формы и фактический порядок detection/P3, ненулевые P3 descriptors, detections/tracks/overlay и диагностику задержек/дропов.
+- Отдельно проверить CameraX YUV420 input path; не смешивать его результаты с UVC YUYV.
+- Зафиксировать точные результаты и логи в этом журнале после пользовательской проверки. Не считать CI результатом runtime-теста.
+- PR #15 остаётся open/Draft/unmerged. Не сливать без явной команды пользователя «сливаем».
+
