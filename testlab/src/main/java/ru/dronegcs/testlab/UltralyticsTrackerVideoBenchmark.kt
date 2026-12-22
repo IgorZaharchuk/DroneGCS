@@ -162,9 +162,6 @@ internal object UltralyticsTrackerVideoBenchmark {
         var noTrackFrames = 0
         var measured = 0
         VirtualVideoSource(context).use { source ->
-            require(source.sourceWidth >= 1024 && source.sourceHeight >= 1024) {
-                "Intersection video too small for 1024-square input: " + source.sourceWidth + "x" + source.sourceHeight
-            }
             var previous: Pose? = null
             for (frameNo in 0 until WARMUP + MEASURE) {
                 if (shouldStop()) throw IllegalStateException("Cancelled in " + scenario.name)
@@ -176,8 +173,8 @@ internal object UltralyticsTrackerVideoBenchmark {
                 val decoded = source.nextFrameOrNull()
                     ?: throw IllegalStateException("Video ended at frame " + frameNo + " in " + scenario.name)
                 val videoDecodeMs = (SystemClock.elapsedRealtimeNanos() - videoDecodeStarted) / 1_000_000.0
-                require(decoded.width == source.sourceWidth && decoded.height == source.sourceHeight) {
-                    "Decoded video dimensions differ from MediaFormat metadata"
+                require(decoded.width >= 1024 && decoded.height >= 1024) {
+                    "Decoded intersection frame too small for 1024-square input: ${decoded.width}x${decoded.height}"
                 }
                 val pose = scenario.pose(frameNo, decoded.width, decoded.height)
                 val warpStarted = SystemClock.elapsedRealtimeNanos()
