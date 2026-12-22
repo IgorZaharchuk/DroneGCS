@@ -274,6 +274,7 @@ class YoloDecoder(
             iouThreshold = config.iouThreshold,
             maxDetections = config.maxDetections,
             classAware = config.classAwareNms,
+            classGroupIds = config.classGroupIds,
         )
         val detections = trackerCandidates.filter { it.confidence >= config.confidenceThreshold }
         val nmsMs = (System.nanoTime() - nmsStartedNs) / 1_000_000.0
