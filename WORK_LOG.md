@@ -554,3 +554,24 @@
 - Проверить предложенную схему на одном реальном экспортированном YOLO26n W8A8 artifact и зафиксировать фактические tensor names/metadata, не делая выводов о HTP-совместимости без запуска на Fold 7.
 
 - Уточнение схемы после самопроверки: artifact SHA-256 и semantic для каждого input/output tensor теперь обязательны на уровне JSON Schema, а не только описаны как cross-field gate.
+
+
+## Этап 2026-12-22 — инспекция реального Production YOLO26n W8A8 artifact
+
+- Из успешного GitHub Actions run 50974421948 (source commit d766c335792ad72ebb3b033ea3239fc35976fa16) скачан Production Release APK и извлечён assets/yolo26n-1280-w8a8-ultralytics-tracker.tflite.
+- Размер модели: 3,346,880 bytes; SHA-256: bda09b25b59f7ba8b33494d2bf0c4eb4e50e21d5008b97f1d66adc7686f4860c. SHA/размер совпали с экспортным логом того же CI run.
+- Независимая инспекция TFLite FlatBuffer подтвердила main-subgraph:
+  - input serving_default_args_0: [1,3,1280,1280], FP32, NCHW;
+  - detections serving_default_output_0_output: [1,84,33600], FP32, NCH;
+  - P3 serving_default_output_1_output_quantized: [1,64,160,160], INT8, per-tensor scale 0.02013753168284893, zero-point -114.
+- Экспортный лог: Ultralytics 8.4.248, litert_torch 0.12.0, yolo26n.pt, 1280, batch=1, CPU export, embed=1, NMS disabled, W8A8 quantization; calibration coco128.yaml (128 images). CI сообщил 505 quantized internal INT8 tensors.
+- Detection tensor [1,84,33600] подтверждает старый 80-class COCO контракт: 4 box channels + 80 class channels. P3 64 channels × 4 sample points = 256 descriptor, то есть текущий tracker интерфейс в этом артефакте сохранён.
+- Фактический P3 scale 0.02013753168284893, а не ровно 0.020; runtime принимает его по tolerance. В будущем manifest хранить точное значение артефакта, не округлённую глобальную константу.
+- В документ добавлен artifact inspection snapshot, реальные tensor names/layout/dtype/quantization и уточнены enum layouts (NCH) и symbolic dimensions (A/K/D).
+- Ограничения provenance: CI не записал SHA-256/revision исходного yolo26n.pt; полный dataset/license provenance и точные preprocessing color/normalization contract также не подтверждены. Поэтому полноценный Production manifest пока намеренно не создаётся.
+- Экспортный verifier вызывает allocate_tensors и проверяет метаданные, но не запускает deterministic inference smoke test. Это остаётся gap conformance suite.
+- Успешный APK собран с commit d766c335..., не с текущим HEAD. В текущем export script отличие от той версии — замена deprecated end2end=False на nms=None; Production detector Kotlin source hash совпадает. Это не доказывает byte-identical артефакт для текущего HEAD. CI run для текущего HEAD 9f55c2d... на момент проверки ещё не завершён.
+- Это docs-only запись по фактической инспекции ранее собранного артефакта. Код, model assets в Git, APK и Production runtime не менялись; новый Android build/CI не запускался. Физический HTP/Fold 7 тест не выполнялся. PR #15 не слит.
+
+### Следующий шаг
+- Дождаться успешного CI для текущего HEAD и сверить SHA-256/metadata нового Production APK model artifact. Затем закрыть provenance gaps: pin checkpoint revision/hash, dataset/license source and exact preprocessing contract. После этого можно формировать первый complete manifest; HTP qualification всё равно требует физического Fold 7.
