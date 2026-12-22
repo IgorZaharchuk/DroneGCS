@@ -449,6 +449,21 @@ def main() -> int:
             "internal_int8_tensor_count": len(internal_int8_tensors),
             "internal_int8_tensors": internal_int8_tensors,
             "calibration_manifest_sha256": calibration_audit["manifest_sha256"] if calibration_audit else None,
+            "calibration_dataset_profile": calibration_audit["dataset_profile"] if calibration_audit else None,
+            "calibration_source_video_sha256": calibration_audit["source_video_sha256"] if calibration_audit else None,
+            "calibration_segment": calibration_audit["calibration_segment"] if calibration_audit else None,
+            "held_out_manifest_sha256": (
+                calibration_audit["held_out"]["manifest_sha256"]
+                if calibration_audit and calibration_audit["held_out"] else None
+            ),
+            "held_out_frame_count": (
+                calibration_audit["held_out"]["frame_count"]
+                if calibration_audit and calibration_audit["held_out"] else 0
+            ),
+            "held_out_segment": (
+                calibration_audit["held_out"]["segment"]
+                if calibration_audit and calibration_audit["held_out"] else None
+            ),
             "calibration_preprocessing": calibration_audit["preprocessing"] if calibration_audit else None,
             "calibration_frame_count": calibration_audit["frame_count"] if calibration_audit else 0,
             "calibration_source_counts": calibration_audit["source_counts"] if calibration_audit else {},
