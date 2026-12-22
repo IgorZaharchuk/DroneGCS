@@ -7,7 +7,7 @@
 - Дата последнего обновления: 2026-12-22.
 - Репозиторий: `IgorZaharchuk/DroneGCS`.
 - Рабочая ветка: `feature/testlab-production-parity`.
-- HEAD при последней сверке журнала: `2eb14b4d417b794c3ce5ee7add19a558a556f7cf`.
+- HEAD при последней сверке журнала: `4852f00bc01a4eda522f0a170ac43217839cbeb4`.
 - PR: #15, draft, открыт; base — `feature/production-gpu-gmc-yolo26`.
 - Слияние запрещено без отдельной команды пользователя: «сливаем».
 - Сборки Android выполняются GitHub Actions; локальная Android/NDK-сборка не требуется.
@@ -1012,3 +1012,11 @@
 - Следующий шаг — дождаться CI для commit `b12746d20a8b8d77a71a09dffee9e3fdb033855c`, затем запустить exporter в бесплатной локальной/Colab среде с pinned dependencies и предоставленным checkpoint. До реального manifest не менять HTP P3 channel/shape contract или Rust descriptor length.
 - Runtime detector/tracker chain всё ещё не подключена: `VisDroneDetector` остаётся readiness gate. Production не менялся.
 - PR #15 остаётся open/Draft/unmerged.
+
+
+### Дополнение к exporter: shape contract unit tests
+
+- Вычисление числа кандидатов вынесено в чистую функцию: 1024 → 21,504; 1280 → 33,600.
+- Добавлен `testlab/scripts/test_export_visdrone_yolo26_litert.py`: проверяет оба числа, ограничение input multiple-of-32, валидный 10-class raw output + spatial P3, отклонение неверного числа attributes/candidates и pooled `1×1` вместо P3.
+- Арифметика обоих профилей независимо проверена в текущем Python runtime. Полный unittest из репозитория и py_compile пока ожидают GitHub Actions; exporter dependencies в текущем runtime отсутствуют.
+- После добавления тестов реальный export по-прежнему не выполнялся. Никаких изменений HTP/Rust tracker или Production не сделано.
