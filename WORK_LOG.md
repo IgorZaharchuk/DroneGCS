@@ -1536,3 +1536,10 @@
 3. Выполнить W8A8 export, сохранить приватный package/sidecar и импортировать в Test Lab.
 4. На held-out сегменте выполнить paired FP32/W8A8 output/P3/tracker comparison. Не публиковать precision/recall/AP без разметки.
 5. Доказать строгий HTP partition/execute и провести Fold 7 latency/thermal test. Production не переключать до прохождения gates и отдельного одобрения пользователя.
+
+
+### Поправка после notebook review
+
+- В финальной проверке Colab notebook обнаружен и исправлен отсутствовавший `zipfile` import в ячейке упаковки model+manifest. Уточнён текст: runtime adapter уже реализован в Test Lab, но экспорт/импорт на фактической W8A8 модели ещё не проверены.
+- Code HEAD с этой поправкой: `4bece595bba43920804fab2c419fe755a5510be1`.
+- Новый workflow для последнего HEAD ожидает запуска/завершения; до проверки jobs статус остаётся unverified. Предыдущий run `51182079684` относился к HEAD до этой notebook-only поправки.
