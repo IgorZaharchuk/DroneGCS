@@ -49,12 +49,12 @@ androidExtension.apply {
     }
 
     // Compile the exact Production screens and capture adapters into the separate Test Lab APK.
-    sourceSets["main"].java.directories.add(rootProject.file("app/src/main/java"))
+    sourceSets["main"].java.directories.add(rootProject.file("app/src/main/java").absolutePath)
     // Both APKs package the very same tracker .so produced by the Production Gradle task.
-    sourceSets["main"].jniLibs.directories.add(rootProject.file("app/build/trackerRustJniLibs"))
+    sourceSets["main"].jniLibs.directories.add(rootProject.file("app/build/trackerRustJniLibs").absolutePath)
 
     if (qnnLibsDir != null) {
-        sourceSets["main"].jniLibs.directories.add(qnnStage.get().asFile)
+        sourceSets["main"].jniLibs.directories.add(qnnStage.get().asFile.absolutePath)
     }
 
     packaging {

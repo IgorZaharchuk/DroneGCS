@@ -255,3 +255,5 @@
 - Скрипт вызывается при подготовке AUSBC и включён в cache key. Legacy AUSBC camera strategy types (CameraInfo/CameraStatus/ICameraStrategy), `getRunningServices`, screen wake lock и некоторые display/codec constants требуют более крупной API миграции и не были замаскированы suppress-аннотациями.
 
 - Дополнительно: `patch_uvc_android_api.py` включён в cache invalidation для подготовленного AUSBC; исправлена Python-строка диагностики INT8 candidate, чтобы сохранить корректный синтаксис f-string.
+
+- CI #1053 поймал несовместимость AGP 9.6: `SourceDirectories.directories.add()` принимает `String`, а не `File`. Все новые Gradle source-set entries приведены к `.absolutePath`; проверка повторяется на новом HEAD.
