@@ -10,7 +10,7 @@ from pathlib import Path
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from audit_visdrone_calibration import SCHEMA, load_and_audit_manifest
+from audit_visdrone_calibration import PREPROCESSING_PROFILE, SCHEMA, load_and_audit_manifest
 
 
 class VisDroneCalibrationAuditTests(unittest.TestCase):
@@ -29,7 +29,7 @@ class VisDroneCalibrationAuditTests(unittest.TestCase):
                 "sha256": hashlib.sha256(image_path.read_bytes()).hexdigest(),
             })
         manifest = root / "calibration.json"
-        manifest.write_text(json.dumps({"schema": SCHEMA, "frames": frames}), encoding="utf-8")
+        manifest.write_text(json.dumps({"schema": SCHEMA, "preprocessing": PREPROCESSING_PROFILE, "frames": frames}), encoding="utf-8")
         return manifest
 
     def test_valid_dataset_reports_hashes_sources_and_sessions(self) -> None:
@@ -78,6 +78,15 @@ class VisDroneCalibrationAuditTests(unittest.TestCase):
             data["frames"][0]["image"] = "../outside.png"
             manifest.write_text(json.dumps(data))
             with self.assertRaises((ValueError, FileNotFoundError)):
+                load_and_audit_manifest(manifest, minimum_frames=4)
+
+    def test_rejects_preprocessing_mismatch(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            manifest = self._dataset(Path(temporary))
+            data = json.loads(manifest.read_text())
+            data["preprocessing"]["size"] = 960
+            manifest.write_text(json.dumps(data))
+            with self.assertRaisesRegex(ValueError, "preprocessing"):
                 load_and_audit_manifest(manifest, minimum_frames=4)
 
     def test_rejects_insufficient_frames(self) -> None:
