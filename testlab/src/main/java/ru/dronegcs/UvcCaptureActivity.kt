@@ -475,7 +475,7 @@ class UvcCaptureFragment : CameraFragment() {
     private val modelImportLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null && isAdded) {
             try {
-                val model = VisDroneModelStore.import(requireContext(), uri)
+                val model = VisDroneModelStore.importModel(requireContext(), uri)
                 Toast.makeText(requireContext(), "VisDrone модель проверена и импортирована", Toast.LENGTH_LONG).show()
                 AppFileLogger.log(requireContext(), "visdrone_model_import", "sha256=${VisDroneModelStore.EXPECTED_SHA256}; bytes=${model.length()}")
                 startUsbAiProcessor()
@@ -1099,7 +1099,7 @@ class UvcCaptureFragment : CameraFragment() {
                         if (::detectionOverlay.isInitialized) {
                             detectionOverlay.setDetections(emptyList(), 0, 0, 0)
                         }
-                        latestAiReport = "USB AI unavailable: VisDrone model/export is not validated and staged.\n${error.message}\nVideo capture remains available; no COCO fallback is used."
+                        latestAiReport = "USB AI unavailable: the verified VisDrone model is missing or HTP initialization failed. Use the Model button to import the SHA-256-verified file.\n${error.message}\nVideo capture remains available; no COCO fallback is used."
                         aiStatsText.text = latestAiReport
                     }
                 }
