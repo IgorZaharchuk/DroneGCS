@@ -401,3 +401,37 @@
 - Выполнен read-only просмотр текущей ветки и кода: HEAD перед этой записью `18d001e401a1824b2f5246fe0dd99f02a50a640f`; текущий Production detector `TrackedYoloDetector` и Test Lab video benchmark всё ещё ссылаются на `CocoLabels` / 80 классов. Ничего из этого не изменялось.
 - Предварительная taxonomy и кандидат VisDrone YOLO26s описаны как исследовательская отправная точка, не как окончательный выбор модели/весов.
 - Код, labels, веса, датасеты и APK не менялись; CI и физические тесты не запускались. Это документационное обновление.
+
+## Дополнение 2026-12-22 — ресурсный бюджет detection / tracking / segmentation (Z Fold 7, Test Lab only)
+
+### Принципы
+- Оптимизировать не максимальный FPS отдельной модели, а устойчивый end-to-end frame age и непрерывность выбранного track ID на Galaxy Z Fold 7 (Snapdragon 8 Elite / SM8750).
+- Не запускать detection, semantic segmentation и depth одновременно на каждом кадре. Использовать ограниченное планирование inference; тяжёлые задачи не должны создавать конкурирующие очереди на HTP/GPU или задерживать preview/Follow.
+- Tracking обновлять на каждом подходящем новом кадре по доступным признакам/движению; detector вызывать реже, адаптивно — для обновления набора объектов и восстановления после потери уверенности. Не считать, что tracker может бесконечно сопровождать объект без повторной детекции.
+- Semantic segmentation UAVid YOLO26n-sem — отдельный редкий контур контекста сцены; он не блокирует detection/tracking и не участвует в Tap-to-Follow identity.
+- Начальная точка benchmark для instance detection — сначала 640, затем 1024 только если измерения показывают приемлемые latency, memory и thermal. YOLO26s VisDrone — кандидат для сравнения, не утверждённая production-модель; дополнительно проверить, есть ли подходящий YOLO26n checkpoint/возможность компактного fine-tune.
+- Переиспользовать текущий raw UVC YUYV → Vulkan preprocessing и существующий HTP путь, где это технически совместимо. Не добавлять YUV→Bitmap→Tensor, лишние CPU readback/copies или неограниченные очереди. Любые копии и FastRPC transfer явно измерять; не заявлять zero-copy.
+- Ограничить количество кадров в очереди; при перегрузке отбрасывать устаревшие кадры, а не увеличивать frame age. Буферы/тензоры/outputs переиспользовать в bounded pools.
+- Не допускать скрытого CPU fallback для основного inference. CPU/GPU postprocessing допустим только после измерения его доли и влияния на энергопотребление/температуру.
+- Thermal-aware деградация должна сохранять приоритет выбранной цели: сначала уменьшать частоту semantic segmentation и фоновых задач, затем адаптировать частоту/размер detector; не сбрасывать target lock и не переключать ID. Конкретные пороги и профили определить измерениями на устройстве, не выдумывать заранее.
+- Не назначать целевые FPS/latency как уже достижимые. Сначала снять baseline на одинаковом UVC holdout и контролируемом thermal state.
+
+### Обязательные метрики
+- Capture FPS, detector FPS, tracker update FPS, segmentation FPS; frame age и end-to-end latency (p50/p95), dropped/stale frames и queue depth.
+- HTP inference, preprocessing, FastRPC transfer, postprocessing/NMS/decode, tracker update и segmentation — отдельно по времени.
+- Peak/steady RAM, native/direct buffer pool occupancy, CPU/GPU/HTP utilization (если доступно), battery/power и thermal status/throttling.
+- Detection precision/recall по каждому нужному классу; tiny/thin-object recall; IDF1/HOTA, ID switches, fragmentation, target-lock continuity и reacquisition без смены личности.
+- Проверять устойчивость длительным прогоном, а не только коротким benchmark; сравнивать результаты при одинаковой температуре/сцене и не выдавать CI за физический тест.
+
+### Порядок экспериментов
+1. Снять baseline текущего Test Lab raw UVC pipeline и tracker без новой segmentation нагрузки.
+2. Проверить компактный detection checkpoint на 640 и HTP совместимость; только затем сравнить 1024 и более крупные варианты.
+3. Подобрать интервал detector refresh по качеству треков и ID stability; tracker должен работать между детекциями.
+4. Добавить UAVid YOLO26n-sem с низкой частотой запуска и измерить его добавочную нагрузку. Если он ухудшает frame age/target lock, уменьшить частоту или отключить в профиле Follow.
+5. Depth/geometry добавлять только после отдельного бюджета и benchmark; не включать все модели одновременно по умолчанию.
+6. Выбрать режимы Normal / Follow-priority / Thermal-degraded только на основании измерений Fold 7.
+
+### Статус
+- Пользователь подтвердил, что ограниченные ресурсы телефона должны быть обязательным архитектурным ограничением.
+- Это дополнение к плану Test Lab; реализация, веса, APK и физические тесты не выполнялись.
+- Изменяется только WORK_LOG.md; Android build/CI не требуется по принятому правилу документационных изменений.
