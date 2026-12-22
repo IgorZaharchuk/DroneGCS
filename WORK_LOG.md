@@ -750,3 +750,26 @@
 - Inspection workflow: https://github.com/IgorZaharchuk/DroneGCS/actions/runs/51063459990
 - Artifact: `visdrone-onnx-inspection` (JSON report only; 14-day retention).
 - Branch HEAD на момент добавления записи: `91b88b1f7488a8d8c914bde27fb1d866b504caf2`.
+
+
+## Этап 2026-12-22 — проверка возможности восстановить P3 для VisDrone YOLO26
+
+### Подтверждено по исходникам DroneGCS
+- В проекте уже есть экспорт YOLO26 с P3 через Ultralytics `embed=1`: `testlab/scripts/prepare_ultralytics_tracker_models.py` (FP32) и `testlab/scripts/prepare_yolo26_w8a8_1280.py` (W8A8). Оба экспортируют модель из PyTorch checkpoint `.pt`, затем проверяют два LiteRT outputs: detections и P3.
+- Текущий ожидаемый COCO detection output — `[1,84,N]` (4 box + 80 classes); текущий P3 контракт — `[1,64,H/8,W/8]`. Это исследовательский экспорт в Test Lab, не доказательство VisDrone совместимости.
+- Production `TrackedYoloDetector.kt` жёстко настроен на 80 COCO классов и текущий 1280 W8A8 asset. Его нельзя переключать на VisDrone простым изменением числа классов: нужен отдельный VisDrone model profile, decoder/class mapping, HTP P3 quantization validation и rollback plan. Ничего из этого в рамках этапа не менялось.
+
+### Подтверждено по Ultralytics
+- Документация Ultralytics описывает `embed=1` как добавление первого Detect feature map (самый мелкий stride, обычно stride 8) дополнительным выходом после detection output. Это даёт технический путь получить P3 из исходного PyTorch Detect checkpoint без второго backbone pass.
+- Каналы feature map и совместимость с HTP не гарантируются общим описанием: для VisDrone checkpoint необходимо измерить фактическую форму/тип P3 и отдельно экспортировать/проверить FP32 и W8A8 LiteRT.
+
+### Блокер для EdgeFirst VisDrone checkpoint
+- Публичный EdgeFirst VisDrone model repository содержит опубликованные ONNX/TFLite артефакты и training-session ссылку; опубликованный ONNX не содержит внешнего P3 output.
+- В доступной публичной файловой структуре не обнаружен PyTorch `.pt` checkpoint. Training-session page открывается как JS-only приложение; наличие downloadable PyTorch checkpoint из доступных материалов не подтверждено.
+- Нельзя применить `embed=1` постфактум к опубликованному ONNX: этот параметр применяется при экспорте исходной модели. Не следует извлекать произвольный внутренний ONNX узел и объявлять его P3 без подтверждения producer semantics и повторной проверки.
+- Следующий gate: получить исходный VisDrone YOLO26 PyTorch checkpoint с правом его использования/экспорта (например, подтверждённый artifact из EdgeFirst Studio) либо после закрытия dataset rights gate обучить собственный VisDrone checkpoint. Затем выполнить отдельный Test Lab export probe с `embed=1`: detection output `[1,14,N]`, P3 output фактической формы, сравнение detection parity с reference ONNX, FP32/W8A8 quantization metadata и HTP compilation/runtime. До этого tracker descriptor не менять.
+
+### Вывод и статус
+- **Технически P3 экспорт поддерживается Ultralytics; наличие P3 в конкретном EdgeFirst VisDrone checkpoint пока не доказано и публичный .pt не найден.** Это не архитектурный тупик, а вопрос доступа к исходному checkpoint и его экспортируемости.
+- Документационные/исследовательские изменения only; Android build/CI не запускался. Production, Test Lab runtime/assets, PR merge state и физические проверки Fold 7 не менялись.
+- Источники: https://docs.ultralytics.com/modes/export/ ; https://huggingface.co/EdgeFirst/visdrone-yolo26-det ; https://doc.edgefirst.ai/latest/models/ultralytics/ ; https://edgefirst.studio/public/p-a30/exp-be1/trainings
