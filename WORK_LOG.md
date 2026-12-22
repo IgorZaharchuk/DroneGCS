@@ -7,7 +7,7 @@
 - Дата последнего обновления: 2026-12-23.
 - Репозиторий: `IgorZaharchuk/DroneGCS`.
 - Рабочая ветка: `feature/testlab-production-parity`.
-- Последний проверенный HEAD перед этой записью: `db52ab0e4d46d11c4a78cc032f727cb3a4165d3b`; в нём уже находятся W8A8 exporter, calibration audit, pinned export requirements, Colab notebook и CI syntax checks. Эта запись создаёт следующий журналирующий commit.
+- Последний проверенный HEAD перед этой записью: `293493c32a46d169ad478f6818621d677bab5479`; в нём уже находятся W8A8 exporter, calibration audit, pinned export requirements, Colab notebook и CI syntax checks. Эта запись создаёт следующий журналирующий commit.
 - PR: #15, draft, открыт; base — `feature/production-gpu-gmc-yolo26`.
 - Слияние запрещено без отдельной команды пользователя: «сливаем».
 - Сборки Android выполняются GitHub Actions; локальная Android/NDK-сборка не требуется.
@@ -1460,8 +1460,9 @@
 ### Проверки и CI
 
 - Изменения записаны в ветку `feature/testlab-production-parity`; PR #15 остаётся open / Draft / unmerged.
-- Промежуточные Android CI runs `51178862025`, `51179007031`, `51179028294`, `51179093696`, `51179152754` и `51179227436` были отменены последующими PR updates (superseded), это не failures сборки и не подтверждение тестов.
-- Последний актуальный Android CI run `51179242368` для source commit `67a1f4e` был `pending` при последней проверке; он содержит calibration audit, W8A8 exporter и workflow syntax/tests. Дождаться полного завершения перед заявлением о compile/test success.
+- Промежуточные Android CI runs `51178862025`, `51179007031`, `51179028294`, `51179093696`, `51179152754`, `51179227436` и `51179242368` были отменены последующими PR updates (superseded), это не failures сборки и не подтверждение тестов.
+- Run `51179313158` на commit `23a4905` был `in_progress` на шаге Set up Python при последней проверке.
+- Последний Android CI run `51179398746` на code HEAD `293493c` был `pending` в очереди; он включает pinned toolchain guard, calibration preprocessing validation, W8A8 exporter и notebook. До его завершения compile/test success не заявляется.
 - Локальные Python unit tests, локальный Gradle/NDK build, LiteRT export, calibration, HTP execution, numerical parity, P3/tracker benchmark и физическая проверка на SM-F966B в этом этапе не запускались.
 - Никаких утверждений о W8A8 quality, HTP delegation или ускорении на устройстве не делается.
 
