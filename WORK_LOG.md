@@ -7,7 +7,7 @@
 - Дата последнего обновления: 2026-12-22.
 - Репозиторий: `IgorZaharchuk/DroneGCS`.
 - Рабочая ветка: `feature/testlab-production-parity`.
-- HEAD при последней сверке журнала: `184126406f6fec876d0759893d3624c0c36bbf18`.
+- HEAD при последней сверке журнала: `f58aaf844a2e357bcd65b82f74559ff8507d2b4f`.
 - PR: #15, draft, открыт; base — `feature/production-gpu-gmc-yolo26`.
 - Слияние запрещено без отдельной команды пользователя: «сливаем».
 - Сборки Android выполняются GitHub Actions; локальная Android/NDK-сборка не требуется.
@@ -1048,3 +1048,37 @@
 - Важно: notebook пока **не запускался в Colab**. Установка зависимостей, совместимость pinned LiteRT Torch с этим конкретным exporter и фактический export ещё не подтверждены. Это подготовленный воспроизводимый запуск, а не уже полученная модель.
 - CI #1152 (run `51104674673`) был создан для предыдущего HEAD `49d3160...` и оставался pending при последней проверке; этот статус не является проверкой notebook commit. Новый CI после commit `9f053fe...` ещё требуется проверить.
 - Runtime detector/tracker chain, Vulkan YUYV 1024 input profile, HTP P3 ABI и Rust descriptor ABI не менялись. PR #15 остаётся open/Draft/unmerged.
+
+
+## Этап 2026-12-22 — адаптация HTP/P3/tracker под экспорт VisDrone YOLO26s 1024
+
+### Подтверждённый экспортный контракт
+- Пользовательский Colab export завершён; переданные в чат артефакты сверены по manifest:
+  - checkpoint SHA-256: `1695b3de737b5884fb8d1616147124ad7514e19c0fd21968c5eee48bc6b1b679`;
+  - LiteRT model SHA-256: `9c58174a1abf03d81ad504d7b78163fe96b5289e06793d5402db75b09c19d2b8`;
+  - input [1,3,1024,1024] FP32;
+  - detections [1,14,21504] FP32;
+  - P3 [1,128,128,128] FP32, NCHW, stride 8.
+- Manifest contract asserts RGB/NCHW FP32 [0,1], YUYV BT.601 limited-range → RGB, centered half-pixel bilinear letterbox, pad 114/255 by default. Previous read-only source audit found the Test Lab Vulkan shader and current YUYV path consistent with these semantics.
+- No model weights or LiteRT artifact were added to the public repository or APK; licensing/provenance gate remains separate.
+
+### Code changes
+- `ai-preprocess/src/main/cpp/vulkan_yuv_preprocessor.cpp`:
+  - packed YUYV Vulkan preprocessing now accepts 1024 alongside existing 960/1280 profiles;
+  - persistent FastRPC HTP initializer now accepts 1024;
+  - strict two-output P3 validation accepts the existing 64-channel and new 128-channel NCHW stride-8 maps, with element/byte counts derived from the declared channel dimension.
+- `testlab/tracker-rust/src/lib.rs`:
+  - tracker descriptor rows now accept 256 values (4×64 legacy profile) or 512 values (4×128 VisDrone profile);
+  - invalid/incomplete descriptor rows remain fail-closed;
+  - added tests for accepting 512-value VisDrone descriptors and rejecting 511-value incomplete descriptors;
+  - upstream tracker keeps its existing 64-dimensional scene appearance pooling; a 512-value full descriptor is retained for per-candidate appearance matching.
+- The C++ P3 sampler already derives channel count from the HTP tensor and samples four points directly from the locked HTP output buffer; only sampled descriptors are copied to Java/Rust. No full 8 MiB FP32 P3 frame copy to CPU was added.
+
+### Commits and validation
+- `bb47cde744f6ccaac08dd8e24912341b7bb53541` — HTP input/P3 contract adaptation.
+- `b04671ddde4ca4fec82198795fbed6326c164dcf` — Rust tracker accepts 128-channel descriptors and tests.
+- `170b47a95f0edbdfb8b6602a958410b799e80860` — corrected the HTP initializer's 1024 profile guard after source reinspection.
+- `f58aaf844a2e357bcd65b82f74559ff8507d2b4f` — descriptor constants/documentation.
+- Static source re-read confirms the final initializer accepts 960/1024/1280 and P3 validation accepts 64/128 channels. No local Cargo/Android build was run. GitHub Actions run for these commits was not returned by the workflow-run lookup at the time of this log entry; Rust tests and Android Release builds are therefore **not yet verified**.
+- Test Lab detector remains a readiness gate; this change does not yet wire model loading → HTP inference → decoder/NMS → P3 sampling → tracker → overlay. No physical Fold 7 HTP execution or performance measurement has occurred.
+- PR #15 remains draft/open and unmerged.
