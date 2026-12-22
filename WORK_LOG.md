@@ -575,3 +575,14 @@
 
 ### Следующий шаг
 - Дождаться успешного CI для текущего HEAD и сверить SHA-256/metadata нового Production APK model artifact. Затем закрыть provenance gaps: pin checkpoint revision/hash, dataset/license source and exact preprocessing contract. После этого можно формировать первый complete manifest; HTP qualification всё равно требует физического Fold 7.
+
+
+## Этап 2026-12-22 — исправление падения CI при подготовке LiteRT SDK
+
+- Проверен упавший workflow run `51006053798`, job `157470434681` (`Build Production and Test Lab release APKs`). Все шаги до подготовки LiteRT SDK прошли; сборка остановилась на шаге `Download LiteRT 2.4.1 C++ SDK and matching Android runtime`.
+- Точная ошибка: `PermissionError: [Errno 13] Permission denied` при записи в `build/litert-2.4.1/litert_cc_sdk/opencl_headers.cmake`. Файл из ZIP-архива SDK распакован без owner-write, а `scripts/patch_litert_opencl_cmake.py` пытался выполнить `Path.write_text()` напрямую.
+- Это ошибка подготовки SDK в CI, не ошибка Android/Kotlin/C++ компиляции: Android SDK setup, Gradle, тесты и APK build были пропущены после раннего failure.
+- Исправлен `scripts/patch_litert_opencl_cmake.py`: если патч действительно требуется, перед записью добавляется owner-write bit; если файл уже содержит целевой FetchContent вызов, повторная запись не выполняется. Проверка уникальности файла и anchor осталась fail-closed.
+- Commit исправления: `a6c987b04af7d66d61a6d4a9a61ce3467eda7d9c`.
+- Повторная GitHub Actions проверка после исправления ещё не подтверждена. Не считать сборку исправленной до полного успешного workflow и публикации обоих APK artifacts.
+- PR #15 остаётся draft/open и не слит; слияние только по явной команде пользователя «сливаем».
