@@ -1318,3 +1318,5 @@
 - Android CI run #1209 (51163869994) for the latest branch HEAD is pending. No compile or device pass is claimed until it completes.
 
 - Follow-up correctness fix: the first GMC frame intentionally seeds temporal history and cannot execute LK. The qualification therefore requires LK dispatch from frame 1 onward, while still requiring timestamp slots to be present on the seed frame. Commit: 66bd19e484f3862d10cf9132d020f15facac7ff3.
+
+- CI status refresh: runs #1209–#1211 were cancelled by subsequent pushes. Android CI #1212 (run ID 51163989670) targets the latest journal HEAD 84138c9c0529ad79be52673ec9b833e8f8e8c621 and is pending; this is the run to use for compile validation.
