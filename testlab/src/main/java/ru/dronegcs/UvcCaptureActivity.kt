@@ -467,6 +467,7 @@ class UvcCaptureFragment : CameraFragment() {
     private var latestAiReport = "USB AI: waiting for frames…"
     @Volatile private var aiFrameProcessor: LatestFrameProcessor? = null
     @Volatile private var aiModelGeneration = 0
+    private var aiStartRequestGeneration = 0
     private val aiResultCount = AtomicLong(0)
     @Volatile private var aiLastResultAtMs = 0L
     @Volatile private var aiLastResultCount = 0L
@@ -1031,7 +1032,23 @@ class UvcCaptureFragment : CameraFragment() {
     }
 
     private fun startUsbAiProcessor() {
-        stopUsbAiProcessor()
+        val requestGeneration = ++aiStartRequestGeneration
+        val previous = aiFrameProcessor
+        aiFrameProcessor = null
+        if (previous != null) {
+            previous.closeAsync {
+                mainHandler.post {
+                    if (isAdded && requestGeneration == aiStartRequestGeneration) {
+                        startUsbAiProcessorAfterClose()
+                    }
+                }
+            }
+            return
+        }
+        startUsbAiProcessorAfterClose()
+    }
+
+    private fun startUsbAiProcessorAfterClose() {
         val generation = ++aiModelGeneration
         aiResultCount.set(0)
         aiLastResultAtMs = SystemClock.elapsedRealtime()
@@ -1124,6 +1141,7 @@ class UvcCaptureFragment : CameraFragment() {
     }
 
     private fun stopUsbAiProcessor() {
+        aiStartRequestGeneration++
         val processor = aiFrameProcessor
         aiFrameProcessor = null
         processor?.close()
