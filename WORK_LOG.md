@@ -1248,3 +1248,11 @@
 - Следующий шаг: получить полный зелёный Android CI; если Kotlin/Gradle compile обнаружит ошибки — исправить их и повторить CI. Затем на Fold 7 импортировать проверенную VisDrone модель, запустить benchmark, дождаться всех шести сценариев и проверить CSV/ZIP.
 - Отдельно проверить реальную длительность/размер release video и thermal guard на устройстве. Не считать CPU warp временем production pipeline; live UVC latency оценивается отдельно.
 - PR #15 не сливать без явной команды пользователя «сливаем».
+
+
+### Follow-up: validation semantics and final source geometry
+- d28faa2443bd79de135edfbfd11fcb494cb030d3 — severe thermal state and unavailable video download are reported as SKIP, not algorithm FAIL.
+- 957812368875ca805b5fb96945cf8207d819486c — virtual camera pose now uses decoded frame dimensions and fails closed if MediaFormat metadata differs from actual decoded dimensions.
+- Latest code HEAD before this log update: 957812368875ca805b5fb96945cf8207d819486c.
+- Android CI run #1195 (51145723210) was created for PR #15 but was still pending at the last status check; its workflow head SHA is the PR merge commit, while the PR head contains the benchmark commits. Runs #1191–#1194 were cancelled by newer pushes and do not verify the final code.
+- No local Android/Gradle build, device execution, model inference, or video download on a physical Fold 7 has been performed in this stage.
