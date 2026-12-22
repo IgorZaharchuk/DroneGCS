@@ -3,12 +3,10 @@ package ru.dronegcs.ai.backend.litert
 import android.os.SystemClock
 import ru.dronegcs.ai.core.Detection
 import ru.dronegcs.ai.core.Detector
-import ru.dronegcs.ai.core.FramePlane
 import ru.dronegcs.ai.core.InferenceResult
 import ru.dronegcs.ai.core.NormalizedBox
 import ru.dronegcs.ai.core.PixelFormat
 import ru.dronegcs.ai.core.VideoFrame
-import ru.dronegcs.ai.preprocess.LetterboxTransform
 import ru.dronegcs.ai.preprocess.SourcePixelCrop
 import ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor
 import ru.dronegcs.ai.yolo.VisDroneLabels
