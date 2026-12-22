@@ -172,7 +172,7 @@ object AppFileLogger {
             append("dronegcs-")
             append(today.format(DateTimeFormatter.ISO_LOCAL_DATE))
             if (currentPart > 0) append("-part${currentPart + 1}")
-            append(".log")
+            append(".log.txt")
         }
         try {
             val existing = findExisting(resolver, name)
