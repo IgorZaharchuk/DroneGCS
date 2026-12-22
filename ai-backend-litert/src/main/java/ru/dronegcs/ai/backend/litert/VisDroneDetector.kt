@@ -31,6 +31,11 @@ class VisDroneDetector(
     private var initialized = false
     private var tracker: UltralyticsTrackerSession? = null
     private val decoder = VisDroneYolo26Profile.createDecoder()
+    // Reuse large per-frame buffers; HTP and GMC are serialized by LatestFrameProcessor.
+    private val detectionOutput = FloatArray(
+        VisDroneYolo26Profile.DETECTION_ATTRIBUTES * VisDroneYolo26Profile.DETECTION_CANDIDATES,
+    )
+    private val gmcFlowRows = FloatArray(400 * 5)
 
     override val backendName: String =
         "VisDrone YOLO26s / 10 source classes / LiteRT FastRPC HTP + P3 + Rust tracker"
@@ -71,11 +76,9 @@ class VisDroneDetector(
             sourceHeight = frame.height,
             size = VisDroneYolo26Profile.INPUT_SIZE,
         )
-        val output = FloatArray(
-            VisDroneYolo26Profile.DETECTION_ATTRIBUTES *
-                VisDroneYolo26Profile.DETECTION_CANDIDATES,
-        )
-        val gmcFlow = FloatArray(400 * 5)
+        val output = detectionOutput
+        val gmcFlow = gmcFlowRows
+        gmcFlow.fill(0f)
 
         val gmcValidCount: Int
         val htpReport: String
