@@ -1,6 +1,6 @@
 # VisDrone YOLO26s W8A8 / HTP validation plan
 
-**Status:** W8A8 calibration audit and export path are now implemented in source; export has not yet been executed because no calibration bundle is present. Runtime import/coordinate adapter, HTP proof and Production promotion are still outstanding.
+**Status:** W8A8 calibration audit/export, private package import, and normalized-coordinate runtime adapter are implemented in source. Android CI is still pending; no calibration bundle has been supplied or exported, and HTP/quality/thermal qualification plus Production promotion remain outstanding.
 
 ## Goal
 
@@ -106,7 +106,8 @@ Until then, keep the current Production profile unchanged. Do not add a silent r
 1. [x] Add a calibration-manifest validator and dataset audit (hashes, unique frames, source/session split, dimensions; class/size coverage remains a separate annotated-data audit).
 2. [x] Add a pinned W8A8 export/calibration path beside the existing FP32 reference exporter. The path is source-implemented but not yet executed.
 3. [ ] Complete graph/tensor-manifest numerical validation against FP32; current exporter checks boundary dtypes, shapes and presence of internal INT8 tensors, but no paired numeric comparison has run.
-4. [ ] Extend Test Lab model import/selection and diagnostics to identify profile/model/calibration hashes, adapt normalized detection coordinates and report HTP partition/execution proof.
+4. [x] Extend Test Lab import to validate a W8A8 package and store FP32 separately; live inference requires W8A8 and restores normalized xyxy before decoder.
+5. [ ] Add/verify strict HTP partition and per-inference execution proof; no physical SM-F966B evidence exists yet.
 5. Add paired FP32-vs-W8A8 quality and P3/tracker comparison tooling.
 6. Run export and host-side tests; then run the physical SM-F966B HTP/thermal qualification. Only evidence from these stages can authorize a Production profile proposal.
 
