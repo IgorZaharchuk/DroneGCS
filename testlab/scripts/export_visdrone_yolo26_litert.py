@@ -56,6 +56,11 @@ def validate_source_shapes(detection_shape, p3_shape, imgsz: int) -> None:
         raise RuntimeError(f"Expected NCHW stride-8 P3 grid, got {tuple(p3_shape)}")
 
 
+def tensor_dtype_name(dtype: Any) -> str:
+    """Return a stable NumPy dtype name for LiteRT tensor metadata."""
+    return getattr(dtype, "__name__", str(dtype))
+
+
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -380,7 +385,7 @@ def main() -> int:
             "shape_signature": [
                 int(value) for value in detail.get("shape_signature", detail["shape"])
             ],
-            "dtype": str(detail["dtype"]),
+            "dtype": tensor_dtype_name(detail["dtype"]),
             "quantization": {
                 "scales": [float(value) for value in quant.get("scales", [])],
                 "zero_points": [
@@ -399,7 +404,7 @@ def main() -> int:
     tensor_details = interpreter.get_tensor_details()
     internal_int8_tensors = [
         describe(item) for item in tensor_details
-        if str(item["dtype"]) == "<class 'numpy.int8'>"
+        if tensor_dtype_name(item["dtype"]) == "int8"
     ]
     if args.precision == "w8a8" and not internal_int8_tensors:
         raise RuntimeError("W8A8 recipe produced no internal INT8 tensors; refusing false-positive export")
