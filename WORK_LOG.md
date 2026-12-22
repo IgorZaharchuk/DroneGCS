@@ -923,3 +923,22 @@
 - После этого journal-only commit отдельного Android CI run для нового HEAD не обнаружено; runtime-код не менялся, сборка не заявляется.
 - Предыдущий Android CI #1136 (`51097909743`) относился к HEAD `91773cfbd7a5a24159e3ca088348f1d2b7482358`, на момент последней проверки был pending. Не переносить его статус на новый docs-only HEAD.
 - Текущий журнал является источником правды по входному тракту: Test Lab использует packed YUYV → Vulkan → FastRPC HTP; исторический NV21 pipeline из PR не является основой VisDrone runtime.
+
+## 2026-12-22 — YOLO26s VisDrone checkpoint re-received and safely inspected
+
+- User re-uploaded `yolo26s_visdrone_1024.pt`; exact mounted path: `/mnt/data/yolo26s_visdrone_1024.pt`.
+- File size: 20,355,205 bytes. SHA-256: `1695b3de737b5884fb8d1616147124ad7514e19c0fd21968c5eee48bc6b1b679` (matches the earlier recorded checkpoint hash).
+- Container: PyTorch 2.10.0+cpu; Ultralytics, ONNX and ONNX Runtime are not installed.
+- Static ZIP/pickle inspection found 718 archive entries and the Ultralytics 8.4.90 model metadata.
+- Safe metadata deserialization succeeded with `weights_only=True` and an explicit allowlist of inert stand-in classes matching the checkpoint's Ultralytics globals plus standard PyTorch module classes. No arbitrary model code was executed; `weights_only=False` was not used.
+- Confirmed metadata:
+  - model scale `s`, input channels 3, `nc=10`, `end2end=true`, `reg_max=1`, `no=14`, `nl=3`, strides [8,16,32];
+  - source labels: pedestrian, people, bicycle, car, van, truck, tricycle, awning-tricycle, bus, motor;
+  - Detect head consumes internal feature levels from model layers [16,19,22]. This proves three internal detection scales, **not** an externally exported P3 descriptor tensor;
+  - training args record `imgsz=1024`, batch 24, epochs 100, model `yolo26s.pt`, VisDrone.yaml, `format=torchscript`, `nms=false`, `agnostic_nms=false`, `max_det=300`;
+  - checkpoint metadata reports precision 0.60744, recall 0.48402, mAP50 0.48412, mAP50-95 0.29291. These are checkpoint-reported validation metrics, not independently reproduced or FPV/Fold 7 results;
+  - checkpoint `epoch=-1`, EMA is absent, and embedded git provenance fields are null. Exact source repository/owner provenance therefore remains unresolved;
+  - embedded license field says AGPL-3.0. This does not resolve separate VisDrone dataset/weights restrictions; no redistribution or public staging is authorized by this inspection.
+- No ONNX or LiteRT export was produced. Actual exported input/output names, shapes, dtypes, quantization, NMS semantics, preprocessing parity, HTP compilation, P3 availability and Fold 7 performance remain unverified.
+- Next gate: obtain a trusted, pinned Ultralytics 8.4.90 export environment and export this exact checkpoint without putting weights into the public repo or Actions artifacts. Then inspect the produced model and compare preprocessing/output parity before implementing the YUYV → Vulkan → FastRPC HTP VisDrone adapter.
+- No runtime source was changed and no Android CI/device test was run in this step.
