@@ -21,15 +21,49 @@ data class SourcePixelCrop(
         require(left >= 0 && top >= 0)
         require(left + width <= sourceWidth)
         require(top + height <= sourceHeight)
+        require(left % 2 == 0 && top % 2 == 0 && width % 2 == 0 && height % 2 == 0) {
+            "4:2:0 and packed YUYV crop coordinates must be even"
+        }
     }
 
-    /** Convert a crop-local normalized box to the full source-frame coordinates. */
-    fun toSource(box: NormalizedBox): NormalizedBox = NormalizedBox(
-        ((left + box.left * width) / sourceWidth.toFloat()).coerceIn(0f, 1f),
-        ((top + box.top * height) / sourceHeight.toFloat()).coerceIn(0f, 1f),
-        ((left + box.right * width) / sourceWidth.toFloat()).coerceIn(0f, 1f),
-        ((top + box.bottom * height) / sourceHeight.toFloat()).coerceIn(0f, 1f),
-    )
+    /** Byte offset to the crop origin in a packed YUYV plane. */
+    fun yuyvByteOffset(rowStride: Int): Int =
+        checkedOffset(top.toLong() * rowStride + left.toLong() * 2L, rowStride > 0)
+
+    /** Byte offset to the crop origin in the full-resolution Y plane. */
+    fun yPlaneByteOffset(rowStride: Int, pixelStride: Int): Int =
+        checkedOffset(top.toLong() * rowStride + left.toLong() * pixelStride, rowStride > 0 && pixelStride > 0)
+
+    /** Byte offset to the crop origin in either half-resolution U or V plane. */
+    fun chromaPlaneByteOffset(rowStride: Int, pixelStride: Int): Int =
+        checkedOffset((top / 2L) * rowStride + (left / 2L) * pixelStride, rowStride > 0 && pixelStride > 0)
+
+    /**
+     * Convert a crop-local normalized box to the full source-frame coordinates.
+     * [rotationDegrees] is the clockwise rotation applied by preprocessing after
+     * the crop; the inverse transform is applied before adding the crop origin.
+     */
+    fun toSource(box: NormalizedBox, rotationDegrees: Int = 0): NormalizedBox {
+        val unrotated = when (rotationDegrees) {
+            0 -> box
+            90 -> NormalizedBox(box.top, 1f - box.right, box.bottom, 1f - box.left)
+            180 -> NormalizedBox(1f - box.right, 1f - box.bottom, 1f - box.left, 1f - box.top)
+            270 -> NormalizedBox(1f - box.bottom, box.left, 1f - box.top, box.right)
+            else -> throw IllegalArgumentException("Rotation must be 0, 90, 180 or 270 degrees")
+        }
+        return NormalizedBox(
+            ((left + unrotated.left * width) / sourceWidth.toFloat()).coerceIn(0f, 1f),
+            ((top + unrotated.top * height) / sourceHeight.toFloat()).coerceIn(0f, 1f),
+            ((left + unrotated.right * width) / sourceWidth.toFloat()).coerceIn(0f, 1f),
+            ((top + unrotated.bottom * height) / sourceHeight.toFloat()).coerceIn(0f, 1f),
+        )
+    }
+
+    private fun checkedOffset(value: Long, validStrides: Boolean): Int {
+        require(validStrides) { "Plane strides must be positive" }
+        require(value in 0..Int.MAX_VALUE.toLong()) { "Crop byte offset exceeds the supported range" }
+        return value.toInt()
+    }
 
     companion object {
         /** Build a square crop centred horizontally and anchored to the bottom. */
