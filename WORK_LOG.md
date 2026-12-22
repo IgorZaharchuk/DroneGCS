@@ -7,7 +7,7 @@
 - Дата последнего обновления: 2026-12-22.
 - Репозиторий: `IgorZaharchuk/DroneGCS`.
 - Рабочая ветка: `feature/testlab-production-parity`.
-- HEAD при последней сверке журнала: `0160fcac06336262d0325c797fc0295f2a5202ef`.
+- HEAD при последней сверке журнала: `ee8003a397d36562105e603a728352bb70bc9f02`.
 - PR: #15, draft, открыт; base — `feature/production-gpu-gmc-yolo26`.
 - Слияние запрещено без отдельной команды пользователя: «сливаем».
 - Сборки Android выполняются GitHub Actions; локальная Android/NDK-сборка не требуется.
@@ -1083,3 +1083,22 @@
 - Static source re-read confirms the final initializer accepts 960/1024/1280 and P3 validation accepts 64/128 channels. No local Cargo/Android build was run. GitHub Actions run for these commits was not returned by the workflow-run lookup at the time of this log entry; Rust tests and Android Release builds are therefore **not yet verified**.
 - Test Lab detector remains a readiness gate; this change does not yet wire model loading → HTP inference → decoder/NMS → P3 sampling → tracker → overlay. No physical Fold 7 HTP execution or performance measurement has occurred.
 - PR #15 remains draft/open and unmerged.
+
+## Этап 2026-12-22 — исправление P3 scene-feature pooling для 128 каналов
+
+### Найденная проблема
+- При повторном аудите testlab/tracker-rust/src/ultralytics_tracker.rs обнаружено, что старый scene-feature pooling делил полный дескриптор на группы длиной descriptor_len / 64.
+- Для VisDrone дескриптора 4×128 это усредняло соседние группы из point-major буфера, смешивая разные каналы и пространственные точки. Полный дескриптор для appearance matching оставался 512-мерным, но вспомогательный scene descriptor формировался некорректно.
+
+### Исправление
+- Добавлена функция pool_four_point_descriptor(): усредняет каждый канал отдельно по четырём пространственным точкам.
+- Для legacy 4×64 получается 64-мерный scene descriptor; для VisDrone 4×128 — 128-мерный. Полный нормализованный дескриптор не меняется и продолжает участвовать в matching.
+- Добавлены Rust unit tests на точное усреднение каналов и сохранение 128-мерной размерности.
+
+### Проверки и статус
+- Коммит: ee8003a397d36562105e603a728352bb70bc9f02.
+- До этого изменения Android CI run #1160 (51114122409) для HEAD 816b6260539f888c3708de122355be944776f814 был in_progress; на момент записи ожидал шага Python environment setup. Этот run не покрывает новый commit.
+- Новый CI для ee8003a ещё не подтверждён. Rust tests, Android Release APKs и runtime/device HTP execution остаются непроверенными.
+- Полная цепочка VisDrone inference → decoder/NMS → P3 sampler → tracker → overlay всё ещё не подключена: VisDroneDetector остаётся readiness gate.
+- Следующий шаг: получить зелёный CI для pooling fix, затем реализовать отдельный Test Lab runtime adapter с явным staging пути к локально импортированной модели; подключить raw YUYV → HTP detections/P3 → decoder/NMS → sampled P3 → common tracker → overlay, без NV21/Bitmap/COCO fallback. Не включать веса в Git/CI/APK по умолчанию.
+- PR #15 остаётся draft/open; не сливать без команды пользователя «сливаем».
