@@ -12,6 +12,9 @@ import ru.dronegcs.ai.preprocess.LetterboxTransform
  */
 object VisDroneYolo26Profile {
     const val INPUT_SIZE = 1024
+    const val W8A8_PROFILE_ID = "visdrone-yolo26s-1024-w8a8"
+    const val SOURCE_CHECKPOINT_SHA256 =
+        "1695b3de737b5884fb8d1616147124ad7514e19c0fd21968c5eee48bc6b1b679"
     const val DETECTION_ATTRIBUTES = 14
     const val DETECTION_CANDIDATES = 21_504
     const val P3_STRIDE = 8
