@@ -19,6 +19,7 @@ import argparse
 import hashlib
 import json
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -426,6 +427,7 @@ def main() -> int:
             "internal_int8_tensor_count": len(internal_int8_tensors),
             "internal_int8_tensors": internal_int8_tensors,
             "calibration_manifest_sha256": calibration_audit["manifest_sha256"] if calibration_audit else None,
+            "calibration_preprocessing": calibration_audit["preprocessing"] if calibration_audit else None,
             "calibration_frame_count": calibration_audit["frame_count"] if calibration_audit else 0,
             "calibration_source_counts": calibration_audit["source_counts"] if calibration_audit else {},
             "calibration_frame_ids": [frame["id"] for frame in calibration_audit["frames"]] if calibration_audit else [],
@@ -434,6 +436,7 @@ def main() -> int:
             }) if calibration_audit else [],
         },
         "checkpoint_sha256": checkpoint_sha256,
+        "exported_at_utc": datetime.now(timezone.utc).isoformat(),
         "ultralytics_version": "8.4.90",
         "input": inputs[0],
         "input_contract": {
