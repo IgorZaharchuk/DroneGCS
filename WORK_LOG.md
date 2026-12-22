@@ -1342,6 +1342,6 @@
 
 ### Уточнение после финального source commit
 - Финальный commit исходников этого этапа: `5c78c8a29e2a9752be01205d8e16f9a0788dd3bf` (проверка доступности сохранённого MediaStore URI перед повторным использованием).
-- Android CI #1222 (`511712...`) запущен для этого source HEAD; на момент проверки ещё pending. Предыдущие workflow для промежуточных commits отменены concurrency/superseding push.
+- Android CI #1222 для source HEAD `5c78c8a` был отменён после следующего PR update. Android CI #1223 (`51171421152`) запущен на documentation HEAD `372f77b` (кодовая часть совпадает с source HEAD `5c78c8a`); на момент последней проверки job `Build Production and Test Lab release APKs` был `in_progress`. Предыдущие промежуточные workflow отменены superseding PR updates.
 - Журнал обновлён отдельным documentation commit; поскольку workflow настроен с `paths-ignore: **/*.md`, обновление только WORK_LOG не должно запускать повторную Android-сборку.
 - Никаких утверждений о runtime-проверке Downloads/MediaStore, thermal API, Vulkan timestamps или FPS на Fold 7 не делается до установки свежего APK и сбора нового лога.
