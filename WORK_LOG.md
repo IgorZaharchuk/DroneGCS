@@ -7,7 +7,7 @@
 - Дата последнего обновления: 2026-12-22.
 - Репозиторий: `IgorZaharchuk/DroneGCS`.
 - Рабочая ветка: `feature/testlab-production-parity`.
-- HEAD при последней сверке журнала: `4852f00bc01a4eda522f0a170ac43217839cbeb4`.
+- HEAD при последней сверке журнала: `cf09d8ac70cb2930f501ede1d3db88fd02aa972e`.
 - PR: #15, draft, открыт; base — `feature/production-gpu-gmc-yolo26`.
 - Слияние запрещено без отдельной команды пользователя: «сливаем».
 - Сборки Android выполняются GitHub Actions; локальная Android/NDK-сборка не требуется.
@@ -1020,3 +1020,12 @@
 - Добавлен `testlab/scripts/test_export_visdrone_yolo26_litert.py`: проверяет оба числа, ограничение input multiple-of-32, валидный 10-class raw output + spatial P3, отклонение неверного числа attributes/candidates и pooled `1×1` вместо P3.
 - Арифметика обоих профилей независимо проверена в текущем Python runtime. Полный unittest из репозитория и py_compile пока ожидают GitHub Actions; exporter dependencies в текущем runtime отсутствуют.
 - После добавления тестов реальный export по-прежнему не выполнялся. Никаких изменений HTP/Rust tracker или Production не сделано.
+
+
+### Проверка согласованности входа с текущим YUYV pipeline
+
+- Проверен актуальный `ai-preprocess/src/main/cpp/shaders/vulkan_yuv.comp`: packed YUYV branch читает YUYV byte order, применяет BT.601 limited-range conversion и записывает три float planes в порядке R, G, B. Это подтверждает exporter input contract RGB/NCHW; NV21 не является источником текущего Test Lab callback.
+- Проверен `VulkanYuvPreprocessor.kt`: `runReducedCopyYuyvHtp()` по умолчанию использует pad `114f/255f`; native `letterbox()` делает centered padding, shader использует half-pixel bilinear sampling.
+- Manifest exporter дополнен этими деталями; pad указан как runtime default, поскольку вызывающий код может передать другое значение.
+- Важное незакрытое ограничение подтверждено повторно: `runVulkanYuyvToTensor()` сейчас разрешает только inputSize 960/1280. Одобренный ROI 1024×1024 пока нельзя подключить к этому native entry point без изменения профиля.
+- Эти проверки read-only, кроме manifest metadata. HTP implementation и tracker ABI не менялись.
