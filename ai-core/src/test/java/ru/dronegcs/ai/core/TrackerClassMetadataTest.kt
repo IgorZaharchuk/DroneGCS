@@ -58,6 +58,16 @@ class TrackerClassMetadataTest {
     }
 
     @Test
+    fun perTrackSourceHistoryIsBounded() {
+        val history = TrackClassHistory(maxClassHistoryPerTrack = 3)
+        history.observe(trackId = 9, sourceClassId = 0, canonicalClassId = 0)
+        history.observe(trackId = 9, sourceClassId = 1, canonicalClassId = 0)
+        history.observe(trackId = 9, sourceClassId = 0, canonicalClassId = 0)
+        val metadata = history.observe(trackId = 9, sourceClassId = 1, canonicalClassId = 0)
+        assertEquals(TrackClassMetadata(0, listOf(1, 0, 1)), metadata)
+    }
+
+    @Test
     fun historyCacheIsBounded() {
         val history = TrackClassHistory(maxTracks = 2)
         history.observe(trackId = 1, sourceClassId = 0, canonicalClassId = 0)
