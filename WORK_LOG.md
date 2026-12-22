@@ -538,3 +538,17 @@
 - Обновлены taxonomy table, VisDrone mapping, naming decision и Gate 0 в `docs/forward-collision-detector-contract.md`.
 - Runtime taxonomy manifest и код пока не создавались/не менялись; numeric class ID остаются provisional до фиксации versioned manifest.
 - Изменение docs-only. Android build / CI не запускались; физические проверки на Fold 7 не выполнялись.
+
+
+## Этап 2026-12-22 — предложена manifest schema v1 и conformance test plan
+
+- Сверен фактический HEAD ветки: 2637d073974e848cb99b786750e8633e236a15e5; рабочая ветка — feature/testlab-production-parity.
+- В docs/forward-collision-detector-contract.md добавлены proposed JSON Schema Draft 2020-12 для model manifest, межполевые инварианты, статические/экспортные/adapter/HTP conformance tests и обязательные negative fixtures.
+- Схема описывает provenance/checksums, taxonomy, input/output tensors, decoder semantics, NMS, tracker descriptor/P3, quantization и input profiles. Не предполагает COCO=80 и не считает VisDrone output (1,300,6) совместимым с текущим raw [1,4+C,N] путём.
+- Числовые taxonomy IDs/version намеренно не заморожены: сначала требуется отдельное явное решение. light_vehicle остаётся утверждённым canonical label.
+- Legacy P3 [1,64,H/8,W/8], descriptor 256 и INT8 quantization scale 0.020 / zero-point -114 описаны как текущие ограничения, а не значения по умолчанию новой схемы.
+- Это docs-only изменение. Код, модели, веса, assets, Gradle, workflow, APK и Production runtime не менялись. Android build/CI не запускались; физическая проверка Fold 7 не выполнялась.
+- PR #15 остаётся draft/open и не слит.
+
+### Следующий шаг
+- Проверить предложенную схему на одном реальном экспортированном YOLO26n W8A8 artifact и зафиксировать фактические tensor names/metadata, не делая выводов о HTP-совместимости без запуска на Fold 7.
