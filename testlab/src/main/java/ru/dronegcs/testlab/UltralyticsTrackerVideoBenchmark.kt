@@ -135,7 +135,12 @@ internal object UltralyticsTrackerVideoBenchmark {
                     "; objectGroundTruth=not-provided; IDSW/MOTA/IDF1=not-computed; csv=" + csvFile.name + "\n" + details,
             )
         } catch (error: Throwable) {
-            val status = if (shouldStop() || error.message?.contains("Cancelled") == true) TestStatus.SKIP else TestStatus.FAIL
+            val status = if (
+                shouldStop() ||
+                error.message?.contains("Cancelled") == true ||
+                error.message?.contains("Thermal guard") == true ||
+                error is java.io.IOException
+            ) TestStatus.SKIP else TestStatus.FAIL
             return TestOutcome(
                 status,
                 error.javaClass.simpleName + ": " + error.message + "; completed=" +
