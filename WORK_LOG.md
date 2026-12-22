@@ -4,10 +4,10 @@
 
 ## Текущее состояние
 
-- Дата последнего обновления: 2026-12-21.
+- Дата последнего обновления: 2026-12-22.
 - Репозиторий: `IgorZaharchuk/DroneGCS`.
 - Рабочая ветка: `feature/testlab-production-parity`.
-- HEAD на момент записи: `9c7e54aa98b967ada4a156355f82786b4d20ac51`.
+- HEAD перед исправлением CI: `c67d4e7a0a0b2f4e8ef0eda49d3fc3f8c6ef8719`.
 - PR: #15, draft, открыт; base — `feature/production-gpu-gmc-yolo26`.
 - Слияние запрещено без отдельной команды пользователя: «сливаем».
 - Сборки Android выполняются GitHub Actions; локальная Android/NDK-сборка не требуется.
@@ -129,3 +129,24 @@
 - Не менять число GMC points, resolution или stride на основании гипотезы о `-O0`; для основного native target уже явно задан `-O3`.
 - Не делать Release rebuild только ради этой гипотезы, пока не проверены реальные compiler invocations.
 - На устройстве отдельно измерить CPU host time, JNI/copy/synchronization, GPU timestamps и GPU wait; runtime/thermal проверка на Z Fold 7 ещё не выполнена.
+
+
+## Этап 2026-12-22 — USB YUYV runtime и исправление публикации CI artifacts
+
+### Физическая проверка — результат сообщил пользователь
+- USB capture adapter VID:PID `345f:2130`, вход negotiated MJPEG 1920×1080.
+- Raw callback: YUYV 1920×1080, 4,147,200 bytes; 4,306 frames, 30.1 FPS, min 29.9, median interval 33.1 ms, max 36.7 ms, long gaps 0.
+- Callback duration 0.58 ms average / 4.50 ms max; App CPU 21.3%, battery temperature 33.2°C.
+- AI: submitted 4,310, replaced 1,312, processed 2,997, failed/dropped 0; 3 tracks. Reported E2E 37.47 ms, HTP run 8.86 ms, GPU GMC 19.50 ms, LK 15.97 ms, 400 valid LK pairs, identityFallback=false.
+- UVC PROBE/COMMIT reports 60 FPS interval, but observed callback cadence is about 30 FPS. Sensor timestamp is unavailable; 60 FPS capture is not confirmed.
+- The same report still displayed old NV21/YUV_420_888 diagnostic labels. Current source at `c67d4e7` reports actual PixelFormat; verify with a fresh APK before concluding that runtime used NV21.
+
+### CI #1045 — точная причина failure
+- Run #1045 (`50901177259`), commit `c67d4e7`: Rust tests, AI/preprocessing/YOLO unit tests and both APK assemble tasks succeeded; Gradle reported `BUILD SUCCESSFUL`.
+- Failure occurred only at `Upload native compile commands`: artifact path is under hidden directory `ai-preprocess/.cxx/`, while actions/upload-artifact@v4 defaults to `include-hidden-files: false`. The preceding native flags inspection had successfully read compile databases and printed actual compiler invocations; upload action then excluded the hidden path and failed with “No files were found”.
+- This is a CI artifact-upload configuration bug, not an Android/Kotlin/C++ compilation failure. APK verification/upload steps were skipped because the artifact step failed.
+
+### Исправление
+- В workflow `.github/workflows/android.yml` включить `include-hidden-files: true` для native compile commands artifact. Не ослаблять native flags inspection и не превращать её в warning: фактическая проверка compiler invocations должна остаться обязательной.
+- После фикса дождаться полного CI success и проверить, что оба APK artifacts и native compile commands artifact опубликованы.
+- До нового CI результата не считать сборку/публикацию закрытой.

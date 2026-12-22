@@ -226,6 +226,7 @@ jobs:
         with:
           name: DroneGCS-native-compile-commands
           path: ai-preprocess/.cxx/**/compile_commands.json
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 14
 
