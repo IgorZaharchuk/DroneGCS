@@ -7,7 +7,7 @@
 - Дата последнего обновления: 2026-12-22.
 - Репозиторий: `IgorZaharchuk/DroneGCS`.
 - Рабочая ветка: `feature/testlab-production-parity`.
-- HEAD перед исправлением CI: `c67d4e7a0a0b2f4e8ef0eda49d3fc3f8c6ef8719`.
+- Актуальный HEAD на 2026-12-22 18:40 (Europe/Stockholm): `91773cfbd7a5a24159e3ca088348f1d2b7482358`.
 - PR: #15, draft, открыт; base — `feature/production-gpu-gmc-yolo26`.
 - Слияние запрещено без отдельной команды пользователя: «сливаем».
 - Сборки Android выполняются GitHub Actions; локальная Android/NDK-сборка не требуется.
@@ -881,3 +881,38 @@
 - The old pipeline is therefore retained only as an architectural reference. No COCO source, model, config, weight, cache, or fallback has been restored. No new detector implementation was committed in this step.
 - Next engineering gate: choose and safely export the exact VisDrone checkpoint; inspect actual LiteRT input/output tensor types, shapes, quantization and preprocessing parity; determine whether a valid P3 output exists. Then implement the matching one-output or detection+P3 adapter, wire canonical class groups into the tracker, and integrate the approved bottom-centred 1024×1024 ROI into the live preprocessing path. Until then, `VisDroneDetector` remains a readiness gate and inference is not operational.
 - No Android CI or physical Z Fold 7 test was run for this documentation-only audit.
+
+## 2026-12-22 — Повторная сверка VisDrone с актуальным YUYV трактом Test Lab
+
+### Исправление предыдущей записи
+- Предыдущий раздел «Recover old detector pipeline as migration reference» описывает историческую реализацию из PR #15. Упоминание NV21/YUV420 в той последовательности **не является описанием текущего входного тракта Test Lab**.
+- Не использовать извлечённый из истории PR NV21 pipeline как основу реализации VisDrone. COCO runtime и его model-specific допущения не восстанавливать.
+
+### Актуальное состояние исходников на HEAD `91773cfbd7a5a24159e3ca088348f1d2b7482358`
+- Рабочая ветка: `feature/testlab-production-parity`; PR #15 остаётся draft/open, не слит.
+- Test Lab UVC path находится в `testlab/src/main/java/ru/dronegcs/UvcCaptureActivity.kt`:
+  - raw callback принимает только packed YUYV;
+  - кадры копируются в ограниченный пул direct buffers;
+  - `UvcYuyvVideoFrame` передаёт YUYV frame в AI processor;
+  - текущий `startUsbAiProcessor()` создаёт `VisDroneDetector`, который пока является readiness gate и не выполняет инференс.
+- Общий preprocessing API в `ai-preprocess/.../VulkanYuvPreprocessor.kt` содержит актуальный метод `runReducedCopyYuyvHtp()`: packed UVC YUYV → Vulkan CHW FP32 → одна передача входа в persistent FastRPC HTP session. Также есть `processGmcFrameYuyvDirect()` для YUYV GMC.
+- В том же общем API остаются NV21 методы для других/legacy consumers; их наличие не означает, что Test Lab использует NV21. Не удалять общие API механически без аудита Production и всех call sites.
+- `ai-backend-litert/.../UltralyticsTrackerSession.kt` и Rust tracker/JNI присутствуют. Однако текущий `VisDroneDetector` не вызывает decoder, HTP inference или tracker; рабочая цепочка detector → decoder/NMS → tracker → overlay пока не восстановлена.
+- `YoloDecoder` и `VisDroneLabels` поддерживают 10 source classes и canonical grouping. Это не доказывает, что реальный export tensor contract уже соответствует конфигурации decoder.
+- Существующий bottom-centred 1024×1024 ROI helper не подтверждён как подключённый к live YUYV → Vulkan → HTP path.
+
+### CI и артефакты
+- Android CI run #1136, run ID `51097909743`, commit `91773cfbd7a5a24159e3ca088348f1d2b7482358`, event `pull_request`: на момент сверки status=pending, conclusion=null. Это не результат сборки.
+- PR #15: open, draft, unmerged; head совпадает с `91773cfbd7a5a24159e3ca088348f1d2b7482358`.
+- В текущем runtime `/mnt/data/yolo26s_visdrone_1024.pt` отсутствует; checkpoint нельзя экспортировать в этой сессии без повторного предоставления файла. Ранее выполненная статическая инспекция checkpoint не заменяет ONNX/LiteRT export или tensor-contract validation.
+
+### Следующий инженерный шаг
+1. Получить точный VisDrone checkpoint снова в доступном рабочем окружении и подтвердить SHA-256/provenance/licensing; не выполнять небезопасный pickle load.
+2. Выполнить безопасный export/inspection и зафиксировать реальные input/output names, shapes, dtypes, quantization, preprocessing contract и наличие/отсутствие P3.
+3. На основании фактического export contract реализовать detector adapter поверх **текущего YUYV → Vulkan → FastRPC HTP API**, а не NV21 пути. Затем соединить decoder/NMS, canonical class mapping, shared tracker и overlay.
+4. Подключить согласованный 1024×1024 ROI в live YUYV preprocessing без Bitmap и лишней промежуточной копии; сохранить full-frame coordinate mapping.
+5. Обновить журнал после каждого существенного коммита и записывать CI/device evidence отдельно.
+
+### Статус проверки
+- Проверены GitHub branch HEAD, PR #15, актуальные UVC activity, VisDrone readiness gate, shared tracker adapter, VisDrone labels/decoder и preprocessing API.
+- Не выполнялись изменения runtime-кода, export checkpoint, Android build или физический тест Fold 7 в этом шаге.
