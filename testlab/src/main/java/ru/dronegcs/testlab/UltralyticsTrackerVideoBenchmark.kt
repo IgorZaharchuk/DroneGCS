@@ -104,7 +104,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                             "recovery_candidates,p3_descriptors,gmc_valid_pairs,thermal,track_event,track_id," +
                             "source_class_id,source_class,canonical_class_id,source_class_history,confidence," +
                             "left,top,right,bottom,camera_scale,camera_angle_deg,camera_shift_x,camera_shift_y," +
-                            "gt_delta_scale,gt_delta_angle_deg,gt_delta_tx,gt_delta_ty"
+                            "gt_delta_scale,gt_delta_angle_deg,gt_delta_tx,gt_delta_ty,observed_track_age_frames,gap_frames_since_previous_observation"
                     )
                     scenarios.forEachIndexed { index, scenario ->
                         if (shouldStop()) throw IllegalStateException("Cancelled before " + scenario.name)
@@ -131,7 +131,8 @@ internal object UltralyticsTrackerVideoBenchmark {
                     "tracker=shared-Production-Rust; camera=known-ground-truth; warmup=" + WARMUP +
                     "; measured=" + MEASURE + "/scenario; scenarios=" + scenarios.joinToString("|") { it.name } +
                     "; frames=" + totalFrames + "; trackObservations=" + totalObservations +
-                    "; csv=" + csvFile.name + "\n" + details,
+                    "; videoSha256=5fde84dc63832eb28099b0ed3b690896479feca7ce43d69e339b5fe7c1ea3f42" +
+                    "; objectGroundTruth=not-provided; IDSW/MOTA/IDF1=not-computed; csv=" + csvFile.name + "\n" + details,
             )
         } catch (error: Throwable) {
             val status = if (shouldStop() || error.message?.contains("Cancelled") == true) TestStatus.SKIP else TestStatus.FAIL
@@ -150,6 +151,7 @@ internal object UltralyticsTrackerVideoBenchmark {
     ): Summary {
         val times = ArrayList<Double>(MEASURE)
         val lastSeen = HashMap<Long, Int>()
+        val firstSeen = HashMap<Long, Int>()
         var observations = 0
         var reappeared = 0
         var noTrackFrames = 0
@@ -194,12 +196,15 @@ internal object UltralyticsTrackerVideoBenchmark {
                     if (result.detections.isEmpty()) noTrackFrames++
                     rows.forEach { detection ->
                         val trackId = detection?.trackId
+                        val priorFrame = trackId?.let { lastSeen.put(it, frameNo) }
+                        val firstFrame = trackId?.let { firstSeen.putIfAbsent(it, frameNo) ?: frameNo }
+                        val observedAge = if (firstFrame != null) frameNo - firstFrame + 1 else null
+                        val gapFrames = if (priorFrame != null) (frameNo - priorFrame - 1).coerceAtLeast(0) else null
                         val event = if (trackId == null) "NO_TRACK" else {
                             observations++
-                            val prior = lastSeen.put(trackId, frameNo)
                             when {
-                                prior == null -> "NEW"
-                                prior == frameNo - 1 -> "CONTINUED"
+                                priorFrame == null -> "NEW"
+                                priorFrame == frameNo - 1 -> "CONTINUED"
                                 else -> { reappeared++; "REAPPEARED" }
                             }
                         }
@@ -224,6 +229,7 @@ internal object UltralyticsTrackerVideoBenchmark {
                                 fmt(pose.scale), fmt(Math.toDegrees(pose.angle)), fmt(pose.shiftX), fmt(pose.shiftY),
                                 delta?.get(0)?.let(::fmt).orEmpty(), delta?.get(1)?.let(::fmt).orEmpty(),
                                 delta?.get(2)?.let(::fmt).orEmpty(), delta?.get(3)?.let(::fmt).orEmpty(),
+                                observedAge?.toString().orEmpty(), gapFrames?.toString().orEmpty(),
                             ).joinToString(","),
                         )
                     }
