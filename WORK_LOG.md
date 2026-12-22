@@ -261,3 +261,12 @@
 - Дополнительно заменён deprecated `PreferenceManager` в AUSBC streaming config на `SharedPreferences` с тем же стандартным именем файла (`<package>_preferences`); при null context getter возвращает default URL, setter безопасно ничего не делает.
 
 - Candidate exporter перенесён после загрузки virtual-video asset, чтобы выборка кадров выполнялась из проверенного по SHA256 файла.
+
+
+## Этап 2026-12-22 — исправление CI #1061: неполные COCO128 labels
+
+- CI #1061 (`50980913599`) на HEAD `648f64da7493e67783a411cefdd583633a17e212` завершился failure на шаге `Export separate INT8 calibration candidate`; предыдущие экспорты YOLO26n FP32/W8A8 и staging virtual-video прошли.
+- Причина: `prepare_yolo26n_w8a8_calibration_candidate.py` требовал все 128 COCO128 label-файлов и падал на отсутствующем `datasets/coco128/labels/train2017/000000000250.txt`.
+- Исправлен exporter: COCO128 изображения остаются в representative calibration set; существующие labels копируются, для отсутствующих создаются пустые файлы. Labels не являются входом quantization calibration и не должны блокировать её. Видео frames по-прежнему получают пустые labels; supervised training не выполняется.
+- Candidate по-прежнему исследовательский, Production model/runtime не меняются. Нужно подтвердить новый CI: сборку 448-image dataset, оба candidate экспорта 960/1280, последующую Android Release сборку и публикацию artifacts.
+- На Fold 7 этот этап не проверялся.
