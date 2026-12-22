@@ -44,7 +44,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.ArrayDeque
 import java.util.Locale
-import ru.dronegcs.ai.backend.litert.TrackedYoloDetector
+import ru.dronegcs.ai.backend.litert.VisDroneDetector
 import ru.dronegcs.ai.core.FramePlane
 import ru.dronegcs.ai.core.LatestFrameProcessor
 import ru.dronegcs.ai.core.PixelFormat
@@ -1012,9 +1012,11 @@ class UvcCaptureFragment : CameraFragment() {
         aiResultCount.set(0)
         aiLastResultAtMs = SystemClock.elapsedRealtime()
         aiLastResultCount = 0
-        aiStatsText.text = "USB AI: initializing Qualcomm HTP / YOLO26n W8A8 1280…"
-        AppFileLogger.log(requireContext(), "uvc_ai_initializing", "generation=$generation; model=YOLO26n-W8A8-1280; backend=HTP; gmc=Vulkan")
-        val detector = TrackedYoloDetector(requireContext())
+        aiStatsText.text = "USB AI: VisDrone runtime is gated pending validated model export…"
+        AppFileLogger.log(requireContext(), "uvc_ai_initializing", "generation=$generation; model=VisDrone-DET; backend=LiteRT/HTP pending validated export")
+        val detector = VisDroneDetector { stage ->
+            AppFileLogger.log(requireContext(), "uvc_ai_initialization_stage", "generation=$generation; $stage")
+        }
         aiFrameProcessor = LatestFrameProcessor(
             detector = detector,
             onResult = { result ->
@@ -1065,7 +1067,7 @@ class UvcCaptureFragment : CameraFragment() {
                         if (::detectionOverlay.isInitialized) {
                             detectionOverlay.setDetections(emptyList(), 0, 0, 0)
                         }
-                        latestAiReport = "USB AI stopped after accelerator failure: ${error.message}\nReconnect or reopen the UVC session to reinitialize the same HTP/Vulkan path."
+                        latestAiReport = "USB AI unavailable: VisDrone model/export is not validated and staged.\n${error.message}\nVideo capture remains available; no COCO fallback is used."
                         aiStatsText.text = latestAiReport
                     }
                 }
