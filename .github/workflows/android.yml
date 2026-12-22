@@ -61,7 +61,6 @@ jobs:
           testlab/scripts/audit_visdrone_calibration.py
           testlab/scripts/test_audit_visdrone_calibration.py
           testlab/scripts/export_visdrone_yolo26_litert.py
-          testlab/scripts/prepare_intersection_calibration.py
           testlab/scripts/prepare_visdrone_vid_calibration.py
       - name: Test read-only segmentation dataset audit
         run: python -m unittest discover -s testlab/scripts -p 'test_*.py'
@@ -74,9 +73,6 @@ jobs:
           curl -fL --retry 3 "https://github.com/IgorZaharchuk/DroneGCS/releases/download/Testvideo/Screen_Recording_20261217_111637_YouTube.mp4" -o testlab/src/main/assets/virtual-video/testvideo-v1.mp4
           test "$(stat -c%s testlab/src/main/assets/virtual-video/testvideo-v1.mp4)" = "20549518"
           echo "5fde84dc63832eb28099b0ed3b690896479feca7ce43d69e339b5fe7c1ea3f42  testlab/src/main/assets/virtual-video/testvideo-v1.mp4" | sha256sum --check
-
-      - name: Note: official VisDrone-VID archives are handled in the pinned Colab export workflow
-        run: echo "Dataset archive download and calibration audit run in the reproducible offline export workflow, not on every Android CI build."
 
       - name: Verify Production-shared resources and assets are mirrored in Test Lab
         run: python scripts/check_testlab_parity.py resources
