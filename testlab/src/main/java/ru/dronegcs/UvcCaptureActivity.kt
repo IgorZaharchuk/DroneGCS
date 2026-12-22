@@ -467,7 +467,8 @@ class UvcCaptureFragment : CameraFragment() {
     private var latestAiReport = "USB AI: waiting for frames…"
     @Volatile private var aiFrameProcessor: LatestFrameProcessor? = null
     @Volatile private var aiModelGeneration = 0
-    private var aiStartRequestGeneration = 0
+    private var aiClosePending = false
+    private var aiStartPending = false
     private val aiResultCount = AtomicLong(0)
     @Volatile private var aiLastResultAtMs = 0L
     @Volatile private var aiLastResultCount = 0L
@@ -1032,19 +1033,24 @@ class UvcCaptureFragment : CameraFragment() {
     }
 
     private fun startUsbAiProcessor() {
-        val requestGeneration = ++aiStartRequestGeneration
+        aiStartPending = true
+        if (aiClosePending) return
         val previous = aiFrameProcessor
         aiFrameProcessor = null
         if (previous != null) {
+            aiClosePending = true
             previous.closeAsync {
                 mainHandler.post {
-                    if (isAdded && requestGeneration == aiStartRequestGeneration) {
+                    aiClosePending = false
+                    if (isAdded && aiStartPending) {
+                        aiStartPending = false
                         startUsbAiProcessorAfterClose()
                     }
                 }
             }
             return
         }
+        aiStartPending = false
         startUsbAiProcessorAfterClose()
     }
 
@@ -1141,10 +1147,15 @@ class UvcCaptureFragment : CameraFragment() {
     }
 
     private fun stopUsbAiProcessor() {
-        aiStartRequestGeneration++
+        aiStartPending = false
         val processor = aiFrameProcessor
         aiFrameProcessor = null
-        processor?.close()
+        if (processor != null && !aiClosePending) {
+            aiClosePending = true
+            processor.closeAsync {
+                mainHandler.post { aiClosePending = false }
+            }
+        }
     }
 
     private fun refreshSupportedModes() {
