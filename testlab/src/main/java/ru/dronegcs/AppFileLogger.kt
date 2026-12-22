@@ -1,35 +1,50 @@
 package ru.dronegcs
 
+import android.content.ContentValues
 import android.content.Context
+import android.net.Uri
+import android.os.Build
 import android.os.Environment
+import android.provider.MediaStore
 import android.util.Log
 import java.io.File
+import java.io.FileInputStream
+import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import java.util.logging.FileHandler
 import java.util.logging.Level
 import java.util.logging.Logger
 import java.util.logging.SimpleFormatter
 
 /**
- * Optional application diagnostics written by the JDK logging FileHandler.
- * Writes are queued so camera and UI threads never wait for disk I/O.
+ * Compact, asynchronous diagnostics.
+ *
+ * The bounded rotating source log remains app-private. A current snapshot is
+ * published to Download/DroneGCS/dronegcs-live.log through MediaStore, so it
+ * is visible in the user's Downloads folder without broad storage permission.
  */
 object AppFileLogger {
     private const val TAG = "DroneGCSFileLog"
     private const val PREFS = "app_diagnostics"
     private const val PREF_ENABLED = "file_logging_enabled"
+    private const val PREF_DOWNLOAD_URI = "download_log_uri"
     private const val MAX_FILE_BYTES = 4 * 1024 * 1024
     private const val FILE_COUNT = 3
+    private const val DOWNLOAD_NAME = "dronegcs-live.log"
 
-    private val executor = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "dronegcs-file-log").apply { isDaemon = true }
-    }
+    private val executor: ScheduledExecutorService =
+        Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, "dronegcs-file-log").apply { isDaemon = true }
+        }
     private val lock = Any()
     @Volatile private var enabled = false
     @Volatile private var initialized = false
     private var appContext: Context? = null
     private var fileLogger: Logger? = null
     private var fileHandler: FileHandler? = null
+    private var snapshotTask: ScheduledFuture<*>? = null
 
     fun isEnabled(context: Context): Boolean {
         synchronized(lock) {
@@ -52,9 +67,10 @@ object AppFileLogger {
             executor.execute {
                 if (value) {
                     openLoggerIfNeeded()
-                    writeLine(Level.INFO, "file_logging_enabled", "file=${logDirectory(context)}")
+                    writeLine(Level.INFO, "logging", "enabled; destination=Download/DroneGCS/$DOWNLOAD_NAME")
                 } else {
-                    writeLine(Level.INFO, "file_logging_disabled", "")
+                    writeLine(Level.INFO, "logging", "disabled")
+                    publishSnapshot()
                     closeLogger()
                 }
             }
@@ -69,7 +85,8 @@ object AppFileLogger {
             "DEBUG", "FINE" -> Level.FINE
             else -> Level.INFO
         }
-        val message = if (details.isBlank()) event else "$event | $details"
+        val cleanDetails = details.replace('\n', ' ').replace('\r', ' ')
+        val message = if (cleanDetails.isBlank()) event else "$event | $cleanDetails"
         executor.execute { writeLine(severity, event, message) }
     }
 
@@ -93,7 +110,6 @@ object AppFileLogger {
             val logger = Logger.getLogger("ru.dronegcs.file")
             logger.useParentHandlers = false
             logger.level = Level.ALL
-
             val handler = FileHandler(
                 File(directory, "dronegcs-%g.log").absolutePath,
                 MAX_FILE_BYTES,
@@ -105,14 +121,60 @@ object AppFileLogger {
             logger.addHandler(handler)
             fileLogger = logger
             fileHandler = handler
-            Log.i(TAG, "Diagnostics file logging started: $directory")
+            snapshotTask = executor.scheduleWithFixedDelay(
+                { publishSnapshot() }, 30, 30, TimeUnit.SECONDS,
+            )
+            Log.i(TAG, "Diagnostics enabled; live snapshot target=Download/DroneGCS/$DOWNLOAD_NAME")
         } catch (error: Throwable) {
             Log.e(TAG, "Unable to open diagnostics log file", error)
             closeLogger()
         }
     }
 
+    private fun publishSnapshot() {
+        val context = appContext ?: return
+        val handler = fileHandler ?: return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        try {
+            handler.flush()
+            val source = File(logDirectory(context), "dronegcs-0.log")
+            if (!source.isFile) return
+            val prefs = preferences(context)
+            var uri = prefs.getString(PREF_DOWNLOAD_URI, null)?.let(Uri::parse)
+            if (uri == null || !canWrite(context, uri)) {
+                uri = createDownloadLog(context)
+                prefs.edit().putString(PREF_DOWNLOAD_URI, uri.toString()).apply()
+            }
+            context.contentResolver.openOutputStream(uri, "wt")?.use { output ->
+                FileInputStream(source).use { input -> input.copyTo(output) }
+            } ?: error("Unable to open Downloads log output")
+        } catch (error: Throwable) {
+            Log.e(TAG, "Unable to publish diagnostic log to Download/DroneGCS", error)
+        }
+    }
+
+    private fun canWrite(context: Context, uri: Uri): Boolean =
+        runCatching { context.contentResolver.openOutputStream(uri, "wa")?.close(); true }
+            .getOrDefault(false)
+
+    private fun createDownloadLog(context: Context): Uri {
+        val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, DOWNLOAD_NAME)
+            put(MediaStore.Downloads.MIME_TYPE, "text/plain")
+            put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/DroneGCS")
+            put(MediaStore.Downloads.IS_PENDING, 1)
+        }
+        val uri = context.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: error("MediaStore refused Download/DroneGCS log")
+        context.contentResolver.update(uri, ContentValues().apply {
+            put(MediaStore.Downloads.IS_PENDING, 0)
+        }, null, null)
+        return uri
+    }
+
     private fun closeLogger() {
+        snapshotTask?.cancel(false)
+        snapshotTask = null
         fileHandler?.let { handler ->
             try {
                 fileLogger?.removeHandler(handler)
