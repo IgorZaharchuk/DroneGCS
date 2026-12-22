@@ -122,7 +122,7 @@ class CameraAiTestActivity : ComponentActivity() {
             scaleType = PreviewView.ScaleType.FILL_CENTER
         }
         statusView = TextView(this).apply {
-            text = "Phone camera AI test\nVisDrone detector pending validated model export…"
+            text = "Phone camera AI test\nVisDrone model import required from the UVC Test Lab panel…"
             setTextColor(Color.WHITE)
             textSize = 10f
             typeface = Typeface.MONOSPACE
@@ -321,8 +321,12 @@ class CameraAiTestActivity : ComponentActivity() {
                 cameraPreviewUseCase = preview
                 cameraAnalysisUseCase = analysis
 
+                val modelFile = VisDroneModelStore.modelFile(this@CameraAiTestActivity)
                 frameProcessor = LatestFrameProcessor(
-                    detector = VisDroneDetector { stage ->
+                    detector = VisDroneDetector(
+                        modelPath = modelFile.absolutePath,
+                        nativeLibraryDir = applicationInfo.nativeLibraryDir,
+                    ) { stage ->
                         detectorInitializationStage = stage
                         AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_ai_init_stage", "stage=$stage")
                         runOnUiThread {
