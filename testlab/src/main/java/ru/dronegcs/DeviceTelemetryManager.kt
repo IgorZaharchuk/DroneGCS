@@ -134,7 +134,7 @@ object DeviceTelemetryManager {
                     .allowCreate()
                     .allowInvoke()
                     .build()
-                val session = RootCore.open(appContext, policy, 5_000L)
+                val session = RootCore.open(appContext, policy, 15_000L)
                 val uid = session.ping()
                 check(uid == 0) { "RootCore peer UID was $uid, expected 0" }
                 val reader = session.createObject(
