@@ -1256,3 +1256,28 @@
 - Latest code HEAD before this log update: 957812368875ca805b5fb96945cf8207d819486c.
 - Android CI run #1195 (51145723210) was created for PR #15 but was still pending at the last status check; its workflow head SHA is the PR merge commit, while the PR head contains the benchmark commits. Runs #1191–#1194 were cancelled by newer pushes and do not verify the final code.
 - No local Android/Gradle build, device execution, model inference, or video download on a physical Fold 7 has been performed in this stage.
+
+
+## 2026-12-22 — убран лишний NV21 из виртуального VisDrone benchmark
+
+### Исправление после замечания
+- Предыдущая реализация действительно делала лишний круг: MediaCodec YUV_420_888 → NV21 → повторное разложение на Y/U/V. Для VisDrone он не нужен и противоречил активному формату backend.
+- VirtualVideoSource теперь копирует три плоскости MediaCodec Image непосредственно в три независимых direct ByteBuffer и отдаёт PixelFormat.YUV_420_888. NV21 packing, Vulkan YUV→NV21 conversion и CPU parity-конвертер из этого тестового источника удалены.
+- UltralyticsTrackerVideoBenchmark теперь применяет виртуальный transform независимо к Y/U/V плоскостям и передаёт полученный YUV_420_888 прямо в VisDroneDetector. Дополнительного NV21 формата и повторного разложения больше нет.
+- Плоскости копируются в независимую память до release MediaCodec Image; это необходимо, чтобы декодер мог повторно использовать свой буфер. После копирования каждая плоскость имеет pixelStride=1 и плотный rowStride.
+- Время копирования плоскостей измеряется отдельно; виртуальный warp также измеряется отдельно. Это offline benchmark, не live UVC pipeline.
+- Проверка размера выполняется по фактическому crop кадра от MediaCodec, а не требует совпадения crop-размера с MediaFormat coded dimensions.
+
+### Коммиты
+- 4575b1d9ef8c3e2f250953615511ef261d8209c6 — VirtualVideoSource: выдавать native planar YUV420.
+- 3d2c87da3673c09837f950f7bb544dfb2297e0b1 — виртуальный warp напрямую по Y/U/V плоскостям.
+- ed592091c080c55e334ac336fad6ff7043e998bf — проверять фактический размер декодированного crop.
+- 6f0b9a0fea00c4ab9965fd143e21adcb5d45cd00 — корректно измерять время копирования YUV-плоскостей.
+- Последний code HEAD: 6f0b9a0fea00c4ab9965fd143e21adcb5d45cd00.
+
+### Проверки
+- Повторно прочитаны актуальные VirtualVideoSource.kt, UltralyticsTrackerVideoBenchmark.kt, VisDroneDetector.kt и VideoFrame.kt; подтверждён контракт трёх direct YUV_420_888 плоскостей и поддержка этого формата в detector.
+- Поиск по двум изменённым файлам не обнаруживает NV21-конвертеров или warpNv21; единственное упоминание NV21 в benchmark — поясняющий комментарий, что упаковка не выполняется.
+- Android CI #1201 (51147837640) для обновлённого PR #15 на момент записи pending. Более ранние #1199/#1200 отменены последующими pushes; они не являются проверкой итогового HEAD.
+- Локальная Gradle-сборка и запуск на Galaxy Z Fold 7 не выполнялись. Поэтому компиляция и runtime остаются неподтверждёнными.
+- PR #15 остаётся open/Draft/unmerged; не сливать без явной команды пользователя «сливаем».
