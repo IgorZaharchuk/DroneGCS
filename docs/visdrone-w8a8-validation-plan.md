@@ -1,6 +1,6 @@
 # VisDrone YOLO26s W8A8 / HTP validation plan
 
-**Status:** W8A8 exporter, single-intersection calibration extractor/audit, private package import, and normalized-coordinate runtime adapter are implemented in source. The extractor targets the already-used `testvideo-v1.mp4`; it has not yet been executed in Colab or on a workstation. Android CI, model export, HTP/quality/thermal qualification and Production promotion remain outstanding.
+**Status:** W8A8 exporter, VisDrone-VID sequence-disjoint train/val preparation and audit, private package import, and normalized-coordinate runtime adapter are implemented in source. The VID extractor/audit have not yet been executed against the official archives. Android CI, model export, HTP/quality/thermal qualification and Production promotion remain outstanding.
 
 ## Goal
 
@@ -12,7 +12,7 @@ Qualify a repeatable **1024×1024 W8A8** VisDrone YOLO26s profile for Qualcomm H
 - Code baseline before W8A8 implementation: `ffa79d20e4050cc632be2f017eed2cf961a04097`. The branch has since received the W8A8 tooling commits; see the latest WORK_LOG entry for the exact source HEAD and CI run.
 - `testlab/scripts/export_visdrone_yolo26_litert.py` now supports the original FP32 reference export and a separate calibrated static W8A8 path using `ai-edge-quantizer`. W8A8 preserves FP32 graph-boundary input/output tensors for the current native ABI, while quantizing internal weights/activations. The exporter checks for internal INT8 tensors and records toolchain, calibration provenance and tensor metadata. The export path has not yet been executed.
 
-- `testlab/scripts/prepare_intersection_calibration.py` downloads or accepts the pinned Testvideo release, verifies its exact size/SHA-256, then extracts 300 frames at 20 FPS from [0,15)s and a disjoint 300-frame held-out segment from [20,35)s. `testlab/scripts/audit_visdrone_calibration.py` validates the exact video identity, frame timestamps, image hashes, unique IDs, one-session profile, held-out manifest hash and no frame-ID/image-hash overlap. The approved interim profile is explicitly single-scene and makes no cross-scene generalization claim.
+- `testlab/scripts/prepare_visdrone_vid_calibration.py` accepts the extracted official VisDrone2019-VID train and val roots, samples 400 frames from each split across all available sequences, stages the selected images and source annotations in a reproducible bundle, and retains original category IDs/names. `testlab/scripts/audit_visdrone_calibration.py` validates image and annotation hashes, frame IDs, split labels, and sequence-level disjointness. The earlier intersection-only calibration is superseded; `testvideo-v1.mp4` is retained only as a separate target-scene test.
 - `testlab/scripts/requirements-visdrone-export.txt` pins Ultralytics 8.4.90, LiteRT Torch 0.12.0, LiteRT 2.5.0 and AI Edge Quantizer 0.10.1 for the offline export environment.
 - `testlab/notebooks/export_visdrone_yolo26_litert_colab.ipynb` now documents the 1024 W8A8 export and calibration ZIP workflow.
 - `ai-backend-litert` depends on LiteRT 2.4.1 and the Qualcomm plugin; CI stages QAIRT 2.52.0 libraries.
