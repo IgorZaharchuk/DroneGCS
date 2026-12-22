@@ -1,6 +1,7 @@
 package ru.dronegcs.ai.backend.litert
 
 import ru.dronegcs.ai.core.Detection
+import ru.dronegcs.ai.core.TrackerClassMapping
 import java.io.Closeable
 
 data class NativeTrackedDetection(
