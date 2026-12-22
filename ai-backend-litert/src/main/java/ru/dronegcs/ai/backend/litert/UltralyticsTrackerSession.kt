@@ -11,6 +11,7 @@ data class NativeTrackedDetection(
     val bottom: Float,
     val trackId: Long,
     val confidence: Float,
+    /** Tracker-side class ID: canonical when classGroupIds was supplied, otherwise source class. */
     val classId: Int,
 )
 
@@ -31,12 +32,22 @@ class UltralyticsTrackerSession(
         recoveryCandidates: List<Detection> = emptyList(),
         p3Descriptors: FloatArray? = null,
         gmcFlowRows: FloatArray,
+        /** Maps each source class ID to its canonical association group without mutating detections. */
+        classGroupIds: List<Int>? = null,
     ): List<NativeTrackedDetection> {
         check(handle != 0L) { "Tracker session is closed" }
         require(frameWidth > 0 && frameHeight > 0)
         require(gmcFlowRows.size <= 2000 && gmcFlowRows.size % 5 == 0) {
             "GPU GMC flow must contain up to 400 five-float records"
         }
+        if (classGroupIds != null) {
+            require(classGroupIds.isNotEmpty() && classGroupIds.all { it >= 0 }) {
+                "Canonical class mapping must contain non-negative group IDs"
+            }
+        }
+        fun trackerClassId(sourceClassId: Int): Int =
+            TrackerClassMapping.toTrackerClassId(sourceClassId, classGroupIds)
+
         val rows = FloatArray(detections.size * 6)
         detections.forEachIndexed { index, detection ->
             val base = index * 6
@@ -45,7 +56,7 @@ class UltralyticsTrackerSession(
             rows[base + 2] = detection.box.right * frameWidth
             rows[base + 3] = detection.box.bottom * frameHeight
             rows[base + 4] = detection.confidence
-            rows[base + 5] = detection.classId.toFloat()
+            rows[base + 5] = trackerClassId(detection.classId).toFloat()
         }
         val recoveryRows = FloatArray(recoveryCandidates.size * 6)
         recoveryCandidates.forEachIndexed { index, detection ->
@@ -55,7 +66,7 @@ class UltralyticsTrackerSession(
             recoveryRows[base + 2] = detection.box.right * frameWidth
             recoveryRows[base + 3] = detection.box.bottom * frameHeight
             recoveryRows[base + 4] = detection.confidence
-            recoveryRows[base + 5] = detection.classId.toFloat()
+            recoveryRows[base + 5] = trackerClassId(detection.classId).toFloat()
         }
         val features = p3Descriptors ?: FloatArray(0)
         val outputRows = FloatArray(maxOf(detections.size, 100) * 7)

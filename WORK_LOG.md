@@ -818,3 +818,13 @@
 - `TrackedYoloDetector` remains COCO/80-class. No VisDrone model has been wired into Test Lab, and no Production cutover has occurred.
 - The approved bottom-centred 1024×1024 ROI helper exists and is unit-tested, but is not yet applied to the live Vulkan YUV→HTP path. HTP/P3 export contract for the chosen VisDrone checkpoint is still a prerequisite.
 - No physical Fold 7 test was performed during this step.
+
+
+## 2026-12-22 — VisDrone canonical tracker identity contract
+
+- Added optional canonical association IDs to the shared Kotlin-to-Rust tracker adapter. `UltralyticsTrackerSession.update(..., classGroupIds=...)` maps both regular detections and recovery candidates to canonical IDs in the native rows; original `Detection.classId` and labels are never overwritten.
+- Added shared `TrackerClassMapping` and bounded `TrackClassHistory` utilities. A stable canonical ID can retain an ordered source-subclass transition history (for example pedestrian -> people -> pedestrian); repeated observations of the same subclass do not duplicate history. A canonical-group change for one track ID is rejected.
+- Extended `Detection` with backward-compatible optional `canonicalClassId` and `sourceClassHistory` metadata fields.
+- Added JVM unit tests for canonical mapping, invalid source IDs, subclass transitions, canonical identity stability, reset, and bounded history storage.
+- This is a reusable contract only: current `TrackedYoloDetector` remains COCO/80-class and does not pass VisDrone mappings. No VisDrone model/runtime cutover, P3/HTP changes, ROI integration, or Production behavior changes are included.
+- Android CI must verify this code change. No physical Z Fold 7 test has been performed.
