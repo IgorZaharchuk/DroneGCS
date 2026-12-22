@@ -550,9 +550,15 @@ class UvcCaptureFragment : CameraFragment() {
         if (uri != null && isAdded) {
             try {
                 val model = VisDroneModelStore.importModel(requireContext(), uri)
-                Toast.makeText(requireContext(), "VisDrone модель проверена и импортирована", Toast.LENGTH_LONG).show()
-                AppFileLogger.log(requireContext(), "visdrone_model_import", "sha256=${VisDroneModelStore.EXPECTED_SHA256}; bytes=${model.length()}")
-                startUsbAiProcessor()
+                val profile = VisDroneModelStore.profile(model)
+                AppFileLogger.log(requireContext(), "visdrone_model_import", "profile=$profile; sha256=${VisDroneModelStore.sha256(model)}; bytes=${model.length()}")
+                if (VisDroneModelStore.hasW8a8Model(requireContext())) {
+                    Toast.makeText(requireContext(), "VisDrone W8A8 проверена и готова к HTP", Toast.LENGTH_LONG).show()
+                    startUsbAiProcessor()
+                } else {
+                    aiStatsText.text = "USB AI: FP32 reference сохранена отдельно. Для live inference импортируй W8A8 package (.zip); FP32 fallback отключён."
+                    Toast.makeText(requireContext(), "FP32 reference сохранена; для live AI нужен W8A8 package (.zip)", Toast.LENGTH_LONG).show()
+                }
             } catch (error: Throwable) {
                 AppFileLogger.log(requireContext(), "visdrone_model_import_failed", error.message ?: error.javaClass.simpleName, "ERROR")
                 Toast.makeText(requireContext(), "Импорт модели отклонён: ${error.message}", Toast.LENGTH_LONG).show()
@@ -1134,11 +1140,11 @@ class UvcCaptureFragment : CameraFragment() {
         aiLastResultCount = 0
         val modelFile = VisDroneModelStore.modelFile(requireContext())
         aiStatsText.text = if (modelFile.isFile) {
-            "USB AI: initializing VisDrone YOLO26s / HTP…"
+            "USB AI: initializing VisDrone YOLO26s W8A8 / HTP…"
         } else {
-            "USB AI: import the verified VisDrone YOLO26s .tflite model using the Model button."
+            "USB AI: import the verified W8A8 model package (.zip). FP32 is reference-only; no inference fallback."
         }
-        AppFileLogger.log(requireContext(), "uvc_ai_initializing", "generation=$generation; model=VisDrone-YOLO26s; backend=FastRPC HTP + P3 + Rust tracker")
+        AppFileLogger.log(requireContext(), "uvc_ai_initializing", "generation=$generation; model=VisDrone-YOLO26s-W8A8; backend=FastRPC HTP + P3 + Rust tracker")
         val detector = VisDroneDetector(
             modelPath = modelFile.absolutePath,
             nativeLibraryDir = requireContext().applicationInfo.nativeLibraryDir,
