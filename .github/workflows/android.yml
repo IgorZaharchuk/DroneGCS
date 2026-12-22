@@ -57,6 +57,10 @@ jobs:
           scripts/patch_uvc_android_api.py
           scripts/patch_litert_opencl_cmake.py
           testlab/scripts/prepare_yolo26n_w8a8_calibration_candidate.py
+          testlab/scripts/audit_segmentation_dataset.py
+          testlab/scripts/test_audit_segmentation_dataset.py
+      - name: Test read-only segmentation dataset audit
+        run: python -m unittest discover -s testlab/scripts -p 'test_*.py'
 
       - name: Cache YOLO P3 LiteRT research models for Ultralytics Tracker
         uses: actions/cache@v6
