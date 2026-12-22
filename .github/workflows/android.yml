@@ -59,8 +59,6 @@ jobs:
           testlab/scripts/prepare_yolo26n_w8a8_calibration_candidate.py
           testlab/scripts/audit_segmentation_dataset.py
           testlab/scripts/test_audit_segmentation_dataset.py
-          testlab/scripts/audit_visdrone_det.py
-          testlab/scripts/test_audit_visdrone_det.py
       - name: Test read-only segmentation dataset audit
         run: python -m unittest discover -s testlab/scripts -p 'test_*.py'
 

@@ -641,3 +641,12 @@
 - Начата реализация read-only audit и детерминированного YOLO label conversion в `testlab/scripts/audit_visdrone_det.py` с unit tests в `testlab/scripts/test_audit_visdrone_det.py`. Конвертер выдаёт training IDs 0..9 (source ID - 1), не выполняет canonical merge; canonical mapping остаётся runtime-stage до NMS.
 - Архивы пока не скачаны/не проверены локально; archive SHA-256, фактический inventory train/val/test-dev, license/access terms и полный аудит ещё не закрыты. Training/export не запускались.
 - Изменения кода и тестов требуют CI; после коммита должен быть проверен GitHub Actions. Физических проверок Fold 7 на этом этапе нет.
+
+
+## Gate 0 correction — degenerate VisDrone boxes (2026-12-22)
+
+- Повторная сверка официального описания GT и опубликованного raw split metadata выявила три нулевых по площади bbox в train. Поэтому read-only parser теперь допускает width/height = 0 для корректного аудита исходного набора, но продолжает отклонять отрицательные размеры.
+- YOLO conversion исключает zero-area boxes из training labels; audit отдельно считает их в `zero_area_box_rows`. Исходные annotations не переписываются.
+- Уточнено различие category 0 (ignored regions), category 11 (others) и GT score=0. В 10-class training labels допускаются только source category 1..10 с score=1 и ненулевой площадью; canonical 3-group mapping не применяется.
+- Добавлен unit test на zero-area rows и отрицательные размеры. Изменения требуют повторного CI; текущий workflow run для предыдущего commit `75a397b...` ещё выполняется и не покрывает этот correction.
+- Источники: официальный формат аннотации из ответа команды VisDrone и проверка raw split metadata; Ultralytics подтверждает 10-class protocol и исключение ignored/others. Архивы train/val пока не загружены и не прошли локальный audit; training/export не запускались.

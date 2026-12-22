@@ -35,10 +35,23 @@ class VisDroneDetAuditTests(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertEqual([line.split()[0] for line in first.splitlines()], ["2", "9"])
 
+
+    def test_zero_area_boxes_are_audited_but_not_converted(self) -> None:
+        text = (
+            "10,20,0,40,1,1,0,0\\n"
+            "10,20,30,0,1,3,0,0\\n"
+            "10,20,30,40,1,4,0,0\\n"
+        )
+        self.assertEqual(len(parse_annotation(text)), 3)
+        labels = convert_to_yolo(text, 100, 100)
+        self.assertEqual(labels.splitlines(), [
+            "3 0.250000 0.300000 0.300000 0.400000",
+        ])
+
     def test_invalid_rows_fail_closed(self) -> None:
         for text in (
             "1,2,3,4,1,12,0,0",
-            "1,2,0,4,1,1,0,0",
+            "1,2,-1,4,1,1,0,0",
             "1,2,3,4,2,1,0,0",
             "1,2,3,4,1,1,2,0",
             "1,2,3,4,1,1,0,3",
@@ -63,6 +76,7 @@ class VisDroneDetAuditTests(unittest.TestCase):
             self.assertEqual(report["inventory"]["matched_pairs"], 1)
             self.assertEqual(report["annotations"]["valid_source_class_rows"], 1)
             self.assertEqual(report["annotations"]["ignored_region_rows"], 1)
+            self.assertEqual(report["annotations"]["zero_area_box_rows"], 1)
             self.assertEqual((labels / "000001.txt").read_text(), "0 0.250000 0.500000 0.300000 0.500000\n")
             self.assertTrue((split / "annotations" / "000001.txt").is_file())
 

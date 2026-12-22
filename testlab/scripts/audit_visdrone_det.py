@@ -56,8 +56,8 @@ def parse_annotation(text: str, *, source: str = "<annotation>") -> list[dict[st
             left, top, width, height, score, category, truncation, occlusion = map(int, fields)
         except ValueError as error:
             raise ValueError(f"{source}:{line_number}: all eight VisDrone GT fields must be integers") from error
-        if width <= 0 or height <= 0:
-            raise ValueError(f"{source}:{line_number}: bbox width and height must be positive")
+        if width < 0 or height < 0:
+            raise ValueError(f"{source}:{line_number}: bbox width and height cannot be negative")
         if score not in (0, 1):
             raise ValueError(f"{source}:{line_number}: GT score must be 0 (ignored) or 1 (evaluated)")
         if category not in (IGNORED_REGION_ID, *SOURCE_CLASSES, OTHERS_ID):
@@ -87,6 +87,8 @@ def convert_to_yolo(text: str, image_width: int, image_height: int, *, source: s
     for row in parse_annotation(text, source=source):
         category = row["category_id"]
         if row["score"] == 0 or category in (IGNORED_REGION_ID, OTHERS_ID):
+            continue
+        if row["width"] == 0 or row["height"] == 0:
             continue
         cx = (row["left"] + row["width"] / 2.0) / image_width
         cy = (row["top"] + row["height"] / 2.0) / image_height
@@ -130,6 +132,7 @@ def audit_split(split_root: Path, archives: list[Path], labels_out: Path | None)
     class_rows: Counter[str] = Counter()
     category_rows: Counter[str] = Counter()
     ignored_score_rows = ignored_region_rows = others_rows = 0
+    degenerate_box_rows = 0
     valid_rows = 0
     corrupt_images: list[str] = []
     annotation_errors: list[str] = []
@@ -157,6 +160,8 @@ def audit_split(split_root: Path, archives: list[Path], labels_out: Path | None)
             for row in rows:
                 category = row["category_id"]
                 category_rows[str(category)] += 1
+                if row["width"] == 0 or row["height"] == 0:
+                    degenerate_box_rows += 1
                 if row["score"] == 0:
                     ignored_score_rows += 1
                 elif category == IGNORED_REGION_ID:
@@ -207,6 +212,7 @@ def audit_split(split_root: Path, archives: list[Path], labels_out: Path | None)
             "score_zero_rows": ignored_score_rows,
             "ignored_region_rows": ignored_region_rows,
             "others_rows": others_rows,
+            "zero_area_box_rows": degenerate_box_rows,
             "corrupt_images": corrupt_images,
             "annotation_errors": annotation_errors,
         },
@@ -216,6 +222,7 @@ def audit_split(split_root: Path, archives: list[Path], labels_out: Path | None)
             "class_id_rule": "VisDrone source category ID 1..10 -> YOLO training class ID 0..9 (source ID - 1)",
             "excluded": ["score=0", "category=0 ignored regions", "category=11 others"],
             "canonical_group_mapping_applied": False,
+            "zero_area_boxes_excluded": True,
         },
         "source_classes": {str(key): value for key, value in SOURCE_CLASSES.items()},
         "notes": [
