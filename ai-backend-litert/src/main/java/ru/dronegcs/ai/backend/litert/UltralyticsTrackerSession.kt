@@ -2,6 +2,7 @@ package ru.dronegcs.ai.backend.litert
 
 import ru.dronegcs.ai.core.Detection
 import ru.dronegcs.ai.core.TrackerClassMapping
+import ru.dronegcs.ai.core.TrackClassHistory
 import java.io.Closeable
 
 data class NativeTrackedDetection(
@@ -14,12 +15,20 @@ data class NativeTrackedDetection(
     val confidence: Float,
     /** Tracker-side class ID: canonical when classGroupIds was supplied, otherwise source class. */
     val classId: Int,
+    /** Original VisDrone source class for matched detections; null for predictions without history. */
+    val sourceClassId: Int? = null,
+    /** Canonical association class when a source-to-canonical mapping was supplied. */
+    val canonicalClassId: Int? = null,
+    /** Bounded source-class transition history for this stable track identity. */
+    val sourceClassHistory: List<Int> = emptyList(),
 )
 
 /** Owns one serialized native Ultralytics tracker session. */
 class UltralyticsTrackerSession(
     confidenceThreshold: Float = 0.25f,
 ) : Closeable {
+    private val sourceClassHistory = TrackClassHistory()
+    private var lastPtsNs: Long? = null
     private var handle: Long = UltralyticsTrackerNative.nativeCreate(confidenceThreshold).also {
         check(it != 0L) { "Native Ultralytics tracker creation failed" }
     }
@@ -38,6 +47,10 @@ class UltralyticsTrackerSession(
     ): List<NativeTrackedDetection> {
         check(handle != 0L) { "Tracker session is closed" }
         require(frameWidth > 0 && frameHeight > 0)
+        if (lastPtsNs != null && ptsNs <= lastPtsNs!!) {
+            // The native tracker starts a new epoch on non-increasing source PTS.
+            sourceClassHistory.clear()
+        }
         require(gmcFlowRows.size <= 2000 && gmcFlowRows.size % 5 == 0) {
             "GPU GMC flow must contain up to 400 five-float records"
         }
@@ -76,12 +89,36 @@ class UltralyticsTrackerSession(
             handle, ptsNs, frameWidth, frameHeight, rows, recoveryRows, features, gmcFlowRows, outputRows, outputIds,
         )
         check(count >= 0) { "Native Ultralytics tracker update failed" }
+        lastPtsNs = ptsNs
         return List(count) { index ->
             val base = index * 7
+            val detectionIndex = outputRows[base].toInt()
+            val trackerClassId = outputRows[base + 6].toInt()
+            val trackId = outputIds[index]
+            val metadata = if (classGroupIds == null) {
+                null
+            } else if (detectionIndex >= 0) {
+                val sourceClassId = detections.getOrNull(detectionIndex)?.classId
+                    ?: error("Tracker returned out-of-range detection index: $detectionIndex")
+                val expectedCanonicalId = trackerClassId(sourceClassId)
+                check(expectedCanonicalId == trackerClassId) {
+                    "Tracker class $trackerClassId does not match canonical class $expectedCanonicalId"
+                }
+                sourceClassHistory.observe(trackId, sourceClassId, trackerClassId)
+            } else {
+                sourceClassHistory.get(trackId)
+            }
             NativeTrackedDetection(
-                outputRows[base].toInt(), outputRows[base + 1], outputRows[base + 2],
-                outputRows[base + 3], outputRows[base + 4], outputIds[index],
-                outputRows[base + 5], outputRows[base + 6].toInt(),
+                detectionIndex, outputRows[base + 1], outputRows[base + 2],
+                outputRows[base + 3], outputRows[base + 4], trackId,
+                outputRows[base + 5], trackerClassId,
+                sourceClassId = if (detectionIndex >= 0 && classGroupIds != null) {
+                    detections[detectionIndex].classId
+                } else {
+                    metadata?.sourceClassHistory?.lastOrNull()
+                },
+                canonicalClassId = metadata?.canonicalClassId,
+                sourceClassHistory = metadata?.sourceClassHistory.orEmpty(),
             )
         }
     }
@@ -90,6 +127,8 @@ class UltralyticsTrackerSession(
     fun reset() {
         check(handle != 0L) { "Tracker session is closed" }
         UltralyticsTrackerNative.nativeReset(handle)
+        sourceClassHistory.clear()
+        lastPtsNs = null
     }
 
     @Synchronized
@@ -97,6 +136,8 @@ class UltralyticsTrackerSession(
         val current = handle
         if (current != 0L) {
             handle = 0L
+            sourceClassHistory.clear()
+            lastPtsNs = null
             UltralyticsTrackerNative.nativeDestroy(current)
         }
     }
