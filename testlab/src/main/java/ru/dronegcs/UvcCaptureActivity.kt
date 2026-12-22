@@ -552,12 +552,15 @@ class UvcCaptureFragment : CameraFragment() {
                 val model = VisDroneModelStore.importModel(requireContext(), uri)
                 val profile = VisDroneModelStore.profile(model)
                 AppFileLogger.log(requireContext(), "visdrone_model_import", "profile=$profile; sha256=${VisDroneModelStore.sha256(model)}; bytes=${model.length()}")
-                if (VisDroneModelStore.hasW8a8Model(requireContext())) {
+                if (profile == "W8A8") {
                     Toast.makeText(requireContext(), "VisDrone W8A8 проверена и готова к HTP", Toast.LENGTH_LONG).show()
+                } else {
+                    Toast.makeText(requireContext(), "FP32 reference сохранена отдельно; live inference остаётся только на W8A8", Toast.LENGTH_LONG).show()
+                }
+                if (VisDroneModelStore.hasW8a8Model(requireContext())) {
                     startUsbAiProcessor()
                 } else {
                     aiStatsText.text = "USB AI: FP32 reference сохранена отдельно. Для live inference импортируй W8A8 package (.zip); FP32 fallback отключён."
-                    Toast.makeText(requireContext(), "FP32 reference сохранена; для live AI нужен W8A8 package (.zip)", Toast.LENGTH_LONG).show()
                 }
             } catch (error: Throwable) {
                 AppFileLogger.log(requireContext(), "visdrone_model_import_failed", error.message ?: error.javaClass.simpleName, "ERROR")
