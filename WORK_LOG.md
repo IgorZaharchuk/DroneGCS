@@ -794,3 +794,15 @@
 - Test Lab сохраняет CameraX, AUSBC/UVC, диагностические экраны, root/device telemetry и тестовый каталог.
 - Проверка исходников/манифестов выполнена чтением GitHub после коммита. Android CI для нового коммита ещё не подтверждён; физическая проверка на Z Fold 7 не выполнялась.
 - Production APK намеренно остаётся минимальной оболочкой и не предназначен для полётной эксплуатации до завершения Test Lab и отдельной приёмки.
+
+## Этап 2026-12-22 — VisDrone: исходная таксономия и canonical NMS
+
+- Коммит: `91f041f20df154bd55f809f39fbd2e910f0108c2`.
+- Добавлен `VisDroneLabels` с точным порядком 10 исходных классов VisDrone-DET (zero-based индексы модели соответствуют category ID 1..10 минус 1).
+- Зафиксированы три канонические группы: person (pedestrian, people), light_vehicle (bicycle, tricycle, awning-tricycle, motor), road_vehicle (car, van, truck, bus).
+- В `YoloDecoderConfig` добавлен необязательный `classGroupIds`; NMS может подавлять межподклассовые дубликаты внутри одной канонической группы, сохраняя исходный `Detection.classId` и label у выбранной детекции.
+- Добавлены тесты: bicycle/tricycle объединяются для NMS без потери source class; pedestrian/car остаются разными группами при геометрическом перекрытии.
+- Это первый алгоритмический слой миграции, не подключение новой модели: `TrackedYoloDetector` пока остаётся COCO/80-class, а Test Lab runtime пока не переключён на VisDrone.
+- Tracker association пока не переведён на canonical IDs: сначала нужно согласовать передачу canonical ID в tracker без потери source-class metadata/history. Не подменять source class canonical ID в Detection.
+- HTP/QNN, P3 и preprocessing ROI ещё не интегрированы в модельный runtime; не использовать COCO P3 quantization contract для VisDrone.
+- CI для коммита запущен автоматически; результат ожидается. Физический Z Fold 7 не проверялся.
