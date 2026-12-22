@@ -1382,3 +1382,9 @@
 - Дождаться CI #1231; исправить compile/test failures, если появятся.
 - Установить Test Lab APK на SM-F966B, выдать RootCore разрешение и проверить лог: root uid, cpu/per-core, KGSL utilization/frequency, devfreq HTP, thermal zones, RAM.
 - По фактическому выводу sysfs уточнить whitelist и подписи/единицы счётчиков. Не объявлять GPU/HTP telemetry complete, пока конкретные метрики не подтверждены на устройстве.
+
+
+### Уточнение после первичного review
+- CPU total/per-core delta считает только первые восемь полей `/proc/stat`, не включает guest/guest_nice повторно.
+- Добавлен вывод строки модели KGSL GPU, если драйвер её предоставляет.
+- Последний CI для актуального кода ожидает запуска/завершения; предыдущие runs отменялись новыми push и не являются подтверждением сборки.
