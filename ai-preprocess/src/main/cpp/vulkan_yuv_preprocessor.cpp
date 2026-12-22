@@ -973,7 +973,7 @@ jint width,height,rotation;float pad;
 
 bool runVulkanYuyvToTensor(Runtime* r,const uint8_t* input,size_t inputBytes,
     int width,int height,int rowStride,int rotation,int inputSize,float pad) {
-    if(!r||!input||(inputSize!=960&&inputSize!=1280)||width<=0||height<=0||(width&1)||
+    if(!r||!input||(inputSize!=960&&inputSize!=1024&&inputSize!=1280)||width<=0||height<=0||(width&1)||
        width>INT32_MAX/2||rowStride<width*2||
        (rotation!=0&&rotation!=90&&rotation!=180&&rotation!=270)||
        !std::isfinite(pad)||pad<0.f||pad>1.f) {
@@ -1072,7 +1072,7 @@ std::string runManagedTensorBufferQualification(
     double vulkanThreadCpuMs = 0.0,
     const TensorBufferType* requestedInputType = nullptr) {
     using namespace litert;
-    if (inputSize != 960 && inputSize != 1280) {
+    if (inputSize != 960 && inputSize != 1024 && inputSize != 1280) {
         return "FAIL | Unsupported input size; expected 960 or 1280";
     }
     std::vector<EnvironmentOptions::Option> environmentOptions;
@@ -1516,7 +1516,7 @@ std::string initializeReducedCopyHtpSession(
     const std::string& modelPath, const std::string& nativeLibraryDir,
     int inputSize, int vtcmSizeMb, bool requireFastRpc = false, bool includeP3 = false) {
     if (inputSize != 960 && inputSize != 1280) {
-        return "FAIL | Reduced-copy supports 960 or 1280 FP32 profiles only";
+        return "FAIL | Reduced-copy supports 960, 1024 or 1280 FP32 profiles only";
     }
     if (vtcmSizeMb != -1 && vtcmSizeMb != 0 && vtcmSizeMb != 8) {
         return "FAIL | Supported VTCM profiles are MAX, default or 8 MiB";
@@ -1599,15 +1599,19 @@ std::string initializeReducedCopyHtpSession(
             return "UNSUPPORTED | P3 output must be FP32 or INT8";
         }
         const int expectedGrid = inputSize / 8;
-        const size_t expectedP3Elements = size_t(64) * expectedGrid * expectedGrid;
-        const size_t expectedP3Bytes = expectedP3Elements * (p3IsInt8 ? sizeof(int8_t) : sizeof(float));
         const auto dimensions = p3Type->Layout().Dimensions();
+        if (dimensions.size() != 4 || dimensions[0] != 1 ||
+            (dimensions[1] != 64 && dimensions[1] != 128) ||
+            dimensions[2] != expectedGrid || dimensions[3] != expectedGrid) {
+            return "FAIL | P3 output shape does not match supported NCHW [1,64|128,inputSize/8,inputSize/8]";
+        }
+        const size_t expectedP3Elements = static_cast<size_t>(dimensions[1]) *
+            static_cast<size_t>(expectedGrid) * static_cast<size_t>(expectedGrid);
+        const size_t expectedP3Bytes = expectedP3Elements * (p3IsInt8 ? sizeof(int8_t) : sizeof(float));
         auto elements = p3Type->Layout().NumElements();
         auto bytes = p3Type->Bytes();
-        if (dimensions.size() != 4 || dimensions[0] != 1 || dimensions[1] != 64 ||
-            dimensions[2] != expectedGrid || dimensions[3] != expectedGrid ||
-            !elements || !bytes || *elements != expectedP3Elements || *bytes != expectedP3Bytes) {
-            return "FAIL | P3 output shape/byte size does not match [1,64,inputSize/8,inputSize/8]";
+        if (!elements || !bytes || *elements != expectedP3Elements || *bytes != expectedP3Bytes) {
+            return "FAIL | P3 output element count/byte size does not match its declared tensor shape";
         }
         float p3Scale = 1.0f;
         int64_t p3ZeroPoint = 0;
