@@ -20,8 +20,15 @@ new = """# Use the modern FetchContent API; MakeAvailable populates the declared
 include(FetchContent)
 FetchContent_MakeAvailable(opencl_headers)"""
 if old in text:
-    text = text.replace(old, new)
-elif "FetchContent_MakeAvailable(opencl_headers)" not in text:
+    patched = text.replace(old, new)
+elif "FetchContent_MakeAvailable(opencl_headers)" in text:
+    patched = text
+else:
     raise SystemExit(f"OpenCL FetchContent anchor not found in {path}")
-path.write_text(text)
+
+if patched != text:
+    # Archives can preserve read-only permissions. The extracted SDK is a
+    # disposable CI workspace, so add owner-write before applying the patch.
+    path.chmod(path.stat().st_mode | 0o200)
+    path.write_text(patched)
 print(f"Patched {path}")
