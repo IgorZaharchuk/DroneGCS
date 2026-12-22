@@ -4,10 +4,10 @@
 
 ## Текущее состояние
 
-- Дата последнего обновления: 2026-12-22.
+- Дата последнего обновления: 2026-12-23.
 - Репозиторий: `IgorZaharchuk/DroneGCS`.
 - Рабочая ветка: `feature/testlab-production-parity`.
-- Актуальный HEAD ветки на 2026-12-23: `70f559a395f069d72eab984c7c778b7532eb1046` (документационный commit с планом W8A8); кодовый HEAD до документационного изменения — `0c8d44af97bb14483e0d108e48cfcb37dd4f91e8`.
+- Последний проверенный HEAD перед этой записью: `4b1d7c9dfda8df573ff83b93ec80a9702c24de4b`; в нём уже находятся W8A8 exporter, calibration audit, pinned export requirements, Colab notebook и CI syntax checks. Эта запись создаёт следующий журналирующий commit.
 - PR: #15, draft, открыт; base — `feature/production-gpu-gmc-yolo26`.
 - Слияние запрещено без отдельной команды пользователя: «сливаем».
 - Сборки Android выполняются GitHub Actions; локальная Android/NDK-сборка не требуется.
@@ -1426,3 +1426,48 @@
 3. Автоматически проверить detection/P3 contract, quantization metadata и numerical parity.
 4. Встроить paired FP32-vs-W8A8 quality/P3/tracker benchmark и строгую HTP partition/execution telemetry в Test Lab.
 5. Только после host tests — выполнить физическую HTP/thermal qualification на SM-F966B.
+
+
+## Этап 2026-12-23 — первая реализация VisDrone YOLO26s W8A8
+
+### Что реализовано в ветке
+
+- Добавлен `testlab/scripts/audit_visdrone_calibration.py`:
+  - проверяет manifest schema `dronegcs.visdrone-calibration.v1`;
+  - требует минимум 300 уникальных изображений;
+  - проверяет SHA-256 каждого изображения, читаемость, размеры и отсутствие path traversal;
+  - требует оба источника: VisDrone и реальные Walksnail/UVC кадры, минимум две source sessions;
+  - сохраняет manifest SHA-256, frame IDs, source/session provenance и размеры.
+- Добавлены unit tests `test_audit_visdrone_calibration.py` для корректного набора, duplicate IDs, checksum mismatch, отсутствующего источника, выхода пути за каталог и недостаточного количества кадров.
+- В `testlab/scripts/export_visdrone_yolo26_litert.py` добавлен отдельный `--precision w8a8`:
+  - исходный FP32 export path сохранён для reference и не переименован в W8A8;
+  - W8A8 выполняется через static `static_wi8_ai8` recipe LiteRT Quantizer с calibration samples;
+  - FP32 graph-boundary input/output сохраняются для существующего Vulkan/FastRPC FP32 ABI; внутренние веса/активации квантуются INT8;
+  - exporter проверяет фактические input/output dtype, detection/P3 shapes и наличие внутренних INT8 tensors, записывает quantization metadata, calibration manifest hash, ordered frame IDs, sessions, toolchain versions и model hash;
+  - W8A8 detection xyxy нормализуются в [0,1] до quantization, чтобы общий INT8 activation scale не подавил диапазон class scores. FP32 reference по-прежнему выдаёт координаты в model pixels.
+- Добавлен `testlab/scripts/requirements-visdrone-export.txt` с pinned export toolchain: Ultralytics 8.4.90, LiteRT Torch 0.12.0, LiteRT 2.5.0, AI Edge Quantizer 0.10.1, Pillow 12.1.0.
+- Colab notebook переведён с FP32 export на W8A8 1024: upload checkpoint + calibration ZIP, manifest audit, static quantization, output tensor assertions и скачивание model/sidecar.
+- Android CI syntax validation расширена на новый calibration audit и tests. Автоматический Android build workflow для source changes остаётся общим; quantized weights/calibration images не добавляются в GitHub или APK.
+- Обновлён `docs/visdrone-w8a8-validation-plan.md`: отмечены завершённые source этапы и незакрытые runtime gates.
+
+### Существенное ограничение — runtime ещё не переведён
+
+- W8A8 export сохраняет FP32 input/output ABI, но detection box units у него `normalized_0_1`; текущий `VisDroneYolo26Profile`/decoder ожидает `model_pixels`.
+- Поэтому W8A8 candidate **нельзя импортировать в текущий Test Lab detector**, пока не добавлен manifest-driven runtime adapter, который проверяет model/manifest hashes и восстанавливает xyxy в 1024 model pixels до decoder. Текущий `VisDroneModelStore` всё ещё проверяет фиксированный SHA старого FP32 model; он не принимает W8A8 package.
+- Не выполнена Production-переключалка. Нет CPU inference fallback, FP32 Production fallback, автоматического 960 fallback или COCO пути.
+- Калибровочный bundle, annotated held-out quality set и W8A8 model artifact в репозитории не обнаружены и пользователем ещё не предоставлены. Никакая калибровка/модель не была фактически создана.
+
+### Проверки и CI
+
+- Изменения записаны в ветку `feature/testlab-production-parity`; PR #15 остаётся open / Draft / unmerged.
+- Android CI runs #123? не подставлять старый номер: для W8A8 source commit `6b607bd` run `51178862025` был отменён superseding PR update; run `51179028294` для следующего notebook commit `f6c322e` был pending при последней проверке. Он содержит изменения W8A8 source tooling; дождаться результата перед заявлением о compile/test success.
+- Локальные Python unit tests, локальный Gradle/NDK build, LiteRT export, calibration, HTP execution, numerical parity, P3/tracker benchmark и физическая проверка на SM-F966B в этом этапе не запускались.
+- Никаких утверждений о W8A8 quality, HTP delegation или ускорении на устройстве не делается.
+
+### Следующий инженерный шаг
+
+1. Довести manifest-driven W8A8 runtime adapter и безопасный импорт model + sidecar; сохранить FP32 только как Test Lab reference, не как Production fallback.
+2. Добавить тесты normalized-coordinate restoration и проверки SHA/profile/tensor contracts на Android стороне.
+3. После получения реального calibration bundle выполнить export в Colab и проверить manifest; не подменять отсутствующие кадры синтетическими.
+4. Выполнить paired FP32/W8A8 numerical + annotated quality + P3/tracker tests, затем доказать HTP partition/execute на Fold 7.
+5. Только после этого обсуждать Production profile promotion; PR #15 не сливать без команды «сливаем».
