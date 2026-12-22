@@ -11,6 +11,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -26,6 +27,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,6 +49,21 @@ class MainActivity : ComponentActivity() {
     private var usbReceiverRegistered = false
     private val usbDevices = androidx.compose.runtime.mutableStateOf<List<UsbDevice>>(emptyList())
     private val fileLoggingEnabled = androidx.compose.runtime.mutableStateOf(false)
+    private val visDroneModelImported = androidx.compose.runtime.mutableStateOf(false)
+
+    private val modelImportLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            try {
+                val model = VisDroneModelStore.importModel(this, uri)
+                visDroneModelImported.value = true
+                AppFileLogger.log(this, "visdrone_model_import", "sha256=${VisDroneModelStore.EXPECTED_SHA256}; bytes=${model.length()}; source=home")
+                Toast.makeText(this, "VisDrone-модель проверена и импортирована", Toast.LENGTH_LONG).show()
+            } catch (error: Throwable) {
+                AppFileLogger.log(this, "visdrone_model_import_failed", error.message ?: error.javaClass.simpleName, "ERROR")
+                Toast.makeText(this, "Импорт модели отклонён: ${error.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
 
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -61,6 +78,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         fileLoggingEnabled.value = AppFileLogger.isEnabled(this)
+        visDroneModelImported.value = VisDroneModelStore.modelFile(this).isFile
         AppFileLogger.log(this, "app_created", "version=0.1.0; device=${Build.MODEL}")
         refreshUsbDevices()
         setContent {
@@ -68,6 +86,8 @@ class MainActivity : ComponentActivity() {
                 UsbDiagnosticsScreen(
                     devices = usbDevices.value,
                     fileLoggingEnabled = fileLoggingEnabled.value,
+                    visDroneModelImported = visDroneModelImported.value,
+                    onImportVisDroneModel = { modelImportLauncher.launch(arrayOf("application/octet-stream", "application/x-tflite", "*/*")) },
                     onFileLoggingChanged = { enabled ->
                         AppFileLogger.setEnabled(this, enabled)
                         fileLoggingEnabled.value = enabled
@@ -129,6 +149,8 @@ class MainActivity : ComponentActivity() {
 private fun UsbDiagnosticsScreen(
     devices: List<UsbDevice>,
     fileLoggingEnabled: Boolean,
+    visDroneModelImported: Boolean,
+    onImportVisDroneModel: () -> Unit,
     onFileLoggingChanged: (Boolean) -> Unit,
     onRefresh: () -> Unit,
     onOpenPhoneCamera: () -> Unit,
@@ -167,6 +189,15 @@ private fun UsbDiagnosticsScreen(
             Button(onClick = onRefresh) {
                 Text("Refresh USB devices")
             }
+
+            Button(onClick = onImportVisDroneModel) {
+                Text(if (visDroneModelImported) "VisDrone model imported — replace" else "Import VisDrone model")
+            }
+            Text(
+                if (visDroneModelImported) "Verified VisDrone model is stored in this Test Lab app."
+                else "Import the verified yolo26s_visdrone_1024.tflite model before starting AI tests.",
+                style = MaterialTheme.typography.bodySmall,
+            )
 
             Button(onClick = onOpenPhoneCamera) {
                 Text("Open phone camera AI test")
