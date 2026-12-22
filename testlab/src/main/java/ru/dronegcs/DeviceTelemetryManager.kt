@@ -63,14 +63,21 @@ object DeviceTelemetryManager {
 
     fun stop() {
         val worker: ScheduledExecutorService?
+        val appContext: Context?
         synchronized(lock) {
             worker = executor
             executor = null
+            appContext = context
         }
-        worker?.shutdownNow()
-        closeRoot()
-        context = null
-        AppFileLogger.log(context ?: return, "device_telemetry", "sampler=stopped")
+        if (worker == null) return
+        worker.execute {
+            closeRoot()
+            if (appContext != null) {
+                AppFileLogger.log(appContext, "device_telemetry", "sampler=stopped")
+            }
+            if (context === appContext) context = null
+        }
+        worker.shutdown()
     }
 
     private fun sampleSafely() {
@@ -184,19 +191,39 @@ object DeviceTelemetryManager {
         val gpuDirect = data.entries.firstOrNull {
             it.key == "kgsl_gpu_busy_percentage" || it.key.endsWith("_gpu_busy_percentage")
         }
-        result += "gpu_util_pct=${gpuDirect?.value?.let(::clean) ?: "unavailable"}"
+        val gpuBusy = counterUtil("kgsl_gpubusy", parseCounterPair(data["kgsl_gpubusy"]))
+        result += "gpu_util_pct=${gpuDirect?.value?.let(::clean) ?: gpuBusy ?: "unavailable"}"
+        result += "gpu_util_source=${when { gpuDirect != null -> "kgsl_gpu_busy_percentage"; gpuBusy != null -> "kgsl_gpubusy_delta"; else -> "unavailable" }}"
         val gpuFreq = data["kgsl_gpuclk"] ?: data["kgsl_devfreq_cur_freq"]
-            ?: data.entries.firstOrNull { it.key.startsWith("devfreq_") && it.key.endsWith("_cur_freq") }?.value
+            ?: data.entries.firstOrNull {
+                it.key.startsWith("devfreq_") &&
+                    (it.key.contains("gpu") || it.key.contains("kgsl") || it.key.contains("adreno")) &&
+                    it.key.endsWith("_cur_freq")
+            }?.value
         result += "gpu_freq_raw=${gpuFreq?.let(::clean) ?: "unavailable"}"
         result += "gpu_freq_source=${if (gpuFreq == null) "unavailable" else "sysfs_devfreq_or_kgsl"}"
 
         var htpFound = false
+        var htpUtilFound = false
         data.filterKeys { it.startsWith("devfreq_") && (it.contains("cdsp") || it.contains("htp") || it.contains("npu")) }
             .forEach { (key, value) ->
                 htpFound = true
                 result += "${key}=${clean(value)}"
+                if (key.endsWith("_busy_time")) {
+                    val device = key.removeSuffix("_busy_time")
+                    val busy = value.toLongOrNull()
+                    val total = data["${device}_total_time"]?.toLongOrNull()
+                    if (busy != null && total != null) {
+                        val utilization = counterUtil(device, busy to total)
+                        if (utilization != null) {
+                            result += "${device}_util_pct=$utilization"
+                            htpUtilFound = true
+                        }
+                    }
+                }
             }
         result += "htp_devfreq=${if (htpFound) "present" else "unavailable"}"
+        result += "htp_util_pct=${if (htpUtilFound) "available" else "unavailable"}"
 
         val zones = data.filterKeys { it.startsWith("thermal_zone") }
             .entries.joinToString(",") { "${it.key}=${clean(it.value)}" }
@@ -248,6 +275,20 @@ object DeviceTelemetryManager {
             previous.cores[name]?.let { "$name=${pct(counters, it)}" }
         }.joinToString(",").ifBlank { "unavailable" }
         return "cpu_pct=$overall;cpu_core_pct=$perCore"
+    }
+
+    private fun parseCounterPair(raw: String?): Pair<Long, Long>? {
+        val values = raw?.trim()?.split(Regex("\\s+"))?.mapNotNull { it.toLongOrNull() }
+        return if (values != null && values.size >= 2) values[0] to values[1] else null
+    }
+
+    private fun counterUtil(key: String, current: Pair<Long, Long>?): String? {
+        if (current == null) return null
+        val previous = previousDevfreqCounters.put(key, current) ?: return null
+        val busyDelta = (current.first - previous.first).coerceAtLeast(0L)
+        val totalDelta = (current.second - previous.second).coerceAtLeast(0L)
+        if (totalDelta == 0L) return null
+        return fmt(busyDelta.coerceAtMost(totalDelta) * 100.0 / totalDelta)
     }
 
     private fun closeRoot() {
