@@ -259,9 +259,9 @@ internal object GmcCameraMotionBenchmark {
                         val wallMs = elapsedMs(start)
                         check(selected >= 0) { "GPU GMC failed: ${VulkanYuvPreprocessor.gmcStatus()}" }
                         val timing = VulkanYuvPreprocessor.gmcTimingInfo()
-                        check(timing.startsWith("gpuTimestampMs=") &&
+                        check(timing.startsWith("gpuSubmit=ok;gpuFence=signaled;gpuTimestampMs=") &&
                             !timing.contains("unsupported") && !timing.contains("read-failed")) {
-                            "GPU timestamp evidence unavailable: $timing"
+                            "GPU submit/fence/timestamp evidence unavailable: $timing"
                         }
                         val dispatchText = timing.substringAfter(";dispatches=", "").substringBefore(";")
                         check(dispatchText.isNotBlank()) { "Missing Vulkan dispatch counters: $timing" }
@@ -269,9 +269,16 @@ internal object GmcCameraMotionBenchmark {
                             val parts = item.split(":", limit = 2)
                             if (parts.size == 2) parts[0] to parts[1].toIntOrNull() else null
                         }.toMap()
-                        for (stage in listOf("corner", "sort", "pyramid", "scharr", "lk")) {
+                        for (stage in listOf("cornerResponse", "sort", "pyramid", "scharr", "lk")) {
                             check((dispatchCounts[stage] ?: 0) > 0) {
                                 "Required Vulkan stage did not dispatch: $stage; $timing"
+                            }
+                        }
+                        for (stage in listOf("cornerResponse", "sorting", "pyramid", "scharr", "lk")) {
+                            val stageMs = Regex("(?:^|[,;])" + stage + ":([0-9]+(?:\\.[0-9]+)?)")
+                                .find(timing)?.groupValues?.get(1)?.toDoubleOrNull()
+                            check(stageMs != null && stageMs >= 0.0) {
+                                "Missing GPU timestamp for $stage: $timing"
                             }
                         }
                         val lkMs = Regex("(?:^|[,;])lk:([0-9]+\\.[0-9]+)").find(timing)
