@@ -188,6 +188,7 @@ object DeviceTelemetryManager {
         }.entries.joinToString(",") { "${it.key}=${clean(it.value)}" }
         result += "cpu_freq_khz=${cpuFrequencies.ifBlank { "unavailable" }}"
 
+        result += "gpu_model=${data["kgsl_gpu_model"]?.let(::clean) ?: "unavailable"}"
         val gpuDirect = data.entries.firstOrNull {
             it.key == "kgsl_gpu_busy_percentage" || it.key.endsWith("_gpu_busy_percentage")
         }
