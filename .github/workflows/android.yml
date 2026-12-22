@@ -48,7 +48,7 @@ jobs:
       - name: Install LiteRT model export dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "ultralytics[export-litert]==8.4.248" remotezip==0.12.3
+          python -m pip install numpy Pillow remotezip==0.12.3
 
       - name: Validate Python patch and model tooling syntax
         run: >-
@@ -56,69 +56,19 @@ jobs:
           scripts/patch_uvc_lame_warnings.py
           scripts/patch_uvc_android_api.py
           scripts/patch_litert_opencl_cmake.py
-          testlab/scripts/prepare_yolo26n_w8a8_calibration_candidate.py
           testlab/scripts/audit_segmentation_dataset.py
           testlab/scripts/test_audit_segmentation_dataset.py
       - name: Test read-only segmentation dataset audit
         run: python -m unittest discover -s testlab/scripts -p 'test_*.py'
 
-      - name: Cache YOLO P3 LiteRT research models for Ultralytics Tracker
-        uses: actions/cache@v6
-        with:
-          path: |
-            testlab/src/main/assets/yolo26n-960-ultralytics-tracker.tflite
-            testlab/src/main/assets/yolo26n-1280-ultralytics-tracker.tflite
-          key: yolo-p3-litert-fp32-960-1280-v2-${{ hashFiles('testlab/scripts/prepare_ultralytics_tracker_models.py', '.github/workflows/android.yml') }}
-
-      - name: Export and verify YOLO26n FP32 P3 outputs for Test Lab
+      - name: Stage virtual video for VisDrone Test Lab
         shell: bash
         run: |
           set -euo pipefail
-          python testlab/scripts/prepare_ultralytics_tracker_models.py
-
-      - name: Cache YOLO26n W8A8 960/1280 P3 LiteRT research models
-        uses: actions/cache@v6
-        with:
-          path: |
-            testlab/src/main/assets/yolo26n-960-w8a8-ultralytics-tracker.tflite
-            testlab/src/main/assets/yolo26n-1280-w8a8-ultralytics-tracker.tflite
-          key: yolo26n-litert-w8a8-p3-960-1280-v2-${{ hashFiles('testlab/scripts/prepare_yolo26_w8a8_1280.py', '.github/workflows/android.yml') }}
-
-      - name: Export and verify YOLO26n W8A8 960/1280 P3 models
-        shell: bash
-        run: |
-          set -euo pipefail
-          python testlab/scripts/prepare_yolo26_w8a8_1280.py
-
-      - name: Stage YOLO26n models plus virtual video for Test Lab
-        run: |
-          set -euo pipefail
-          mkdir -p testlab/src/main/assets
-          test -s testlab/src/main/assets/yolo26n-960-ultralytics-tracker.tflite
-          test -s testlab/src/main/assets/yolo26n-1280-ultralytics-tracker.tflite
-          test -s testlab/src/main/assets/yolo26n-960-w8a8-ultralytics-tracker.tflite
-          test -s testlab/src/main/assets/yolo26n-1280-w8a8-ultralytics-tracker.tflite
-          mkdir -p app/src/main/assets
-          cp testlab/src/main/assets/yolo26n-1280-w8a8-ultralytics-tracker.tflite app/src/main/assets/
           mkdir -p testlab/src/main/assets/virtual-video
-          ASSET_REV=191fd8f1acb04d7e752b690dc67994d70abb2fde
           curl -fL --retry 3 "https://github.com/IgorZaharchuk/DroneGCS/releases/download/Testvideo/Screen_Recording_20261217_111637_YouTube.mp4" -o testlab/src/main/assets/virtual-video/testvideo-v1.mp4
           test "$(stat -c%s testlab/src/main/assets/virtual-video/testvideo-v1.mp4)" = "20549518"
           echo "5fde84dc63832eb28099b0ed3b690896479feca7ce43d69e339b5fe7c1ea3f42  testlab/src/main/assets/virtual-video/testvideo-v1.mp4" | sha256sum --check
-
-      - name: Export separate INT8 calibration candidate (>300 real video/COCO images)
-        shell: bash
-        run: |
-          set -euo pipefail
-          python testlab/scripts/prepare_yolo26n_w8a8_calibration_candidate.py
-
-      - name: Upload INT8 calibration research candidates
-        uses: actions/upload-artifact@v7
-        with:
-          name: YOLO26n-W8A8-calibration-candidates
-          path: build/yolo-calibration-candidate/*.tflite
-          if-no-files-found: error
-          retention-days: 14
 
       - name: Verify Production-shared resources and assets are mirrored in Test Lab
         run: python scripts/check_testlab_parity.py resources

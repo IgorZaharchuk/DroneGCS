@@ -828,3 +828,14 @@
 - Added JVM unit tests for canonical mapping, invalid source IDs, subclass transitions, canonical identity stability, reset, and bounded history storage.
 - This is a reusable contract only: current `TrackedYoloDetector` remains COCO/80-class and does not pass VisDrone mappings. No VisDrone model/runtime cutover, P3/HTP changes, ROI integration, or Production behavior changes are included.
 - Android CI must verify this code change. No physical Z Fold 7 test has been performed.
+
+
+## 2026-12-22 — Полный отказ от COCO и переход на VisDrone
+
+- Пользователь отменил прежнюю стратегию хранения COCO для отката и одобрил полную миграцию: COCO-модели, веса, калибровочные наборы, конфигурации и резервные runtime-пути не должны оставаться в Production, Test Lab, CI или репозитории.
+- Удалён прежний Android CI путь, который скачивал стандартный `yolo26n.pt`, экспортировал COCO FP32/W8A8 P3-модели, копировал W8A8 asset в Production и создавал INT8 calibration из COCO128 + кадров тестового видео. Теперь CI подготавливает только тестовое видео и запускает общие проверки/сборку.
+- Удалены COCO-специфичный `CocoLabels`, старый 80-классовый COCO `TrackedYoloDetector` и три скрипта экспорта/калибровки стандартного YOLO26n.
+- Добавлен явный `VisDroneDetector` runtime gate. Он не загружает старые веса и не выполняет ложную подмену: до безопасного экспорта VisDrone checkpoint с проверенными detection/P3 tensor contracts и HTP совместимостью Test Lab показывает понятную причину недоступности инференса. COCO fallback отсутствует.
+- Phone Camera AI Test UI переименован под VisDrone. Общий YoloDecoder, NMS, source taxonomy, preprocessing и Rust tracker остаются общими и не удаляются только из-за прежнего использования с COCO.
+- Это миграционный шаг, не готовый VisDrone inference runtime. Требуется повторно загрузить VisDrone checkpoint для безопасного export probe; прежний файл не доступен в текущем рабочем окружении. Не использовать небезопасный pickle load.
+- Android CI для нового commit должен подтвердить Python tests, Kotlin tests, оба Release APK и проверку состава APK. Физический Z Fold 7 test не выполнялся. PR #15 остаётся draft/open и не слит.
