@@ -315,3 +315,8 @@
 - Собрать отдельный DroneGCS UVC holdout с forward/oblique camera perspective, включить стены/фасады, деревья/стволы, тонкие столбы/опоры, заборы, ветви/провода и свободные проходы. Тонкие объекты оценивать отдельным recall/IoU и не полагаться только на mIoU.
 - Не начинать supervised mixed-dataset training до проверки реальных label masks и прав использования. YOLO detection/Production/CameraX не менять; никакие веса и APK на этом этапе не создавались.
 - Статус: публичные официальные схемы/условия изучены по страницам источников; архивы локально не скачивались и не проверялись, юридическое заключение не получено, CI и физические тесты к этому аудиту не относятся.
+
+
+### CI status correction 2026-12-22
+- Follow-up verification: Android CI #1062 (run 50982768501, SHA a6ec57b) and #1063 (run 50983169095, SHA b43b37c) both ended with conclusion cancelled, not success. #1062 was for the earlier SHA and never validated b43b37c; #1063 was the run associated with b43b37c and was also cancelled.
+- Documentation-only audit commit 530b31e has no associated pull_request workflow run. Therefore the INT8 calibration exporter fix at b43b37c remains unverified by CI; do not treat the candidate exports or Release APK build as passed. Next code-bearing change must obtain a fresh complete CI run on the updated branch head.
