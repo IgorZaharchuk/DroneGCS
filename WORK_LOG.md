@@ -1203,3 +1203,48 @@
 - Коммиты реализации: `b6e34e32bb906c66f1227877901300797796816e` (переход на FileHandler), `1def7edc8801fc32c203556ea9770379633e805f` (соответствие INFO/WARN/ERROR/DEBUG уровням java.util.logging).
 - Android build, unit tests и запуск на Z Fold 7 ещё не выполнялись; совместимость FileHandler и фактическое расположение файла должны быть подтверждены CI и устройством.
 - PR #15 остаётся open/Draft/unmerged. Не сливать без явной команды пользователя «сливаем».
+
+
+## 2026-12-22 — полноценный VisDrone benchmark на перекрёстке с виртуальным движением камеры
+
+### Исправлено состояние старого теста
+- UltralyticsTrackerVideoBenchmark больше не является заглушкой со статусом SKIP и больше не описывает удалённый COCO/YOLO26n benchmark.
+- Старый GmcCameraMotionBenchmark оставлен как отдельный GMC qualification: он измеряет GPU LK/Rust RANSAC по точной геометрии, но его синтетическая одиночная детекция не считается проверкой качества VisDrone tracker.
+- В Test Catalog теперь указан новый end-to-end VisDrone test.
+
+### Источник видео
+- Проверено, что в дереве текущей ветки не было testlab/src/main/assets/virtual-video/testvideo-v1.mp4, хотя VirtualVideoSource ожидал этот asset.
+- Видео берётся из опубликованного GitHub Release Testvideo: Screen_Recording_20261217_111637_YouTube.mp4.
+- Размер закреплён: 20,549,518 bytes; SHA-256 закреплён: 5fde84dc63832eb28099b0ed3b690896479feca7ce43d69e339b5fe7c1ea3f42.
+- VirtualVideoSource скачивает видео в app cache только при отсутствии корректной копии и проверяет точный размер и SHA-256 до передачи MediaExtractor. Повреждённая/неполная копия не используется.
+
+### Новый end-to-end прогон
+- Настоящая imported VisDrone YOLO26s 1024 FP32 LiteRT model; inference через существующий persistent FastRPC HTP session.
+- Используется реальный VisDroneDetector: HTP inference → VisDrone decoder/NMS → P3 sampling → общий Production Rust tracker. В тест не внедряются синтетические detection boxes.
+- Видеокадры получают известное виртуальное движение камеры: static baseline, pan sweep, yaw/roll, zoom-in, combined maneuver и jitter/reversal.
+- На каждый сценарий: 8 warm-up + 80 измеряемых кадров. Между сценариями сбрасываются только GMC/tracker temporal state; дорогая HTP session остаётся открытой.
+- VisDroneDetector.resetTrackingState() добавлен для такого безопасного reset без повторной инициализации HTP.
+- CSV ultralytics-tracker-video.csv содержит per-frame/per-track строки: source class, canonical class, source-class history, confidence, normalized box, track ID, NEW/CONTINUED/REAPPEARED/NO_TRACK, наблюдаемую длительность track ID и gap между наблюдениями; также decoder candidate counters, P3 descriptor count, GMC valid pairs, HTP stage timings, video decode/warp/detector latency, frame age и thermal state.
+- CSV уже входит в существующий Test Lab ZIP archive exporter.
+
+### Честные ограничения метрик
+- Видео не содержит object-ID annotations/ground truth. Поэтому benchmark не объявляет ID switches, MOTA или IDF1 и не выдаёт наблюдаемую непрерывность track ID за истинную object identity.
+- Внутренние tracker hits/misses и detection-to-track IoU/association score пока не экспортируются Production tracker API; CSV фиксирует доступные внешние наблюдения и candidate counters, а не выдумывает недоступные значения.
+- Существующий offline VirtualVideoSource декодирует YUV и выдаёт NV21; benchmark применяет виртуальный warp, формирует direct Y/U/V buffers и передаёт detector кадр как YUV_420_888. Это отдельный offline test adapter, не замена и не fallback для live UVC YUYV path. Decode/conversion и warp timings записываются отдельно от detector latency.
+
+### Коммиты
+- be8bd77a181c0f72a83688a5a71089892e08bcda — реальный VisDrone virtual-camera benchmark вместо заглушки.
+- 6209d4a2ccceeac388f5d79b117d7957df1bfac7 — загрузка pinned intersection video release.
+- 153954fd8e54e63847be01447faaeb4297abcf75 — безопасный tracker/GMC reset между сценариями.
+- 51da13b73bc0e1cd9f7e11dc2b4d2002ead0fc60 — обновлено описание Test Catalog.
+- 891013f4a6a16ea493201b7ae034d0c22f5078e6 — безопасная замена повреждённого cache-файла после checksum verification.
+- 4fb6e1cc06eb141a0bdf751205e6fafccb31a7c3 — добавлены video decode/frame-age метрики.
+- 69ca024f788735cf414a909d94243a85738d461a — добавлены observed track age/gap и явная фиксация отсутствия object ground truth.
+- Кодовый HEAD перед этой записью: 69ca024f788735cf414a909d94243a85738d461a; PR #15 остаётся Draft/open/unmerged.
+
+### Проверки и следующий шаг
+- Проверены актуальные исходники Test Catalog, VirtualVideoSource, VisDroneDetector, UltralyticsTrackerSession и новый benchmark на текущей ветке.
+- На момент записи не запускались локальная Android-сборка, unit tests, GitHub Actions для нового HEAD или прогон на Galaxy Z Fold 7. Нельзя считать реализацию скомпилированной или runtime-проверенной.
+- Следующий шаг: получить полный зелёный Android CI; если Kotlin/Gradle compile обнаружит ошибки — исправить их и повторить CI. Затем на Fold 7 импортировать проверенную VisDrone модель, запустить benchmark, дождаться всех шести сценариев и проверить CSV/ZIP.
+- Отдельно проверить реальную длительность/размер release video и thermal guard на устройстве. Не считать CPU warp временем production pipeline; live UVC latency оценивается отдельно.
+- PR #15 не сливать без явной команды пользователя «сливаем».
