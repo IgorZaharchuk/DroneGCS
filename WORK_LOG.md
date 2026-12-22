@@ -1281,3 +1281,13 @@
 - Android CI #1201 (51147837640) для обновлённого PR #15 на момент записи pending. Более ранние #1199/#1200 отменены последующими pushes; они не являются проверкой итогового HEAD.
 - Локальная Gradle-сборка и запуск на Galaxy Z Fold 7 не выполнялись. Поэтому компиляция и runtime остаются неподтверждёнными.
 - PR #15 остаётся open/Draft/unmerged; не сливать без явной команды пользователя «сливаем».
+
+
+## 2026-12-22 — исправлена Kotlin-компиляция CSV VisDrone benchmark
+
+- Android CI run #1203 (51147956889) для PR #15 завершился failure на задаче `Build Production and Test Lab release APKs`, шаг `Build DroneGCS and Test Lab Release APKs`, Gradle task `:testlab:compileReleaseKotlin`.
+- Причина: CSV сериализация использовала `?.let(::fmt)` для nullable Float-полей confidence/box, тогда как helper `fmt` принимал только Double. Kotlin не мог вывести тип результата и сообщал `Cannot infer type for type parameter 'R'` / `Inapplicable candidate: fun fmt(value: Double)` на строках 228–229.
+- Исправление: добавлена перегрузка `fmt(Float)`, которая приводит значение к Double и использует единое форматирование. Сами значения и формат CSV не меняются.
+- Предшествующие шаги CI прошли: подготовка SDK/QAIRT/LiteRT, Rust tracker extraction/tests (26 passed, 5 ignored), AI core/preprocess/YOLO unit tests. Сборка упала именно на Kotlin compile Test Lab; APK upload и последующие проверки были пропущены.
+- Исправление отправлено отдельным коммитом `6aa227f20c6fe4364c9c9f2287761ddbbdbac41f`. Новый CI для этого HEAD ещё не подтверждён.
+- Кодовый HEAD после исправления: `6aa227f20c6fe4364c9c9f2287761ddbbdbac41f`. PR #15 остаётся Draft/open/unmerged. Локальная Gradle-сборка и запуск на Galaxy Z Fold 7 не выполнялись.
