@@ -173,6 +173,59 @@ def load_and_audit_manifest(path: Path, *, minimum_frames: int = MINIMUM_FRAMES)
             "frame_count": len(heldout_frames),
             "segment": heldout_segment,
         }
+    elif profile == "visdrone-vid-train-val-v1":
+        if manifest.get("split") != "train":
+            raise ValueError("Calibration manifest must use the official VisDrone-VID train split")
+        sequence_ids = manifest.get("sequence_ids")
+        if not isinstance(sequence_ids, list) or not sequence_ids:
+            raise ValueError("VisDrone-VID manifest must list its source sequence IDs")
+        if set(sequence_ids) != {frame["session_id"] for frame in audited}:
+            raise ValueError("Manifest sequence list does not match sampled calibration sequences")
+        if len(set(sequence_ids)) != len(sequence_ids):
+            raise ValueError("Duplicate sequence ID in calibration manifest")
+        heldout = manifest.get("held_out")
+        if not isinstance(heldout, dict) or not heldout.get("manifest"):
+            raise ValueError("VisDrone-VID calibration requires a held-out validation manifest")
+        heldout_path = (manifest_path.parent / str(heldout["manifest"])).resolve(strict=True)
+        if manifest_path.parent not in heldout_path.parents:
+            raise ValueError("Held-out manifest must remain inside the calibration bundle")
+        heldout_data, heldout_raw = _read_manifest(heldout_path)
+        if heldout_data.get("dataset_profile") != profile or heldout_data.get("split") != "val":
+            raise ValueError("Held-out manifest must use official VisDrone-VID val split")
+        heldout_frames, heldout_ids, heldout_digests, heldout_sessions, _, _ = _audit_frames(
+            heldout_path, heldout_data, minimum_frames=minimum_frames
+        )
+        heldout_sequence_ids = heldout_data.get("sequence_ids")
+        if not isinstance(heldout_sequence_ids, list) or not heldout_sequence_ids:
+            raise ValueError("Held-out manifest must list validation sequence IDs")
+        if set(heldout_sequence_ids) != {frame["session_id"] for frame in heldout_frames}:
+            raise ValueError("Held-out sequence list does not match sampled validation sequences")
+        if set(sequence_ids) & set(heldout_sequence_ids):
+            raise ValueError("Train/validation sequence leakage detected")
+        if ids & heldout_ids or digests & heldout_digests:
+            raise ValueError("Calibration and held-out image IDs/bytes overlap")
+        for frame in manifest["frames"] + heldout_data["frames"]:
+            annotation = frame.get("annotation")
+            annotation_sha = frame.get("annotation_sha256")
+            if not isinstance(annotation, str) or not isinstance(annotation_sha, str):
+                raise ValueError("Every VisDrone-VID frame must reference its annotation file and SHA-256")
+            annotation_path = (manifest_path.parent / annotation).resolve(strict=True)
+            if manifest_path.parent not in annotation_path.parents or not annotation_path.is_file():
+                raise ValueError("Annotation path escapes bundle or is not a file")
+            if sha256_file(annotation_path) != annotation_sha:
+                raise ValueError(f"Annotation SHA-256 mismatch: {annotation}")
+            if not isinstance(frame.get("frame_index"), int):
+                raise ValueError("Every VisDrone-VID frame must record its source frame index")
+            if not isinstance(frame.get("objects"), list):
+                raise ValueError("Every VisDrone-VID frame must retain source object annotations")
+        heldout_info = {
+            "manifest": heldout.get("manifest"),
+            "manifest_sha256": hashlib.sha256(heldout_raw).hexdigest(),
+            "frame_count": len(heldout_frames),
+            "sequence_ids": sorted(heldout_sequence_ids),
+            "sequence_count": len(heldout_sequence_ids),
+            "class_object_counts": heldout_data.get("class_object_counts", {}),
+        }
     elif profile == "mixed-visdrone-camera-v1":
         if set(source_counts) != MIXED_SOURCES:
             raise ValueError("Mixed calibration must include both VisDrone and real UVC/Walksnail frames")
@@ -194,6 +247,9 @@ def load_and_audit_manifest(path: Path, *, minimum_frames: int = MINIMUM_FRAMES)
         "held_out": heldout_info,
         "source_video_sha256": (manifest.get("source_video") or {}).get("sha256"),
         "calibration_segment": manifest.get("calibration_segment"),
+        "sequence_ids": manifest.get("sequence_ids", []),
+        "sequence_count": manifest.get("sequence_count", len(manifest.get("sequence_ids", []))),
+        "class_object_counts": manifest.get("class_object_counts", {}),
         "frames": audited,
     }
 
