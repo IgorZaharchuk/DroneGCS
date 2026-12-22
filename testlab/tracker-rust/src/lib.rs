@@ -120,12 +120,13 @@ impl Tracker {
                 }
                 let row_len = values.len() / detections.len();
                 if row_len != DESCRIPTOR_LEN && row_len != VISDRONE_DESCRIPTOR_LEN {
+                    let expected_row_len = if row_len > DESCRIPTOR_LEN {
+                        VISDRONE_DESCRIPTOR_LEN
+                    } else {
+                        DESCRIPTOR_LEN
+                    };
                     return Err(TrackerError::InvalidDescriptorLength {
-                        expected: detections.len() * if row_len > DESCRIPTOR_LEN {
-                            VISDRONE_DESCRIPTOR_LEN
-                        } else {
-                            DESCRIPTOR_LEN
-                        },
+                        expected: detections.len() * expected_row_len,
                         actual: values.len(),
                     });
                 }
@@ -209,6 +210,25 @@ mod tests {
         let error = tracker.update(1, 640, 480, &[detection], &[], Some(&[0.0; 255]), &[]).unwrap_err();
         assert_eq!(error, TrackerError::InvalidDescriptorLength { expected: 256, actual: 255 });
         assert_eq!(tracker.last_pts_ns(), None);
+    }
+
+    #[test]
+    fn accepts_legacy_64_channel_four_point_descriptors() {
+        let mut tracker = Tracker::new(0.25).unwrap();
+        let detection = Detection {
+            xyxy: [1.0, 1.0, 20.0, 20.0],
+            confidence: 0.9,
+            class_id: 0,
+        };
+        assert!(tracker.update(
+            1,
+            640,
+            480,
+            &[detection],
+            &[],
+            Some(&[0.0; 256]),
+            &[],
+        ).is_ok());
     }
 
     #[test]
