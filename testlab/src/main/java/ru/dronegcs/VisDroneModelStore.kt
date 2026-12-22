@@ -19,7 +19,7 @@ internal object VisDroneModelStore {
     fun modelFile(context: Context): File =
         File(File(context.filesDir, "models/visdrone"), MODEL_NAME)
 
-    fun import(context: Context, uri: Uri): File {
+    fun importModel(context: Context, uri: Uri): File {
         val target = modelFile(context)
         val parent = target.parentFile ?: error("Model destination has no parent directory")
         check(parent.exists() || parent.mkdirs()) { "Unable to create private VisDrone model directory" }
