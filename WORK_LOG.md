@@ -456,3 +456,21 @@
 - Пользователь подтвердил этот compute-first подход. На данном этапе зафиксировано архитектурное решение; код, модели, веса и APK не менялись.
 - Следующий шаг перед реализацией: read-only inspect существующего Test Lab YUYV/Vulkan preprocessing и tensor layout, затем спроектировать ROI как параметр уже существующего preprocess path без отдельного inference/copy. Любая реализация — Test Lab only.
 - Production detector/runtime/guidance/CameraX не менять. Для документационного изменения Android build/CI не требуется; физическое преимущество ROI пока не подтверждено и должно быть измерено на Galaxy Z Fold 7.
+
+## Решение 2026-12-22 — замена COCO на VisDrone для instance detection (Test Lab only)
+
+### Подтверждённое направление
+- Для нового UAV/FPV instance-detection направления в Test Lab заменить COCO taxonomy/weights на VisDrone-based detector и соответствующую UAV-oriented taxonomy. Бытовые COCO-классы (посуда, игрушки, мебель и т. п.) не входят в целевой набор.
+- Это относится к новому Test Lab detection/tracking/Tap-to-Follow контуру. Существующий Production detector, его COCO labels/weights, runtime, guidance и CameraX не менять.
+- VisDrone — стартовая база для обнаружения отдельных людей и дорожного транспорта, но не полный набор классов препятствий. Source labels сохранять; canonical mapping: pedestrian + people → person; bicycle → bicycle; motor → motorcycle; car/van/truck/bus и tricycle variants → road_vehicle с сохранением исходного подкласса в metadata.
+- VisDrone не покрывает необходимые forward-FPV классы other_drone, pole/support, wire/cable, branch, fence, wall/facade и tree/trunk. Для них нужны собственные forward/oblique FPV данные и разметка либо отдельные проверенные источники; не объявлять их покрытыми VisDrone и не подменять household/COCO classes.
+- UAVid semantic segmentation остаётся отдельным контуром контекста сцены и не заменяет instance detector или tracker. Semantic surfaces и instance entities не смешивать.
+- Текущий Test Lab код всё ещё содержит ссылки на CocoLabels / 80 классов согласно предыдущему read-only аудиту. Эта запись фиксирует решение, но не означает, что замена уже реализована.
+- Перед заменой кода проверить VisDrone annotations, ignored regions, video tracking splits, модельный output contract, HTP export/quantization compatibility и точные license/access terms. Не скачивать/включать веса в APK до проверки условий и технической совместимости.
+- Оценивать candidate на forward-FPV holdout, а не только на VisDrone metrics: per-class precision/recall, tiny-object recall, thin-obstacle recall на отдельном наборе, IDF1/HOTA, ID switches, target-lock continuity, frame age/latency и thermal на Fold 7.
+- Сохранить ранее принятое compute-first ROI решение: центральный ROI должен уменьшать стоимость preprocessing/inference в существующем pipeline; не добавлять второй постоянный detector или дополнительные inference ради периферии. Сравнить 1280 и 960; 640 — только диагностический нижний ориентир.
+
+### Статус
+- Пользователь подтвердил замену COCO на VisDrone для нового Test Lab instance-detection направления.
+- На этом этапе изменяется только документация. Код, labels, веса, APK и Production не менялись; Android build/CI не запускались и для Markdown-only изменения не требуются.
+- Следующий инженерный шаг: read-only аудит всех Test Lab references на CocoLabels/80-class assumptions и VisDrone annotation/model contract; после аудита подготовить ограниченный план миграции без изменения Production.
