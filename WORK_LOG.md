@@ -7,7 +7,7 @@
 - Дата последнего обновления: 2026-12-23.
 - Репозиторий: `IgorZaharchuk/DroneGCS`.
 - Рабочая ветка: `feature/testlab-production-parity`.
-- Последний проверенный HEAD перед этой записью: `293493c32a46d169ad478f6818621d677bab5479`; в нём уже находятся W8A8 exporter, calibration audit, pinned export requirements, Colab notebook и CI syntax checks. Эта запись создаёт следующий журналирующий commit.
+- Последний проверенный HEAD перед этой записью: `9cf627b239c55db840b62702d1394c8b75c3df26` (последний code HEAD до документационного обновления — `1dfda86f86e40f36d58315c78d7645b9a0660717`); в нём уже находятся W8A8 exporter, calibration audit, pinned export requirements, Colab notebook и CI syntax checks. Эта запись создаёт следующий журналирующий commit.
 - PR: #15, draft, открыт; base — `feature/production-gpu-gmc-yolo26`.
 - Слияние запрещено без отдельной команды пользователя: «сливаем».
 - Сборки Android выполняются GitHub Actions; локальная Android/NDK-сборка не требуется.
@@ -1461,8 +1461,8 @@
 
 - Изменения записаны в ветку `feature/testlab-production-parity`; PR #15 остаётся open / Draft / unmerged.
 - Промежуточные Android CI runs `51178862025`, `51179007031`, `51179028294`, `51179093696`, `51179152754`, `51179227436` и `51179242368` были отменены последующими PR updates (superseded), это не failures сборки и не подтверждение тестов.
-- Run `51179313158` на commit `23a4905` был `in_progress` на шаге Set up Python при последней проверке.
-- Последний Android CI run `51179398746` на code HEAD `293493c` был `pending` в очереди; он включает pinned toolchain guard, calibration preprocessing validation, W8A8 exporter и notebook. До его завершения compile/test success не заявляется.
+- Промежуточные Android CI runs `51179313158`, `51179398746`, `51179612452`, `51180166216` и `51180330419` были отменены superseding PR updates; ни один из них не является compile/test success.
+- Последний Android CI run `51180452992` для code HEAD `1dfda86` был `pending` в очереди при последней проверке. Он включает W8A8 package importer, runtime coordinate restoration, Main/UVC UI changes и Python tooling. До его завершения compile/test success не заявляется.
 - Локальные Python unit tests, локальный Gradle/NDK build, LiteRT export, calibration, HTP execution, numerical parity, P3/tracker benchmark и физическая проверка на SM-F966B в этом этапе не запускались.
 - Никаких утверждений о W8A8 quality, HTP delegation или ускорении на устройстве не делается.
 
@@ -1473,3 +1473,32 @@
 3. После получения реального calibration bundle выполнить export в Colab и проверить manifest; не подменять отсутствующие кадры синтетическими.
 4. Выполнить paired FP32/W8A8 numerical + annotated quality + P3/tracker tests, затем доказать HTP partition/execute на Fold 7.
 5. Только после этого обсуждать Production profile promotion; PR #15 не сливать без команды «сливаем».
+
+## Этап 2026-12-23 — W8A8 package import и live runtime adapter
+
+### Реализовано в коде
+
+- VisDroneModelStore теперь различает активную live-модель yolo26s_visdrone_1024_w8a8.tflite с sidecar manifest и отдельную FP32 reference-модель yolo26s_visdrone_1024_fp32_reference.tflite.
+- W8A8 импортируется одним ZIP-пакетом с ровно двумя entry: model.tflite и manifest.json. ZIP не распаковывается по произвольным путям; entry names строго allowlist, model ограничен 64 MiB, manifest — 2 MiB.
+- До активации W8A8 importer проверяет checkpoint/model/calibration SHA-256, pinned toolchain versions, static W8A8 scheme, число внутренних INT8 tensors, минимум 300 frame IDs, уникальность IDs, оба источника (VisDrone + Walksnail/UVC), минимум две сессии, точный preprocessing profile, FP32 boundary dtype, detection [1,14,21504], P3 [1,C,128,128], normalized xyxy contract и stride 8.
+- Замену модели и sidecar выполняет транзакционно с backup/restore. FP32 .tflite импортируется только в отдельное reference-хранилище; он не заменяет live-модель и не используется как fallback.
+- VisDroneYolo26Profile.restoreNormalizedDetectionCoordinates восстанавливает четыре xyxy planes из [0,1] в 1024 model pixels до существующего decoder. Scores и P3 не меняются; добавлен unit test, включая проверку NaN и неизменности score.
+- VisDroneDetector требует W8A8 manifest, проверяет profile/checkpoint/model hash, static W8A8 и output contracts; затем использует существующий FastRPC HTP/P3 путь и восстанавливает координаты. Нет FP32/CPU inference fallback.
+- Main screen и UVC import UI различают W8A8 active и FP32 reference; live UVC запуск fail-closed без W8A8. MainActivity обновляет статус после возврата из Test Lab.
+- Colab notebook формирует импортируемый ZIP с model + manifest.
+
+### Проверки и незакрытые gates
+
+- Все перечисленные изменения записаны в ветку feature/testlab-production-parity; PR #15 остаётся open / Draft / unmerged.
+- Android CI run 51180452992 для code HEAD 1dfda86 ожидал запуска при последней проверке. Предыдущие workflow runs отменены superseding PR updates.
+- Не выполнялись локальный Gradle/NDK build, Python unit tests, W8A8 export, calibration, HTP inference, paired numerical/quality/P3/tracker benchmark или физическая проверка на SM-F966B.
+- Пользовательский calibration ZIP отсутствует. Поэтому ни один W8A8 model artifact не создан и не импортирован; текущая реализация — кодовая готовность, а не подтверждённая модель/ускорение.
+- HTP partition/execute telemetry и Qualcomm plugin compatibility для quantized graph на Fold 7 ещё не доказаны.
+
+### Следующий шаг
+
+1. Дождаться CI 51180452992; устранить compile/test failures, если они появятся.
+2. Получить calibration ZIP: не менее 300 уникальных кадров, VisDrone + реальные Walksnail/UVC, отдельные sessions, SHA-256 и точный preprocessing manifest.
+3. Выполнить W8A8 export в Colab, импортировать ZIP в Test Lab и проверить manifest/model hash.
+4. На Fold 7 доказать HTP partition/execute, затем провести paired quality, P3/tracker, latency/frame-age и 3–5 минут thermal tests.
+5. Не переключать Production и не сливать PR #15 до всех gates и явного одобрения пользователя.
