@@ -36,3 +36,25 @@ if old_toc_guard in text:
 elif new_toc_copy not in text:
     raise SystemExit("LAME TOC copy anchor not found; refusing an unsafe partial patch")
 source.write_text(text)
+
+# LAME SET_OPTION compares both integer and floating-point encoder settings.
+# Explicit double conversion keeps fabs semantics while avoiding fabs(int) warnings.
+presets = Path("uvc/libnative/src/main/cpp/module/mp3/lame/presets.c")
+presets_text = presets.read_text()
+presets_text = presets_text.replace(
+    "else if (!(fabs(lame_get_##opt(gfp) - def) > 0)) \\",
+    "else if (!(fabs((double)(lame_get_##opt(gfp) - def)) > 0.0)) \\",
+)
+if "fabs(lame_get_##opt(gfp) - def)" in presets_text:
+    raise SystemExit("LAME SET_OPTION fabs(int) anchor was not fully patched")
+presets.write_text(presets_text)
+
+machine = Path("uvc/libnative/src/main/cpp/module/mp3/lame/machine.h")
+machine_text = machine.read_text()
+machine_text = machine_text.replace("(fabs(a) > fabs(b))", "(fabs((double)(a)) > fabs((double)(b)))")
+machine_text = machine_text.replace("fabs((a)-(b))", "fabs((double)(a) - (double)(b))")
+machine_text = machine_text.replace("fabs(a) * 1e-6f", "fabs((double)(a)) * 1e-6")
+machine_text = machine_text.replace("fabs(b) * 1e-6f", "fabs((double)(b)) * 1e-6")
+if "fabs(b)" in machine_text or "fabs(a)" in machine_text:
+    raise SystemExit("LAME EQ macro fabs(int) anchor was not fully patched")
+machine.write_text(machine_text)

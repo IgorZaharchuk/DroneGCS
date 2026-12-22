@@ -228,3 +228,12 @@
 - GitHub Actions cache обновлён до actions/cache@v6, artifact upload — до actions/upload-artifact@v7 (Node.js 24). Сохранён include-hidden-files: true для compile_commands.json.
 - Не менялись production model weights/calibration dataset: предупреждение о 128 INT8 calibration images остаётся до получения >300 разнообразных calibration images и подтверждения mAP/recall. Не подавлялись сторонние AUSBC/Android deprecation warnings и OpenCL CMake developer warning.
 - Полный результат проверки всех изменений — workflow для коммита этого этапа; до его завершения не считать Gradle/API миграции подтверждёнными.
+
+
+## Этап 2026-12-22 — LAME numeric warnings и LiteRT OpenCL CMake
+
+- Расширен идемпотентный LAME patch: `SET_OPTION` и `EQ` приводят значения к `double` до `fabs`, сохраняя исходную проверку близости и устраняя `fabs(int)` diagnostics; проверяются anchors, чтобы upstream drift останавливал подготовку, а не оставлял частичный patch.
+- Добавлен `scripts/patch_litert_opencl_cmake.py`: в распакованном LiteRT 2.4.1 SDK только для `opencl_headers` вызов устаревшей пары GetProperties/Populate заменяется на `FetchContent_MakeAvailable`. Остальные content downloads и license wrapper не меняются.
+- Скрипт запускается сразу после распаковки LiteRT SDK в CI. Изменения не затрагивают Android runtime и UVC USB data path.
+- Предупреждения Kotlin deprecated API в AUSBC остаются отдельной миграцией: pinned AUSBC 3.6.0 помечает устаревшими публичные CameraInfo/CameraStatus/CameraRequest APIs, но внутренние UVC/Camera1/Camera2 strategies всё ещё зависят от этих типов. Удалять их или подавлять предупреждения глобально небезопасно; нужен отдельный API migration с тестами USB discovery/permission/open/preview/close.
+- INT8 calibration candidate будет сформирован отдельно от Production: текущие 128 COCO128 сцен не будут заменены моделью на аугментированных данных без quality gate. Сначала подготовить >300 детерминированных calibration views, затем сравнить candidate с текущей моделью на фиксированном holdout.

@@ -136,6 +136,7 @@ jobs:
           curl -fL --retry 3 "https://dl.google.com/dl/android/maven2/com/google/ai/edge/litert/litert/2.4.1/litert-2.4.1.aar" -o "$ROOT/litert-2.4.1.aar"
           unzip -p "$ROOT/litert-2.4.1.aar" jni/arm64-v8a/libLiteRt.so > "$SDK_DIR/libLiteRt.so"
           test -s "$SDK_DIR/libLiteRt.so"
+          python scripts/patch_litert_opencl_cmake.py "$SDK_DIR"
           echo "LITERT_CC_SDK_DIR=$SDK_DIR" >> "$GITHUB_ENV"
           echo "Staged LiteRT C++ SDK at $SDK_DIR"
 
@@ -170,7 +171,7 @@ jobs:
             uvc/libausbc
             uvc/libuvc
             uvc/libnative
-          key: ausbc-3.6.0-09df386a-v2-${{ hashFiles('scripts/prepare_uvc.sh', 'scripts/patch_uvc_probe.py', 'scripts/patch_uvc_raw_callback.py', 'scripts/patch_uvc_lame_warnings.py') }}
+          key: ausbc-3.6.0-09df386a-v2-${{ hashFiles('scripts/prepare_uvc.sh', 'scripts/patch_uvc_probe.py', 'scripts/patch_uvc_raw_callback.py', 'scripts/patch_uvc_lame_warnings.py', 'scripts/patch_litert_opencl_cmake.py') }}
 
       - name: Prepare customized AUSBC modules
         shell: bash
