@@ -1515,7 +1515,7 @@ std::unique_ptr<ReducedCopyHtpSession> gReducedCopySession;
 std::string initializeReducedCopyHtpSession(
     const std::string& modelPath, const std::string& nativeLibraryDir,
     int inputSize, int vtcmSizeMb, bool requireFastRpc = false, bool includeP3 = false) {
-    if (inputSize != 960 && inputSize != 1280) {
+    if (inputSize != 960 && inputSize != 1024 && inputSize != 1280) {
         return "FAIL | Reduced-copy supports 960, 1024 or 1280 FP32 profiles only";
     }
     if (vtcmSizeMb != -1 && vtcmSizeMb != 0 && vtcmSizeMb != 8) {
