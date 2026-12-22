@@ -180,11 +180,8 @@ internal object UltralyticsTrackerVideoBenchmark {
                     "Decoded video dimensions differ from MediaFormat metadata"
                 }
                 val pose = scenario.pose(frameNo, decoded.width, decoded.height)
-                val plane = decoded.planes.single()
                 val warpStarted = SystemClock.elapsedRealtimeNanos()
-                val warped = warpNv21(
-                    plane.buffer, decoded.width, decoded.height, plane.rowStride, pose, decoded.timestampNs,
-                )
+                val warped = warpYuv420(decoded, pose)
                 val warpMs = (SystemClock.elapsedRealtimeNanos() - warpStarted) / 1_000_000.0
                 val result: ru.dronegcs.ai.core.InferenceResult
                 val detectorStarted = SystemClock.elapsedRealtimeNanos()
@@ -257,51 +254,62 @@ internal object UltralyticsTrackerVideoBenchmark {
     }
 
     /**
-     * The offline decoder yields NV21. Convert to direct Y/U/V buffers and warp
-     * all planes consistently. VisDroneDetector receives YUV_420_888 and follows
-     * its normal Vulkan preprocessing, HTP inference, NMS, P3 and Rust tracker path.
+     * Apply the known virtual camera transform independently to native Y, U and
+     * V planes. No NV21 packing, unpacking or Bitmap conversion is involved.
      */
-    private fun warpNv21(
-        input: ByteBuffer, width: Int, height: Int, rowStride: Int,
-        pose: Pose, timestampNs: Long,
-    ): VideoFrame {
-        require(width % 2 == 0 && height % 2 == 0 && rowStride >= width)
-        val source = input.duplicate()
-        val y = ByteBuffer.allocateDirect(width * height)
-        val u = ByteBuffer.allocateDirect(width * height / 4)
-        val v = ByteBuffer.allocateDirect(width * height / 4)
-        val chromaBase = rowStride * height
-        for (row in 0 until height) for (column in 0 until width) {
-            val (sx, sy) = pose.inverse(column.toDouble(), row.toDouble())
-            val ix = sx.roundToInt()
-            val iy = sy.roundToInt()
-            val value = if (ix in 0 until width && iy in 0 until height) {
-                source.get(iy * rowStride + ix).toInt() and 0xff
-            } else 16
-            y.put(row * width + column, value.toByte())
+    private fun warpYuv420(input: VideoFrame, pose: Pose): VideoFrame {
+        require(input.pixelFormat == PixelFormat.YUV_420_888 && input.planes.size == 3) {
+            "Virtual camera expects native YUV_420_888 input"
         }
-        for (row in 0 until height / 2) for (column in 0 until width / 2) {
-            val (sx, sy) = pose.inverse((column * 2).toDouble(), (row * 2).toDouble())
-            val ix = (sx / 2.0).roundToInt()
-            val iy = (sy / 2.0).roundToInt()
-            val valid = ix in 0 until width / 2 && iy in 0 until height / 2
-            val base = chromaBase + iy * rowStride + ix * 2
-            val vv = if (valid) source.get(base).toInt() and 0xff else 128
-            val uu = if (valid) source.get(base + 1).toInt() and 0xff else 128
-            v.put(row * (width / 2) + column, vv.toByte())
-            u.put(row * (width / 2) + column, uu.toByte())
-        }
+        val y = warpPlane(input.planes[0], input.width, input.height, pose, 1)
+        val u = warpPlane(input.planes[1], input.width / 2, input.height / 2, pose, 2)
+        val v = warpPlane(input.planes[2], input.width / 2, input.height / 2, pose, 2)
         return object : VideoFrame {
-            override val width = width
-            override val height = height
+            override val width = input.width
+            override val height = input.height
             override val pixelFormat = PixelFormat.YUV_420_888
-            override val timestampNs = timestampNs
+            override val timestampNs = input.timestampNs
             override val receivedAtNs = SystemClock.elapsedRealtimeNanos()
             override val planes = listOf(
-                FramePlane(y, width, 1), FramePlane(u, width / 2, 1), FramePlane(v, width / 2, 1),
+                FramePlane(y, input.width, 1),
+                FramePlane(u, input.width / 2, 1),
+                FramePlane(v, input.width / 2, 1),
             )
             override fun close() = Unit
         }
+    }
+
+    private fun warpPlane(
+        input: FramePlane,
+        planeWidth: Int,
+        planeHeight: Int,
+        pose: Pose,
+        lumaScale: Int,
+    ): ByteBuffer {
+        val source = input.buffer.duplicate()
+        val sourceBase = source.position()
+        val output = ByteBuffer.allocateDirect(planeWidth * planeHeight)
+        for (row in 0 until planeHeight) {
+            for (column in 0 until planeWidth) {
+                val (sourceX, sourceY) = pose.inverse(
+                    (column * lumaScale).toDouble(),
+                    (row * lumaScale).toDouble(),
+                )
+                val x = (sourceX / lumaScale).roundToInt()
+                val y = (sourceY / lumaScale).roundToInt()
+                val value = if (x in 0 until planeWidth && y in 0 until planeHeight) {
+                    source.get(sourceBase + y * input.rowStride + x * input.pixelStride)
+                } else if (lumaScale == 1) {
+                    16.toByte()
+                } else {
+                    128.toByte()
+                }
+                output.put(row * planeWidth + column, value)
+            }
+        }
+        output.position(0)
+        output.limit(output.capacity())
+        return output
     }
 
     private fun metric(text: String, key: String): String {
