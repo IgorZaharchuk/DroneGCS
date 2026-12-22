@@ -114,7 +114,11 @@ def image_dimensions(path: Path) -> tuple[int, int]:
         return image.size
 
 
-def audit_split(split_root: Path, archives: list[Path], labels_out: Path | None) -> dict[str, Any]:
+def audit_split(split_root: Path, archives: list[Path], labels_out: Path | None, *, split_name: str) -> dict[str, Any]:
+    if split_name not in {"train", "val", "test-dev"}:
+        raise ValueError("split_name must be one of: train, val, test-dev")
+    if split_name == "test-dev" and labels_out is not None:
+        raise ValueError("test-dev is evaluation-only and cannot be converted into training labels")
     root = split_root.resolve()
     image_root, annotation_root = root / "images", root / "annotations"
     if not image_root.is_dir() or not annotation_root.is_dir():
@@ -195,6 +199,7 @@ def audit_split(split_root: Path, archives: list[Path], labels_out: Path | None)
 
     return {
         "dataset": "VisDrone2019-DET",
+        "split_name": split_name,
         "split_root": str(root),
         "archives": archive_records,
         "inventory": {
@@ -237,11 +242,12 @@ def audit_split(split_root: Path, archives: list[Path], labels_out: Path | None)
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--split-root", type=Path, required=True)
+    parser.add_argument("--split-name", choices=("train", "val", "test-dev"), required=True)
     parser.add_argument("--archive", type=Path, action="append", default=[])
     parser.add_argument("--labels-out", type=Path)
     parser.add_argument("--json", type=Path)
     args = parser.parse_args()
-    report = audit_split(args.split_root, args.archive, args.labels_out)
+    report = audit_split(args.split_root, args.archive, args.labels_out, split_name=args.split_name)
     rendered = json.dumps(report, ensure_ascii=False, indent=2)
     print(rendered)
     if args.json:

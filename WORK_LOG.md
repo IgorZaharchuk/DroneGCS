@@ -650,3 +650,11 @@
 - Уточнено различие category 0 (ignored regions), category 11 (others) и GT score=0. В 10-class training labels допускаются только source category 1..10 с score=1 и ненулевой площадью; canonical 3-group mapping не применяется.
 - Добавлен unit test на zero-area rows и отрицательные размеры. Изменения требуют повторного CI; текущий workflow run для предыдущего commit `75a397b...` ещё выполняется и не покрывает этот correction.
 - Источники: официальный формат аннотации из ответа команды VisDrone и проверка raw split metadata; Ultralytics подтверждает 10-class protocol и исключение ignored/others. Архивы train/val пока не загружены и не прошли локальный audit; training/export не запускались.
+
+
+## Gate 0 guardrail — explicit split roles (2026-12-22)
+
+- CLI audit теперь требует явный `--split-name train|val|test-dev`; роль split записывается в JSON report.
+- Для `test-dev` запрещена генерация YOLO training labels: этот split остаётся evaluation-only. Train и val допускают отдельную конвертацию; калибровочный набор будет выделяться только из разрешённых train/val материалов после аудита и отдельной фиксации.
+- Добавлен unit test, подтверждающий, что test-dev можно аудировать, но нельзя конвертировать в training labels.
+- Кодовые изменения ожидают GitHub Actions на актуальном HEAD. Ни один VisDrone архив пока не загружен; model training/export не запускались.

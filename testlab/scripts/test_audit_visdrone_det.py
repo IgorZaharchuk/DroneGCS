@@ -48,6 +48,23 @@ class VisDroneDetAuditTests(unittest.TestCase):
             "3 0.250000 0.300000 0.300000 0.400000",
         ])
 
+
+    def test_test_dev_is_audit_only(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            split = base / "VisDrone2019-DET-test-dev"
+            (split / "images").mkdir(parents=True)
+            (split / "annotations").mkdir()
+            Image.new("RGB", (20, 20)).save(split / "images" / "000001.jpg")
+            (split / "annotations" / "000001.txt").write_text(
+                "1,1,5,5,1,1,0,0\\n", encoding="utf-8"
+            )
+            with self.assertRaisesRegex(ValueError, "evaluation-only"):
+                audit_split(split, [], base / "labels", split_name="test-dev")
+            report = audit_split(split, [], None, split_name="test-dev")
+            self.assertEqual(report["split_name"], "test-dev")
+            self.assertFalse(report["conversion"]["performed"])
+
     def test_invalid_rows_fail_closed(self) -> None:
         for text in (
             "1,2,3,4,1,12,0,0",
@@ -72,7 +89,7 @@ class VisDroneDetAuditTests(unittest.TestCase):
                 encoding="utf-8",
             )
             labels = base / "converted-labels"
-            report = audit_split(split, [], labels)
+            report = audit_split(split, [], labels, split_name="train")
             self.assertEqual(report["inventory"]["matched_pairs"], 1)
             self.assertEqual(report["annotations"]["valid_source_class_rows"], 1)
             self.assertEqual(report["annotations"]["ignored_region_rows"], 1)
