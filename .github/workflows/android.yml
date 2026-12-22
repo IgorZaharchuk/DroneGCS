@@ -58,6 +58,7 @@ jobs:
           scripts/patch_litert_opencl_cmake.py
           testlab/scripts/audit_segmentation_dataset.py
           testlab/scripts/test_audit_segmentation_dataset.py
+          testlab/scripts/export_visdrone_yolo26_litert.py
       - name: Test read-only segmentation dataset audit
         run: python -m unittest discover -s testlab/scripts -p 'test_*.py'
 
