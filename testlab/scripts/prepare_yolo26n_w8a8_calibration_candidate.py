@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Build a >300-image INT8 calibration candidate without replacing Production weights.
-The set combines 128 labeled COCO128 scenes with 320 evenly sampled frames from
-the project virtual-video clip. Video labels are intentionally empty: this is
-representative-data calibration, not supervised training. Candidate is research-only.
+The set combines 128 COCO128 images with 320 evenly sampled frames from the
+project virtual-video clip. Existing COCO labels are retained; missing labels and
+all video labels are empty because this is calibration, not supervised training.
+Candidate is research-only.
 """
 from __future__ import annotations
 import shutil
@@ -30,9 +31,6 @@ def build_calibration_dataset() -> Path:
     if len(images) != 128:
         raise RuntimeError(f"Expected pinned COCO128 source set (128 images), found {len(images)}")
     labels = img2label_paths([str(path) for path in images])
-    missing = [label for label in labels if not Path(label).is_file()]
-    if missing:
-        raise FileNotFoundError(f"COCO128 labels missing, first: {missing[0]}")
     if not VIDEO.is_file():
         raise FileNotFoundError(f"Calibration video is missing: {VIDEO}")
     image_dir = DATASET / "images" / "train"
@@ -41,10 +39,16 @@ def build_calibration_dataset() -> Path:
         shutil.rmtree(DATASET)
     image_dir.mkdir(parents=True)
     label_dir.mkdir(parents=True)
+    retained_labels = 0
     for index, (image_path, label_path) in enumerate(zip(images, labels, strict=True)):
         with Image.open(image_path) as source_image:
             source_image.convert("RGB").save(image_dir / f"coco_{index:03d}.jpg", "JPEG", quality=94)
-        shutil.copyfile(label_path, label_dir / f"coco_{index:03d}.txt")
+        destination_label = label_dir / f"coco_{index:03d}.txt"
+        if Path(label_path).is_file():
+            shutil.copyfile(label_path, destination_label)
+            retained_labels += 1
+        else:
+            destination_label.write_text("", encoding="utf-8")
     capture = cv2.VideoCapture(str(VIDEO))
     if not capture.isOpened():
         raise RuntimeError(f"OpenCV cannot open calibration video: {VIDEO}")
@@ -70,7 +74,7 @@ def build_calibration_dataset() -> Path:
     data_yaml = DATASET / "calibration.yaml"
     payload = {"path": str(DATASET), "train": "images/train", "val": "images/train", "names": source["names"], "nc": source["nc"]}
     data_yaml.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
-    print(f"INT8 calibration candidate: {count} images (128 labeled COCO scenes + {VIDEO_FRAME_COUNT} video frames)")
+    print(f"INT8 calibration candidate: {count} images (128 COCO images, {retained_labels} with labels + {VIDEO_FRAME_COUNT} video frames)")
     return data_yaml
 
 def export_candidate(input_size: int, data_yaml: Path) -> None:
