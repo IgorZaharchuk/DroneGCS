@@ -38,9 +38,9 @@ class VisDroneDetAuditTests(unittest.TestCase):
 
     def test_zero_area_boxes_are_audited_but_not_converted(self) -> None:
         text = (
-            "10,20,0,40,1,1,0,0\\n"
-            "10,20,30,0,1,3,0,0\\n"
-            "10,20,30,40,1,4,0,0\\n"
+            "10,20,0,40,1,1,0,0\n"
+            "10,20,30,0,1,3,0,0\n"
+            "10,20,30,40,1,4,0,0\n"
         )
         self.assertEqual(len(parse_annotation(text)), 3)
         labels = convert_to_yolo(text, 100, 100)
@@ -68,7 +68,7 @@ class VisDroneDetAuditTests(unittest.TestCase):
             (split / "annotations").mkdir()
             Image.new("RGB", (100, 80)).save(split / "images" / "000001.jpg")
             (split / "annotations" / "000001.txt").write_text(
-                "10,20,30,40,1,1,0,0\n0,0,10,10,1,0,0,0\n",
+                "10,20,30,40,1,1,0,0\n0,0,10,10,1,0,0,0\n10,20,0,40,1,3,0,0\n",
                 encoding="utf-8",
             )
             labels = base / "converted-labels"
