@@ -247,7 +247,8 @@
 ## Этап 2026-12-22 — AUSBC Android API deprecations
 
 - Добавлен идемпотентный `scripts/patch_uvc_android_api.py` для закреплённого AUSBC 3.6.0.
-- Удалены недостижимые при minSdk 29 ветки MediaCodec `inputBuffers`/`outputBuffers`; используются `getInputBuffer()` / `getOutputBuffer()`.- Старый AudioTrack constructor заменён на `AudioTrack.Builder` с эквивалентными USAGE_MEDIA / CONTENT_TYPE_MUSIC, sample rate, channel mask, encoding, buffer size и transfer mode.- `Resources.getColor()` заменён на `ContextCompat.getColor()` в двух custom views; `PackageInfo.versionCode` — на `longVersionCode`.
+- Удалены недостижимые при minSdk 29 ветки MediaCodec `inputBuffers`/`outputBuffers`; используются `getInputBuffer()` / `getOutputBuffer()`.- Старый AudioTrack constructor заменён на `AudioTrack.Builder` с эквивалентными USAGE_MEDIA / CONTENT_TYPE_MUSIC, sample rate, channel mask, encoding, buffer size и transfer mode.
+- `Resources.getColor()` заменён на `ContextCompat.getColor()` в двух custom views; `PackageInfo.versionCode` — на `longVersionCode`.
 - Скрипт вызывается при подготовке AUSBC и включён в cache key. Legacy AUSBC camera strategy types (CameraInfo/CameraStatus/ICameraStrategy), `getRunningServices`, screen wake lock и некоторые display/codec constants требуют более крупной API миграции и не были замаскированы suppress-аннотациями.
 
 - Дополнительно: `patch_uvc_android_api.py` включён в cache invalidation для подготовленного AUSBC; исправлена Python-строка диагностики INT8 candidate, чтобы сохранить корректный синтаксис f-string.
@@ -447,7 +448,8 @@
 - Это уточнение имеет приоритет над более ранним предварительным пунктом «начать с 640»: 640×640 не использовать как фиксированный рабочий режим и не считать предпочтительным baseline.
 - Сравнить ROI preprocessing с входами модели 1280 и 960; 640 оставить только нижним диагностическим ориентиром, если потребуется контроль цены вычислений. Полный preview не уменьшать.
 - На одинаковом наборе forward-FPV/UVC кадров сравнить полный кадр и центральные ROI с несколькими разумными границами. Измерять preprocessing и HTP latency, E2E/frame age p50/p95, CPU/GPU/HTP, RAM/buffer copies, thermal, а также recall мелких/тонких препятствий и стабильность выбранного track ID.
-- ROI считается улучшением только если снижает end-to-end вычислительную стоимость/задержку без неприемлемой потери recall для столбов, проводов, ветвей, стволов и других препятствий, пересекающих траекторию. Отдельно проверять кроны/нависающие ветви в ближней зоне.- Не назначать ROI 70% или границу 2 м окончательными параметрами до измерений на Fold 7 и размеченном holdout.
+- ROI считается улучшением только если снижает end-to-end вычислительную стоимость/задержку без неприемлемой потери recall для столбов, проводов, ветвей, стволов и других препятствий, пересекающих траекторию. Отдельно проверять кроны/нависающие ветви в ближней зоне.
+- Не назначать ROI 70% или границу 2 м окончательными параметрами до измерений на Fold 7 и размеченном holdout.
 
 ### Статус и ограничения
 - Пользователь подтвердил этот compute-first подход. На данном этапе зафиксировано архитектурное решение; код, модели, веса и APK не менялись.
