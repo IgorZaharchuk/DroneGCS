@@ -658,3 +658,30 @@
 - Для `test-dev` запрещена генерация YOLO training labels: этот split остаётся evaluation-only. Train и val допускают отдельную конвертацию; калибровочный набор будет выделяться только из разрешённых train/val материалов после аудита и отдельной фиксации.
 - Добавлен unit test, подтверждающий, что test-dev можно аудировать, но нельзя конвертировать в training labels.
 - Кодовые изменения ожидают GitHub Actions на актуальном HEAD. Ни один VisDrone архив пока не загружен; model training/export не запускались.
+
+## Предварительный shortlist готовых VisDrone detector checkpoints (2026-12-22)
+
+### Основной кандидат для Test Lab
+- Выбран для первичной технической проверки: `EdgeFirst/visdrone-yolo26-det`, вариант YOLO26n. Причина — совпадает семейство архитектуры с текущим DroneGCS YOLO26 pipeline и модельная карта заявляет ровно 10 исходных VisDrone-DET классов.
+- В опубликованной ONNX FP32 validation на VisDrone val (548 изображений): Nano 640 — APs 10.32%, AP 18.38%, AP50 32.52%; Nano 1280 — APs 20.68%, AP 29.14%, AP50 47.93%; Nano 1344x768 — APs 21.57%, AP 30.49%, AP50 49.68%. Это авторские reference metrics, не наши независимые результаты и не forward-FPV/Fold 7 метрики.
+- Для первого A/B сравнения рассмотреть 1280 square (проще сопоставить с текущим preprocessing) и 1344x768 (выше опубликованный APs и ближе к широкому FPV кадру). Решение о размере принимать после проверки памяти, времени и качества на одинаковых кадрах.
+- Model card публикует Qualcomm QNN артефакты, но явно маркирует их как offline-compiled для Dragonwing IQ-9075 / Hexagon v73 и указывает, что они загружаются только на IQ-9075. Эти файлы нельзя считать совместимыми с Galaxy Z Fold 7. Для Fold 7 потребуется platform-neutral ONNX FP16/FP32 и отдельная компиляция/валидация под доступный QNN runtime/HTP на целевом устройстве.
+- До интеграции обязательно инспектировать реальный ONNX graph: input/output names, shape, layout, dtype, box/score encoding, class order, NMS behavior. Отдельно проверить наличие/отсутствие P3 output и совместимость с текущим tracker descriptor contract. Нельзя считать готовую модель drop-in заменой текущему артефакту DroneGCS, у которого фактически измерены detection output [1,84,33600] и P3 [1,64,160,160] INT8.
+
+### Резервные кандидаты
+- `EdgeFirst/visdrone-yolo11-det` — также 10 классов, есть ONNX FP16/FP32 и различные input variants; интересен для сравнения accuracy, но требует отдельной проверки output/P3 contract и имеет меньший приоритет из-за отличия архитектуры от текущего YOLO26 runtime.
+- `Polymanius/skyPeak-11n` — YOLO11n, 10 классов, обучена на полном VisDrone train, 960 px; автор сообщает VisDrone val mAP50=0.425 и mAP50-95=0.248. Дополнительный baseline, если EdgeFirst export не подойдёт.
+- `dronefreak/visdrone-yolo11n` пока не включать в первый shortlist: модельная карта описывает 10 VisDrone классов, но также включает `others` как одиннадцатый class entry (с нулевым AP). Это расходится с нашим строгим 10-class source contract и требует выяснения фактического class count/output.
+
+### Лицензии и ограничения
+- Model cards EdgeFirst и Polymanius указывают AGPL-3.0 для весов/производной модели; EdgeFirst отдельно указывает CC BY-NC 4.0 для собственных validation results/card metadata. Эти лицензии не взаимозаменяемы.
+- Model cards ссылаются на ограничения VisDrone dataset (в частности, CC BY-NC-SA 3.0), но официальные условия доступа/использования датасета всё ещё требуют отдельного подтверждения. Не публиковать веса, dataset copies, annotations или derived bundles до закрытия license/provenance gate.
+- Никакие сторонние веса/датасеты пока не скачивались и не добавлялись в репозиторий. Production, Test Lab runtime, APK и model assets не менялись.
+
+### Источники и текущий статус
+- EdgeFirst YOLO26 VisDrone model card: https://huggingface.co/EdgeFirst/visdrone-yolo26-det
+- EdgeFirst YOLO11 VisDrone model card: https://huggingface.co/EdgeFirst/visdrone-yolo11-det
+- Polymanius YOLO11n model card: https://huggingface.co/Polymanius/skyPeak-11n
+- dronefreak YOLO11n model card: https://huggingface.co/dronefreak/visdrone-yolo11n
+- На момент записи branch HEAD = `f448a50cfbc440817ce6ec5c594b4882e67b7b0b`; GitHub Actions run `51060079503` для этого SHA находится в pending. Предыдущий run `51052918314` относится к старому SHA `75a397b...` и не заменяет проверку актуального HEAD.
+- Это docs-only запись: Android build/CI и физический тест Fold 7 для неё не требуются. Модельный download, graph inspection и HTP execution ещё не выполнялись.
