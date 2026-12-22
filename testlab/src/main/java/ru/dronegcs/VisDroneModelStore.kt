@@ -134,6 +134,10 @@ internal object VisDroneModelStore {
 
         var modelEntrySeen = false
         var manifestEntrySeen = false
+        var modelBackedUp = false
+        var manifestBackedUp = false
+        var newModelInstalled = false
+        var newManifestInstalled = false
         try {
             ZipInputStream(source).use { archive ->
                 while (true) {
@@ -168,33 +172,32 @@ internal object VisDroneModelStore {
 
             if (target.exists()) {
                 check(target.renameTo(backup)) { "Unable to preserve the previous W8A8 model" }
+                modelBackedUp = true
             }
             if (manifestTarget.exists()) {
                 check(manifestTarget.renameTo(manifestBackup)) {
                     "Unable to preserve the previous W8A8 manifest"
                 }
+                manifestBackedUp = true
             }
             if (!temporary.renameTo(target)) {
                 error("Unable to activate the W8A8 model")
             }
+            newModelInstalled = true
             if (!manifestTemporary.renameTo(manifestTarget)) {
-                target.delete()
                 error("Unable to activate the W8A8 model manifest")
             }
+            newManifestInstalled = true
             backup.delete()
             manifestBackup.delete()
             return target
         } catch (error: Throwable) {
             temporary.delete()
             manifestTemporary.delete()
-            if (backup.exists()) {
-                target.delete()
-                backup.renameTo(target)
-            }
-            if (manifestBackup.exists()) {
-                manifestTarget.delete()
-                manifestBackup.renameTo(manifestTarget)
-            }
+            if (newModelInstalled) target.delete()
+            if (newManifestInstalled) manifestTarget.delete()
+            if (modelBackedUp && backup.exists()) backup.renameTo(target)
+            if (manifestBackedUp && manifestBackup.exists()) manifestBackup.renameTo(manifestTarget)
             throw error
         }
     }
