@@ -709,3 +709,44 @@
   - https://doc.edgefirst.ai/test/models/metadata/
   - https://docs.ultralytics.com/guides/end2end-detection/
 - Изменение только в WORK_LOG.md; Android build/CI не запускался по правилу docs-only. На момент проверки branch HEAD до этой записи: `a1ad25c50cbd3f3d1bef56be3e28e0d354b4685e`; run `51062458223` для этого docs commit был pending. Production/Test Lab runtime, model assets, APK и физические проверки Fold 7 не менялись.
+
+
+## Этап 2026-12-22 — реальная инспекция EdgeFirst VisDrone YOLO26n ONNX
+
+### Инструменты и CI
+- Добавлен `testlab/scripts/inspect_visdrone_onnx.py`: скачивает два публичных FP16 ONNX из pinned Hugging Face revision, вычисляет SHA-256, проверяет ONNX graph и сохраняет метаданные/формы входов и выходов. Веса находятся только во временной директории runner.
+- Добавлены unit tests `testlab/scripts/test_inspect_visdrone_onnx.py` и отдельный workflow `.github/workflows/visdrone-model-inspection.yml` (push по целевым путям + workflow_dispatch). Android build в этом workflow не запускается.
+- Workflow run #1 (`51063459990`), commit `91b88b1f7488a8d8c914bde27fb1d866b504caf2`: **completed / success**. Успешны установка ONNX 1.19.0, все 6 unit tests, загрузка/проверка обоих ONNX и публикация metadata-only artifact `visdrone-onnx-inspection` (artifact ID `17547449281`, срок хранения 14 дней).
+- Hugging Face revision prefix `ed4f6e7` разрешён в полный immutable commit `ed4f6e79529666a452b3f89021a403a663e389d1`. Ни один ONNX файл не добавлен в Git или сохранён в workflow artifact.
+
+### Фактический ONNX contract
+
+| Параметр | 1280 full-frame | 1344×768 tiled-trained / whole-frame inference |
+|---|---|---|
+| SHA-256 | `0c5d150edf50e54baf01fc7b32c1debb180a0f243925d44739640845e998cd92` | `4d15647e7c5b14e4208a0e1d895419c9e0ed4c375a3ab542aec15c1090472c8b` |
+| Размер | 5,284,968 bytes | 5,136,892 bytes |
+| Input | `images`, FLOAT16, `[1,3,1280,1280]` | `images`, FLOAT16, `[1,3,768,1344]` |
+| Output | `output0`, FLOAT16, `[1,14,33600]` | `output0`, FLOAT16, `[1,14,21168]` |
+| Classes | 10, exact match | 10, exact match |
+| External P3 | отсутствует | отсутствует |
+
+- В обоих артефактах ONNX IR v7, opset 13, decoder metadata `yolo26`, `end2end=false`, `normalized=true`, `encoding=direct`, `score_format=per_class`, class-aware NMS. Metadata задаёт channels 0..4 как boxes и 4..14 как per-class scores с sigmoid; NMS должен выполняться внешним postprocessor.
+- Input metadata указывает RGB, letterbox и unsigned normalization. Нужна отдельная проверка числового preprocessing parity перед интеграцией; одного описания metadata недостаточно.
+- Оба output — raw detection tensor с 4 box channels + 10 class scores, а не end-to-end `[1,max_det,6]`. Существующий COCO detector output contract нельзя переиспользовать без адаптации декодера и class mapping.
+- В обоих ONNX graph ровно один внешний output `output0`; rank-4 feature output отсутствует. В metadata есть strides [8,16,32] и подсказка detection head, но это не экспорт P3 tensor. Текущий DroneGCS tracker descriptor `[1,64,160,160]` **не совместим как готовый внешний output**. Нельзя извлекать его из внутренних узлов без отдельного graph surgery/export и повторной валидации.
+- Для 1280 output count 33,600; для 1344×768 — 21,168. В обоих случаях 14 каналов соответствуют 4 box + 10 source classes.
+- Labels из ONNX metadata точно совпадают с нашим source class order: pedestrian, people, bicycle, car, van, truck, tricycle, awning-tricycle, bus, motor.
+
+### Решения и ограничения
+- Модельный контракт теперь фактически известен, но **это не означает runtime compatibility**: accuracy на FPV holdout, preprocessing parity, NMS parity, HTP/QNN compilation, memory/latency/thermal и Fold 7 ещё не проверялись.
+- Ни один из двух вариантов пока не выбран победителем. Сравнение качества/скорости на одинаковом FPV holdout остаётся следующим этапом.
+- HF API cardData сообщает `agpl-3.0`; учитывать AGPL-3.0 как лицензию модели до отдельной юридической проверки. Не смешивать её с CC BY-NC-4.0, указанной в BibTeX citation/model-card material для публикационных результатов. Датасетный rights/access gate остаётся открытым.
+- Production, Test Lab runtime, Android assets и текущий production detector не менялись. PR #15 остаётся draft/open; не сливать без команды «сливаем».
+- Отдельный Android CI run для PR может выполняться из-за существующего PR trigger; его статус нужно оценивать независимо от успешного специализированного ONNX inspection workflow.
+
+### Источники и артефакт
+- Model card: https://huggingface.co/EdgeFirst/visdrone-yolo26-det
+- Pinned repository revision: https://huggingface.co/EdgeFirst/visdrone-yolo26-det/tree/ed4f6e79529666a452b3f89021a403a663e389d1
+- Inspection workflow: https://github.com/IgorZaharchuk/DroneGCS/actions/runs/51063459990
+- Artifact: `visdrone-onnx-inspection` (JSON report only; 14-day retention).
+- Branch HEAD на момент добавления записи: `91b88b1f7488a8d8c914bde27fb1d866b504caf2`.
