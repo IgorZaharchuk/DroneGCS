@@ -839,3 +839,10 @@
 - Phone Camera AI Test UI переименован под VisDrone. Общий YoloDecoder, NMS, source taxonomy, preprocessing и Rust tracker остаются общими и не удаляются только из-за прежнего использования с COCO.
 - Это миграционный шаг, не готовый VisDrone inference runtime. Требуется повторно загрузить VisDrone checkpoint для безопасного export probe; прежний файл не доступен в текущем рабочем окружении. Не использовать небезопасный pickle load.
 - Android CI для нового commit должен подтвердить Python tests, Kotlin tests, оба Release APK и проверку состава APK. Физический Z Fold 7 test не выполнялся. PR #15 остаётся draft/open и не слит.
+
+## 2026-12-22 — Fix VisDrone migration CI compilation
+
+- Android CI run #1120 reached the release build after Python tooling, dataset audit, QAIRT/LiteRT staging, tracker extraction tests, and AI core/preprocess/YOLO unit tests passed.
+- The build failed in `:ai-backend-litert:compileReleaseKotlin`: `UltralyticsTrackerSession.kt` referenced `TrackerClassMapping` from `:ai-core` without importing it.
+- Added the missing `ru.dronegcs.ai.core.TrackerClassMapping` import. No behavior or model contract changed.
+- Commit: `2f127a6ac664826e25438276676401115f5225c2`. Awaiting a fresh Android CI result; this fix is not considered validated until the new run passes.
