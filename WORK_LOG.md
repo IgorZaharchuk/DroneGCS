@@ -864,3 +864,10 @@
 - The LiteRT tracker adapter now resolves source subclass metadata for recovered hits and records valid transitions in the same bounded track history. Native association still uses canonical class IDs; original source classes remain metadata only.
 - Added unit tests for successful recovery matching, ambiguous overlapping candidates, and confidence mismatch. Android CI is required to validate the Kotlin changes; no local Gradle/Android build has been claimed.
 - Commits: `ca13175` (recovery source-class resolver), `4a2aa67` (tests), `d857cbd` (LiteRT adapter integration).
+
+
+## 2026-12-22 — Fix Test Lab detector reference after COCO removal
+- Android CI #1134 failed at `:testlab:compileReleaseKotlin`: `UvcCaptureActivity.kt` still imported and instantiated the removed `TrackedYoloDetector` (two unresolved references).
+- Replaced the stale reference with the shared `VisDroneDetector` readiness gate. Updated UVC AI status/log text so it no longer claims a YOLO26n COCO runtime is initializing; the UI now reports that VisDrone inference remains gated until a validated export is staged.
+- Preserved the intentional no-COCO-fallback behavior. This is a compile fix and status correction, not a claim that VisDrone inference is operational.
+- Validation: pending Android CI on this commit.
