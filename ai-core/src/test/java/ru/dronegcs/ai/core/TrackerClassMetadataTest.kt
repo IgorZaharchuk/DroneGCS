@@ -77,4 +77,61 @@ class TrackerClassMetadataTest {
         assertEquals(TrackClassMetadata(0, listOf(1)), history.get(2))
         assertEquals(TrackClassMetadata(1, listOf(2)), history.get(3))
     }
+    @Test
+    fun recoveryHitPreservesSourceSubclassWhenGeometryAndScoreIdentifyCandidate() {
+        val box = NormalizedBox(0.2f, 0.2f, 0.4f, 0.6f)
+        val candidate = Detection(
+            classId = 1,
+            label = "people",
+            confidence = 0.42f,
+            box = box,
+        )
+        assertEquals(
+            1,
+            matchRecoverySourceClass(
+                outputBox = box,
+                outputConfidence = 0.42f,
+                canonicalClassId = 0,
+                recoveryCandidates = listOf(candidate),
+                classGroupIds = listOf(0, 0, 1),
+            ),
+        )
+    }
+
+    @Test
+    fun recoveryHitDoesNotGuessBetweenAmbiguousSubclassCandidates() {
+        val first = Detection(0, "pedestrian", 0.42f, NormalizedBox(0.2f, 0.2f, 0.4f, 0.6f))
+        val second = Detection(1, "people", 0.42f, NormalizedBox(0.2f, 0.2f, 0.4f, 0.6f))
+        assertEquals(
+            null,
+            matchRecoverySourceClass(
+                outputBox = first.box,
+                outputConfidence = 0.42f,
+                canonicalClassId = 0,
+                recoveryCandidates = listOf(first, second),
+                classGroupIds = listOf(0, 0, 1),
+            ),
+        )
+    }
+
+    @Test
+    fun recoveryHitRequiresMatchingConfidenceAndCanonicalGroup() {
+        val candidate = Detection(
+            classId = 1,
+            label = "people",
+            confidence = 0.7f,
+            box = NormalizedBox(0.2f, 0.2f, 0.4f, 0.6f),
+        )
+        assertEquals(
+            null,
+            matchRecoverySourceClass(
+                outputBox = candidate.box,
+                outputConfidence = 0.42f,
+                canonicalClassId = 0,
+                recoveryCandidates = listOf(candidate),
+                classGroupIds = listOf(0, 0, 1),
+            ),
+        )
+    }
+
 }
