@@ -348,3 +348,56 @@
 - CI #1071 (`50985488092`) запущен на HEAD `02cef1a295f7e2564afd7d020af0ccbef0edf1d9`; на момент записи ожидает выполнения. Предыдущие промежуточные runs #1068–#1070 отменены при обновлении ветки и не считаются проверкой текущего HEAD.
 - В GitHub tree нет архивов UAVid, Semantic Drone Dataset или Cityscapes; фактические маски и image/mask пары пока не аудированы. Скрипт подготовлен, но запуск на реальных данных ещё не выполнен.
 - Изменения только в Test Lab tooling/CI и документации. Production detector/runtime/guidance/CameraX, APK и model weights не менялись. Физических тестов на Z Fold 7 не было.
+
+
+
+## Решение 2026-12-22 — UAV/FPV instance detection, tracking и Tap-to-Follow (Test Lab only)
+
+### Требование пользователя
+- Нужна система, которая обнаруживает отдельные объекты, назначает им устойчивые track ID, позволяет выбрать конкретный объект тапом и продолжает сопровождать именно его.
+- COCO больше не использовать как taxonomy, источник обучающих данных или набор весов для нового detection-направления. Исключить бытовые классы (посуда, игрушки/медведи и прочие нерелевантные предметы).
+- Production detector/runtime/guidance/CameraX не менять; исследование и интеграция — только Test Lab.
+
+### Предварительная canonical taxonomy
+Разделять классы на два назначения, не смешивать semantic regions и отдельные экземпляры:
+
+1. **Trackable / Tap-to-Follow entities**
+   - person (объединяет VisDrone pedestrian + people; pose estimation не требуется);
+   - bicycle;
+   - motorcycle;
+   - road_vehicle (car, van, truck, bus и другие дорожные транспортные средства; при необходимости подклассы сохраняются в model source metadata);
+   - other_drone (отдельный целевой класс, отсутствует в VisDrone — нужны собственные forward-FPV примеры и разметка).
+
+2. **Forward obstacle perception**
+   - pole/support, wire/cable, branch, fence и отдельные выступающие препятствия — отдельные instance classes только там, где прямоугольная/instance-разметка действительно имеет смысл;
+   - building/facade, wall, tree/vegetation, road/ground и крупные поверхности/области — преимущественно semantic segmentation, а не искусственные отдельные bounding boxes;
+   - wires, thin poles и branches требуют отдельного FPV holdout и отдельной object-level recall/precision оценки. Не считать их покрытыми UAVid/VisDrone автоматически.
+
+- Не добавлять kitchenware, furniture, toys, teddy bear, бытовую электронику и другие COCO-only классы.
+- Free-space не делать детектируемым классом; выводить его из геометрии, segmentation, depth и uncertainty.
+- Tap выбирает конкретный track ID, а не только класс. Запрещено незаметно перескакивать на другой объект после потери выбранного ID. Состояния target lock должны различать OK/WEAK/LOST; автоматическое переключение личности запрещено.
+- Tracking-контур сравнить на реальном UVC видео: существующий Ultralytics multi-object tracker и отдельный single-object lock (ранее рассматривался NanoTrack). Detection используется для первичного обнаружения и контролируемой повторной идентификации; окончательный выбор по Fold 7 A/B-метрикам, а не по названию алгоритма. Pose estimation не требуется.
+
+### Кандидат на стартовый detection checkpoint — только для Test Lab benchmark
+- Найден `betty0/uav-traffic-vision`: YOLO26s, обученный на VisDrone2019-DET; доступны `yolo26s_visdrone_640.pt`, `yolo26s_visdrone_1024.pt` и ONNX для 640.
+- Источник: https://huggingface.co/betty0/uav-traffic-vision
+- 10 source classes: pedestrian, people, bicycle, car, van, truck, tricycle, awning-tricycle, bus, motor. Внутренний mapping выше должен объединить pedestrian/people в person, motor в motorcycle, дорожные vehicle subtypes — в road_vehicle, сохраняя исходный class ID/name для аудита.
+- В model card приведены результаты на VisDrone2019-DET val (548 изображений): YOLO26s 640 direct AP50 0.380 / AP@[.5:.95] 0.222; 1024 direct AP50 0.480 / AP@[.5:.95] 0.291; 640 + SAHI AP50 0.465 / AP@[.5:.95] 0.269. Это метрики автора на aerial VisDrone validation, не прогноз качества на forward FPV и не результаты на Fold 7.
+- VisDrone покрывает aerial/drone imagery и имеет отдельные video detection, single-object tracking и multi-object tracking задачи; опубликованный benchmark включает 288 видео-клипов и 10,209 статических изображений. Источник: https://github.com/VisDrone/VisDrone-Dataset
+- Ограничения: VisDrone преимущественно aerial/oblique сверху, не гарантирует сходство с низкой forward-FPV перспективой; не содержит classes wall/tree trunk/pole/wire/branch/other_drone. Поэтому checkpoint — только стартовый baseline для объектов людей/транспорта, не финальная модель и не obstacle detector.
+- Model card указывает academic/research-only restriction для VisDrone и унаследованное ограничение для весов. До включения/распространения весов требуется отдельная проверка условий; не считать, что «некоммерческое» автоматически означает разрешённое любое личное использование.
+- Текущий YOLO26s checkpoint имеет end-to-end NMS-free output contract (фиксированный output `(1, 300, 6)` по model card), тогда как текущий DroneGCS detector/benchmark использует raw channels-first YOLO tensor и собственный decoder. Это не drop-in замена: потребуется отдельный output adapter и проверка HTP export/quantization, P3 compatibility и tracking integration. Desktop RTX/CPU цифры из model card нельзя переносить на Snapdragon 8 Elite.
+- Другой найденный YOLO26s aerial checkpoint `1at33/yolo26s-aerial-uav` имеет только четыре competition-specific classes (Vehicle, Person, UAP, UAI), причём UAP/UAI — разметка парковочной/посадочной зоны TEKNOFEST, а не универсальные препятствия; не выбирать его как основной detector. Источник: https://huggingface.co/1at33/yolo26s-aerial-uav
+
+### Следующие действия
+1. Сначала проверить VisDrone source annotations/video splits и точные условия доступа/использования; архивы пока не скачивать.
+2. Зафиксировать canonical class mapping и подготовить read-only audit для detection labels, включая исходные class IDs, размеры bbox, tiny-object доли, ignored regions и пропущенные пары.
+3. Подготовить DroneGCS forward/oblique UVC holdout: person, bicycle, motorcycle, road vehicles, other drones, plus pole/wire/branch/fence cases. Делить по полётам/сессиям/локациям, не по соседним кадрам.
+4. На одинаковых кадрах сравнить 640/1024 YOLO26s VisDrone baseline и собственный FPV fine-tune candidate; оценивать per-class precision/recall, tiny/thin object recall, ID switches, IDF1/HOTA, track fragmentation, tap-lock continuity, frame age, end-to-end latency, memory и thermal на Z Fold 7.
+5. Отдельно проверить экспорт в поддерживаемый HTP runtime. Не менять существующий Production checkpoint и не переносить candidate weights в Production до quality + license gate.
+6. UAVid YOLO26n-sem оставить отдельным semantic контуром; он не заменяет instance detector и не даёт отдельные track IDs.
+
+### Статус
+- Выполнен read-only просмотр текущей ветки и кода: HEAD перед этой записью `18d001e401a1824b2f5246fe0dd99f02a50a640f`; текущий Production detector `TrackedYoloDetector` и Test Lab video benchmark всё ещё ссылаются на `CocoLabels` / 80 классов. Ничего из этого не изменялось.
+- Предварительная taxonomy и кандидат VisDrone YOLO26s описаны как исследовательская отправная точка, не как окончательный выбор модели/весов.
+- Код, labels, веса, датасеты и APK не менялись; CI и физические тесты не запускались. Это документационное обновление.
