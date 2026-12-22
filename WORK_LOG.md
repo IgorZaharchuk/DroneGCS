@@ -942,3 +942,9 @@
 - No ONNX or LiteRT export was produced. Actual exported input/output names, shapes, dtypes, quantization, NMS semantics, preprocessing parity, HTP compilation, P3 availability and Fold 7 performance remain unverified.
 - Next gate: obtain a trusted, pinned Ultralytics 8.4.90 export environment and export this exact checkpoint without putting weights into the public repo or Actions artifacts. Then inspect the produced model and compare preprocessing/output parity before implementing the YUYV → Vulkan → FastRPC HTP VisDrone adapter.
 - No runtime source was changed and no Android CI/device test was run in this step.
+
+## 2026-12-22 — CI status after checkpoint inspection journal commit
+
+- Android CI run `51099754226` (workflow: Android CI) was created for HEAD `9c942c28dddbf3277d1f1d2a31d77e5a280e37f2`.
+- Status at the latest query: `pending`; conclusion is null. Do not report build success or failure until the run completes.
+- This HEAD contains documentation/PR-description updates only; no model export or runtime implementation was committed.
