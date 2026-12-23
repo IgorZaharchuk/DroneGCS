@@ -1907,6 +1907,7 @@ CI run #1394 (commit f4ba7e4) reached the Rust tracker tests and failed:
 **Implemented**
 - Выбор видеофайла из Test Lab теперь открывает CameraAiTestActivity с исходным content URI; отдельный VideoFileAiTestActivity удалён из AndroidManifest и из исходников.
 - В CameraAiTestActivity добавлен VideoView в тот же preview-контейнер, поверх которого остаётся существующий DetectionOverlayView и та же панель диагностики. При выборе файла PreviewView скрывается; при выборе камеры телефона используется прежний CameraX Preview.
+- В заголовке панели добавлен переключатель «Видеофайл / Камера». При смене источника текущий LatestFrameProcessor закрывается через closeAsync до запуска нового экземпляра, чтобы не перекрывать HTP sessions.
 - Инициализация VisDroneDetector и LatestFrameProcessor вынесена в общий createAiProcessor(). И телефонная камера, и файл подают VideoFrame в один и тот же экземпляр LatestFrameProcessor; для file mode отдельный HTP detector не создаётся.
 - Общий AdaptiveCvCadenceController управляет отбором CV-кадров и запуском YOLO: search 20/10 Hz, stable 15/5 Hz, class-aware reacquisition и motion boost. Камера и файл используют одинаковые cadence gates.
 - Файл декодируется VirtualVideoSource в YUV_420_888; кадры подаются по PTS, устаревшие более чем на 250 ms кадры отбрасываются. Воспроизведение и AI пока используют отдельные decoder instances, но overlay, диагностика и AI processor принадлежат одному экрану.
