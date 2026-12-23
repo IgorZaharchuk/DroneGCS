@@ -1174,6 +1174,8 @@ class UvcCaptureFragment : CameraFragment() {
                         items.mapNotNull { it.trackId }.toSet()
                     },
                     result.gmcMotionMagnitudePx,
+                    result.detectorExecuted,
+                    result.yoloCandidates.map { it.classId }.toSet(),
                 )
                 if (result.detectorExecuted) aiDetectorResultCount.incrementAndGet()
                 val now = SystemClock.elapsedRealtime()
