@@ -1194,7 +1194,7 @@ impl UltralyticsTracker {
         // the motion posterior advanced above. Bound prediction age so stale boxes
         // disappear and can be reacquired by the next detector pass.
         for t in self.tracks.iter().filter(|t| {
-            t.missed > 0 && t.established() && time - t.last <= 0.35
+            dets.is_empty() && t.missed > 0 && t.established() && time - t.last <= 0.35
         }) {
             let age = (time - t.last).max(0.0);
             let confidence = (t.confidence * (-age / 0.5).exp()).clamp(0.0, 1.0);
