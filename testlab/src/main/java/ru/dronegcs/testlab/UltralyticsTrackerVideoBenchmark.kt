@@ -296,7 +296,7 @@ internal object UltralyticsTrackerVideoBenchmark {
         }
         val timestampStages = listOf("half", "cornerResponse", "compact", "sorting", "select", "pyramid", "scharr", "lk")
         timestampStages.forEach { stage ->
-            val stageMs = Regex("(?:^|[,;])" + stage + ":([0-9]+(?:\\.[0-9]+)?)")
+            val stageMs = Regex("(?:^|[,;]|gpuTimestampMs=)" + stage + ":([0-9]+(?:\\.[0-9]+)?)")
                 .find(timing)?.groupValues?.get(1)?.toDoubleOrNull()
             check(stageMs != null && stageMs >= 0.0) {
                 "Frame $frameNo is missing GPU timestamp for $stage: $timing"

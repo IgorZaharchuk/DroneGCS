@@ -7,7 +7,7 @@
 - Дата последнего обновления: 2026-12-23.
 - Репозиторий: `IgorZaharchuk/DroneGCS`.
 - Рабочая ветка: `feature/testlab-production-parity`.
-- Последний проверенный code HEAD перед этим изменением: `3c648621bafea2df812c341761fb51d5c076e9f9`; в ветке присутствуют W8A8 exporter, VisDrone-VID calibration/audit, Colab notebook и Runner diagnostic workflow.
+- Текущий code HEAD на момент аудита: `dc16d34284944ad5b6200560bc8c10b940cc4881` (два коммита после `3c64862`: исправление GMC plane handling/GPU evidence и decimal timestamp parser).
 - PR: #15, draft, открыт; base — `feature/production-gpu-gmc-yolo26`.
 - Слияние запрещено без отдельной команды пользователя: «сливаем».
 - Сборки Android выполняются GitHub Actions; локальная Android/NDK-сборка не требуется.
@@ -59,36 +59,34 @@
 - Workflow run #1034 (`50888158976`) — успешно прошёл для базовой native raw callback инфраструктуры.
 - Workflow run #1035 (`50889876484`) — упал на Kotlin compile: `IRawFrameCallback` не был виден через транзитивную зависимость. Причина исправлена прямой зависимостью `:libuvc` в app и testlab.
 - Runs #1036–#1039 отменялись при постановке более новых коммитов.
-- Run #1040 (`50891203432`) superseded.
-- Run #1041 (`50892236440`), commit `9c7e54a`: **completed / success**, attempt 1. Единственная job и все шаги завершились успешно; оба APK опубликованы artifacts.
-- Успешны Rust tracker tests (#22), AI/preprocessing/YOLO unit tests (#23), сборка обоих debug APK (#24), проверки упаковки HTP libraries ровно один раз (#25) и production tracker native library ровно один раз (#26), экспорт YOLO26n FP32 P3 и W8A8 960/1280 P3 (#8/#10).
-- CI #1041 не содержит instrumented/device execution. HTP/Vulkan/GMC runtime, GPU-flow parity, производительность и thermal на Fold 7 остаются непроверенными.
+- Исторический CI #1041 (`50892236440`), commit `9c7e54a`: completed/success; это старая базовая сборка, не текущая проверка ветки.
+- CI #1352 (`51259849599`), commit `3c648621`: completed/success; содержит автоматическое встраивание pinned W8A8 model package, но не последние изменения GMC.
+- CI #1353 (`51263132766`), commit `3463814`: проверяет GMC Y-plane и строгий GPU evidence gate; на момент обновления WORK_LOG ещё in_progress.
+- CI #1354 (`51263252883`), commit `dc16d342`: workflow создан для исправления timestamp parser; на момент обновления WORK_LOG pending.
+- Ни #1353, ни #1354 пока не подтверждены как успешные сборки. Устройство Fold 7 требует отдельного live UVC W8A8 PASS; виртуальный клип/FP32 benchmark этого не заменяет.
 
 ## Что сделать дальше — актуальный TODO
 
-### P0 — завершить проверку сборки
-- [ ] Дождаться завершения CI #1040 и проверить итог всех jobs/steps.
-- [ ] Если CI упадёт — изучить точный job log, исправить и дождаться нового полного успешного workflow.
-- [ ] Убедиться, что оба APK (DroneGCS и Test Lab) опубликованы как artifacts.
-- [ ] Проверить, что в Test Lab APK новый raw UVC путь действительно собран, а Production APK сохраняет старое поведение.
+### P0 — закрыть live VisDrone/W8A8 и ABI evidence
+- [ ] Дождаться успешного CI для HEAD после коммита `dc16d342`; проверить оба APK и native compile.
+- [ ] На Z Fold 7 выполнить live UVC PASS именно для импортированного W8A8 package / 1024 input (не принимать старый FP32 virtual-video архив как замену).
+- [ ] Зафиксировать модель profile/SHA, HTP init, фактические HTP stage timings, detector output [1,14,21504], P3 [1,128,128,128], 512 descriptor values/detection и tracker result.
+- [ ] Добавить/проверить сквозной Kotlin → JNI → Rust test для VisDrone descriptor length 512. Rust сейчас принимает 256 legacy и 512 VisDrone; unit tests на 512/511 уже есть.
+- [ ] Исправить и покрыть тестом разбор Vulkan timestamp string: первый stage начинается после `gpuTimestampMs=`, а не в начале строки.
+- [ ] Вывести GPU current/max frequency рядом с GMC metrics; недоступные значения оставлять N/A, не подменять нулём.
 
-### P1 — физическая проверка на Z Fold 7
-- [ ] Установить Test Lab APK на Galaxy Z Fold 7.
-- [ ] Проверить USB attach/detach/reconnect, permissions и lifecycle.
-- [ ] Проверить MJPEG input: native decode → YUYV raw callback → pool → Vulkan → HTP.
-- [ ] Проверить native YUYV input: raw callback → pool → Vulkan → HTP.
-- [ ] Подтвердить, что Test Lab не регистрирует legacy NV21 callback и не создаёт NV21/Bitmap промежуточные кадры.
-- [ ] Проверить FPS, dropped frames, frame age, capture-thread callback duration, pool exhaustion и стабильность preview.
-- [ ] Проверить GMC YUYV: 400 corners, valid LK pairs, identityFallback, RANSAC/camera-motion accuracy.
-- [ ] Проверить отсутствие регрессии Production на отдельной установке/сборке.
+### P1 — GMC latency и достоверность метрик
+- [ ] Снять baseline 400 pairs / WIN=21 на одинаковом клипе и температурном состоянии.
+- [ ] Отдельным фактором испытать 400→128 pairs с mask detection boxes; не менять WIN=21 одновременно.
+- [ ] Сохранять LK valid pairs, GPU dispatch/timestamps, GPU busy/frequency и thermal рядом с GMC wall time.
+- [ ] Проверить, что HTP prep/write/run/read в benchmark CSV заполняются; пустые поля не трактовать как нулевую длительность.
+- [ ] Рассматривать GPU/HTP overlap только после получения корректных baseline и раздельных stage timings; текущий detect() выполняет GMC и HTP последовательно.
 
-### P2 — последующая оптимизация
-- [ ] Снять повторяемые замеры на контролируемой температуре устройства; отдельно учитывать thermal throttling.
-- [ ] Разобрать end-to-end frame age и capture FPS, не делать вывод только по AI inference latency.
-- [ ] Продолжить GMC GPU profiling: LK (сейчас известный крупный bottleneck), corner selection/sorting (сравнить hierarchical/local top-K и radix с текущим bitonic), corner distribution, valid flow и RANSAC.
-- [ ] Проверить возможность реального overlap GPU/HTP и Vulkan queues измерениями, а не предположениями.
-- [ ] Исследовать GPU-параллелизм шире GMC: preprocessing, NMS/postprocessing, P3/tracker и другие совместимые стадии.
-- [ ] Все эксперименты выполнять только в Test Lab; production detector/guidance и CameraX не менять.
+### P2 — поле зрения и продуктовая готовность
+- [ ] Сравнить bottom-centered 1024 crop с full-frame/multi-ROI на obstacle сценариях; не менять live crop без GT/latency сравнения.
+- [ ] Получить object-GT track metrics хотя бы для одного размеченного клипа; REAPPEARED proxy не считать MOTA/IDF1.
+- [ ] Разгрузить UvcCaptureActivity только при наличии конкретной границы ответственности; не дробить код на мелкие модули.
+- [ ] Сохранить изоляцию Test Lab/Production и не менять Production CameraX/NV21 путь ради Test Lab экспериментов.
 
 ## Известные ориентиры производительности (предыдущий замер)
 
@@ -1769,3 +1767,12 @@
 - Синтетический affine GMC harness сохраняет точную ground truth и Rust RANSAC проверку; он использует Y plane исходного YUV420 кадра, а не требует ошибочно одноплоскостный VideoFrame.
 - Изменены только Test Lab benchmark sources и этот журнал; Production source sets/runtime не менялись. Кодовые изменения подготовлены для CI; Android/NDK build, JVM tests и проверка на Fold 7 ещё не запускались на момент записи.
 - PR #15 остаётся Draft/open/unmerged. Слияние не выполнялось.
+
+
+## 2026-12-23 — аудит Квина: VisDrone runtime contracts и Test Lab priorities
+
+- Проверен актуальный Rust tracker в HEAD `dc16d342`: `DESCRIPTOR_LEN=256` остаётся legacy, `VISDRONE_DESCRIPTOR_LEN=512` принимается отдельной веткой; есть unit tests для 512 и отказа на 511. H4 как текущий length mismatch не подтверждён. Сквозной Kotlin/JNI/Rust acceptance всё ещё нужен.
+- Подтверждено по `VisDroneDetector`: live model hard-gate — W8A8 manifest/SHA, input 1024, detection output [1,14,21504], P3 [1,C,128,128]; profile задаёт C=128 и 512 P3 descriptor values/detection. Runtime path GMC → HTP последовательный. Crop остаётся bottom-centered 1024.
+- В GPU evidence parser обнаружено несоответствие: native строка начинает timestamp section с `gpuTimestampMs=half:`, а Kotlin regex искал первый stage только после начала строки/разделителя. Исправлен regex, чтобы он принимал префикс `gpuTimestampMs=`; требуется CI и runtime подтверждение.
+- Переписан актуальный TODO: W8A8 live UVC device PASS и descriptor ABI evidence — P0; GMC 400→128 — только отдельный P1 эксперимент после baseline; overlap не планировать до раздельных метрик; crop/full-frame и object-GT — P2.
+- Устройство, W8A8 live UVC, HTP stage timings и GPU current/max frequency не проверялись этим аудитом кода. CI #1353/#1354 на момент записи не завершены. PR #15 остаётся draft/open/unmerged.
