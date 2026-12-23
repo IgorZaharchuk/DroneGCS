@@ -13,6 +13,7 @@ class SharedAiPipeline(
     val cadence: AdaptiveCvCadenceController = AdaptiveCvCadenceController(),
     private val onResult: (InferenceResult) -> Unit,
     private val onError: (Throwable) -> Unit = {},
+    stopOnError: Boolean = false,
 ) : AutoCloseable {
     private val processor = LatestFrameProcessor(
         detector = detector,
@@ -29,6 +30,7 @@ class SharedAiPipeline(
             onResult(result)
         },
         onError = onError,
+        stopOnError = stopOnError,
         shouldRunNeuralInference = { frame -> cadence.shouldRunDetector(frame.timestampNs) },
     )
 
