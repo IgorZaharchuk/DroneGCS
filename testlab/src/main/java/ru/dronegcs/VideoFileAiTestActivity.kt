@@ -8,7 +8,6 @@ import android.view.View
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
-import android.widget.MediaController
 import android.widget.TextView
 import android.widget.VideoView
 import android.graphics.Canvas
@@ -27,6 +26,8 @@ class VideoFileAiTestActivity : Activity() {
     private lateinit var video: VideoView
     private lateinit var overlay: VideoDetectionOverlay
     private lateinit var status: TextView
+    private lateinit var pauseResumeButton: Button
+    private val paused = java.util.concurrent.atomic.AtomicBoolean(false)
     private var worker = Executors.newSingleThreadExecutor()
     private val generation = AtomicInteger(0)
     private var sourceUri: Uri? = null
@@ -45,9 +46,14 @@ class VideoFileAiTestActivity : Activity() {
         status = TextView(this).apply { setTextColor(Color.WHITE); setBackgroundColor(0x99000000.toInt()); setPadding(12, 8, 12, 8); text = "Opening video…" }
         val preview = FrameLayout(this).apply { addView(video, FrameLayout.LayoutParams(-1, -1)); addView(overlay, FrameLayout.LayoutParams(-1, -1)); addView(status) }
         val reload = Button(this).apply { text = "Reconnect / reload .tflite"; setOnClickListener { startPlaybackAndAi() } }
+        pauseResumeButton = Button(this).apply { text = "Pause"; setOnClickListener {
+            val nowPaused = !paused.get()
+            paused.set(nowPaused)
+            if (nowPaused) video.pause() else video.start()
+            text = if (nowPaused) "Resume" else "Pause"
+        } }
         val back = Button(this).apply { text = "Back"; setOnClickListener { finish() } }
-        setContentView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(preview, LinearLayout.LayoutParams(-1, 0, 1f)); addView(reload); addView(back) })
-        video.setMediaController(MediaController(this))
+        setContentView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(preview, LinearLayout.LayoutParams(-1, 0, 1f)); addView(pauseResumeButton); addView(reload); addView(back) })
         video.setVideoURI(sourceUri)
         video.setOnPreparedListener { player -> player.isLooping = false; video.start() }
         video.setOnCompletionListener { AppFileLogger.log(this, "video_file_playback_complete", "source=${sourceUri?.lastPathSegment}") }
@@ -56,6 +62,8 @@ class VideoFileAiTestActivity : Activity() {
     @Synchronized private fun startPlaybackAndAi() {
         val uri = sourceUri ?: return
         val runId = generation.incrementAndGet()
+        paused.set(false)
+        if (::pauseResumeButton.isInitialized) pauseResumeButton.text = "Pause"
         overlay.setDetections(emptyList(), 0, 0)
         video.seekTo(0)
         video.start()
@@ -79,6 +87,8 @@ class VideoFileAiTestActivity : Activity() {
                         var decoded = 0L
                         var staleFramesDropped = 0L
                         while (generation.get() == runId) {
+                            while (paused.get() && generation.get() == runId) Thread.sleep(25L)
+                            if (generation.get() != runId) break
                             val frame = source.nextFrameOrNull() ?: break
                             decoded++
                             val ptsUs = frame.timestampNs / 1000L
