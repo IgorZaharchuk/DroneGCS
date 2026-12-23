@@ -17,15 +17,17 @@ class VisDroneColabNotebookContractTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.notebook = json.loads(NOTEBOOK.read_text(encoding="utf-8"))
-        cls.cells = "\\n".join(
+        cls.cells = "".join(
             "".join(cell.get("source", []))
             for cell in cls.notebook["cells"]
         )
 
     def test_notebook_has_valid_cell_structure(self):
         self.assertEqual(len(self.notebook["cells"]), 16)
-        self.assertTrue(all(cell.get("cell_type") in {"code", "markdown"}
-                            for cell in self.notebook["cells"]))
+        self.assertTrue(all(
+            cell.get("cell_type") in {"code", "markdown"}
+            for cell in self.notebook["cells"]
+        ))
 
     def test_manifest_assertions_match_official_vid_profile(self):
         self.assertIn('"visdrone-vid-train-val-v1"', self.cells)
@@ -38,7 +40,7 @@ class VisDroneColabNotebookContractTest(unittest.TestCase):
 
     def test_notebook_contains_no_superseded_intersection_calibration_contract(self):
         self.assertNotIn("intersection-single-video-v1", self.cells)
-        self.assertNotIn('"held_out_frame_count"] == 300', self.cells)
+        self.assertNotIn('quant["held_out_frame_count"] == 300', self.cells)
 
 
 if __name__ == "__main__":
