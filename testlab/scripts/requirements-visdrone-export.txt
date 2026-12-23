@@ -1,4 +1,4 @@
-# Offline-only VisDrone YOLO26 LiteRT export toolchain (Linux x86_64, Python 3.11/3.12).
+# Offline-only VisDrone YOLO26 LiteRT export toolchain (Linux x86_64, Python 3.11–3.13).
 # W8A8 static calibration uses the API pinned by Ultralytics 8.4.90.
 ultralytics==8.4.90
 litert-torch==0.12.0
