@@ -19,7 +19,7 @@ import ru.dronegcs.ai.core.Detection
 import ru.dronegcs.ai.backend.litert.VisDroneDetector
 import ru.dronegcs.testlab.VirtualVideoSource
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Test-Lab-only file input. Video playback is independent from bounded-rate AI processing. */
 class VideoFileAiTestActivity : Activity() {
@@ -27,7 +27,7 @@ class VideoFileAiTestActivity : Activity() {
     private lateinit var overlay: VideoDetectionOverlay
     private lateinit var status: TextView
     private var worker = Executors.newSingleThreadExecutor()
-    private val stop = AtomicBoolean(false)
+    private val generation = AtomicInteger(0)
     private var sourceUri: Uri? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -54,10 +54,7 @@ class VideoFileAiTestActivity : Activity() {
 
     @Synchronized private fun startPlaybackAndAi() {
         val uri = sourceUri ?: return
-        stop.set(true)
-        worker.shutdownNow()
-        worker = Executors.newSingleThreadExecutor()
-        stop.set(false)
+        val runId = generation.incrementAndGet()
         overlay.setDetections(emptyList(), 0, 0)
         video.seekTo(0)
         video.start()
@@ -78,7 +75,7 @@ class VideoFileAiTestActivity : Activity() {
                         var nextAiPtsUs = Long.MIN_VALUE
                         var processed = 0L
                         var decoded = 0L
-                        while (!stop.get()) {
+                        while (generation.get() == runId) {
                             val frame = source.nextFrameOrNull() ?: break
                             decoded++
                             val ptsUs = frame.timestampNs / 1000L
@@ -100,7 +97,7 @@ class VideoFileAiTestActivity : Activity() {
                     }
                 }
             } catch (error: Throwable) {
-                if (!stop.get()) {
+                if (generation.get() == runId) {
                     AppFileLogger.log(this, "video_file_ai_failed", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
                     runOnUiThread { status.text = "AI pipeline error: ${error.message}" }
                 }
@@ -109,7 +106,7 @@ class VideoFileAiTestActivity : Activity() {
     }
 
     override fun onDestroy() {
-        stop.set(true)
+        generation.incrementAndGet()
         worker.shutdownNow()
         if (::video.isInitialized) video.stopPlayback()
         super.onDestroy()
