@@ -1795,3 +1795,16 @@
 - Исправлен разрыв экспорта: Test Lab ZIP теперь включает snapshot существующего `AppFileLogger` в `app-live-logs/`. Перед чтением выполняется flush на том же serial executor логгера; новый logger/benchmark не создаётся.
 - Live UVC AI event раз в секунду теперь содержит class-wise counts, число tracked объектов и компактный detection trace (label, track ID, confidence), а также backend diagnostics. Это позволит отличать detector misses от потерь track association по логам.
 - Изменения внесены в код через GitHub API. Локальные compile/tests и Android CI ещё не запускались/не подтверждены; Fold 7 runtime validation не выполнялась.
+
+
+## 2026-12-23 — live baseline закрыт: VisDrone W8A8 + GPU GMC 128
+
+- Источник измерений: предоставленный пользователем агрегированный отчёт Grok по live USB UVC-сессии 11:04–11:09; около 5 минут, примерно 3,800 обработанных кадров, 286 steady-state samples после warm-up. Это агрегат внешнего отчёта, а не повторный разбор сырого ZIP/JSONL в этой записи.
+- Контракт, указанный в логе: `model=VisDrone-YOLO26s-W8A8`; FastRPC HTP + P3 + Rust tracker; HTP BURST, VTCM MAX; P3 C=128, grid 128×128; GMC target pairs=128, LK points=128, valid pairs=128; YUYV → Vulkan CHW FP32 → one memcpy → HTP; `nonCpuFullyAccelerated=yes`; failed=0.
+- Steady-state latency (ms): frame age p50/p95/max = 19.3/20.4/45; pipeline = 18.8/20.0/36; queue wait = 0.5/0.6/9; GMC wall = 9.3/9.6/11.5; LK = 5.6/5.7/7.8; HTP wall = 7.9/8.4/16; HTP run = 5.4/5.7/12. Decode/P3/tracker typical ≈0.5/0.3/0.6. First-frame GMC cold start ≈443 ms is warm-up and excluded from steady-state.
+- Capture/queue: capture ≈30 FPS; ≈3,800 processed frames; replaced 203 of ≈4,000 submitted (≈5%, mainly startup); failed=0, dropped=0, long gaps=0. Replaced is latest-frame queue replacement, not failed processing.
+- Thermal/GPU observations in the report: thermal NONE → LIGHT → MODERATE; battery 31.6 → 35.8°C; GPU utilization 16–34%; frequency observations 222/443/1200 MHz. Five-minute thermal result is MODERATE, not SEVERE; this is not a long-duration thermal qualification.
+- Tracking observation: car, van, truck, bus and people classes appeared; track IDs showed continuity in the sampled real video. No ground-truth labels were used, so this is not detector recall/precision or tracking-accuracy validation.
+- Comparison with prior 400-pair sample (age ≈53 ms, pipeline ≈37 ms, GMC ≈25 ms, LK ≈21 ms, HTP run ≈5.5 ms) is cross-session and not a controlled A/B. It supports the direction of improvement but not a formal speedup claim.
+- Decision: keep 128 GMC pairs as current Test Lab live baseline; retain WIN=21 and current network. Do not test 64 pairs or change model/network until hard-scene evidence. Next validation: 1–2 difficult real scenes (fast yaw, low contrast, small/distant people), assess track continuity and recovery/fallback. Product follow-up after that: tap-to-lock follow.
+- Status: live W8A8/GMC128 runtime path is evidenced by the supplied report and is the current Test Lab production-candidate baseline; it is not yet a general Production qualification or ground-truth accuracy result. No new device test was run by this repository update.
