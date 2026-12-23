@@ -631,7 +631,7 @@ class TestLabActivity : Activity() {
         runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
         appendLog("INFO", "Selected video source: scheme=${uri.scheme}; name=${uri.lastPathSegment}")
         AppFileLogger.log(this, "video_file_selected", "uri_scheme=${uri.scheme}; source=${uri.lastPathSegment}")
-        startActivity(Intent(this, ru.dronegcs.VideoFileAiTestActivity::class.java)
+        startActivity(Intent(this, ru.dronegcs.CameraAiTestActivity::class.java)
             .setData(uri)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
     }
