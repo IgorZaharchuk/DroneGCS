@@ -2001,3 +2001,4 @@ Validation: implemented on feature branch; CI pending; Fold 7 verification pendi
 - Validation: CI run for the initial diagnostics commit is running; subsequent native/video/logger commits require the latest-head run. No physical Fold 7 verification yet.
 - Дополнительно добавлены счётчики capture/acquired/submitted/replaced/rejected в per-frame trace и отдельное событие cv_overlay_applied после фактического применения результата на UI thread. Теперь можно отличить: кадр не дошёл до CV, результат не сформирован, или результат сформирован, но overlay не применён.
 - Расширенный AppFileLogger ring: 4×8 MiB; при экспорте все rotating logs остаются в app-live-logs внутри того же ZIP.
+- Исправлен lifetime в диагностике MediaCodec: cropRect и plane strides теперь копируются в локальные значения до image.use/releaseOutputBuffer; логирование не обращается к уже освобождённому Image.
