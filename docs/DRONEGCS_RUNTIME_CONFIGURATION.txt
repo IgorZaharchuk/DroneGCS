@@ -190,3 +190,4 @@ The 8 px motion threshold, 350 ms prediction horizon, and initial cadence values
 
 This implementation is in a feature branch pending CI and device validation. It does not change the model, GMC top-K=128, WIN=21, tracker implementation identity, Production shell, or video display path. It does not claim 60 FPS CV; capture/display remain independent and may run faster than CV.
 - Stable-mode entry is class-aware: every previously represented VisDrone class must retain at least one of its prior track IDs. Loss of a class (for example, people disappearing while cars remain) resets to search cadence and forces YOLO on the next selected CV frame.
+- When YOLO produces candidates for a class but the tracker emits no track for that class, cadence also boosts and forces another detector pass. This prevents a stable car track from hiding person candidates that fail association.
