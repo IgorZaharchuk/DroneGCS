@@ -66,7 +66,7 @@ internal class VirtualVideoSource(
         val frameRate = format.getIntegerOrNull(MediaFormat.KEY_FRAME_RATE)
         AppFileLogger.log(appContext, "video_file_source_opened",
             "name=$sourceName; uri_scheme=${sourceUri.scheme ?: "unknown"}; width=$sourceWidth; height=$sourceHeight; " +
-                "mime=${format.getString(MediaFormat.KEY_MIME)}; fps=${frameRate ?: "n/a"}; " +
+                "mime=${format.getString(MediaFormat.KEY_MIME)}; rotation_degrees=$sourceRotationDegrees; fps=${frameRate ?: "n/a"}; " +
                 "duration_ms=${durationUs?.div(1000L) ?: "n/a"}; pixel_format=YUV_420_888; decoder=${decoder.name}")
     }
 
