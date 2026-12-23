@@ -38,13 +38,13 @@ class VisDroneColabNotebookContractTest(unittest.TestCase):
         self.assertIn('REPO_COMMIT = "3168effebffa2076f483597a2d2a2e441f0f938a"', self.cells)
 
     def test_dataset_download_has_colab_and_drive_fallback(self):
-        self.assertIn("Downloading directly to Colab", self.cells)
+        self.assertIn("прямо в Colab runtime", self.cells)
         self.assertIn('DRIVE_ARCHIVE_DIR = Path("/content/drive/MyDrive/DroneGCS/visdrone")', self.cells)
         self.assertIn('drive.mount("/content/drive")', self.cells)
         self.assertIn("def is_readable_zip(path):", self.cells)
         self.assertIn("def obtain_archive(file_id, filename):", self.cells)
-        self.assertIn("archive.unlink()", self.cells)
-        self.assertIn("Create a copy of the official archive in your Google Drive", self.cells)
+        self.assertIn("local_archive.unlink()", self.cells)
+        self.assertIn("Создай в Google Drive копии двух официальных архивов", self.cells)
         dataset_cell = "".join(self.notebook["cells"][7]["source"])
         self.assertNotIn("files.upload()", dataset_cell)
 
