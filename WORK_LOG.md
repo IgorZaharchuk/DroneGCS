@@ -2034,3 +2034,23 @@ Validation: implemented on feature branch; CI pending; Fold 7 verification pendi
 - CI passed: ожидает новый GitHub Actions run.
 - Physical device verified: нет.
 - TFT/TFLite refresh button: в текущем дереве PR #18 не найдено соответствующей кнопки или строки; требуется точное название/экран, чтобы удалить именно нужный элемент, не затронув USB refresh.
+
+
+## 2026-12-24 — единый AI pipeline для CameraX, UVC и видеофайла
+
+**Implemented**
+- Добавлен `SharedAiPipeline` в `ai-core`: он централизует `LatestFrameProcessor`, `AdaptiveCvCadenceController`, detector cadence, обновление состояния треков и lifecycle закрытия backend. Источник передаёт только `VideoFrame` и callback решения gate.
+- Phone CameraX, USB/UVC и MediaCodec video-file теперь используют один и тот же класс AI pipeline. Убраны раздельные вызовы `onTrackingResult` и раздельная настройка detector gate из source activities; UVC сохраняет свои счётчики фактических YOLO gate decisions через общий callback.
+- Все три источника применяют один и тот же `shouldAcceptFrame(timestampNs)` перед передачей кадра в общий worker. CameraX закрывает отклонённый ImageProxy до создания VideoFrame; UVC отклоняет кадр до копирования в свой ограниченный YUYV buffer pool.
+- Video-file source теперь вызывает общий frame gate сразу после получения PTS и до `getOutputImage()` / YUV plane copy. MediaCodec продолжает получать и освобождать все output buffers для непрерывного декодирования, но YUV плоскости копируются только для cadence-selected кадров.
+- `VideoFrame` остаётся единым source-independent контрактом с явным владением буфером через `close()`; YUYV и YUV_420_888 сохраняют свои прямые backend paths. Формат не переводится в Bitmap/NV21/RGB.
+
+**Оставшиеся границы**
+- USB/UVC preview и lifecycle пока остаются в отдельном AUSBC Fragment/Activity; общий именно AI processing path, не единый экран. Следующий отдельный этап — объединить presentation/lifecycle, не ломая USB permission, reconnect, AUSBC и CameraX lifecycle.
+- Принятые MediaCodec YUV кадры пока всё ещё копируются в direct buffers; это безопасно для текущего асинхронного processor lifetime. Ненужные кадры больше не копируются. Zero-copy удержание MediaCodec Image потребует отдельного ref-count/decoder-close протокола и пока не включено.
+- Video-file playback и AI по-прежнему используют два декодера (VideoView + MediaCodec); это не менялось.
+
+**Validation**
+- Implemented: изменения на `feature/testlab-video-file-source`; `main` не менялся, PR #18 остаётся Draft/unmerged.
+- CI passed: pending для HEAD после унификации.
+- Physical device verified: нет; Fold 7 ещё не проверен на этом изменении.
