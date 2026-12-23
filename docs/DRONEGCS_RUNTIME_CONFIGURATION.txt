@@ -1,209 +1,175 @@
-DRONEGCS — PRODUCTION RUNTIME CONFIGURATION
-=============================================
-Status: target configuration / integration specification
-Target device: Samsung Galaxy Z Fold7 (SM-F966B)
-Target OS: Android 17 (API 37), arm64-v8a
-SoC: Qualcomm Snapdragon 8 Elite; Adreno GPU; Qualcomm HTP
+DRONEGCS — RUNTIME AND INTEGRATION STATUS
+=========================================
 
-This file records the intended production configuration. Values explicitly
-marked as benchmark-validated have passed the described Test Lab checks.
-Other values are configuration targets and must be verified in the production
-integration and on-device tests before being treated as proven.
+Status date: 2026-12-23
+Target device: Samsung Galaxy Z Fold7 (SM-F966B), Snapdragon 8 Elite,
+Adreno GPU, Qualcomm HTP.
 
-1. VIDEO INPUT AND FRAME POLICY
+IMPORTANT STATUS DISTINCTION
+----------------------------
+This document separates the currently implemented and device-observed
+Test Lab path from the future Production integration target.
+
+- Test Lab is the current working application and live validation environment.
+- Production is currently an intentionally minimal shell. Its MainActivity
+  explicitly states that it is not ready until Test Lab validation and the
+  final Production integration gate are complete.
+- A successful Test Lab run does NOT prove that the Production APK contains
+  or executes the same end-to-end UVC/AI/tracker Activity path.
+- Do not describe the current Test Lab runtime as a Production runtime.
+
+1. CURRENT TEST LAB APPLICATION
 -------------------------------
-- Intended source: Walksnail VRX HDMI output through a USB UVC capture device.
-- Preferred input format: NV21, using the existing production UVC path.
-- Preview target: 1920x1080 at 60 FPS, subject to the actual camera/capture
-  device and USB bandwidth. This is a target, not a guarantee of current
-  capture hardware.
-- Preview must remain independent of AI processing.
-- AI scheduling: LatestFrame only. Never build a backlog of old frames.
-- Drop stale/replaced frames rather than processing them late.
-- Preserve frame timestamps and continuity information for temporal algorithms.
+Application ownership:
+- UVC diagnostic/live capture Activity and AI diagnostics are owned by the
+  Test Lab module.
+- Test Lab has its own diagnostic screens and does not import the old
+  app/src/main/java Activity tree through sourceSets.
+- Shared CV/runtime code is provided by dedicated modules, including the
+  AI preprocessing, YOLO and LiteRT backend modules.
+- The Rust tracker native library is built by the Production Gradle task and
+  packaged into Test Lab from the shared tracker JNI library output. This is
+  one shared tracker binary build, not two independent tracker builds.
+- Test Lab release signing currently uses the debug signing configuration.
+  It is suitable for controlled field testing, not public distribution.
 
-2. DETECTOR — ONE PRODUCTION MODEL ONLY
----------------------------------------
-- Model: YOLO26n W8A8, input 1280x1280.
-- Input tensor: [1, 3, 1280, 1280].
-- Detection output: [1, 84, 33600].
-- P3 feature output, where exposed by the selected graph/runtime:
-  [1, 64, 160, 160].
-- Quantized P3 parameters recorded for the exported model:
-  scale 0.020, zero-point -114.
-- Runtime: Qualcomm HTP via the QNN stack.
-- HTP performance profile: BURST.
-- VTCM: MAX.
-- CPU inference fallback: DISABLED.
-- YOLO11n, its model assets, model selector, preference, toggle and
-  model-switching code: REMOVE. No runtime model selector.
-- Keep shared class labels only if they are used by YOLO26n.
+Current live model/runtime contract (Test Lab):
+- Model: VisDrone-YOLO26s-W8A8.
+- Input: 1024 x 1024.
+- Detection output: [1, 14, 21504].
+- P3 feature grid: 128 x 128; channel count C=128.
+- P3 descriptor contract: 4 x 128 = 512 values per detection.
+- Inference: Qualcomm HTP through FastRPC; BURST performance profile;
+  VTCM MAX.
+- The same HTP inference provides detection and P3 features.
+- Preprocessing: packed YUYV UVC input -> Vulkan CHW FP32 tensor ->
+  one FastRPC input copy -> HTP. No Bitmap intermediate.
+- UVC capture/preview and AI processing use latest-frame scheduling; replaced
+  stale frames are not equivalent to failed inference.
+- Required accelerator stages are not intended to silently fall back to
+  CPU inference, CPU preprocessing or CPU GMC. Rust tracker association and
+  model fitting execute in the tracker implementation and are not a second
+  image-processing fallback pipeline.
 
-3. PREPROCESSING AND TENSOR TRANSFER
-------------------------------------
-- UVC uses the existing production NV21 input; CameraX phone input retains its three YUV_420_888 planes and row/pixel strides.
-- Both formats use the same Vulkan preprocessing runtime; YUV_420_888 is not repacked to NV21.
-- Direct buffer/tensor path; no Bitmap intermediate.
-- No intermediate RGB Bitmap and no avoidable heap ByteArray copy.
-- Letterbox to 1280x1280; recorded padding value: 114/255.
-- Prepare the model input in the layout/type required by the exported graph.
-- FastRPC one-copy is the selected HTP tensor-transfer path.
-- Zero-copy: NOT IMPLEMENTED / NOT SELECTED.
-- CPU preprocessing fallback: DISABLED.
-- If the required GPU preprocessing path cannot initialize or fails, mark the
-  AI pipeline unavailable; do not silently switch to CPU preprocessing.
+Current live GPU GMC contract (Test Lab):
+- The candidate selector materializes up to 128 points (top-K=128).
+- Shader local_size_x is 64 and the host dispatches two workgroups: 128
+  invocations total. This is a 128-point selection limit, not merely a
+  statement that 128 lanes happen to be available.
+- Actual valid LK pairs can be fewer than 128 when candidates or temporal
+  correspondences fail validation.
+- LK window: 21 x 21 (WIN=21). Do not change this baseline without a
+  separate measured experiment and user approval.
+- GPU GMC produces compact flow pairs for the existing Rust tracker.
+  Do not add a second tracker or CPU corner/LK/GMC implementation as fallback.
 
-4. DETECTION DECODING
----------------------
-Recorded model/output interpretation:
-- Channels-first output.
-- Center-based XYWH boxes.
-- Class scores only; score activation NONE.
-- COCO 80-class label set.
-
-The following thresholds are carried forward as configuration targets and
-must be checked against the production detector/tracker source before release:
-- Detector confidence: 0.25.
-- Tracker recovery candidate floor: 0.065.
-- NMS IoU: 0.45.
-- Maximum detections: 100.
-- Class-aware NMS.
-
-5. TRACKER
-----------
-- Production tracker: Rust Ultralytics-compatible tracker implementation.
-- Use detector-native P3 features when available from the same HTP inference;
-  do not run a second detector inference solely to obtain P3.
-- Recorded P3 descriptor target: 4 points x 64 channels = 256 values.
-- Preserve low-score association, recovery candidates, stable Track IDs and
-  source timestamps.
-- Do not silently substitute another tracker or CPU vision implementation
-  when a required accelerator stage fails.
-- Exact tracker thresholds and aging parameters must be verified against the
-  production source at release time; do not infer them from this document.
-
-6. GPU GMC — PRODUCTION TARGET
-------------------------------
-GPU stages:
-- Half-scale grayscale input.
-- Up to 400 selected corners; quality threshold 0.01.
-- Candidate scratch capacity: 32768.
-- Fused bitonic corner selection: 256 lanes, top-400.
-- Image pyramid: up to 4 images (3 levels above the base image).
-- Scharr gradients.
-- Lucas–Kanade: 21x21 window, up to 30 iterations, epsilon 0.01.
-- Workgroup size: 128.
-- Tile mode 3: reuse unchanged integer-origin tiles and incrementally update
-  one-pixel integer-origin shifts; full tile refresh for larger shifts.
-- Shared-tree reductions.
-- Vectorized loads: disabled in the benchmarked candidate.
-- Early-exit: disabled in the benchmarked candidate.
-- Subgroup LK: disabled.
-- Reuse the existing Vulkan YUV runtime/device/queue; do not create a third
-  Vulkan runtime.
-- Persistent/double-buffered temporal resources where implemented.
-- Synchronize shared Vulkan work with the existing mutex, command buffer,
-  fences and required memory visibility operations.
-
-CPU boundary:
-- CPU receives only compact final LK flow pairs, up to 400 records:
-  [srcX, srcY, dstX, dstY, valid].
-- Rust performs the RANSAC model fit using these compact pairs.
-- Recorded RANSAC target: similarity/partial-affine model, 3 px threshold at
-  half resolution, confidence 0.99, maximum 2000 hypotheses with adaptive
-  reduction.
-- CPU GMC fallback: DISABLED. Do not run a second CPU corner/LK/GMC pipeline.
-- If GPU GMC fails, overflows, loses temporal continuity or produces too few
-  valid pairs, GMC is unavailable for that frame; do not substitute CPU GMC.
-- Reset GPU GMC temporal history after an invalid sequence or reinitialization.
-
-BENCHMARK EVIDENCE:
-- Galaxy Z Fold7, SM-F966B, Android 17, testvideo-v1.mp4.
-- Candidate: combined-tile-reuse-incremental-workgroup-128.
-- Interleaved AB/BA blocks.
-- flowDelta mean/max: 0.0000 / 0.0001 px.
-- validMismatch: 0; sourceMax: 0; coverageMismatch: false.
-- RANSAC warp delta: 0; iteration counts matched.
-- LK p50: 10.6200 ms baseline -> 5.9150 ms candidate
-  (44.3% lower p50 in this test).
-- GMC wall p50: 13.0636 ms baseline -> 8.2678 ms candidate.
-- This validates the tested synthetic/static-camera benchmark conditions,
-  not every moving-UAV scene or the complete production integration.
-
-7. ACCELERATOR FAILURE POLICY — NO COMPUTE FALLBACKS
-----------------------------------------------------
-The production AI path is accelerator-only for its required stages:
-- HTP inference -> no CPU inference fallback.
-- Vulkan preprocessing -> no CPU preprocessing fallback.
-- Vulkan GPU GMC -> no CPU GMC fallback.
-- No automatic model downgrade or model switch.
-- No silent tracker/algorithm substitution.
-- No stale-frame replay or backlog draining.
-
-On failure of a required stage:
-1. Mark the affected AI pipeline unavailable and expose a specific diagnostic
-   state/error reason and counters.
-2. Suppress invalid/new tracking results and any downstream guidance derived
-   from them. Never present stale results as current.
-3. Invalidate/reset temporal GMC and tracker state as appropriate.
-4. Keep camera preview, diagnostics and app responsiveness alive.
-5. Stop the production AI frame processor after an accelerator/runtime error,
-   release the detector session and keep the UVC preview alive. Do not retry
-   every frame in an unbounded loop.
-6. Recovery requires restarting/reopening the UVC AI session, which
-   reinitializes the SAME selected HTP/Vulkan path. Resume output only after
-   successful initialization and fresh valid frames. No CPU or alternate-model
-   detour.
-7. If GPU GMC runs successfully but produces too few valid LK pairs, suppress
-   that frame's tracking output, reset temporal state and re-prime the same GPU
-   GMC path on the next fresh frame. Do not switch to CPU GMC.
-
-This policy does not move flight-critical responsibilities to the phone.
-ArduPilot remains responsible for stabilization, EKF, motor outputs and its
-configured failsafe behavior. The phone must not bypass or replace those
-functions.
-
-8. EXPLICIT NON-GOALS / PROTECTED PATHS
----------------------------------------
-- Do not introduce zero-copy.
-- Do not alter the production USB/UVC capture path as part of GMC integration.
-- Do not add a second Vulkan runtime.
-- Do not run a second model inference for P3 extraction.
-- Do not add YOLO11n or a model-selection UI.
-- Do not change MAVLink, Guided control, ArduPilot stabilization, EKF,
-  motor control or failsafe behavior as part of this configuration.
-- Test Lab benchmark harnesses remain test-only; production must use the
-  validated GMC algorithm/configuration without importing benchmark-only code.
-
-9. RELEASE GATES
-----------------
-Before calling this configuration production-ready:
-- Verify the production graph exposes the expected YOLO26n outputs/P3.
-- Verify HTP BURST + VTCM MAX and FastRPC one-copy on the target device.
-- Verify there is no CPU fallback path in detector/preprocessor/GMC.
-- Verify GPU GMC output is consumed by the production Rust tracker.
-- Verify all accelerator failures fail closed and recover only on the same path.
-- Run production build/tests and on-device tests with moving-camera footage,
-  including thermal/load and recovery tests.
-- Do not treat the static CCTV benchmark as full UAV operational validation.
-
-
-PHONE CAMERA AI TEST (DIAGNOSTIC INPUT)
+2. LIVE TEST LAB EVIDENCE — 2026-12-23
 -------------------------------------
-- The main screen exposes "Open phone camera AI test".
-- Uses the rear CameraX camera for live preview and latest-frame-only analysis.
-- Detector is the same production TrackedYoloDetector: YOLO26n W8A8 1280, FastRPC one-copy, HTP BURST, VTCM MAX, P3 INT8 and Vulkan GPU GMC. No YOLO11n profile or CPU compute fallback is present.
-- CameraX requests OUTPUT_IMAGE_FORMAT_YUV_420_888 and passes the original Y, U and V direct ByteBuffers with their row/pixel strides; there is no NV21 repacking or RGB/Bitmap conversion.
-- Vulkan preprocesses the three YUV planes into CHW FP32, then performs one copy into the persistent FastRPC HTP input. GPU GMC reads the Y plane directly; the UVC/NV21 path is unchanged.
-- The camera test requests 1920x1080 where supported, permits CameraX's closest supported lower resolution, and selects the highest AE FPS range advertised by Camera2. Actual negotiated preview/analysis sizes and FPS range are shown in diagnostics; 60 FPS is not assumed.
-- Accelerator/runtime errors stop the diagnostic AI processor (fail-closed). The camera preview remains available; restart the phone-camera test to reinitialize the same HTP/Vulkan path.
-- This diagnostic does not alter the USB/UVC capture path or flight guidance.
+Source: user-provided aggregate analysis of a live USB UVC session, about
+5 minutes, approximately 3,800 processed frames and 286 steady-state samples.
+This is reported device evidence, not a fresh run performed by this document
+update.
 
-OPTIONAL APP DIAGNOSTICS FILE
-- Main-screen "Save diagnostic log" switch controls persistent opt-in logging; default is OFF.
-- Files are written through Android MediaStore to Download/DroneGCS; no broad storage permission is requested.
-- File I/O is asynchronous on a dedicated single-thread executor and does not run in camera callbacks or the UI thread.
-- Daily log names use dronegcs-YYYY-MM-DD.log, with numbered parts after 4 MiB. Files older than seven days are pruned.
-- Events include app lifecycle, USB attach/detach and device snapshots, UVC open/close/format negotiation and aggregated capture metrics, phone-camera negotiated modes and aggregated AI metrics, YOLO26n/HTP/Vulkan tracker initialization and failures.
-- No per-frame or per-detection records are written. Camera and AI metrics are sampled at most once per five seconds.
-- Disabling logging stops further event acceptance and finalizes the active MediaStore file.
+Reported session:
+- UVC input: YUYV; capture approximately 30 FPS.
+- Model/runtime: VisDrone-YOLO26s-W8A8, FastRPC HTP, P3 C=128,
+  Rust tracker, HTP BURST, VTCM MAX.
+- GMC target/LK/valid pairs: 128 / 128 / 128 in the reported run.
+- Pipeline p50/p95/max: 18.8 / 20.0 / 36 ms.
+- Frame age p50/p95/max: 19.3 / 20.4 / 45 ms.
+- GMC wall p50/p95/max: 9.3 / 9.6 / 11.5 ms.
+- LK p50/p95/max: 5.6 / 5.7 / 7.8 ms.
+- HTP wall p50/p95/max: 7.9 / 8.4 / 16 ms; HTP run typical about 5.4 ms.
+- Queue wait p50/p95/max: 0.5 / 0.6 / 9 ms.
+- Failed=0; dropped=0; approximately 203 latest-frame replacements from
+  approximately 4,000 submitted frames, mainly during startup.
+- Thermal state progressed NONE -> LIGHT -> MODERATE. This five-minute
+  observation is not long-duration thermal qualification.
+- Classes including cars, vans, trucks, buses and people appeared, and track
+  IDs showed continuity in sampled footage. No ground-truth annotations were
+  used; these observations do not establish detector recall, precision or
+  formal tracking accuracy.
+
+Comparison with the earlier 400-pair sample is cross-session, not a controlled
+A/B experiment. It is directional evidence only, not a formal speedup claim.
+
+Current decision:
+- Keep GMC top-K=128 and WIN=21.
+- Keep the current VisDrone W8A8 model/network.
+- Do not test 64 points or change the model/network until difficult-scene
+  evidence is collected.
+- Next device validation: fast yaw, low contrast, small/distant people;
+  distinguish detector misses from tracker association/ID loss using the
+  class-wise detection trace and track IDs.
+- The baseline is a Test Lab live candidate, not general Production
+  qualification or ground-truth accuracy validation.
+
+3. PRODUCTION APPLICATION STATUS
+--------------------------------
+Current implementation:
+- app/src/main/java/ru/dronegcs/MainActivity.kt is a minimal Production shell.
+- Its UI and source comment explicitly mark Production as not ready and
+  defer operational integration until Test Lab validation and the final
+  Production integration gate.
+- The current Production APK must not be described as having the live Test
+  Lab UVC Activity, live diagnostics, or a verified end-to-end Production
+  tracker path.
+
+Required Production integration work:
+- Port/integrate the validated operational screen and runtime orchestration
+  into the Production application deliberately, while keeping Test Lab-only
+  diagnostics and test harnesses out of the Production APK.
+- Verify that Production consumes the shared Vulkan GMC output in the shared
+  Rust tracker path.
+- Verify the Production UVC format/capture path independently. Do not assume
+  that Test Lab's raw YUYV path means Production already uses YUYV; historical
+  Production code used NV21 and must be inspected during integration.
+- Verify the selected VisDrone model, HTP/P3 contract, accelerator failure
+  handling, timestamps, tracker continuity and recovery in the Production
+  APK on the target device.
+- Replace debug signing with the intended production keystore before
+  distribution.
+- Run moving-camera, thermal/load and recovery tests. Synthetic/static-camera
+  GMC evidence alone is insufficient for UAV operational validation.
+
+4. PROTECTED ARCHITECTURAL RULES
+-------------------------------
+- VisDrone is the only supported detector dataset/model family. Do not
+  reintroduce COCO models, weights, calibration data, labels or rollback paths.
+- Keep one shared Rust tracker implementation; do not introduce a parallel
+  tracker for tap-to-lock.
+- Tap-to-lock should select/follow an existing tracker ID through a target
+  selection/management layer, not duplicate object tracking.
+- Keep Test Lab-only Activities, diagnostic UI and benchmark harnesses out of
+  the Production APK.
+- No Bitmap intermediate in the live UVC AI path.
+- No CPU fallback for required HTP inference, Vulkan preprocessing or GPU GMC.
+- Do not change the 128-point GMC baseline, WIN=21 or model/network without
+  a measured, separately reviewed experiment.
+- ArduPilot remains responsible for stabilization, EKF, motor outputs and
+  configured failsafe behavior. The phone must not replace those flight-
+  critical responsibilities.
+
+5. ACCEPTANCE GATES
+-------------------
+Test Lab:
+- Repeat live USB UVC W8A8 validation on the target Fold7.
+- Collect class-wise detection counts, confidence and track IDs in difficult
+  scenes; identify whether people are missed by the detector or lose
+  association in the tracker.
+- Verify continuity, reacquisition and fail-closed behavior after runtime
+  errors and UVC reconnects.
+- Run a longer thermal/load session before making sustained-operation claims.
+
+Production:
+- Integrate the operational runtime into the Production application; the
+  current shell does not pass this gate.
+- Verify the exact model/output/P3 ABI and HTP BURST + VTCM MAX on device.
+- Verify Vulkan preprocessing and GPU GMC execution evidence in Production.
+- Verify GMC output is consumed by the Production Rust tracker.
+- Verify no prohibited CPU/model/tracker fallback and that failures fail
+  closed while preview/diagnostics remain responsive.
+- Complete moving-camera, thermal/load, reconnect and recovery tests.
+- Sign with the production keystore before distribution.
+
+Until these gates pass, report Test Lab and Production status separately.
