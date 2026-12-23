@@ -15,7 +15,7 @@ class AdaptiveCvCadenceController(
     private val motionBoostThresholdPx: Float = 8f,
     private val motionBoostHoldNs: Long = 1_000_000_000L,
 ) {
-    private var lastSubmittedNs = 0L
+    private var lastSubmittedNs = Long.MIN_VALUE
     private var lastDetectionNs = 0L
     private var stableSinceNs = 0L
     private var lastTrackIdsByClass: Map<Int, Set<Long>> = emptyMap()
@@ -31,12 +31,12 @@ class AdaptiveCvCadenceController(
 
     @Synchronized
     fun shouldSubmitFrame(timestampNs: Long): Boolean {
-        if (timestampNs <= 0L) return false
-        if (lastSubmittedNs != 0L && timestampNs <= lastSubmittedNs) {
+        if (timestampNs < 0L) return false
+        if (lastSubmittedNs != Long.MIN_VALUE && timestampNs <= lastSubmittedNs) {
             resetLocked()
         }
         val interval = if (stableTracking && timestampNs >= boostUntilNs) stableTrackerIntervalNs else searchTrackerIntervalNs
-        if (lastSubmittedNs != 0L && timestampNs - lastSubmittedNs < interval) return false
+        if (lastSubmittedNs != Long.MIN_VALUE && timestampNs - lastSubmittedNs < interval) return false
         lastSubmittedNs = timestampNs
         return true
     }
@@ -116,7 +116,7 @@ class AdaptiveCvCadenceController(
     fun reset() = resetLocked()
 
     private fun resetLocked() {
-        lastSubmittedNs = 0L
+        lastSubmittedNs = Long.MIN_VALUE
         lastDetectionNs = 0L
         stableSinceNs = 0L
         stableTracking = false
