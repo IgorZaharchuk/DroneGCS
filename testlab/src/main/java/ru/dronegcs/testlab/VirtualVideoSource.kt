@@ -31,6 +31,10 @@ internal class VirtualVideoSource(
     private var inputEos = false
     private var outputEos = false
     private var lastOutputPtsUs = -1L
+    private var inputSampleCount = 0L
+    private var compressedInputBytes = 0L
+    private var firstInputPtsUs = -1L
+    private var lastInputPtsUs = -1L
     private val info = MediaCodec.BufferInfo()
     var decodedFrames: Long = 0
         private set
@@ -145,7 +149,12 @@ internal class VirtualVideoSource(
             decoder.queueInputBuffer(inputIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
             inputEos = true
         } else {
-            decoder.queueInputBuffer(inputIndex, 0, size, extractor.sampleTime, 0)
+            val samplePtsUs = extractor.sampleTime
+            if (firstInputPtsUs < 0L) firstInputPtsUs = samplePtsUs
+            lastInputPtsUs = samplePtsUs
+            inputSampleCount++
+            compressedInputBytes += size.toLong()
+            decoder.queueInputBuffer(inputIndex, 0, size, samplePtsUs, 0)
             extractor.advance()
         }
     }
@@ -270,7 +279,10 @@ internal class VirtualVideoSource(
         decoder.release()
         extractor.release()
         AppFileLogger.log(appContext, "video_file_source_closed",
-            "decoded_frames=$decodedFrames; source=${sourceUri.lastPathSegment ?: "selected-video"}; " + timingSummary())
+            "decoded_frames=$decodedFrames; input_samples=$inputSampleCount; compressed_input_bytes=$compressedInputBytes; " +
+                "first_input_pts_us=$firstInputPtsUs; last_input_pts_us=$lastInputPtsUs; " +
+                "last_output_pts_us=$lastOutputPtsUs; output_eos=$outputEos; input_eos=$inputEos; " +
+                "source=${sourceUri.lastPathSegment ?: "selected-video"}; " + timingSummary())
     }
 
 }
