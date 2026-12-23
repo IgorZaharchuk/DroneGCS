@@ -73,6 +73,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val videoFileLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            AppFileLogger.log(this, "video_file_selected", "uri_scheme=${uri.scheme}; source=${uri.lastPathSegment}")
+            startActivity(Intent(this, VideoFileAiTestActivity::class.java).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        }
+    }
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             AppFileLogger.log(context, "usb_broadcast", "action=${intent.action}")
@@ -128,6 +135,7 @@ class MainActivity : ComponentActivity() {
                         fileLoggingEnabled.value = enabled
                     },
                     onRefresh = ::refreshUsbDevices,
+                    onOpenVideoFile = { videoFileLauncher.launch(arrayOf("video/*")) },
                     onOpenPhoneCamera = {
                         AppFileLogger.log(this, "diagnostic_activity_open", "activity=phone_camera_ai")
                         startActivity(Intent(this, CameraAiTestActivity::class.java))
@@ -191,6 +199,7 @@ private fun UsbDiagnosticsScreen(
     onImportVisDroneModel: () -> Unit,
     onFileLoggingChanged: (Boolean) -> Unit,
     onRefresh: () -> Unit,
+    onOpenVideoFile: () -> Unit,
     onOpenPhoneCamera: () -> Unit,
     onOpenCamera: () -> Unit
 ) {
@@ -239,6 +248,10 @@ private fun UsbDiagnosticsScreen(
                 },
                 style = MaterialTheme.typography.bodySmall,
             )
+
+            Button(onClick = onOpenVideoFile) {
+                Text("Open video file · AI pipeline")
+            }
 
             Button(onClick = onOpenPhoneCamera) {
                 Text("Open phone camera AI test")
