@@ -35,7 +35,7 @@ class VisDroneColabNotebookContractTest(unittest.TestCase):
         self.assertIn("Use CPython 3.11, 3.12 or 3.13", self.cells)
         self.assertIn("litert-quantizer==0.13.0", self.cells)
         self.assertNotIn("ai-edge-quantizer", self.cells)
-        self.assertIn('REPO_COMMIT = \"3168effebffa2076f483597a2d2a2e441f0f938a\"', self.cells)
+        self.assertIn('REPO_COMMIT = "3168effebffa2076f483597a2d2a2e441f0f938a"', self.cells)
 
     def test_dataset_download_has_colab_and_drive_fallback(self):
         self.assertIn("Downloading directly to Colab", self.cells)
@@ -45,13 +45,14 @@ class VisDroneColabNotebookContractTest(unittest.TestCase):
         self.assertIn("def obtain_archive(file_id, filename):", self.cells)
         self.assertIn("archive.unlink()", self.cells)
         self.assertIn("Create a copy of the official archive in your Google Drive", self.cells)
-        dataset_cell = "".join(self.notebook["cells"][7]["source"])\n        self.assertNotIn("files.upload()", dataset_cell)
+        dataset_cell = "".join(self.notebook["cells"][7]["source"])
+        self.assertNotIn("files.upload()", dataset_cell)
 
     def test_manifest_assertions_match_official_vid_profile(self):
         self.assertIn('"visdrone-vid-train-val-v1"', self.cells)
         self.assertIn('quant["calibration_frame_count"] == 400', self.cells)
         self.assertIn('quant["held_out_frame_count"] == 400', self.cells)
-        self.assertIn('train_sequences.isdisjoint(val_sequences)', self.cells)
+        self.assertIn("train_sequences.isdisjoint(val_sequences)", self.cells)
         self.assertIn('quant["calibration_source_counts"] == {"visdrone_vid": 400}', self.cells)
         self.assertIn('quant["calibration_manifest_sha256"]', self.cells)
         self.assertIn('quant["held_out_manifest_sha256"]', self.cells)
