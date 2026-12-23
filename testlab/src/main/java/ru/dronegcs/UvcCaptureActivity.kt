@@ -1189,12 +1189,19 @@ class UvcCaptureFragment : CameraFragment() {
                 val detections = result.detections.take(5).joinToString(", ") {
                     "${it.label}#${it.trackId ?: "—"} ${(it.confidence * 100).toInt()}%"
                 }.ifEmpty { "none" }
-                val classSummary = result.detections.groupBy { it.label }
+                val trackClassSummary = result.detections.groupBy { it.label }
                     .toSortedMap()
                     .entries.joinToString(", ") { (label, items) ->
                         "$label=${items.size} (tracked=${items.count { it.trackId != null }})"
                     }.ifEmpty { "none" }
-                val detectionTrace = result.detections.take(64).joinToString("|") {
+                val yoloClassSummary = result.yoloCandidates.groupBy { it.label }
+                    .toSortedMap()
+                    .entries.joinToString(", ") { (label, items) -> "$label=${items.size}" }
+                    .ifEmpty { "none" }
+                val yoloTrace = result.yoloCandidates.take(64).joinToString("|") {
+                    "${it.label}@${(it.confidence * 100).toInt()}"
+                }.ifEmpty { "none" }
+                val trackTrace = result.detections.take(64).joinToString("|") {
                     "${it.label}#${it.trackId ?: 0}@${(it.confidence * 100).toInt()}"
                 }.ifEmpty { "none" }
                 val ageMs = if (result.frameReceivedNs > 0L) {
@@ -1206,7 +1213,7 @@ class UvcCaptureFragment : CameraFragment() {
                 val processor = aiFrameProcessor
                 if (now - lastAiFileLogAtMs >= 1_000L) {
                     lastAiFileLogAtMs = now
-                    (activity as? UvcCaptureActivity)?.let { AppFileLogger.log(it, "uvc_ai_metrics", "cv_fps=${fps?.let { value -> "%.1f".format(Locale.US, value) } ?: "warming"}; detector_avg_fps=%.1f; frame_age_ms=%.1f; submitted=${processor?.submittedFrames ?: 0}; replaced=${processor?.replacedFrames ?: 0}; processed=${processor?.processedFrames ?: 0}; failed=${processor?.failedFrames ?: 0}; dropped=${processor?.droppedFrames ?: 0}; tracked_objects=${result.detections.size}; classes=$classSummary; tracks=${result.detections.count { it.trackId != null }}; gmc_motion_mean_px=%.2f; detector_executed=${result.detectorExecuted}; cadence=${if (cvCadence.isStableTracking()) "stable" else "search"}; detection_trace=$detectionTrace; gmc_target_pairs=128; frame=${result.sourceWidth}x${result.sourceHeight}; backend=${result.diagnostics ?: "n/a"}".format(Locale.US, result.gmcMotionMagnitudePx, detectorFps, ageMs)) }
+                    (activity as? UvcCaptureActivity)?.let { AppFileLogger.log(it, "uvc_ai_metrics", "cv_fps=${fps?.let { value -> "%.1f".format(Locale.US, value) } ?: "warming"}; detector_avg_fps=%.1f; frame_age_ms=%.1f; submitted=${processor?.submittedFrames ?: 0}; replaced=${processor?.replacedFrames ?: 0}; processed=${processor?.processedFrames ?: 0}; failed=${processor?.failedFrames ?: 0}; dropped=${processor?.droppedFrames ?: 0}; yolo_candidates=${result.yoloCandidates.size}; yolo_classes=$yoloClassSummary; yolo_trace=$yoloTrace; tracked_objects=${result.detections.size}; track_classes=$trackClassSummary; tracks=${result.detections.count { it.trackId != null }}; track_trace=$trackTrace; gmc_motion_mean_px=%.2f; detector_executed=${result.detectorExecuted}; cadence=${if (cvCadence.isStableTracking()) "stable" else "search"}; gmc_target_pairs=128; frame=${result.sourceWidth}x${result.sourceHeight}; backend=${result.diagnostics ?: "n/a"}".format(Locale.US, result.gmcMotionMagnitudePx, detectorFps, ageMs)) }
                 }
                 val text = buildString {
                     append("USB AI: ")
@@ -1216,6 +1223,7 @@ class UvcCaptureFragment : CameraFragment() {
                     ))
                     append("\nTimestamp source: AUSBC callback arrival; UVC sensor timestamp unavailable")
                     append("\nAI submitted: ${processor?.submittedFrames ?: 0} | replaced: ${processor?.replacedFrames ?: 0} | processed: ${processor?.processedFrames ?: 0} | failed: ${processor?.failedFrames ?: 0} | dropped: ${processor?.droppedFrames ?: 0}")
+                    append("\nYOLO candidates: ${result.yoloCandidates.size} | $yoloClassSummary")
                     append("\nTracks: ${result.detections.size} | $detections")
                     append("\n")
                     append(result.diagnostics ?: "No backend diagnostics")
