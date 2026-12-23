@@ -42,4 +42,10 @@ data class InferenceResult(
     val preprocessStartedNs: Long = 0L,
     /** Completion of source-frame preprocessing; 0 when unavailable. */
     val preprocessCompletedNs: Long = 0L,
+    /** False when this frame only advanced GMC/tracking without running YOLO. */
+    val detectorExecuted: Boolean = true,
+    /** Mean valid GPU GMC flow displacement in half-resolution pixels. */
+    val gmcMotionMagnitudePx: Float = 0f,
+    /** YOLO candidates before Rust association; empty when neural inference was skipped. */
+    val yoloCandidates: List<Detection> = emptyList(),
 )

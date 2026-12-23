@@ -47,6 +47,7 @@ import java.util.concurrent.atomic.AtomicLong
 import java.util.ArrayDeque
 import java.util.Locale
 import ru.dronegcs.ai.backend.litert.VisDroneDetector
+import ru.dronegcs.ai.core.AdaptiveCvCadenceController
 import ru.dronegcs.ai.core.FramePlane
 import ru.dronegcs.ai.core.LatestFrameProcessor
 import ru.dronegcs.ai.core.PixelFormat
@@ -542,6 +543,9 @@ class UvcCaptureFragment : CameraFragment() {
     private var aiClosePending = false
     private var aiStartPending = false
     private val aiResultCount = AtomicLong(0)
+    private val aiDetectorResultCount = AtomicLong(0)
+    @Volatile private var aiStartedAtMs = 0L
+    private val cvCadence = AdaptiveCvCadenceController()
     @Volatile private var aiLastResultAtMs = 0L
     @Volatile private var aiLastResultCount = 0L
     private lateinit var previewView: AspectRatioTextureView
@@ -644,9 +648,11 @@ class UvcCaptureFragment : CameraFragment() {
             // Native preview memory is valid only until this callback returns.
             // Copy synchronously into a bounded, Kotlin-owned direct-buffer pool.
             aiFrameProcessor?.let { processor ->
-                aiRawFrameBufferPool.acquire(
-                    data, actualBytes, width, height, timestampNs, callbackStartedNanos
-                )?.let(processor::submit)
+                if (cvCadence.shouldSubmitFrame(timestampNs)) {
+                    aiRawFrameBufferPool.acquire(
+                        data, actualBytes, width, height, timestampNs, callbackStartedNanos
+                    )?.let(processor::submit)
+                }
             }
 
             val frameNowNanos = SystemClock.elapsedRealtimeNanos()
@@ -1139,7 +1145,10 @@ class UvcCaptureFragment : CameraFragment() {
     private fun startUsbAiProcessorAfterClose() {
         val generation = ++aiModelGeneration
         aiResultCount.set(0)
-        aiLastResultAtMs = SystemClock.elapsedRealtime()
+        aiDetectorResultCount.set(0)
+        cvCadence.reset()
+        aiStartedAtMs = SystemClock.elapsedRealtime()
+        aiLastResultAtMs = aiStartedAtMs
         aiLastResultCount = 0
         val modelFile = VisDroneModelStore.modelFile(requireContext())
         if (!VisDroneModelStore.hasW8a8Model(requireContext())) {
@@ -1159,7 +1168,19 @@ class UvcCaptureFragment : CameraFragment() {
             detector = detector,
             onResult = { result ->
                 val count = aiResultCount.incrementAndGet()
+                cvCadence.onTrackingResult(
+                    result.frameTimestampNs,
+                    result.detections.groupBy { it.classId }.mapValues { (_, items) ->
+                        items.mapNotNull { it.trackId }.toSet()
+                    },
+                    result.gmcMotionMagnitudePx,
+                    result.detectorExecuted,
+                    result.yoloCandidates.map { it.classId }.toSet(),
+                )
+                if (result.detectorExecuted) aiDetectorResultCount.incrementAndGet()
                 val now = SystemClock.elapsedRealtime()
+                val detectorFps = aiDetectorResultCount.get() * 1000.0 /
+                    (now - aiStartedAtMs).coerceAtLeast(1L)
                 val elapsed = (now - aiLastResultAtMs).coerceAtLeast(1L)
                 val fps = if (elapsed >= 500L) {
                     val value = (count - aiLastResultCount) * 1000.0 / elapsed
@@ -1170,12 +1191,19 @@ class UvcCaptureFragment : CameraFragment() {
                 val detections = result.detections.take(5).joinToString(", ") {
                     "${it.label}#${it.trackId ?: "—"} ${(it.confidence * 100).toInt()}%"
                 }.ifEmpty { "none" }
-                val classSummary = result.detections.groupBy { it.label }
+                val trackClassSummary = result.detections.groupBy { it.label }
                     .toSortedMap()
                     .entries.joinToString(", ") { (label, items) ->
                         "$label=${items.size} (tracked=${items.count { it.trackId != null }})"
                     }.ifEmpty { "none" }
-                val detectionTrace = result.detections.take(64).joinToString("|") {
+                val yoloClassSummary = result.yoloCandidates.groupBy { it.label }
+                    .toSortedMap()
+                    .entries.joinToString(", ") { (label, items) -> "$label=${items.size}" }
+                    .ifEmpty { "none" }
+                val yoloTrace = result.yoloCandidates.take(64).joinToString("|") {
+                    "${it.label}@${(it.confidence * 100).toInt()}"
+                }.ifEmpty { "none" }
+                val trackTrace = result.detections.take(64).joinToString("|") {
                     "${it.label}#${it.trackId ?: 0}@${(it.confidence * 100).toInt()}"
                 }.ifEmpty { "none" }
                 val ageMs = if (result.frameReceivedNs > 0L) {
@@ -1187,14 +1215,17 @@ class UvcCaptureFragment : CameraFragment() {
                 val processor = aiFrameProcessor
                 if (now - lastAiFileLogAtMs >= 1_000L) {
                     lastAiFileLogAtMs = now
-                    (activity as? UvcCaptureActivity)?.let { AppFileLogger.log(it, "uvc_ai_metrics", "fps=${fps?.let { value -> "%.1f".format(Locale.US, value) } ?: "warming"}; frame_age_ms=%.1f; submitted=${processor?.submittedFrames ?: 0}; replaced=${processor?.replacedFrames ?: 0}; processed=${processor?.processedFrames ?: 0}; failed=${processor?.failedFrames ?: 0}; dropped=${processor?.droppedFrames ?: 0}; detections=${result.detections.size}; classes=$classSummary; tracks=${result.detections.count { it.trackId != null }}; detection_trace=$detectionTrace; gmc_target_pairs=128; frame=${result.sourceWidth}x${result.sourceHeight}; backend=${result.diagnostics ?: "n/a"}".format(Locale.US, ageMs)) }
+                    (activity as? UvcCaptureActivity)?.let { AppFileLogger.log(it, "uvc_ai_metrics", "cv_fps=${fps?.let { value -> "%.1f".format(Locale.US, value) } ?: "warming"}; detector_avg_fps=%.1f; frame_age_ms=%.1f; submitted=${processor?.submittedFrames ?: 0}; replaced=${processor?.replacedFrames ?: 0}; processed=${processor?.processedFrames ?: 0}; failed=${processor?.failedFrames ?: 0}; dropped=${processor?.droppedFrames ?: 0}; yolo_candidates=${result.yoloCandidates.size}; yolo_classes=$yoloClassSummary; yolo_trace=$yoloTrace; tracked_objects=${result.detections.size}; track_classes=$trackClassSummary; tracks=${result.detections.count { it.trackId != null }}; track_trace=$trackTrace; gmc_motion_mean_px=%.2f; detector_executed=${result.detectorExecuted}; cadence=${if (cvCadence.isStableTracking()) "stable" else "search"}; gmc_target_pairs=128; frame=${result.sourceWidth}x${result.sourceHeight}; backend=${result.diagnostics ?: "n/a"}".format(Locale.US, result.gmcMotionMagnitudePx, detectorFps, ageMs)) }
                 }
                 val text = buildString {
                     append("USB AI: ")
-                    append(if (fps == null) "warming up" else "%.1f FPS".format(fps))
-                    append(" | callback→AI result age %.1f ms".format(ageMs))
+                    append("CV %.1f FPS | YOLO %.1f FPS | %s | age %.1f ms".format(
+                        Locale.US, fps ?: 0.0, detectorFps,
+                        if (cvCadence.isStableTracking()) "stable" else "search", ageMs,
+                    ))
                     append("\nTimestamp source: AUSBC callback arrival; UVC sensor timestamp unavailable")
                     append("\nAI submitted: ${processor?.submittedFrames ?: 0} | replaced: ${processor?.replacedFrames ?: 0} | processed: ${processor?.processedFrames ?: 0} | failed: ${processor?.failedFrames ?: 0} | dropped: ${processor?.droppedFrames ?: 0}")
+                    append("\nYOLO candidates: ${result.yoloCandidates.size} | $yoloClassSummary")
                     append("\nTracks: ${result.detections.size} | $detections")
                     append("\n")
                     append(result.diagnostics ?: "No backend diagnostics")
@@ -1236,6 +1267,7 @@ class UvcCaptureFragment : CameraFragment() {
                 }
             },
             stopOnError = true,
+            shouldRunNeuralInference = { frame -> cvCadence.shouldRunDetector(frame.timestampNs) },
         )
     }
 

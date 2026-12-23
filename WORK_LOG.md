@@ -1841,3 +1841,44 @@
 - PR #16 открыт как Draft и не слит. `main` остаётся на `e05125de2df7f44f5a20e4d8e66006cc149af64f`.
 - На момент последней проверки GitHub Actions run не появился в доступных результатах, а combined commit status вернул пустой список. CI пока НЕ подтверждён. Не считать исправление проверенным и не утверждать, что Android APK/Gradle/native build прошли.
 - Изменения runtime-кода, GMC, 128-point selection, WIN=21, модели и tracker отсутствуют. Fold 7 не проверялся.
+
+## 2026-12-23 — Adaptive sparse CV cadence candidate
+
+User approved decoupling camera/video rate from CV and adaptive reduction of detector/tracker work while tracks remain stable.
+
+Implemented on branch `feature/adaptive-cv-cadence` (not merged):
+- Added `AdaptiveCvCadenceController`: search mode samples CV at 20 Hz and YOLO at 10 Hz; after 2 seconds with at least one continuously retained track ID it reduces to 15 Hz CV / 5 Hz YOLO. Losing all reportable tracks immediately restores search cadence and forces YOLO on the next selected CV frame.
+- Added a motion-triggered boost: mean valid GPU GMC flow displacement >= 8 px at half resolution restores search cadence for at least 1 second and forces YOLO on the next selected CV frame; flow validity flags are scanned across all 128 sparse records. Threshold is provisional and must be tuned from Fold 7 logs.
+- UVC raw YUYV callback gates frame copies before the bounded CV buffer pool. The independent camera preview/display callback is unchanged.
+- Added `CadencedDetector` and an optional cadence gate to `LatestFrameProcessor`.
+- Split `VisDroneDetector` behavior: GPU GMC and the existing Rust tracker advance on every selected CV frame; HTP YOLO, decode and P3 sampling run only when the detector scheduler says so. Tracker-only updates pass empty detections and preserve source PTS.
+- Rust tracker now emits established motion-predicted tracks for up to 350 ms after their last detector observation, with confidence decay. This is necessary because the upstream tracker previously returned no visible hits on empty-detection frames. The existing tracker remains the only tracker.
+- JNI output is bounded by the caller-provided arrays.
+- Added Kotlin cadence-controller tests (including class-specific loss, forced reacquisition, motion boost and processor gating) and a Rust test for prediction horizon. Updated runtime configuration documentation.
+
+Preserved: VisDrone-YOLO26s-W8A8, GMC top-K=128, WIN=21, HTP FastRPC path, Vulkan GMC, no CPU fallback, no COCO. No Production Activity/source-set changes.
+
+Validation status at log entry:
+- No Android build, Gradle tests, Cargo tests, GitHub Actions run, or Fold 7 device test has yet been run for this branch.
+- CI must verify Kotlin compilation, Rust compilation/tests, Production/Test Lab APK packaging, and shared tracker packaging.
+- Device validation must compare dense vs adaptive cadence on identical recordings; specifically verify class-wise people/car detection, track-ID continuity, reacquisition, GMC motion boost behavior, measured CV FPS vs YOLO FPS, frame age, queue replacements, CPU/GPU/HTP and thermal behavior.
+- 60 FPS is a video target only; this implementation intentionally does not promise 60 FPS CV.
+- Stable-mode entry is class-aware: every previously represented VisDrone class must retain at least one of its prior track IDs. Loss of a class (for example, people disappearing while cars remain) resets to search cadence and forces YOLO on the next selected CV frame.
+
+CI correction after the initial Rust check:
+- Run #1378 compiled the Rust tracker and found one type mismatch in the new prediction output: corners() returns [f64; 4], while JNI Hit.xyxy stores [f32; 4].
+- Fixed by explicitly converting each predicted coordinate to f32.
+- The same run stopped before Kotlin unit tests and Android/Gradle APK builds. Do not treat those as passed.
+- A fresh CI run on the corrected branch head is required; Fold 7 validation remains pending.
+
+Additional diagnostic separation:
+- InferenceResult now exposes YOLO candidates independently from Rust-tracked/predicted objects. UVC metrics log per-class YOLO candidate counts/confidences and per-class track IDs separately. This allows a later Fold 7 archive to distinguish detector misses (no person candidate) from tracker association/continuity loss (person candidate present, track absent or ID changed).
+- When YOLO produces candidates for a class but the tracker emits no track for that class, cadence also boosts and forces another detector pass. This prevents a stable car track from hiding person candidates that fail association.
+
+CI run #1394 (commit f4ba7e4) reached the Rust tracker tests and failed:
+- 26 passed, 1 failed, 5 ignored.
+- Existing regression test `test_ultralytics_tracker_follows_appearance_between_two_tracks` expected only the matched track [1], but received [1, 2].
+- Root cause: the new motion-prediction output appended stale-but-established unmatched tracks even on frames where YOLO had run and supplied non-empty detections. Prediction is intended only for detector-skipped frames.
+- Fix on this branch: emit motion-predicted hits only when the current detector input is empty (`dets.is_empty()`). This preserves the existing detector-frame association behavior while keeping short-gap predictions between YOLO passes.
+- Commit: `bb7c9cf076e55419e02fa9aa6290b4f48ca1a143`.
+- The failed run stopped at Rust tests; Kotlin tests and Android/Gradle APK builds were not reached. Await CI for the fix; no device validation yet.
