@@ -11,11 +11,6 @@ on:
       - "docs/**"
       - "**/*.md"
   workflow_dispatch:
-    inputs:
-      visdrone_w8a8_drive_file_id:
-        description: "Public Google Drive file ID for the W8A8 package ZIP (only this file needs link access)"
-        required: false
-        type: string
 
 permissions:
   contents: read
@@ -81,11 +76,11 @@ jobs:
           test "$(stat -c%s testlab/src/main/assets/virtual-video/testvideo-v1.mp4)" = "20549518"
           echo "5fde84dc63832eb28099b0ed3b690896479feca7ce43d69e339b5fe7c1ea3f42  testlab/src/main/assets/virtual-video/testvideo-v1.mp4" | sha256sum --check
 
-      - name: Bundle verified VisDrone W8A8 package into Test Lab APK
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.visdrone_w8a8_drive_file_id != '' }}
+      - name: Bundle pinned VisDrone W8A8 package into every Test Lab APK
         shell: bash
         env:
-          DRIVE_FILE_ID: ${{ inputs.visdrone_w8a8_drive_file_id }}
+          DRIVE_FILE_ID: "11-9abvvnYKMKRZGSj_QZ5B5mmk_zMhAY"
+          EXPECTED_MODEL_SHA256: "f3912dd2c5e4b4bae23d449a7e48c0e4ecec2dfe73ed387e362d3e7fb28bba9d"
         run: |
           set -euo pipefail
           if [[ ! "$DRIVE_FILE_ID" =~ ^[A-Za-z0-9_-]{20,}$ ]]; then
@@ -100,6 +95,7 @@ jobs:
           python - "$PACKAGE" <<'PY'
           import hashlib
           import json
+          import os
           import pathlib
           import sys
           import zipfile
@@ -120,8 +116,11 @@ jobs:
               raise SystemExit("Package is not W8A8")
           if manifest.get("profile") != "visdrone-yolo26s-1024-w8a8":
               raise SystemExit("Unexpected VisDrone profile")
-          if manifest.get("model_sha256") != hashlib.sha256(model).hexdigest():
+          actual_model_sha256 = hashlib.sha256(model).hexdigest()
+          if manifest.get("model_sha256") != actual_model_sha256:
               raise SystemExit("Model SHA-256 does not match manifest")
+          if actual_model_sha256 != os.environ["EXPECTED_MODEL_SHA256"]:
+              raise SystemExit("Model SHA-256 does not match the pinned production candidate")
           quant = manifest.get("quantization", {})
           if quant.get("scheme") != "static_wi8_ai8":
               raise SystemExit("Model is not statically quantized W8A8")
@@ -137,7 +136,7 @@ jobs:
           PY
           cp "$PACKAGE" testlab/src/main/assets/visdrone/w8a8-package.zip
           echo "Bundled verified W8A8 ZIP into Test Lab APK assets"
-          echo "- VisDrone W8A8 package: embedded (Google Drive file ID supplied at dispatch)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- VisDrone W8A8 package: automatically embedded in Test Lab APK from the pinned public Drive file" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify Production-shared resources and assets are mirrored in Test Lab
         run: python scripts/check_testlab_parity.py resources
