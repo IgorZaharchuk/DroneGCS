@@ -314,6 +314,7 @@ class VisDroneDetector(
         val recoveryCandidates = decoded?.recoveryCandidates.orEmpty().map {
             it.copy(box = crop.toSource(it.box, frame.rotationDegrees))
         }
+        val yoloCandidates = trackerCandidates + recoveryCandidates
         val trackerStartedNs = SystemClock.elapsedRealtimeNanos()
         val tracked = requireNotNull(tracker).update(
             ptsNs = frame.timestampNs,
@@ -385,6 +386,7 @@ class VisDroneDetector(
         return InferenceResult(
             detectorExecuted = runNeuralInference,
             gmcMotionMagnitudePx = gmcMotionMagnitudePx,
+            yoloCandidates = yoloCandidates,
             frameTimestampNs = frame.timestampNs,
             inferenceStartedNs = inferenceStartedNs,
             inferenceCompletedNs = completedNs,
