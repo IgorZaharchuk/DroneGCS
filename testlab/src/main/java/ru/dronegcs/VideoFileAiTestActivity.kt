@@ -96,8 +96,8 @@ class VideoFileAiTestActivity : Activity() {
                             val candidateClasses = result.yoloCandidates.map { it.classId }.toSet()
                             cadence.onTrackingResult(timestampNs, trackIdsByClass, result.gmcMotionMagnitudePx, result.detectorExecuted, candidateClasses)
                             runOnUiThread { overlay.setDetections(detections, result.sourceWidth, result.sourceHeight, result.sourceRotationDegrees); status.text = "Video AI · decoded=$decoded · CV=$processed · YOLO=$detectorFrames · objects=${detections.size}\n${result.diagnostics.orEmpty()}" }
-                            if (processed == 1L || processed % 25L == 0L) {
-                                AppFileLogger.log(this, "video_file_ai_sample", "decoded=$decoded; cv_frames=$processed; yolo_frames=$detectorFrames; pts_us=$ptsUs; detector_executed=${result.detectorExecuted}; stable=${cadence.isStableTracking()}; gmc_motion_px=${result.gmcMotionMagnitudePx}; candidate_classes=${candidateClasses.sorted()}; track_classes=${trackIdsByClass.keys.sorted()}; objects=${detections.size}; frame=${result.sourceWidth}x${result.sourceHeight}; diagnostics=${result.diagnostics.orEmpty()}")
+                            {
+                                AppFileLogger.log(this, "video_file_ai_frame", "decoded=$decoded; cv_frames=$processed; yolo_frames=$detectorFrames; pts_us=$ptsUs; detector_executed=${result.detectorExecuted}; stable=${cadence.isStableTracking()}; gmc_motion_px=${result.gmcMotionMagnitudePx}; candidate_classes=${candidateClasses.sorted()}; track_classes=${trackIdsByClass.keys.sorted()}; objects=${detections.size}; frame=${result.sourceWidth}x${result.sourceHeight}; diagnostics=${result.diagnostics.orEmpty()}")
                             }
                         }
                         AppFileLogger.log(this, "video_file_ai_complete", "decoded=$decoded; cv_frames=$processed; yolo_frames=$detectorFrames; source=${uri.lastPathSegment}")
