@@ -18,6 +18,7 @@ class AdaptiveCvCadenceController(
     private var lastSubmittedNs = 0L
     private var lastDetectionNs = 0L
     private var stableSinceNs = 0L
+    private var lastTrackIds: Set<Long> = emptySet()
     @Volatile private var stableTracking = false
     private var boostUntilNs = 0L
 
@@ -52,23 +53,26 @@ class AdaptiveCvCadenceController(
     }
 
     @Synchronized
-    fun onTrackingResult(timestampNs: Long, trackedCount: Int, motionMagnitudePx: Float = 0f) {
+    fun onTrackingResult(timestampNs: Long, trackIds: Set<Long>, motionMagnitudePx: Float = 0f) {
         if (motionMagnitudePx.isFinite() && motionMagnitudePx >= motionBoostThresholdPx) {
             boostUntilNs = maxOf(boostUntilNs, timestampNs + motionBoostHoldNs)
             stableSinceNs = 0L
             stableTracking = false
         }
-        if (trackedCount <= 0) {
+        if (trackIds.isEmpty()) {
             stableSinceNs = 0L
+            lastTrackIds = emptySet()
             stableTracking = false
             return
         }
-        if (stableSinceNs == 0L || timestampNs <= stableSinceNs) {
+        val continuous = lastTrackIds.intersect(trackIds).isNotEmpty()
+        if (!continuous || stableSinceNs == 0L || timestampNs <= stableSinceNs) {
             stableSinceNs = timestampNs
             stableTracking = false
         } else if (timestampNs - stableSinceNs >= stableAfterNs) {
             stableTracking = true
         }
+        lastTrackIds = trackIds
     }
 
     @Synchronized
@@ -79,6 +83,7 @@ class AdaptiveCvCadenceController(
         lastDetectionNs = 0L
         stableSinceNs = 0L
         stableTracking = false
+        lastTrackIds = emptySet()
         boostUntilNs = 0L
     }
 
