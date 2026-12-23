@@ -41,6 +41,7 @@ internal class VirtualVideoSource(
         private set
     val sourceWidth: Int
     val sourceHeight: Int
+    private val sourceRotationDegrees: Int
 
     init {
         trackIndex = (0 until extractor.trackCount).firstOrNull {
@@ -53,6 +54,7 @@ internal class VirtualVideoSource(
         format = extractor.getTrackFormat(trackIndex)
         sourceWidth = format.getInteger(MediaFormat.KEY_WIDTH)
         sourceHeight = format.getInteger(MediaFormat.KEY_HEIGHT)
+        sourceRotationDegrees = format.getIntegerOrNull(MediaFormat.KEY_ROTATION)?.let { ((it % 360) + 360) % 360 } ?: 0
         decoder = createDecoder()
         val sourceName = sourceUri?.let { uri ->
             runCatching {
@@ -154,6 +156,7 @@ internal class VirtualVideoSource(
             override val height = frameHeight
             override val pixelFormat = PixelFormat.YUV_420_888
             override val timestampNs = timestamp
+            override val rotationDegrees = sourceRotationDegrees
             override val receivedAtNs = SystemClock.elapsedRealtimeNanos()
             override val planes = listOf(
                 FramePlane(y, frameWidth, 1),
