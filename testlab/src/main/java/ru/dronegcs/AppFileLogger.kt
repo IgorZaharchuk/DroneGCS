@@ -34,10 +34,10 @@ object AppFileLogger {
     private const val PREFS = "app_diagnostics"
     private const val PREF_ENABLED = "file_logging_enabled"
     private const val PREF_DOWNLOAD_URI = "download_log_uri"
-    private const val MAX_FILE_BYTES = 4 * 1024 * 1024
-    private const val FILE_COUNT = 3
+    private const val MAX_FILE_BYTES = 8 * 1024 * 1024
+    private const val FILE_COUNT = 4
     private const val DOWNLOAD_NAME = "dronegcs-live.log"
-    private val DOWNLOAD_NAMES = listOf("dronegcs-live.log", "dronegcs-1.log", "dronegcs-2.log")
+    private val DOWNLOAD_NAMES = listOf("dronegcs-live.log", "dronegcs-1.log", "dronegcs-2.log", "dronegcs-3.log")
 
     private val executor: ScheduledExecutorService =
         Executors.newSingleThreadScheduledExecutor { runnable ->
