@@ -1901,3 +1901,23 @@ CI run #1394 (commit f4ba7e4) reached the Rust tracker tests and failed:
 - Исправлено явное обращение к полю Activity через `this@VideoFileAiTestActivity.overlay`; лишний блок вокруг per-frame logger вызова убран.
 - Commit с исправлением: `3ff9af49210727164db34f06a2a1af3fac847c0e`.
 - Повторная Android CI сборка для нового HEAD ещё не подтверждена. Не считать APK собранными; физическая проверка Fold 7 также не выполнялась.
+
+## 2026-12-23 — общий экран камеры телефона и видеофайла (этап 1)
+
+**Implemented**
+- Выбор видеофайла из Test Lab теперь открывает CameraAiTestActivity с исходным content URI; отдельный VideoFileAiTestActivity удалён из AndroidManifest и из исходников.
+- В CameraAiTestActivity добавлен VideoView в тот же preview-контейнер, поверх которого остаётся существующий DetectionOverlayView и та же панель диагностики. При выборе файла PreviewView скрывается; при выборе камеры телефона используется прежний CameraX Preview.
+- Инициализация VisDroneDetector и LatestFrameProcessor вынесена в общий createAiProcessor(). И телефонная камера, и файл подают VideoFrame в один и тот же экземпляр LatestFrameProcessor; для file mode отдельный HTP detector не создаётся.
+- Общий AdaptiveCvCadenceController управляет отбором CV-кадров и запуском YOLO: search 20/10 Hz, stable 15/5 Hz, class-aware reacquisition и motion boost. Камера и файл используют одинаковые cadence gates.
+- Файл декодируется VirtualVideoSource в YUV_420_888; кадры подаются по PTS, устаревшие более чем на 250 ms кадры отбрасываются. Воспроизведение и AI пока используют отдельные decoder instances, но overlay, диагностика и AI processor принадлежат одному экрану.
+- Логирование выбора/декодирования файла, cadence, счётчиков очереди и ошибок идёт через существующий AppFileLogger; отдельный ZIP/exporter не добавлялся.
+
+**Ограничения / следующий этап**
+- USB/UVC пока остаётся в UvcCaptureActivity/UvcCaptureFragment со своим UI и LatestFrameProcessor. Полное объединение всех трёх источников ещё НЕ реализовано. Следующий этап — встроить UVC lifecycle/preview в общий экран и свести его на тот же AI processor, не ломая AUSBC permission/reconnect/format handling.
+- Синхронизация второго file decoder с VideoView через PTS — предварительная; точность overlay, seek/pause/resume и codec/resource contention требуют CI и физической проверки.
+- Не проверено на Galaxy Z Fold 7. Не заявлять, что файл/камера или UVC прошли device validation.
+
+**Validation status**
+- Implemented: код этапа 1 записан в feature/testlab-video-file-source; main не менялся, PR #18 остаётся Draft.
+- CI passed: НЕТ подтверждённого CI run для нового HEAD.
+- Physical device verified: НЕТ.
