@@ -1992,3 +1992,10 @@ Implemented:
 - GMC native report сообщает причину пропуска LK: no_previous_frame, no_previous_points, pyramid_level_count_changed, pyramid_dimensions_changed или flow_output_missing; также пишет previous point count и current selected points.
 
 Validation: implemented on feature branch; CI pending; Fold 7 verification pending. main unchanged; PR #18 remains Draft/unmerged; GMC top-K=128, WIN=21 and W8A8 unchanged.
+### Дополнение — host-side GMC timings, video demux accounting и сохранность логов
+
+- Native GMC теперь отдельно измеряет host-side input copy/flush, descriptor update, command-buffer recording, submit+fence wait, query readback и total wall time. GPU timestamp stages остаются отдельно. Это позволит локализовать большой gmcWallMs при коротком GPU compute времени.
+- GMC отчёт содержит LK skip reason, previous point count и current selected point count; selected count выводится как значение, не как адрес указателя.
+- Video source считает compressed extractor samples/bytes, first/last input PTS, last decoded output PTS и EOS flags. Это позволит сопоставить реальный диапазон demux/decode с заявленной duration из MediaFormat.
+- Увеличен rotating AppFileLogger ring: 4 файла по 8 MiB (32 MiB суммарно), все файлы по-прежнему включаются в тот же Test Lab ZIP и публикуются в Download/DroneGCS.
+- Validation: CI run for the initial diagnostics commit is running; subsequent native/video/logger commits require the latest-head run. No physical Fold 7 verification yet.
