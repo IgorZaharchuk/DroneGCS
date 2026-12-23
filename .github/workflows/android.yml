@@ -67,15 +67,6 @@ jobs:
       - name: Test read-only segmentation dataset audit
         run: python -m unittest discover -s testlab/scripts -p 'test_*.py'
 
-      - name: Stage virtual video for VisDrone Test Lab
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p testlab/src/main/assets/virtual-video
-          curl -fL --retry 3 "https://github.com/IgorZaharchuk/DroneGCS/releases/download/Testvideo/Screen_Recording_20261217_111637_YouTube.mp4" -o testlab/src/main/assets/virtual-video/testvideo-v1.mp4
-          test "$(stat -c%s testlab/src/main/assets/virtual-video/testvideo-v1.mp4)" = "20549518"
-          echo "5fde84dc63832eb28099b0ed3b690896479feca7ce43d69e339b5fe7c1ea3f42  testlab/src/main/assets/virtual-video/testvideo-v1.mp4" | sha256sum --check
-
       - name: Bundle pinned VisDrone W8A8 package into every Test Lab APK
         shell: bash
         env:
