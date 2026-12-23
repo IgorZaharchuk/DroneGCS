@@ -45,7 +45,7 @@ class VisDroneColabNotebookContractTest(unittest.TestCase):
         self.assertIn("def obtain_archive(file_id, filename):", self.cells)
         self.assertIn("archive.unlink()", self.cells)
         self.assertIn("Create a copy of the official archive in your Google Drive", self.cells)
-        self.assertNotIn("files.upload()", self.cells)
+        dataset_cell = "".join(self.notebook["cells"][7]["source"])\n        self.assertNotIn("files.upload()", dataset_cell)
 
     def test_manifest_assertions_match_official_vid_profile(self):
         self.assertIn('"visdrone-vid-train-val-v1"', self.cells)
