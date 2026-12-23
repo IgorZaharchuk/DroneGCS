@@ -1870,3 +1870,6 @@ CI correction after the initial Rust check:
 - Fixed by explicitly converting each predicted coordinate to f32.
 - The same run stopped before Kotlin unit tests and Android/Gradle APK builds. Do not treat those as passed.
 - A fresh CI run on the corrected branch head is required; Fold 7 validation remains pending.
+
+Additional diagnostic separation:
+- InferenceResult now exposes YOLO candidates independently from Rust-tracked/predicted objects. UVC metrics log per-class YOLO candidate counts/confidences and per-class track IDs separately. This allows a later Fold 7 archive to distinguish detector misses (no person candidate) from tracker association/continuity loss (person candidate present, track absent or ID changed).
