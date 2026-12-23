@@ -395,6 +395,8 @@ class CameraAiTestActivity : ComponentActivity() {
                             "inference_start_ns=${result.inferenceStartedNs};inference_end_ns=${result.inferenceCompletedNs};" +
                             "detector_executed=${result.detectorExecuted};width=${result.sourceWidth};height=${result.sourceHeight};" +
                             "rotation=${result.sourceRotationDegrees};yolo_candidates=${result.yoloCandidates.size};tracks=${detections.size};" +
+                            "capture_frames=${captureFrameCount.get()};processor_submitted=$submitted;processor_replaced=$dropped;" +
+                            "acquired=${acquiredFrameCount.get()};rejected=${rejectedFrameCount.get()};" +
                             "frame_age_ms=${frameAgeMs.formatOrNA()};queue_wait_ms=${queueWaitMs.formatOrNA()};" +
                             "candidate_boxes=$candidateTrace;track_boxes=$trackTrace;backend=${result.diagnostics ?: "n/a"}")
                     if (now - lastFileLogAtMs >= 1_000L) {
@@ -417,6 +419,10 @@ class CameraAiTestActivity : ComponentActivity() {
                             sourceHeight = result.sourceHeight,
                             rotationDegrees = result.sourceRotationDegrees,
                         )
+                        AppFileLogger.log(this@CameraAiTestActivity, "cv_overlay_applied",
+                            "seq=$receivedFrames;pts_ns=${result.frameTimestampNs};boxes=${overlayDetections.size};" +
+                                "tracks=${detections.size};yolo_candidates=${result.yoloCandidates.size};" +
+                                "width=${result.sourceWidth};height=${result.sourceHeight};rotation=${result.sourceRotationDegrees}")
                     }
                     val previewText = overlayDetections.take(5).joinToString(", ") {
                         "${it.label} ${(it.confidence * 100).toInt()}%"
