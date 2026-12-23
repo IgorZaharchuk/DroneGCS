@@ -2020,3 +2020,17 @@ Validation: implemented on feature branch; CI pending; Fold 7 verification pendi
 - Implemented: изменения внесены в PR #18 feature branch; `main` не менялся, PR #18 остаётся Draft.
 - CI passed: не проверено новым Actions run.
 - Physical device verified: нет; требуется новый ZIP с Fold 7.
+
+
+## 2026-12-24 — экспорт диагностического ZIP с главного экрана
+
+**Implemented**
+- На главном экране Test Lab добавлена кнопка «Скопировать логи в ZIP». Она вызывает тот же `TestLabArchiveExporter`, сохраняет архив `DroneGCS-TestLab-*.zip` в `Downloads/DroneGCS` и включает текущие rotating AppFileLogger logs через существующий `writeArchiveEntries`.
+- Для экспорта с главного экрана используется тот же формат ZIP и те же файлы сессии/телеметрии/CSV, если они уже существуют; отдельный logger и отдельный формат архива не создаются.
+- Кнопка блокируется на время фонового экспорта; пользователю показывается результат или ошибка.
+
+**Validation**
+- Implemented: изменения внесены в `feature/testlab-video-file-source`; `main` не менялся, PR #18 остаётся Draft.
+- CI passed: ожидает новый GitHub Actions run.
+- Physical device verified: нет.
+- TFT/TFLite refresh button: в текущем дереве PR #18 не найдено соответствующей кнопки или строки; требуется точное название/экран, чтобы удалить именно нужный элемент, не затронув USB refresh.
