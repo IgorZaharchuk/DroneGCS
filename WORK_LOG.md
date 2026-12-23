@@ -1727,3 +1727,5 @@
 - Публичный доступ требуется только конкретному ZIP-файлу; папку Google Drive открывать не нужно. ID не является секретом, потому что файл намеренно публичный. В APK нет Google Drive URL, ID или полномочий доступа.
 - Обычные PR/push сборки без input продолжают работать без встроенной модели; ручной импорт ZIP остаётся доступен.
 - Проверки Kotlin/Gradle/CI и реальная сборка APK после этих изменений ещё не запускались. Не подтверждено на устройстве; требуется успешный GitHub Actions run и проверка Test Lab на Fold 7.
+
+- Colab notebook package cell now creates the exact two-entry W8A8 ZIP directly in `MyDrive/DroneGCS/visdrone-calibration/` rather than triggering a browser download. The user can share only this ZIP file and pass its Drive file ID to Android CI.
