@@ -543,6 +543,8 @@ class UvcCaptureFragment : CameraFragment() {
     private var aiClosePending = false
     private var aiStartPending = false
     private val aiResultCount = AtomicLong(0)
+    private val aiDetectorResultCount = AtomicLong(0)
+    @Volatile private var aiStartedAtMs = 0L
     private val cvCadence = AdaptiveCvCadenceController()
     @Volatile private var aiLastResultAtMs = 0L
     @Volatile private var aiLastResultCount = 0L
@@ -1143,8 +1145,10 @@ class UvcCaptureFragment : CameraFragment() {
     private fun startUsbAiProcessorAfterClose() {
         val generation = ++aiModelGeneration
         aiResultCount.set(0)
+        aiDetectorResultCount.set(0)
         cvCadence.reset()
-        aiLastResultAtMs = SystemClock.elapsedRealtime()
+        aiStartedAtMs = SystemClock.elapsedRealtime()
+        aiLastResultAtMs = aiStartedAtMs
         aiLastResultCount = 0
         val modelFile = VisDroneModelStore.modelFile(requireContext())
         if (!VisDroneModelStore.hasW8a8Model(requireContext())) {
@@ -1165,7 +1169,10 @@ class UvcCaptureFragment : CameraFragment() {
             onResult = { result ->
                 val count = aiResultCount.incrementAndGet()
                 cvCadence.onTrackingResult(result.frameTimestampNs, result.detections.size)
+                if (result.detectorExecuted) aiDetectorResultCount.incrementAndGet()
                 val now = SystemClock.elapsedRealtime()
+                val detectorFps = aiDetectorResultCount.get() * 1000.0 /
+                    (now - aiStartedAtMs).coerceAtLeast(1L)
                 val elapsed = (now - aiLastResultAtMs).coerceAtLeast(1L)
                 val fps = if (elapsed >= 500L) {
                     val value = (count - aiLastResultCount) * 1000.0 / elapsed
@@ -1193,12 +1200,12 @@ class UvcCaptureFragment : CameraFragment() {
                 val processor = aiFrameProcessor
                 if (now - lastAiFileLogAtMs >= 1_000L) {
                     lastAiFileLogAtMs = now
-                    (activity as? UvcCaptureActivity)?.let { AppFileLogger.log(it, "uvc_ai_metrics", "fps=${fps?.let { value -> "%.1f".format(Locale.US, value) } ?: "warming"}; frame_age_ms=%.1f; submitted=${processor?.submittedFrames ?: 0}; replaced=${processor?.replacedFrames ?: 0}; processed=${processor?.processedFrames ?: 0}; failed=${processor?.failedFrames ?: 0}; dropped=${processor?.droppedFrames ?: 0}; detections=${result.detections.size}; classes=$classSummary; tracks=${result.detections.count { it.trackId != null }}; detector_executed=${result.detectorExecuted}; cadence=${if (cvCadence.isStableTracking()) "stable" else "search"}; detection_trace=$detectionTrace; gmc_target_pairs=128; frame=${result.sourceWidth}x${result.sourceHeight}; backend=${result.diagnostics ?: "n/a"}".format(Locale.US, ageMs)) }
+                    (activity as? UvcCaptureActivity)?.let { AppFileLogger.log(it, "uvc_ai_metrics", "cv_fps=${fps?.let { value -> "%.1f".format(Locale.US, value) } ?: "warming"}; detector_fps=%.1f; frame_age_ms=%.1f; submitted=${processor?.submittedFrames ?: 0}; replaced=${processor?.replacedFrames ?: 0}; processed=${processor?.processedFrames ?: 0}; failed=${processor?.failedFrames ?: 0}; dropped=${processor?.droppedFrames ?: 0}; detections=${result.detections.size}; classes=$classSummary; tracks=${result.detections.count { it.trackId != null }}; detector_executed=${result.detectorExecuted}; cadence=${if (cvCadence.isStableTracking()) "stable" else "search"}; detection_trace=$detectionTrace; gmc_target_pairs=128; frame=${result.sourceWidth}x${result.sourceHeight}; backend=${result.diagnostics ?: "n/a"}".format(Locale.US, detectorFps, ageMs)) }
                 }
                 val text = buildString {
                     append("USB AI: ")
                     append(if (fps == null) "warming up" else "%.1f FPS".format(fps))
-                    append(" | CV %.1f FPS | YOLO ${if (result.detectorExecuted) "run" else "skip"} | age %.1f ms".format((processor?.processedFrames ?: 0L) * 1000.0 / (now - aiLastResultAtMs).coerceAtLeast(1L), ageMs))
+                    append(" | CV %.1f FPS | YOLO %.1f FPS | %s | age %.1f ms".format(Locale.US, fps ?: 0.0, detectorFps, if (cvCadence.isStableTracking()) "stable" else "search", ageMs))
                     append("\nTimestamp source: AUSBC callback arrival; UVC sensor timestamp unavailable")
                     append("\nAI submitted: ${processor?.submittedFrames ?: 0} | replaced: ${processor?.replacedFrames ?: 0} | processed: ${processor?.processedFrames ?: 0} | failed: ${processor?.failedFrames ?: 0} | dropped: ${processor?.droppedFrames ?: 0}")
                     append("\nTracks: ${result.detections.size} | $detections")
