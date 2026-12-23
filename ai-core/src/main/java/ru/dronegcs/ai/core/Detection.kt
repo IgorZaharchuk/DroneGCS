@@ -44,4 +44,6 @@ data class InferenceResult(
     val preprocessCompletedNs: Long = 0L,
     /** False when this frame only advanced GMC/tracking without running YOLO. */
     val detectorExecuted: Boolean = true,
+    /** Mean valid GPU GMC flow displacement in half-resolution pixels. */
+    val gmcMotionMagnitudePx: Float = 0f,
 )
