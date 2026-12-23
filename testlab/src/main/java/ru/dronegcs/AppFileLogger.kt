@@ -9,6 +9,8 @@ import android.provider.MediaStore
 import android.util.Log
 import java.io.File
 import java.io.FileInputStream
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
@@ -92,6 +94,32 @@ object AppFileLogger {
         val cleanDetails = details.replace('\n', ' ').replace('\r', ' ')
         val message = if (cleanDetails.isBlank()) event else "$event | $cleanDetails"
         executor.execute { writeLine(severity, event, message) }
+    }
+
+    /**
+     * Adds the existing rotating live diagnostics to a Test Lab archive.
+     * The flush and file reads run on the logger's single writer executor, so
+     * the ZIP sees a consistent, flushed snapshot without introducing another logger.
+     */
+    fun writeArchiveEntries(context: Context, zip: ZipOutputStream) {
+        isEnabled(context)
+        executor.submit {
+            fileHandler?.flush()
+            val directory = logDirectory(context)
+            var copied = 0
+            for (index in 0 until FILE_COUNT) {
+                val source = File(directory, "dronegcs-$index.log")
+                if (!source.isFile) continue
+                zip.putNextEntry(ZipEntry("app-live-logs/${DOWNLOAD_NAMES[index]}"))
+                FileInputStream(source).use { input -> input.copyTo(zip) }
+                zip.closeEntry()
+                copied++
+            }
+            zip.putNextEntry(ZipEntry("app-live-logs/README.txt"))
+            val state = if (enabled) "enabled" else "disabled"
+            zip.write("Existing AppFileLogger snapshot; recording=$state; files=$copied. These are the same rotating logs published to Download/DroneGCS.\n".toByteArray(Charsets.UTF_8))
+            zip.closeEntry()
+        }.get(15, TimeUnit.SECONDS)
     }
 
     private fun writeLine(level: Level, event: String, message: String) {

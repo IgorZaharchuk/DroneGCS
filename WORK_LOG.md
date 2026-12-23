@@ -1786,3 +1786,12 @@
 - Test Lab synthetic GMC benchmark и test-only Rust CPU reference синхронизированы на 128 точек. WIN=21, pyramid levels, LK iterations, sort mode, workgroup и tile cache не менялись.
 - Изменены: Vulkan native GMC, selection shader, synthetic benchmark, Rust test reference и этот журнал. Проверка на Fold 7 ещё не выполнялась; ожидается CI build и затем повторный live USB прогон с записью lkPoints, validLK, gmcWallMs, RANSAC inliers и tracking continuity.
 - Это экспериментальная конфигурация, не доказательство улучшения: при недостаточном числе/распределении углов RANSAC может стать менее устойчивым. PR #15 остаётся Draft/open/unmerged; merge не выполнялся.
+
+
+## Этап 2026-12-23 — live UVC logging и GMC 128
+
+- Текущая рабочая ветка на момент изменения: `feature/testlab-production-parity`; исходный HEAD: `161f960ebafd02dd2f72b14a961448665126d5ae`.
+- Конфигурация GPU GMC оставлена на 128 точках; алгоритмический откат к 400 не выполнялся. В live AI event добавляется явная метка `gmc_target_pairs=128`.
+- Исправлен разрыв экспорта: Test Lab ZIP теперь включает snapshot существующего `AppFileLogger` в `app-live-logs/`. Перед чтением выполняется flush на том же serial executor логгера; новый logger/benchmark не создаётся.
+- Live UVC AI event раз в секунду теперь содержит class-wise counts, число tracked объектов и компактный detection trace (label, track ID, confidence), а также backend diagnostics. Это позволит отличать detector misses от потерь track association по логам.
+- Изменения внесены в код через GitHub API. Локальные compile/tests и Android CI ещё не запускались/не подтверждены; Fold 7 runtime validation не выполнялась.

@@ -6,6 +6,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.net.Uri
+import ru.dronegcs.AppFileLogger
 import java.io.File
 import java.io.FileInputStream
 import java.util.zip.ZipEntry
@@ -44,6 +45,7 @@ internal object TestLabArchiveExporter {
                     zip.closeEntry()
                     addFile(zip, "full-session.log", logFile)
                     addFile(zip, "telemetry.jsonl", telemetryFile)
+                    AppFileLogger.writeArchiveEntries(context, zip)
                     trackerCsvFile?.takeIf { it.isFile }?.let { addFile(zip, "ultralytics-tracker-video.csv", it) }
                     gmcCsvFile?.takeIf { it.isFile }?.let { addFile(zip, "gmc-lk-microbenchmark.csv", it) }
                     gmcMotionCsvFile?.takeIf { it.isFile }?.let { addFile(zip, "gmc-camera-motion-benchmark.csv", it) }
@@ -52,6 +54,7 @@ internal object TestLabArchiveExporter {
                         "report.txt: summary and test outcomes\n" +
                         "full-session.log: complete persistent application log\n" +
                         "telemetry.jsonl: timestamped one-second device telemetry samples\n" +
+                        "app-live-logs/: flushed rotating AppFileLogger logs, including live UVC capture/AI/GMC/HTP/tracker/overlay events when recording is enabled\n" +
                         "ultralytics-tracker-video.csv: tracker observations and per-stage timings, when generated\n" +
                         "gmc-lk-microbenchmark.csv: LK variant timings and flow-parity metrics, when generated\n" +
                         "gmc-camera-motion-benchmark.csv: synthetic virtual-camera motion, ground-truth warp and RANSAC metrics, when generated\n")
