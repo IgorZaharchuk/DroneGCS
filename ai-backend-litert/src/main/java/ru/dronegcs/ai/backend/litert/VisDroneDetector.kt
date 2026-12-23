@@ -134,7 +134,7 @@ class VisDroneDetector(
     }
 
     @Synchronized
-    override fun detect(frame: VideoFrame): InferenceResult {
+    override fun detect(frame: VideoFrame, runNeuralInference: Boolean): InferenceResult {
         check(initialized && !closed) { "VisDrone detector is not initialized" }
         val inferenceStartedNs = SystemClock.elapsedRealtimeNanos()
         val crop = SourcePixelCrop.bottomCenteredSquare(
@@ -360,7 +360,7 @@ class VisDroneDetector(
             append("; gmcGpuStages=")
             append(VulkanYuvPreprocessor.gmcTimingInfo())
             append("; decodeStagesMs=%.2f".format(
-                decoded.scoreScanMs + decoded.boxMapMs + decoded.nmsMs,
+                (decoded?.scoreScanMs ?: 0.0) + (decoded?.boxMapMs ?: 0.0) + (decoded?.nmsMs ?: 0.0),
             ))
         }
         return InferenceResult(
