@@ -40,6 +40,8 @@ class AdaptiveCvCadenceControllerTest {
         cadence.onTrackingResult(3_000_000_000L, setOf(7L))
         assertTrue(cadence.isStableTracking())
 
+        assertTrue(cadence.shouldRunDetector(3_000_000_000L))
+        assertFalse(cadence.shouldRunDetector(3_050_000_000L))
         cadence.onTrackingResult(3_100_000_000L, emptySet())
         assertFalse(cadence.isStableTracking())
         assertTrue(cadence.shouldSubmitFrame(3_100_000_000L))
@@ -63,6 +65,8 @@ class AdaptiveCvCadenceControllerTest {
         cadence.onTrackingResult(1_000_000_000L, setOf(11L, 12L))
         cadence.onTrackingResult(3_000_000_000L, setOf(11L, 12L))
         assertTrue(cadence.isStableTracking())
+        assertTrue(cadence.shouldRunDetector(3_000_000_000L))
+        assertFalse(cadence.shouldRunDetector(3_050_000_000L))
 
         cadence.onTrackingResult(3_100_000_000L, setOf(11L, 12L), motionMagnitudePx = 9f)
         assertFalse(cadence.isStableTracking())
