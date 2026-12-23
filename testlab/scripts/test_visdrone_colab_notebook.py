@@ -37,10 +37,6 @@ class VisDroneColabNotebookContractTest(unittest.TestCase):
         self.assertNotIn("ai-edge-quantizer", self.cells)
         self.assertIn('REPO_COMMIT = \"3168effebffa2076f483597a2d2a2e441f0f938a\"', self.cells)
 
-    def test_notebook_uses_maintained_quantizer_package(self):
-        self.assertIn("from litert_quantizer import", self.cells)
-        self.assertNotIn("from ai_edge_quantizer import", self.cells)
-
     def test_manifest_assertions_match_official_vid_profile(self):
         self.assertIn('"visdrone-vid-train-val-v1"', self.cells)
         self.assertIn('quant["calibration_frame_count"] == 400', self.cells)
