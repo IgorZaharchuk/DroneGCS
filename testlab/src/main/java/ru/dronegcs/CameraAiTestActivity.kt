@@ -486,14 +486,14 @@ class CameraAiTestActivity : ComponentActivity() {
                 VirtualVideoSource(this, uri).use { source ->
                     var firstPtsNs = -1L
                     var wallStartNs = 0L
-                    var decoded = 0L
+                    var selected = 0L
                     var submitted = 0L
                     var stale = 0L
                     while (fileSourceActive && !Thread.currentThread().isInterrupted) {
                         val frame = source.nextFrameOrNull { timestampNs ->
                             frameProcessor?.shouldAcceptFrame(timestampNs) ?: false
                         } ?: break
-                        decoded++
+                        selected++
                         val ptsNs = frame.timestampNs
                         if (firstPtsNs < 0L) {
                             firstPtsNs = ptsNs
@@ -522,9 +522,9 @@ class CameraAiTestActivity : ComponentActivity() {
                         captureFrameCount.incrementAndGet()
                         frameProcessor?.submitAccepted(frame) ?: frame.close()
                         submitted++
-                        if (decoded % 120L == 0L) {
+                        if (selected % 120L == 0L) {
                             AppFileLogger.log(this, "video_file_common_capture_progress",
-                                "decoded=$decoded; cadence_skipped=${source.cadenceSkippedFrames}; submitted=$submitted; stale_dropped=$stale; " +
+                                "decoded=${source.decodedFrames}; cadence_skipped=${source.cadenceSkippedFrames}; selected=$selected; submitted=$submitted; stale_dropped=$stale; " +
                                     "processor_submitted=${frameProcessor?.submittedFrames ?: 0}; " +
                                     "replaced=${frameProcessor?.replacedFrames ?: 0}; pts_ns=$ptsNs")
                         }
