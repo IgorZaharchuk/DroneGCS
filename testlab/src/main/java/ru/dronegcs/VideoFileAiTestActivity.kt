@@ -44,7 +44,7 @@ class VideoFileAiTestActivity : Activity() {
         video = VideoView(this)
         overlay = VideoDetectionOverlay(this)
         status = TextView(this).apply { setTextColor(Color.WHITE); setBackgroundColor(0x99000000.toInt()); setPadding(12, 8, 12, 8); text = "Opening video…" }
-        val preview = FrameLayout(this).apply { addView(video, FrameLayout.LayoutParams(-1, -1)); addView(overlay, FrameLayout.LayoutParams(-1, -1)); addView(status) }
+        val preview = FrameLayout(this).apply { addView(video, FrameLayout.LayoutParams(-1, -1)); addView(this@VideoFileAiTestActivity.overlay, FrameLayout.LayoutParams(-1, -1)); addView(status) }
         val reload = Button(this).apply { text = "Reconnect / reload .tflite"; setOnClickListener { startPlaybackAndAi() } }
         pauseResumeButton = Button(this).apply { text = "Pause"; setOnClickListener {
             val nowPaused = !paused.get()
@@ -115,10 +115,8 @@ class VideoFileAiTestActivity : Activity() {
                             val candidateClasses = result.yoloCandidates.map { it.classId }.toSet()
                             cadence.onTrackingResult(timestampNs, trackIdsByClass, result.gmcMotionMagnitudePx, result.detectorExecuted, candidateClasses)
                             runOnUiThread { overlay.setDetections(detections, result.sourceWidth, result.sourceHeight, result.sourceRotationDegrees); status.text = "Video AI · decoded=$decoded · CV=$processed · YOLO=$detectorFrames · objects=${detections.size}\n${result.diagnostics.orEmpty()}" }
-                            {
-                                AppFileLogger.log(this, "video_file_ai_frame", "decoded=$decoded; cv_frames=$processed; yolo_frames=$detectorFrames; pts_us=$ptsUs; detector_executed=${result.detectorExecuted}; stable=${cadence.isStableTracking()}; gmc_motion_px=${result.gmcMotionMagnitudePx}; candidate_classes=${candidateClasses.sorted()}; track_classes=${trackIdsByClass.keys.sorted()}; objects=${detections.size}; frame=${result.sourceWidth}x${result.sourceHeight}; diagnostics=${result.diagnostics.orEmpty()}")
+                                                            AppFileLogger.log(this, "video_file_ai_frame", "decoded=$decoded; cv_frames=$processed; yolo_frames=$detectorFrames; pts_us=$ptsUs; detector_executed=${result.detectorExecuted}; stable=${cadence.isStableTracking()}; gmc_motion_px=${result.gmcMotionMagnitudePx}; candidate_classes=${candidateClasses.sorted()}; track_classes=${trackIdsByClass.keys.sorted()}; objects=${detections.size}; frame=${result.sourceWidth}x${result.sourceHeight}; diagnostics=${result.diagnostics.orEmpty()}")
                             }
-                        }
                         AppFileLogger.log(this, "video_file_ai_complete", "decoded=$decoded; cv_frames=$processed; yolo_frames=$detectorFrames; stale_dropped=$staleFramesDropped; source=${uri.lastPathSegment}")
                     }
                 }
