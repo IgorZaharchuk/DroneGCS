@@ -7,7 +7,7 @@
 - Дата последнего обновления: 2026-12-23.
 - Репозиторий: `IgorZaharchuk/DroneGCS`.
 - Рабочая ветка: `feature/testlab-production-parity`.
-- Последний проверенный HEAD перед текущим журналирующим обновлением: `171baef1bcf08ad029acf30e045aca535a80b850`; в ветке присутствуют W8A8 exporter, VisDrone-VID calibration/audit, Colab notebook и Runner diagnostic workflow.
+- Последний проверенный code HEAD перед этим журналирующим обновлением: `59f2cf208fefb9cf21599a2ac790f9f9adfae6fc`; в ветке присутствуют W8A8 exporter, VisDrone-VID calibration/audit, Colab notebook и Runner diagnostic workflow.
 - PR: #15, draft, открыт; base — `feature/production-gpu-gmc-yolo26`.
 - Слияние запрещено без отдельной команды пользователя: «сливаем».
 - Сборки Android выполняются GitHub Actions; локальная Android/NDK-сборка не требуется.
@@ -1706,3 +1706,14 @@
 
 
 - Дополнительная проверка trigger: workflow запускается только при изменении самого файла диагностики в ветке `feature/testlab-production-parity`; обычные изменения кода/WORK_LOG не запускают повторную диагностику. Concurrency настроен на отмену устаревшего запуска при обновлении workflow.
+
+
+## Результат GitHub Runner diagnostic — 2026-12-23
+
+- Run #2: `51229692784`, commit `171baef1bcf08ad029acf30e045aca535a80b850`, conclusion success. GitHub-hosted Ubuntu 26.04 Runner: root disk 145 GiB total, 86 GiB available (59 GiB used).
+- Проверка источников без полной загрузки: Hugging Face pinned mirror `AndriiDemk/visDrone_copy@1468f1a` вернул ZIP signature и корректный HTTP Range для обоих архивов. Compressed sizes: train 7.53 GiB, val 1.49 GiB, total 9.02 GiB. Official Google Drive для обоих архивов возвращает HTML/interstitial, прямой ZIP response сейчас недоступен.
+- Ни один полный архив не скачивался; probes прочитали только первые четыре байта и закрыли соединение.
+- Для точного расчёта распакованного объёма добавлен bounded ZIP central-directory Range parser. Run #3: `51229906300`, commit `59f2cf208fefb9cf21599a2ac790f9f9adfae6fc`, conclusion success, но оба CDN tail range ответа не позволили найти ZIP EOCD signature. Поэтому uncompressed sizes не получены. Это ограничение metadata probe/CDN response, а не доказательство повреждения ZIP: первоначальный Range response показал ZIP signature, но полная CRC/extraction проверка не выполнялась.
+- Вывод: стандартный Runner имеет большой запас для скачивания 9.02 GiB (86 GiB свободно на измеренном образе). Возможность безопасно распаковать оба архива и выполнить экспорт пока не подтверждена, потому что суммарный uncompressed size неизвестен. Не запускать полную загрузку/экспорт до отдельной проверки этого размера или ограниченного пробного извлечения.
+- Workflow остаётся только диагностическим, не меняет Android CI и не скачивает архивы целиком. Run #3 статически/операционно подтвердил доступность источника и дисковый объём, но не распаковку.
+- PR #15 остаётся Draft/open/unmerged. Не сливать без явной команды пользователя «сливаем».
