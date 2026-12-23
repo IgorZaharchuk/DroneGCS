@@ -65,6 +65,12 @@ class AdaptiveCvCadenceController(
             stableTracking = false
             return
         }
+        if (timestampNs < boostUntilNs) {
+            stableSinceNs = 0L
+            stableTracking = false
+            lastTrackIds = trackIds
+            return
+        }
         val continuous = lastTrackIds.intersect(trackIds).isNotEmpty()
         if (!continuous || stableSinceNs == 0L || timestampNs <= stableSinceNs) {
             stableSinceNs = timestampNs
