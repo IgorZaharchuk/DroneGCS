@@ -14,6 +14,7 @@ class SharedAiPipeline(
     private val onResult: (InferenceResult) -> Unit,
     private val onError: (Throwable) -> Unit = {},
     stopOnError: Boolean = false,
+    onDetectorGate: (Boolean) -> Unit = {},
 ) : AutoCloseable {
     private val processor = LatestFrameProcessor(
         detector = detector,
@@ -31,7 +32,9 @@ class SharedAiPipeline(
         },
         onError = onError,
         stopOnError = stopOnError,
-        shouldRunNeuralInference = { frame -> cadence.shouldRunDetector(frame.timestampNs) },
+        shouldRunNeuralInference = { frame ->
+            cadence.shouldRunDetector(frame.timestampNs).also(onDetectorGate)
+        },
     )
 
     /** Cadence decision using the source's timestamp clock domain. */
