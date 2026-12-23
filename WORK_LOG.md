@@ -1648,3 +1648,10 @@
 - Colab dependency installation, exporter execution, W8A8 calibration/export и runtime validation ещё не запускались после исправления. Не считать конфликт закрытым на уровне реального Colab install до успешного повторного запуска ячейки установки.
 - Следующий шаг: открыть свежую версию notebook из ветки и повторно выполнить установочную ячейку; ожидаемые pins — `litert-torch==0.12.0`, `ai-edge-litert==2.5.0`, `litert-quantizer==0.13.0`.
 
+### Дополнительная синхронизация manifest/runtime
+- Экспортёр также закрепляет `litert-quantizer==0.13.0` в проверке toolchain и записывает manifest key `litert_quantizer`; старые package/import/version identifiers удалены из активного exporter path.
+- `VisDroneModelStore.kt` проверяет тот же ключ и версию `0.13.0`, чтобы новый Colab manifest принимался Test Lab и не отвергался старой проверкой `ai_edge_quantizer=0.10.1`.
+- Colab notebook закреплён на exporter source commit `3168effebffa2076f483597a2d2a2e441f0f938a`, содержащем новый import, package version и manifest schema.
+- Регрессионный тест проверяет новый pip pin, отсутствие старого package name и актуальный pinned source commit.
+- Текущий branch HEAD после этих синхронизаций проверяется отдельно; установка пакетов и запуск тестов/экспортёра ещё не подтверждены.
+
