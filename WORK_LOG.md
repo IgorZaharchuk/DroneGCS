@@ -1781,7 +1781,7 @@
 ## 2026-12-23 — GMC LK feature-count experiment: 400 → 128
 
 - По live USB telemetry Fold 7 baseline: GMC wall 25.12 ms, GPU LK 20.693 ms, 400 valid LK pairs; остальные параметры LK оставлены без изменений (WIN=21, WG128, tileMode=3, scalar loads, full 30 iterations).
-- В нативном Vulkan GMC изменён лимит materialized feature points с 400 до 128: selected-points buffers, per-frame point count и status string. Candidate ranking остаётся прежним (32768 candidates); shader selection dispatch теперь ровно 128 invocations.
+- В нативном Vulkan GMC изменён лимит materialized feature points с 400 до 128: selected-points buffers, per-frame point count и status string. Candidate ranking остаётся прежним (32768 candidates); shader selection dispatch теперь ровно 128 invocations. Vulkan selection dispatch использует 2 workgroups × 64 lanes.
 - Flow ABI сохраняет прежнюю раскладку: 5 float на пару, зарезервированный максимум 400 записей и диагностический хвост с offset 2000 floats. Это предотвращает смещение существующих GPU iteration metrics; в Rust/Kotlin передаются только фактические 128 пар.
 - Test Lab synthetic GMC benchmark и test-only Rust CPU reference синхронизированы на 128 точек. WIN=21, pyramid levels, LK iterations, sort mode, workgroup и tile cache не менялись.
 - Изменены: Vulkan native GMC, selection shader, synthetic benchmark, Rust test reference и этот журнал. Проверка на Fold 7 ещё не выполнялась; ожидается CI build и затем повторный live USB прогон с записью lkPoints, validLK, gmcWallMs, RANSAC inliers и tracking continuity.
