@@ -224,7 +224,7 @@ internal object VisDroneModelStore {
         require(toolchain.optString("ultralytics") == "8.4.90")
         require(toolchain.optString("litert_torch") == "0.12.0")
         require(toolchain.optString("ai_edge_litert") == "2.5.0")
-        require(toolchain.optString("ai_edge_quantizer") == "0.10.1")
+        require(toolchain.optString("litert_quantizer") == "0.13.0")
 
         val quantization = manifest.getJSONObject("quantization")
         require(quantization.optString("scheme") == "static_wi8_ai8") {
