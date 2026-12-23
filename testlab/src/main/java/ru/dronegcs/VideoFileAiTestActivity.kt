@@ -95,7 +95,7 @@ class VideoFileAiTestActivity : Activity() {
                             val trackIdsByClass = detections.filter { it.trackId != null }.groupBy({ it.classId }, { it.trackId!! }).mapValues { it.value.toSet() }
                             val candidateClasses = result.yoloCandidates.map { it.classId }.toSet()
                             cadence.onTrackingResult(timestampNs, trackIdsByClass, result.gmcMotionMagnitudePx, result.detectorExecuted, candidateClasses)
-                            runOnUiThread { overlay.setDetections(detections, result.sourceWidth, result.sourceHeight); status.text = "Video AI · decoded=$decoded · CV=$processed · YOLO=$detectorFrames · objects=${detections.size}\n${result.diagnostics.orEmpty()}" }
+                            runOnUiThread { overlay.setDetections(detections, result.sourceWidth, result.sourceHeight, result.sourceRotationDegrees); status.text = "Video AI · decoded=$decoded · CV=$processed · YOLO=$detectorFrames · objects=${detections.size}\n${result.diagnostics.orEmpty()}" }
                             if (processed == 1L || processed % 25L == 0L) {
                                 AppFileLogger.log(this, "video_file_ai_sample", "decoded=$decoded; cv_frames=$processed; yolo_frames=$detectorFrames; pts_us=$ptsUs; detector_executed=${result.detectorExecuted}; stable=${cadence.isStableTracking()}; gmc_motion_px=${result.gmcMotionMagnitudePx}; candidate_classes=${candidateClasses.sorted()}; track_classes=${trackIdsByClass.keys.sorted()}; objects=${detections.size}; frame=${result.sourceWidth}x${result.sourceHeight}; diagnostics=${result.diagnostics.orEmpty()}")
                             }
@@ -127,16 +127,26 @@ private class VideoDetectionOverlay(context: android.content.Context) : View(con
     @Volatile private var detections: List<Detection> = emptyList()
     @Volatile private var frameWidth = 0
     @Volatile private var frameHeight = 0
-    fun setDetections(items: List<Detection>, width: Int, height: Int) { detections = items; frameWidth = width; frameHeight = height; postInvalidate() }
+    @Volatile private var rotationDegrees = 0
+    fun setDetections(items: List<Detection>, width: Int, height: Int, rotation: Int = 0) { detections = items; frameWidth = width; frameHeight = height; rotationDegrees = ((rotation % 360) + 360) % 360; postInvalidate() }
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (frameWidth <= 0 || frameHeight <= 0) return
-        val scale = maxOf(width.toFloat() / frameWidth, height.toFloat() / frameHeight)
-        val ox = (width - frameWidth * scale) / 2f
-        val oy = (height - frameHeight * scale) / 2f
+        val rotated = rotationDegrees == 90 || rotationDegrees == 270
+        val displayWidth = if (rotated) frameHeight.toFloat() else frameWidth.toFloat()
+        val displayHeight = if (rotated) frameWidth.toFloat() else frameHeight.toFloat()
+        val scale = minOf(width / displayWidth, height / displayHeight)
+        val ox = (width - displayWidth * scale) / 2f
+        val oy = (height - displayHeight * scale) / 2f
         detections.forEach { d ->
             val b = d.box
-            val rect = RectF(ox + b.left * frameWidth * scale, oy + b.top * frameHeight * scale, ox + b.right * frameWidth * scale, oy + b.bottom * frameHeight * scale)
+            val coords = when (rotationDegrees) {
+                90 -> floatArrayOf(1f - b.bottom, b.left, 1f - b.top, b.right)
+                180 -> floatArrayOf(1f - b.right, 1f - b.bottom, 1f - b.left, 1f - b.top)
+                270 -> floatArrayOf(b.top, 1f - b.right, b.bottom, 1f - b.left)
+                else -> floatArrayOf(b.left, b.top, b.right, b.bottom)
+            }
+            val rect = RectF(ox + coords[0] * displayWidth * scale, oy + coords[1] * displayHeight * scale, ox + coords[2] * displayWidth * scale, oy + coords[3] * displayHeight * scale)
             canvas.drawRect(rect, boxPaint)
             val label = "${d.label} ${(d.confidence * 100).toInt()}%" + (d.trackId?.let { " #$it" } ?: "")
             val top = (rect.top - textPaint.textSize - 8f).coerceAtLeast(0f)
