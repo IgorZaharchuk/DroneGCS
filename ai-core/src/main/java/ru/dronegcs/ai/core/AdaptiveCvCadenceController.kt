@@ -24,7 +24,7 @@ class AdaptiveCvCadenceController(
     init {
         require(searchTrackerIntervalNs > 0L && stableTrackerIntervalNs >= searchTrackerIntervalNs)
         require(searchDetectorIntervalNs > 0L && stableDetectorIntervalNs >= searchDetectorIntervalNs)
-        require(stableAfterNs > 0L)
+        require(stableAfterNs > 0L && motionBoostThresholdPx > 0f && motionBoostHoldNs > 0L)
     }
 
     @Synchronized
@@ -79,6 +79,7 @@ class AdaptiveCvCadenceController(
         lastDetectionNs = 0L
         stableSinceNs = 0L
         stableTracking = false
+        boostUntilNs = 0L
     }
 
     fun isStableTracking(): Boolean = stableTracking
