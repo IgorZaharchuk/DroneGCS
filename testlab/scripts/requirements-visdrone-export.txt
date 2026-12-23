@@ -3,5 +3,5 @@
 ultralytics==8.4.90
 litert-torch==0.12.0
 ai-edge-litert==2.5.0
-ai-edge-quantizer==0.10.1
+litert-quantizer==0.13.0
 Pillow==12.1.0
