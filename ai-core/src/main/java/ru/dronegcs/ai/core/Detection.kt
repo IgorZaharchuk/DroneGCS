@@ -18,6 +18,7 @@ data class Detection(
     val label: String,
     val confidence: Float,
     val box: NormalizedBox,
+    val trackId: Long? = null,
 )
 
 data class InferenceResult(

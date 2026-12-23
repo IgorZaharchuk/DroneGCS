@@ -22,6 +22,7 @@ class LatestFrameProcessor(
     private val preprocessExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "dronegcs-ai-preprocess").apply { isDaemon = true }
     },
+    private val stopOnError: Boolean = false,
 ) : AutoCloseable {
     private val lock = Any()
     private val pipelinedDetector = detector as? PipelinedDetector
@@ -177,6 +178,7 @@ class LatestFrameProcessor(
             } catch (error: Throwable) {
                 failedFrames++
                 onErrorSafely(error)
+                if (stopOnError) closeAsync()
             } finally {
                 try {
                     frame.close()

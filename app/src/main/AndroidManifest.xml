@@ -15,6 +15,7 @@
 
         <activity
             android:name=".CameraAiTestActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="false" />
 
         <activity

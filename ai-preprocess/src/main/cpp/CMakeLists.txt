@@ -25,7 +25,122 @@ add_custom_command(
     DEPENDS ${VULKAN_SMOKE_SHADER} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py
     VERBATIM
 )
-add_custom_target(dronegcs_vulkan_shaders DEPENDS ${VULKAN_SMOKE_HEADER} ${VULKAN_YUV_HEADER})
+set(VULKAN_GMC_CORNER_SHADER ${CMAKE_CURRENT_SOURCE_DIR}/shaders/vulkan_gmc_corner_response.comp)
+set(VULKAN_GMC_CORNER_SPV ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_corner_response.comp.spv)
+set(VULKAN_GMC_CORNER_HEADER ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_corner_response_spv.h)
+add_custom_command(
+    OUTPUT ${VULKAN_GMC_CORNER_HEADER}
+    COMMAND ${GLSLC_EXECUTABLE} --target-env=vulkan1.0 -O ${VULKAN_GMC_CORNER_SHADER} -o ${VULKAN_GMC_CORNER_SPV}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py
+            ${VULKAN_GMC_CORNER_SPV} ${VULKAN_GMC_CORNER_HEADER} VulkanGmcCornerResponseSpirv
+    DEPENDS ${VULKAN_GMC_CORNER_SHADER} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py
+    VERBATIM
+)
+
+set(VULKAN_GMC_HALF_SHADER ${CMAKE_CURRENT_SOURCE_DIR}/shaders/vulkan_gmc_half_gray.comp)
+set(VULKAN_GMC_HALF_SPV ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_half_gray.comp.spv)
+set(VULKAN_GMC_HALF_HEADER ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_half_gray_spv.h)
+add_custom_command(
+    OUTPUT ${VULKAN_GMC_HALF_HEADER}
+    COMMAND ${GLSLC_EXECUTABLE} --target-env=vulkan1.0 -O ${VULKAN_GMC_HALF_SHADER} -o ${VULKAN_GMC_HALF_SPV}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py
+            ${VULKAN_GMC_HALF_SPV} ${VULKAN_GMC_HALF_HEADER} VulkanGmcHalfGraySpirv
+    DEPENDS ${VULKAN_GMC_HALF_SHADER} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py
+    VERBATIM
+)
+set(VULKAN_GMC_COMPACT_SHADER ${CMAKE_CURRENT_SOURCE_DIR}/shaders/vulkan_gmc_corner_compact.comp)
+set(VULKAN_GMC_COMPACT_SPV ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_corner_compact.comp.spv)
+set(VULKAN_GMC_COMPACT_HEADER ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_corner_compact_spv.h)
+add_custom_command(
+    OUTPUT ${VULKAN_GMC_COMPACT_HEADER}
+    COMMAND ${GLSLC_EXECUTABLE} --target-env=vulkan1.0 -O ${VULKAN_GMC_COMPACT_SHADER} -o ${VULKAN_GMC_COMPACT_SPV}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py
+            ${VULKAN_GMC_COMPACT_SPV} ${VULKAN_GMC_COMPACT_HEADER} VulkanGmcCornerCompactSpirv
+    DEPENDS ${VULKAN_GMC_COMPACT_SHADER} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py
+    VERBATIM
+)
+set(VULKAN_GMC_PYRDOWN_SHADER ${CMAKE_CURRENT_SOURCE_DIR}/shaders/vulkan_gmc_pyrdown.comp)
+set(VULKAN_GMC_PYRDOWN_SPV ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_pyrdown.comp.spv)
+set(VULKAN_GMC_PYRDOWN_HEADER ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_pyrdown_spv.h)
+add_custom_command(
+    OUTPUT ${VULKAN_GMC_PYRDOWN_HEADER}
+    COMMAND ${GLSLC_EXECUTABLE} --target-env=vulkan1.0 -O ${VULKAN_GMC_PYRDOWN_SHADER} -o ${VULKAN_GMC_PYRDOWN_SPV}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py
+            ${VULKAN_GMC_PYRDOWN_SPV} ${VULKAN_GMC_PYRDOWN_HEADER} VulkanGmcPyrdownSpirv
+    DEPENDS ${VULKAN_GMC_PYRDOWN_SHADER} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py
+    VERBATIM
+)
+set(VULKAN_GMC_SCHARR_SHADER ${CMAKE_CURRENT_SOURCE_DIR}/shaders/vulkan_gmc_scharr.comp)
+set(VULKAN_GMC_SCHARR_SPV ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_scharr.comp.spv)
+set(VULKAN_GMC_SCHARR_HEADER ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_scharr_spv.h)
+add_custom_command(
+    OUTPUT ${VULKAN_GMC_SCHARR_HEADER}
+    COMMAND ${GLSLC_EXECUTABLE} --target-env=vulkan1.0 -O ${VULKAN_GMC_SCHARR_SHADER} -o ${VULKAN_GMC_SCHARR_SPV}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py
+            ${VULKAN_GMC_SCHARR_SPV} ${VULKAN_GMC_SCHARR_HEADER} VulkanGmcScharrSpirv
+    DEPENDS ${VULKAN_GMC_SCHARR_SHADER} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py
+    VERBATIM
+)
+
+set(VULKAN_GMC_SORT_SHADER ${CMAKE_CURRENT_SOURCE_DIR}/shaders/vulkan_gmc_candidate_sort.comp)
+set(VULKAN_GMC_SORT_SPV ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_candidate_sort.comp.spv)
+set(VULKAN_GMC_SORT_HEADER ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_candidate_sort_spv.h)
+add_custom_command(OUTPUT ${VULKAN_GMC_SORT_HEADER}
+    COMMAND ${GLSLC_EXECUTABLE} --target-env=vulkan1.0 -O ${VULKAN_GMC_SORT_SHADER} -o ${VULKAN_GMC_SORT_SPV}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py ${VULKAN_GMC_SORT_SPV} ${VULKAN_GMC_SORT_HEADER} VulkanGmcCandidateSortSpirv
+    DEPENDS ${VULKAN_GMC_SORT_SHADER} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py VERBATIM)
+
+set(VULKAN_GMC_SORT_LOCAL_SHADER ${CMAKE_CURRENT_SOURCE_DIR}/shaders/vulkan_gmc_candidate_sort_local.comp)
+set(VULKAN_GMC_SORT_LOCAL_SPV ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_candidate_sort_local.comp.spv)
+set(VULKAN_GMC_SORT_LOCAL_HEADER ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_candidate_sort_local_spv.h)
+add_custom_command(OUTPUT ${VULKAN_GMC_SORT_LOCAL_HEADER}
+    COMMAND ${GLSLC_EXECUTABLE} --target-env=vulkan1.0 -O ${VULKAN_GMC_SORT_LOCAL_SHADER} -o ${VULKAN_GMC_SORT_LOCAL_SPV}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py ${VULKAN_GMC_SORT_LOCAL_SPV} ${VULKAN_GMC_SORT_LOCAL_HEADER} VulkanGmcCandidateSortLocalSpirv
+    DEPENDS ${VULKAN_GMC_SORT_LOCAL_SHADER} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py VERBATIM)
+set(VULKAN_GMC_SELECT_SHADER ${CMAKE_CURRENT_SOURCE_DIR}/shaders/vulkan_gmc_candidate_select.comp)
+set(VULKAN_GMC_SELECT_SPV ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_candidate_select.comp.spv)
+set(VULKAN_GMC_SELECT_HEADER ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_candidate_select_spv.h)
+add_custom_command(OUTPUT ${VULKAN_GMC_SELECT_HEADER}
+    COMMAND ${GLSLC_EXECUTABLE} --target-env=vulkan1.0 -O ${VULKAN_GMC_SELECT_SHADER} -o ${VULKAN_GMC_SELECT_SPV}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py ${VULKAN_GMC_SELECT_SPV} ${VULKAN_GMC_SELECT_HEADER} VulkanGmcCandidateSelectSpirv
+    DEPENDS ${VULKAN_GMC_SELECT_SHADER} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py VERBATIM)
+
+set(VULKAN_GMC_LK_SHADER ${CMAKE_CURRENT_SOURCE_DIR}/shaders/vulkan_gmc_lk.comp)
+set(VULKAN_GMC_LK_SPV ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_lk.comp.spv)
+set(VULKAN_GMC_LK_HEADER ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_lk_spv.h)
+add_custom_command(
+    OUTPUT ${VULKAN_GMC_LK_HEADER}
+    COMMAND ${GLSLC_EXECUTABLE} --target-env=vulkan1.0 -O ${VULKAN_GMC_LK_SHADER} -o ${VULKAN_GMC_LK_SPV}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py
+            ${VULKAN_GMC_LK_SPV} ${VULKAN_GMC_LK_HEADER} VulkanGmcLkSpirv
+    DEPENDS ${VULKAN_GMC_LK_SHADER} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py
+    VERBATIM
+)
+set(VULKAN_GMC_LK_32_SPV ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_lk_32.comp.spv)
+set(VULKAN_GMC_LK_32_HEADER ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_lk_32_spv.h)
+add_custom_command(OUTPUT ${VULKAN_GMC_LK_32_HEADER}
+    COMMAND ${GLSLC_EXECUTABLE} --target-env=vulkan1.0 -O -DGMC_LK_LOCAL_SIZE=32 ${VULKAN_GMC_LK_SHADER} -o ${VULKAN_GMC_LK_32_SPV}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py ${VULKAN_GMC_LK_32_SPV} ${VULKAN_GMC_LK_32_HEADER} VulkanGmcLk32Spirv
+    DEPENDS ${VULKAN_GMC_LK_SHADER} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py VERBATIM)
+set(VULKAN_GMC_LK_128_SPV ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_lk_128.comp.spv)
+set(VULKAN_GMC_LK_128_HEADER ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_lk_128_spv.h)
+add_custom_command(OUTPUT ${VULKAN_GMC_LK_128_HEADER}
+    COMMAND ${GLSLC_EXECUTABLE} --target-env=vulkan1.0 -O -DGMC_LK_LOCAL_SIZE=128 ${VULKAN_GMC_LK_SHADER} -o ${VULKAN_GMC_LK_128_SPV}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py ${VULKAN_GMC_LK_128_SPV} ${VULKAN_GMC_LK_128_HEADER} VulkanGmcLk128Spirv
+    DEPENDS ${VULKAN_GMC_LK_SHADER} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py VERBATIM)
+
+set(VULKAN_GMC_LK_SUBGROUP_SHADER ${CMAKE_CURRENT_SOURCE_DIR}/shaders/vulkan_gmc_lk_subgroup.comp)
+set(VULKAN_GMC_LK_SUBGROUP_SPV ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_lk_subgroup.comp.spv)
+set(VULKAN_GMC_LK_SUBGROUP_HEADER ${CMAKE_CURRENT_BINARY_DIR}/vulkan_gmc_lk_subgroup_spv.h)
+add_custom_command(
+    OUTPUT ${VULKAN_GMC_LK_SUBGROUP_HEADER}
+    COMMAND ${GLSLC_EXECUTABLE} --target-env=vulkan1.1 -O ${VULKAN_GMC_LK_SUBGROUP_SHADER} -o ${VULKAN_GMC_LK_SUBGROUP_SPV}
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py
+            ${VULKAN_GMC_LK_SUBGROUP_SPV} ${VULKAN_GMC_LK_SUBGROUP_HEADER} VulkanGmcLkSubgroupSpirv
+    DEPENDS ${VULKAN_GMC_LK_SUBGROUP_SHADER} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py
+    VERBATIM
+)
+add_custom_target(dronegcs_vulkan_shaders DEPENDS ${VULKAN_SMOKE_HEADER} ${VULKAN_YUV_HEADER} ${VULKAN_GMC_CORNER_HEADER} ${VULKAN_GMC_HALF_HEADER} ${VULKAN_GMC_COMPACT_HEADER} ${VULKAN_GMC_SORT_HEADER} ${VULKAN_GMC_SORT_LOCAL_HEADER} ${VULKAN_GMC_SELECT_HEADER} ${VULKAN_GMC_PYRDOWN_HEADER} ${VULKAN_GMC_SCHARR_HEADER} ${VULKAN_GMC_LK_HEADER} ${VULKAN_GMC_LK_32_HEADER} ${VULKAN_GMC_LK_128_HEADER} ${VULKAN_GMC_LK_SUBGROUP_HEADER})
 
 add_library(dronegcs_yuv_preprocess SHARED yuv_preprocessor.cpp nv21_preprocessor.cpp yolo_score_reducer.cpp vulkan_compute_backend.cpp vulkan_yuv_preprocessor.cpp)
 add_dependencies(dronegcs_yuv_preprocess dronegcs_vulkan_shaders)

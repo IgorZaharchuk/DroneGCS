@@ -1,6 +1,6 @@
 package ru.dronegcs.ai.backend.litert
 
-object Yolo11CocoLabels {
+object CocoLabels {
     val names = """
         person
         bicycle

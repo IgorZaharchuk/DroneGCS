@@ -1,0 +1,28 @@
+#version 450
+// GPU threshold + 3x3 local-max selection. Results are compact (score,index)
+// records; host code performs the final strongest-400 partial selection.
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+layout(set=0,binding=0,std430) readonly buffer CornerScores { uint scores[]; } src;
+layout(set=0,binding=1,std430) readonly buffer GlobalMaximum { uint maximumBits; } maximum;
+layout(set=0,binding=2,std430) buffer Candidates { uvec2 values[]; } dst;
+layout(set=0,binding=3,std430) buffer CandidateCount { uint count; } counter;
+layout(push_constant) uniform Params { int width; int height; int stride; } p;
+const uint MAX_COMPACT_CANDIDATES = 32768u;
+
+void main() {
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if (q.x <= 0 || q.y <= 0 || q.x >= p.width - 1 || q.y >= p.height - 1) return;
+    uint scoreBits = src.scores[q.y * p.stride + q.x];
+    float score = uintBitsToFloat(scoreBits);
+    float floorScore = uintBitsToFloat(maximum.maximumBits) * 0.01;
+    if (!(score > floorScore)) return;
+    for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+            if (dx == 0 && dy == 0) continue;
+            uint neighborBits = src.scores[(q.y + dy) * p.stride + q.x + dx];
+            if (uintBitsToFloat(neighborBits) > score) return;
+        }
+    }
+    uint slot = atomicAdd(counter.count, 1u);
+    if (slot < MAX_COMPACT_CANDIDATES) dst.values[slot] = uvec2(scoreBits, uint(q.y * p.width + q.x));
+}

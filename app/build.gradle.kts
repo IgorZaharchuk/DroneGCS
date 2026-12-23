@@ -1,3 +1,8 @@
+import com.android.build.api.dsl.ApplicationExtension
+import org.gradle.api.file.RelativePath
+import org.gradle.api.tasks.Sync
+import org.gradle.api.tasks.Exec
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -6,8 +11,12 @@ plugins {
 
 val qnnLibsDir = providers.gradleProperty("npu.libs").orNull?.takeIf { it.isNotBlank() }
 val qnnStage = layout.buildDirectory.dir("qnnJniLibs")
+val trackerRustDir = rootProject.layout.projectDirectory.dir("testlab/tracker-rust")
+val trackerRustTarget = layout.buildDirectory.dir("trackerRustTarget")
+val trackerJniStage = layout.buildDirectory.dir("trackerRustJniLibs")
 
-android {
+val androidExtension = extensions.getByType<ApplicationExtension>()
+androidExtension.apply {
     namespace = "ru.dronegcs"
     compileSdk = 37
     compileSdkMinor = 2
@@ -37,13 +46,14 @@ android {
         }
     }
 
+    sourceSets["main"].jniLibs.srcDir(trackerJniStage)
     if (qnnLibsDir != null) {
         sourceSets["main"].jniLibs.srcDir(qnnStage.get().asFile)
     }
 }
 
 if (qnnLibsDir != null) {
-    val stageQnnLibs by tasks.registering(Sync::class) {
+    val stageQnnLibs = tasks.register<Sync>("stageQnnLibs") {
         from(qnnLibsDir) {
             include("**/libQnn*.so")
             eachFile { relativePath = RelativePath(true, name) }
@@ -53,6 +63,28 @@ if (qnnLibsDir != null) {
     }
     tasks.named("preBuild") { dependsOn(stageQnnLibs) }
 }
+
+val trackerRustLinker = androidComponents.sdkComponents.ndkDirectory.map {
+    it.file("toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang").asFile
+}
+
+val buildProductionUltralyticsTracker = tasks.register<Exec>("buildProductionUltralyticsTracker") {
+    group = "build"
+    description = "Build the production Ultralytics tracker JNI library for Android arm64"
+    workingDir(trackerRustDir.asFile)
+    environment("CARGO_TARGET_DIR", trackerRustTarget.get().asFile.absolutePath)
+    environment("CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER", trackerRustLinker.get().absolutePath)
+    commandLine("cargo", "build", "--release", "--target", "aarch64-linux-android")
+    inputs.files(fileTree(trackerRustDir) { exclude("target/**") })
+    outputs.file(trackerJniStage.map { it.file("arm64-v8a/libdronegcs_ultralytics_tracker.so") })
+    doLast {
+        copy {
+            from(trackerRustTarget.get().file("aarch64-linux-android/release/libdronegcs_ultralytics_tracker.so"))
+            into(trackerJniStage.get().dir("arm64-v8a").asFile)
+        }
+    }
+}
+tasks.named("preBuild") { dependsOn(buildProductionUltralyticsTracker) }
 
 dependencies {
     androidTestImplementation("junit:junit:4.13.2")

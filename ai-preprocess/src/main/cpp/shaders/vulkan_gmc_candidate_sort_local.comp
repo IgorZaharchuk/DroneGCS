@@ -1,0 +1,49 @@
+#version 450
+// Fuses the 2..256 bitonic network (or the <=128 merge tail) inside one
+// 256-lane workgroup. Only cross-workgroup compare distances remain global.
+layout(local_size_x=256,local_size_y=1,local_size_z=1) in;
+layout(set=0,binding=0,std430) buffer Candidates { uvec2 values[]; } data;
+layout(push_constant) uniform Params {
+    uint stageSize;
+    uint descending;
+    uint mode; // 0 = initial local sort; 1 = local merge tail after global compares
+} p;
+shared uvec2 tile[256];
+bool lessKey(uvec2 a,uvec2 b){
+    return a.x<b.x||(a.x==b.x&&a.y<b.y);
+}
+void compareAndSwap(uint lane,uint partner,bool ascending){
+    uvec2 a=tile[lane],b=tile[partner];
+    bool swapPair=ascending?lessKey(b,a):lessKey(a,b);
+    if(swapPair){tile[lane]=b;tile[partner]=a;}
+}
+void main(){
+    uint lane=gl_LocalInvocationID.x;
+    uint base=gl_WorkGroupID.x*256u;
+    uint globalIndex=base+lane;
+    tile[lane]=data.values[globalIndex];
+    barrier();
+
+    if(p.mode==0u){
+        for(uint stageSize=2u;stageSize<=256u;stageSize<<=1u){
+            for(uint distance=stageSize>>1u;distance>0u;distance>>=1u){
+                uint partner=lane^distance;
+                if(partner>lane){
+                    bool ascending=((globalIndex&stageSize)==0u)!=(p.descending!=0u);
+                    compareAndSwap(lane,partner,ascending);
+                }
+                barrier();
+            }
+        }
+    }else{
+        for(uint distance=128u;distance>0u;distance>>=1u){
+            uint partner=lane^distance;
+            if(partner>lane){
+                bool ascending=((globalIndex&p.stageSize)==0u)!=(p.descending!=0u);
+                compareAndSwap(lane,partner,ascending);
+            }
+            barrier();
+        }
+    }
+    data.values[globalIndex]=tile[lane];
+}

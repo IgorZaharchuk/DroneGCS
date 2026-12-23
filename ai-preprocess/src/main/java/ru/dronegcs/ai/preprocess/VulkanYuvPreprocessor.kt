@@ -91,6 +91,70 @@ object VulkanYuvPreprocessor {
         output,targetWidth,targetHeight,padValue,
     )
 
+    fun resetGmcHistory() { if (NativeYuvPreprocessor.available) nativeResetGmcHistory() }
+
+    private external fun nativeResetGmcHistory()
+
+    fun gmcStatus(): String = if (NativeYuvPreprocessor.available) nativeGmcStatus() else "UNAVAILABLE | Native preprocessing library unavailable"
+
+    private external fun nativeGmcStatus(): String
+
+    /** Last completed GMC dispatch: GPU timestamp intervals, not CPU wall-clock estimates. */
+    fun gmcTimingInfo(): String = if (NativeYuvPreprocessor.available) nativeGmcTimingInfo() else "gpuTimestamp=unavailable"
+
+    private external fun nativeGmcTimingInfo(): String
+
+    /** GMC selector: 0 = reference bitonic; 1 = fused 256-lane workgroup bitonic. */
+    fun setGmcSortMode(mode: Int): Boolean = mode in 0..1 && NativeYuvPreprocessor.available && nativeSetGmcSortMode(mode)
+
+    private external fun nativeSetGmcSortMode(mode: Int): Boolean
+
+    /** GMC LK reduction: 0 = shared-tree; 1 = Vulkan subgroup arithmetic. */
+    fun setGmcLkMode(mode: Int): Boolean = mode in 0..1 && NativeYuvPreprocessor.available && nativeSetGmcLkMode(mode)
+
+    private external fun nativeSetGmcLkMode(mode: Int): Boolean
+
+    /** GMC tile cache: 1 = full refresh; 2 = same-origin reuse; 3 = reuse plus incremental one-pixel shift. */
+    fun setGmcLkTileMode(mode: Int): Boolean =
+        mode in 1..3 && NativeYuvPreprocessor.available && nativeSetGmcLkTileMode(mode)
+
+    private external fun nativeSetGmcLkTileMode(mode: Int): Boolean
+
+    /** Select the shared-tree LK workgroup variant. */
+    fun setGmcLkWorkgroupSize(size: Int): Boolean =
+        size in setOf(32, 64, 128) && NativeYuvPreprocessor.available && nativeSetGmcLkWorkgroupSize(size)
+
+    private external fun nativeSetGmcLkWorkgroupSize(size: Int): Boolean
+
+    /** Enable aligned uvec4 reads while loading the shared LK tile. */
+    fun setGmcLkVectorizedLoads(enabled: Boolean): Boolean =
+        NativeYuvPreprocessor.available && nativeSetGmcLkVectorizedLoads(enabled)
+
+    private external fun nativeSetGmcLkVectorizedLoads(enabled: Boolean): Boolean
+
+    /** Enable convergence-based LK early exit. */
+    fun setGmcLkEarlyExit(enabled: Boolean): Boolean =
+        NativeYuvPreprocessor.available && nativeSetGmcLkEarlyExit(enabled)
+
+    private external fun nativeSetGmcLkEarlyExit(enabled: Boolean): Boolean
+
+    /**
+     * GPU-only corner top-400 and pyramidal LK. CPU receives only the final
+     * compact flow records required by Rust similarity RANSAC.
+     * Returns valid flow count, or -1 on failure.
+     */
+    fun processGmcFrameDirect(
+        luma: ByteBuffer, offset: Int, limit: Int, rowStride: Int,
+        width: Int, height: Int, flowOutput: FloatArray,
+    ): Int = if (NativeYuvPreprocessor.available && luma.isDirect && flowOutput.size >= 2000) {
+        nativeProcessGmcFrameDirect(luma, offset, limit, rowStride, width, height, flowOutput)
+    } else -1
+
+    private external fun nativeProcessGmcFrameDirect(
+        input: ByteBuffer, offset: Int, limit: Int, rowStride: Int,
+        width: Int, height: Int, flowOutput: FloatArray,
+    ): Int
+
     private external fun nativeProcessNv21Direct(
         input: ByteBuffer, inputOffset: Int, inputLimit: Int, rowStride: Int,
         width: Int, height: Int, rotationDegrees: Int,
@@ -173,6 +237,33 @@ object VulkanYuvPreprocessor {
     }
 
     /**
+     * Initializes a strict FastRPC HTP session for a research model with detection and P3 outputs.
+     * This is isolated from the production one-output detector session.
+     */
+    fun initializeFastRpcReducedCopyHtpSessionWithP3(
+        modelPath: String,
+        nativeLibraryDir: String,
+        inputSize: Int = 960,
+        vtcmSizeMb: Int = -1,
+    ): String {
+        require(vtcmSizeMb == -1 || vtcmSizeMb == 0 || vtcmSizeMb == 8) {
+            "Supported VTCM profiles are MAX, default or 8 MiB"
+        }
+        return if (NativeYuvPreprocessor.available) {
+            nativeInitFastRpcReducedCopyHtpSessionWithP3(modelPath, nativeLibraryDir, inputSize, vtcmSizeMb)
+        } else {
+            "UNSUPPORTED | Native preprocessing library unavailable"
+        }
+    }
+
+    /**
+     * Samples four P3 feature-map points per detection from the most recent HTP inference.
+     * Coordinates are in the 120x120 stride-8 feature grid; output is [detection, point, channel].
+     */
+    fun sampleP3Features(points: FloatArray, features: FloatArray): String =
+        nativeSampleP3Features(points, features)
+
+    /**
      * NV21 direct buffer -> Vulkan CHW FP32 -> one memcpy into persistent HTP shared input
      * -> HTP inference -> output tensor. The returned string contains native stage timings.
      */
@@ -192,6 +283,22 @@ object VulkanYuvPreprocessor {
         rotationDegrees, outputSize, padValue, output,
     )
 
+    /** Three CameraX YUV420 planes -> Vulkan CHW FP32 -> one FastRPC HTP input copy. */
+    fun runReducedCopyYuv420Htp(
+        yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
+        uBuffer: ByteBuffer, uPosition: Int, uLimit: Int, uRowStride: Int, uPixelStride: Int,
+        vBuffer: ByteBuffer, vPosition: Int, vLimit: Int, vRowStride: Int, vPixelStride: Int,
+        width: Int, height: Int, rotationDegrees: Int, outputSize: Int, output: FloatArray,
+        padValue: Float = 114f / 255f,
+    ): String = if (listOf(yBuffer, uBuffer, vBuffer).all { it.isDirect }) {
+        nativeRunReducedCopyYuv420Htp(
+            yBuffer,yPosition,yLimit,yRowStride,yPixelStride,
+            uBuffer,uPosition,uLimit,uRowStride,uPixelStride,
+            vBuffer,vPosition,vLimit,vRowStride,vPixelStride,
+            width,height,rotationDegrees,outputSize,padValue,output,
+        )
+    } else "FAIL | YUV420 planes must be direct ByteBuffers"
+
     private external fun nativeInitReducedCopyHtpSession(
         modelPath: String, nativeLibraryDir: String, inputSize: Int, vtcmSizeMb: Int,
     ): String
@@ -200,8 +307,24 @@ object VulkanYuvPreprocessor {
         modelPath: String, nativeLibraryDir: String, inputSize: Int, vtcmSizeMb: Int,
     ): String
 
+    private external fun nativeInitFastRpcReducedCopyHtpSessionWithP3(
+        modelPath: String, nativeLibraryDir: String, inputSize: Int, vtcmSizeMb: Int,
+    ): String
+
+    private external fun nativeSampleP3Features(
+        points: FloatArray, features: FloatArray,
+    ): String
+
     private external fun nativeRunReducedCopyNv21Htp(
         input: ByteBuffer, inputOffset: Int, inputLimit: Int, rowStride: Int,
+        width: Int, height: Int, rotationDegrees: Int, inputSize: Int,
+        padValue: Float, output: FloatArray,
+    ): String
+
+    private external fun nativeRunReducedCopyYuv420Htp(
+        yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
+        uBuffer: ByteBuffer, uPosition: Int, uLimit: Int, uRowStride: Int, uPixelStride: Int,
+        vBuffer: ByteBuffer, vPosition: Int, vLimit: Int, vRowStride: Int, vPixelStride: Int,
         width: Int, height: Int, rotationDegrees: Int, inputSize: Int,
         padValue: Float, output: FloatArray,
     ): String

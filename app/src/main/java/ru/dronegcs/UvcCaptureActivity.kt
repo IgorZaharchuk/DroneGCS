@@ -42,8 +42,8 @@ import com.jiangdg.ausbc.widget.AspectRatioTextureView
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.ArrayDeque
-import ru.dronegcs.ai.backend.litert.Yolo11nReducedCopyDetector
-import ru.dronegcs.ai.backend.litert.Yolo26nReducedCopyDetector
+import java.util.Locale
+import ru.dronegcs.ai.backend.litert.TrackedYoloDetector
 import ru.dronegcs.ai.core.FramePlane
 import ru.dronegcs.ai.core.LatestFrameProcessor
 import ru.dronegcs.ai.core.PixelFormat
@@ -219,6 +219,7 @@ class UvcCaptureActivity : FragmentActivity() {
     }
 
     private fun handleUvcDeviceDetached() {
+        AppFileLogger.log(this, "uvc_device_detached", "active_device_id=$activeUsbDeviceId", "WARN")
         invalidatePendingCameraWork()
         activeUsbDeviceId = null
         val cameraFragment = supportFragmentManager.findFragmentByTag(CAMERA_TAG)
@@ -232,6 +233,7 @@ class UvcCaptureActivity : FragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppFileLogger.log(this, "uvc_activity_lifecycle", "state=created")
 
         applyImmersiveMode()
 
@@ -326,6 +328,7 @@ class UvcCaptureActivity : FragmentActivity() {
             return
         }
 
+        AppFileLogger.log(this, "uvc_device_selected", "device_id=${device.deviceId}; vid=%04X; pid=%04X; permission=${usbManager.hasPermission(device)}".format(device.vendorId, device.productId))
         if (usbManager.hasPermission(device)) {
             showCameraFragment(requestGeneration, device.deviceId)
             return
@@ -373,6 +376,7 @@ class UvcCaptureActivity : FragmentActivity() {
             return
         }
         activeUsbDeviceId = expectedDeviceId
+        AppFileLogger.log(this, "uvc_session_open_requested", "device_id=$expectedDeviceId; format=$FORMAT_MJPEG; target=1920x1080@60")
         statusOverlay.visibility = View.GONE
         // Start with MJPEG, then retry YUY2/YUYV if no frames arrive.
         // AUSBC may silently fall back internally; do not persist an unverified transport format.
@@ -390,10 +394,12 @@ class UvcCaptureActivity : FragmentActivity() {
             else -> null
         }
         if (nextFormat == null) {
+            AppFileLogger.log(this, "uvc_format_negotiation_failed", "format=$currentFormat; reason=$reason", "ERROR")
             statusText.text = "Automatic UVC setup failed. Last attempt: $reason"
             return
         }
 
+        AppFileLogger.log(this, "uvc_format_retry", "from=$currentFormat; to=$nextFormat; reason=$reason", "WARN")
         statusText.text = "MJPEG did not produce frames. Retrying with YUY2/YUYV…"
         preferences.edit().putString(KEY_ACTIVE_FORMAT, nextFormat).apply()
         pendingFormatRetry?.let(mainHandler::removeCallbacks)
@@ -422,6 +428,7 @@ class UvcCaptureActivity : FragmentActivity() {
     }
 
     override fun onDestroy() {
+        AppFileLogger.log(this, "uvc_activity_lifecycle", "state=destroyed; active_device_id=$activeUsbDeviceId")
         invalidatePendingCameraWork()
         if (permissionReceiverRegistered) {
             unregisterReceiver(permissionReceiver)
@@ -455,12 +462,9 @@ class UvcCaptureFragment : CameraFragment() {
     private lateinit var aiStatsText: TextView
     private lateinit var detectionOverlay: UvcDetectionOverlayView
     private lateinit var copyDiagnosticsButton: Button
-    private lateinit var modelSwitchButton: Button
     private var latestAiReport = "USB AI: waiting for frames…"
     @Volatile private var aiFrameProcessor: LatestFrameProcessor? = null
     @Volatile private var aiModelGeneration = 0
-    @Volatile private var aiModelSwitching = false
-    private var activeAiModel = MODEL_YOLO11
     private val aiResultCount = AtomicLong(0)
     @Volatile private var aiLastResultAtMs = 0L
     @Volatile private var aiLastResultCount = 0L
@@ -474,6 +478,8 @@ class UvcCaptureFragment : CameraFragment() {
     @Volatile private var lastFrameSize = 0
     @Volatile private var lastFrameFormat = "—"
     private var lastDisplayedFrameCount = 0L
+    private var lastFileLogAtMs = 0L
+    private var lastAiFileLogAtMs = 0L
     private var lastDisplayedAt = 0L
     @Volatile private var testStartedAtMs = 0L
     private var lastCpuSampleAtMs = 0L
@@ -508,11 +514,17 @@ class UvcCaptureFragment : CameraFragment() {
             val receivedCount = frameCount.incrementAndGet()
             if (receivedCount == 1L) {
                 testStartedAtMs = SystemClock.elapsedRealtime()
+                (activity as? UvcCaptureActivity)?.let { AppFileLogger.log(it, "uvc_first_frame", "size=${width}x${height}; format=${format.name}; bytes=${data.size}") }
                 updateStatus("Video stream active; decoded frames are arriving")
                 mainHandler.post { if (isAdded) refreshSupportedModes() }
             }
             lastFrameSize = data.size
             lastFrameFormat = format.name
+            val logNow = SystemClock.elapsedRealtime()
+            if (logNow - lastFileLogAtMs >= 5_000L) {
+                lastFileLogAtMs = logNow
+                (activity as? UvcCaptureActivity)?.let { AppFileLogger.log(it, "uvc_capture_metrics", "frames=$receivedCount; size=${width}x${height}; format=${format.name}; bytes=${data.size}; long_gaps=$longFrameGaps; worst_interval_ms=%.1f; callback_overhead_ms=%.2f".format(Locale.US, worstFrameIntervalMs, worstCallbackOverheadMs)) }
+            }
 
             // AUSBC exposes packed NV21 as a heap ByteArray. Copy it into a
             // bounded direct-buffer pool so JNI/Vulkan can consume it without
@@ -605,9 +617,6 @@ class UvcCaptureFragment : CameraFragment() {
         val density = resources.displayMetrics.density
         fun dp(value: Int) = (value * density).toInt()
 
-        activeAiModel = preferences.getString(KEY_ACTIVE_AI_MODEL, MODEL_YOLO11) ?: MODEL_YOLO11
-        if (activeAiModel != MODEL_YOLO26) activeAiModel = MODEL_YOLO11
-
         val root = FrameLayout(context).apply {
             setBackgroundColor(Color.BLACK)
         }
@@ -676,13 +685,6 @@ class UvcCaptureFragment : CameraFragment() {
             typeface = Typeface.DEFAULT_BOLD
             layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
         }
-        modelSwitchButton = Button(context).apply {
-            text = activeAiModel
-            textSize = 11f
-            minHeight = dp(40)
-            setPadding(dp(7), 0, dp(7), 0)
-            setOnClickListener { toggleAiModel() }
-        }
         copyDiagnosticsButton = Button(context).apply {
             text = "Копировать"
             textSize = 11f
@@ -704,7 +706,6 @@ class UvcCaptureFragment : CameraFragment() {
             }
         }
         panelHeader.addView(panelTitle)
-        panelHeader.addView(modelSwitchButton)
         panelHeader.addView(copyDiagnosticsButton)
         panelHeader.addView(hideDiagnosticsButton)
         val panelContent = LinearLayout(context).apply {
@@ -806,6 +807,7 @@ class UvcCaptureFragment : CameraFragment() {
     ) {
         when (code) {
             ICameraStateCallBack.State.OPENED -> {
+                (activity as? UvcCaptureActivity)?.let { AppFileLogger.log(it, "uvc_camera_state", "state=OPENED; message=$msg; format=$requestedFormat") }
                 // AUSBC may rebuild/clear the preview container while attaching its TextureView.
                 // Reattach the overlay after camera startup instead of assuming it survived.
                 ensureDetectionOverlayAttached()
@@ -830,11 +832,13 @@ class UvcCaptureFragment : CameraFragment() {
                 }, 7000)
             }
             ICameraStateCallBack.State.CLOSED -> {
+                (activity as? UvcCaptureActivity)?.let { AppFileLogger.log(it, "uvc_camera_state", "state=CLOSED; message=$msg") }
                 removePreviewDataCallBack(previewCallback)
                 stopUsbAiProcessor()
                 updateStatus("UVC camera closed")
             }
             ICameraStateCallBack.State.ERROR -> {
+                (activity as? UvcCaptureActivity)?.let { AppFileLogger.log(it, "uvc_camera_state", "state=ERROR; message=$msg", "ERROR") }
                 if (fallbackStarted.compareAndSet(false, true)) {
                     (activity as? UvcCaptureActivity)?.retryWithNextFormat(
                         requestedFormat,
@@ -846,6 +850,7 @@ class UvcCaptureFragment : CameraFragment() {
     }
 
     override fun clear() {
+        (activity as? UvcCaptureActivity)?.let { AppFileLogger.log(it, "uvc_fragment_lifecycle", "state=cleared; captured_frames=${frameCount.get()}; ai_frames=${aiResultCount.get()}") }
         removePreviewDataCallBack(previewCallback)
         stopUsbAiProcessor()
         super.clear()
@@ -875,25 +880,13 @@ class UvcCaptureFragment : CameraFragment() {
 
     private fun startUsbAiProcessor() {
         stopUsbAiProcessor()
-        val generation = aiModelGeneration
+        val generation = ++aiModelGeneration
         aiResultCount.set(0)
         aiLastResultAtMs = SystemClock.elapsedRealtime()
         aiLastResultCount = 0
-        aiStatsText.text = "USB AI: initializing Qualcomm HTP / $activeAiModel…"
-        val detector = if (activeAiModel == MODEL_YOLO26) {
-            Yolo26nReducedCopyDetector(
-                context = requireContext(),
-                inputSize = 960,
-                htpVtcmSizeMb = -1,
-            )
-        } else {
-            Yolo11nReducedCopyDetector(
-                context = requireContext(),
-                inputSize = 960,
-                htpVtcmSizeMb = -1,
-                modelAsset = "yolo11n-960.tflite",
-            )
-        }
+        aiStatsText.text = "USB AI: initializing Qualcomm HTP / YOLO26n W8A8 1280…"
+        AppFileLogger.log(requireContext(), "uvc_ai_initializing", "generation=$generation; model=YOLO26n-W8A8-1280; backend=HTP; gmc=Vulkan")
+        val detector = TrackedYoloDetector(requireContext())
         aiFrameProcessor = LatestFrameProcessor(
             detector = detector,
             onResult = { result ->
@@ -907,18 +900,22 @@ class UvcCaptureFragment : CameraFragment() {
                     value
                 } else null
                 val detections = result.detections.take(5).joinToString(", ") {
-                    "${it.label} ${(it.confidence * 100).toInt()}%"
+                    "${it.label}#${it.trackId ?: "—"} ${(it.confidence * 100).toInt()}%"
                 }.ifEmpty { "none" }
                 val ageMs = (result.inferenceCompletedNs - result.frameTimestampNs)
                     .coerceAtLeast(0L) / 1_000_000.0
                 val processor = aiFrameProcessor
+                if (now - lastAiFileLogAtMs >= 5_000L) {
+                    lastAiFileLogAtMs = now
+                    (activity as? UvcCaptureActivity)?.let { AppFileLogger.log(it, "uvc_ai_metrics", "fps=${fps?.let { value -> "%.1f".format(Locale.US, value) } ?: "warming"}; frame_age_ms=%.1f; submitted=${processor?.submittedFrames ?: 0}; replaced=${processor?.replacedFrames ?: 0}; processed=${processor?.processedFrames ?: 0}; failed=${processor?.failedFrames ?: 0}; dropped=${processor?.droppedFrames ?: 0}; detections=${result.detections.size}; frame=${result.sourceWidth}x${result.sourceHeight}; backend=${result.diagnostics ?: "n/a"}".format(Locale.US, ageMs)) }
+                }
                 val text = buildString {
                     append("USB AI: ")
                     append(if (fps == null) "warming up" else "%.1f FPS".format(fps))
                     append(" | callback→AI result age %.1f ms".format(ageMs))
                     append("\nTimestamp source: AUSBC callback arrival; UVC sensor timestamp unavailable")
                     append("\nAI submitted: ${processor?.submittedFrames ?: 0} | replaced: ${processor?.replacedFrames ?: 0} | processed: ${processor?.processedFrames ?: 0} | failed: ${processor?.failedFrames ?: 0} | dropped: ${processor?.droppedFrames ?: 0}")
-                    append("\nObjects: ${result.detections.size} | $detections")
+                    append("\nTracks: ${result.detections.size} | $detections")
                     append("\nFrame: ${result.sourceWidth}×${result.sourceHeight} | ${result.sourceWidth * result.sourceHeight * 3 / 2} bytes NV21")
                     append("\n")
                     append(result.diagnostics ?: "No backend diagnostics")
@@ -935,12 +932,18 @@ class UvcCaptureFragment : CameraFragment() {
                 }
             },
             onError = { error ->
+                (activity as? UvcCaptureActivity)?.let { AppFileLogger.log(it, "uvc_ai_stopped", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR") }
                 mainHandler.post {
                     if (isAdded && generation == aiModelGeneration && ::aiStatsText.isInitialized) {
-                        aiStatsText.text = "USB AI error: ${error.message}"
+                        if (::detectionOverlay.isInitialized) {
+                            detectionOverlay.setDetections(emptyList(), 0, 0, 0)
+                        }
+                        latestAiReport = "USB AI stopped after accelerator failure: ${error.message}\nReconnect or reopen the UVC session to reinitialize the same HTP/Vulkan path."
+                        aiStatsText.text = latestAiReport
                     }
                 }
             },
+            stopOnError = true,
         )
     }
 
@@ -957,36 +960,6 @@ class UvcCaptureFragment : CameraFragment() {
         val clipboard = requireContext().getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText("DroneGCS USB diagnostics", report))
         Toast.makeText(requireContext(), "USB-диагностика скопирована", Toast.LENGTH_SHORT).show()
-    }
-
-    private fun toggleAiModel() {
-        if (aiModelSwitching || !isAdded) return
-        activeAiModel = if (activeAiModel == MODEL_YOLO11) MODEL_YOLO26 else MODEL_YOLO11
-        preferences.edit().putString(KEY_ACTIVE_AI_MODEL, activeAiModel).apply()
-        val generation = ++aiModelGeneration
-        aiModelSwitching = true
-        modelSwitchButton.isEnabled = false
-        modelSwitchButton.text = "$activeAiModel…"
-        aiStatsText.text = "Switching to $activeAiModel: waiting for previous HTP session to close…"
-        detectionOverlay.visibility = View.INVISIBLE
-
-        val previous = aiFrameProcessor
-        aiFrameProcessor = null
-        if (previous == null) {
-            finishAiModelSwitch(generation)
-        } else {
-            previous.closeAsync {
-                mainHandler.post { finishAiModelSwitch(generation) }
-            }
-        }
-    }
-
-    private fun finishAiModelSwitch(generation: Int) {
-        if (!isAdded || generation != aiModelGeneration) return
-        aiModelSwitching = false
-        modelSwitchButton.isEnabled = true
-        modelSwitchButton.text = activeAiModel
-        startUsbAiProcessor()
     }
 
     private fun stopUsbAiProcessor() {
@@ -1023,9 +996,6 @@ class UvcCaptureFragment : CameraFragment() {
     companion object {
         private const val PREFERENCES_NAME = "uvc_camera_settings"
         private const val KEY_LAST_GOOD_FORMAT = "last_good_format"
-        private const val MODEL_YOLO11 = "YOLO11"
-        private const val MODEL_YOLO26 = "YOLO26"
-        private const val KEY_ACTIVE_AI_MODEL = "active_ai_model"
     }
 }
 
@@ -1078,7 +1048,8 @@ private class UvcDetectionOverlayView(context: Context) : View(context) {
             val bottom = box.bottom * height
             if (right <= left || bottom <= top) return@forEach
             canvas.drawRect(RectF(left, top, right, bottom), boxPaint)
-            val label = "${detection.label} ${(detection.confidence * 100).toInt()}%"
+            val trackLabel = detection.trackId?.let { "#$it " } ?: ""
+            val label = "$trackLabel${detection.label} ${(detection.confidence * 100).toInt()}%"
             val labelTop = (top - textPaint.textSize - 8f).coerceAtLeast(0f)
             canvas.drawRect(left, labelTop, left + textPaint.measureText(label) + 12f,
                 labelTop + textPaint.textSize + 8f, labelPaint)

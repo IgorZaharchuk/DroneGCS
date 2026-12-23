@@ -1,0 +1,307 @@
+#version 450
+// Cooperative sparse pyramidal Lucas-Kanade: one 32/64/128-lane workgroup per point.
+// The 21x21 template is held in shared memory rather than per-invocation
+// private arrays. Arithmetic is FP32 (CPU reference uses fixed-point rounding).
+#ifndef GMC_LK_LOCAL_SIZE
+#define GMC_LK_LOCAL_SIZE 64
+#endif
+layout(local_size_x = GMC_LK_LOCAL_SIZE, local_size_y = 1, local_size_z = 1) in;
+layout(set=0,binding=0,std430) readonly buffer PreviousPyramid { uint pixels[]; } prevImage;
+layout(set=0,binding=1,std430) readonly buffer CurrentPyramid { uvec4 pixels4[]; } currImage;
+layout(set=0,binding=2,std430) readonly buffer PreviousScharr { uint packed[]; } prevGrad;
+layout(set=0,binding=3,std430) readonly buffer PreviousPoints { float xy[]; } points;
+layout(set=0,binding=4,std430) buffer FlowOutput { float values[]; } flow;
+layout(push_constant) uniform Params {
+    int widths[4];
+    int heights[4];
+    int offsets[4];
+    int levels;
+    int pointCount;
+    int tileCache;
+    int vectorizedLoads;
+    int earlyExitMode;
+    int metricsEnabled;
+} p;
+
+const int WIN=21;
+const int HALF=10;
+const int ITERS=30;
+const float EPS=0.01;
+const float FS=1.0/1048576.0;
+
+shared float patchI[WIN*WIN];
+shared uint currentTile[22*22];
+shared uint currentTileScratch[22*22];
+shared ivec2 currentTileDelta;
+shared ivec2 currentTileBase;
+shared vec2 currentTileFrac;
+shared int currentTileValid;
+shared int currentTileLoadNeeded;
+shared vec2 patchG[WIN*WIN];
+shared vec3 reductionA[128];
+shared vec2 reductionB[128];
+shared vec2 originalPoint;
+shared vec2 currentTopLeft;
+shared vec2 nextPoint;
+shared vec2 previousDelta;
+shared vec2 trackResult;
+shared float a11;
+shared float a12;
+shared float a22;
+shared float determinant;
+shared int trackOk;
+shared int done;
+shared int iterationCount;
+
+int reflect101(int v,int n) {
+    if(n<=1)return 0;
+    while(v<0||v>=n){if(v<0)v=-v;else v=2*n-2-v;}
+    return v;
+}
+
+float grayAt(bool current,int level,int x,int y) {
+    int w=p.widths[level],h=p.heights[level],off=p.offsets[level];
+    x=reflect101(x,w); y=reflect101(y,h);
+    int index=off+y*w+x;
+    uint v=current?currImage.pixels4[index>>2][index&3]:prevImage.pixels[index];
+    return float(v&255u);
+}
+float grayBilinear(bool current,int level,vec2 pos) {
+    ivec2 base=ivec2(floor(pos));
+    vec2 f=pos-vec2(base);
+    float a=grayAt(current,level,base.x,base.y);
+    float b=grayAt(current,level,base.x+1,base.y);
+    float c=grayAt(current,level,base.x,base.y+1);
+    float d=grayAt(current,level,base.x+1,base.y+1);
+    return mix(mix(a,b,f.x),mix(c,d,f.x),f.y);
+}
+vec2 gradAt(int level,int x,int y) {
+    int w=p.widths[level],h=p.heights[level];
+    if(x<0||y<0||x>=w||y>=h)return vec2(0.0);
+    uint v=prevGrad.packed[p.offsets[level]+y*w+x];
+    int gx=int(v&65535u);
+    int gy=int(v>>16u);
+    if(gx>=32768)gx-=65536;
+    if(gy>=32768)gy-=65536;
+    return vec2(float(gx),float(gy));
+}
+vec2 gradBilinear(int level,vec2 pos) {
+    ivec2 base=ivec2(floor(pos));
+    vec2 f=pos-vec2(base);
+    vec2 a=gradAt(level,base.x,base.y);
+    vec2 b=gradAt(level,base.x+1,base.y);
+    vec2 c=gradAt(level,base.x,base.y+1);
+    vec2 d=gradAt(level,base.x+1,base.y+1);
+    return mix(mix(a,b,f.x),mix(c,d,f.x),f.y);
+}
+bool outside(vec2 topLeft,int level) {
+    return topLeft.x < -float(WIN) || topLeft.x >= float(p.widths[level]) ||
+           topLeft.y < -float(WIN) || topLeft.y >= float(p.heights[level]);
+}
+
+bool trackLevel(int level,vec2 previousPoint,vec2 startPoint,uint lane,uint pointIndex) {
+    if(lane==0u) {
+        vec2 previousTop=previousPoint-vec2(float(HALF));
+        trackOk=outside(previousTop,level)?0:1;
+        currentTopLeft=startPoint-vec2(float(HALF));
+        nextPoint=startPoint;
+        previousDelta=vec2(0.0);
+        currentTileBase=ivec2(-999999);
+        currentTileValid=0;
+        currentTileLoadNeeded=1;
+        iterationCount=0;
+        done=0;
+    }
+    barrier();
+    if(trackOk==0) {
+        if(lane==0u && p.metricsEnabled!=0)flow.values[2000u+pointIndex*4u+uint(level)]=0.0;
+        return false;
+    }
+
+    vec3 localA=vec3(0.0);
+    for(uint i=lane;i<uint(WIN*WIN);i+=gl_WorkGroupSize.x) {
+        int x=int(i)%WIN, y=int(i)/WIN;
+        vec2 pos=previousPoint-vec2(float(HALF))+vec2(float(x),float(y));
+        patchI[i]=grayBilinear(false,level,pos)*32.0;
+        vec2 g=gradBilinear(level,pos);
+        patchG[i]=g;
+        localA+=vec3(g.x*g.x,g.x*g.y,g.y*g.y)*FS;
+    }
+    reductionA[lane]=localA;
+    barrier();
+    for(uint stride=gl_WorkGroupSize.x>>1u;stride>0u;stride>>=1u) {
+        if(lane<stride)reductionA[lane]+=reductionA[lane+stride];
+        barrier();
+    }
+    if(lane==0u) {
+        a11=reductionA[0].x; a12=reductionA[0].y; a22=reductionA[0].z;
+        determinant=a11*a22-a12*a12;
+        float minEig=(a22+a11-sqrt(max(0.0,(a11-a22)*(a11-a22)+4.0*a12*a12)))/
+            (2.0*float(WIN*WIN));
+        trackOk=(minEig<1e-4||determinant<1.1920929e-7)?0:1;
+    }
+    barrier();
+    if(trackOk==0)return false;
+    float invDet=1.0/determinant;
+
+    for(int iter=0;iter<ITERS;iter++) {
+        if(lane==0u) {
+            if(outside(currentTopLeft,level)) {
+                if(level>0){trackResult=nextPoint;trackOk=1;}
+                else trackOk=0;
+                done=1;
+            } else done=0;
+        }
+        barrier();
+        if(done!=0)break;
+
+        if(p.tileCache!=0) {
+            if(lane==0u) {
+                ivec2 requestedBase=ivec2(floor(currentTopLeft));
+                currentTileFrac=fract(currentTopLeft);
+                currentTileDelta=requestedBase-currentTileBase;
+                bool sameBase=all(equal(requestedBase,currentTileBase));
+                bool onePixelShift=all(lessThanEqual(abs(currentTileDelta),ivec2(1))) &&
+                    any(notEqual(currentTileDelta,ivec2(0)));
+                currentTileLoadNeeded=(p.tileCache==1 || currentTileValid==0)?1:
+                    (sameBase?0:((p.tileCache==3 && onePixelShift)?2:1));
+                if(currentTileLoadNeeded!=0)currentTileBase=requestedBase;
+            }
+            barrier();
+            if(currentTileLoadNeeded==2) {
+                for(uint t=lane;t<uint(22*22);t+=gl_WorkGroupSize.x) {
+                    int tx=int(t)%22, ty=int(t)/22;
+                    int oldX=tx+currentTileDelta.x;
+                    int oldY=ty+currentTileDelta.y;
+                    currentTileScratch[t]=(oldX>=0 && oldX<22 && oldY>=0 && oldY<22)
+                        ?currentTile[oldY*22+oldX]
+                        :uint(grayAt(true,level,currentTileBase.x+tx,currentTileBase.y+ty));
+                }
+                barrier();
+                for(uint t=lane;t<uint(22*22);t+=gl_WorkGroupSize.x)currentTile[t]=currentTileScratch[t];
+                barrier();
+            } else if(currentTileLoadNeeded==1) {
+                if(p.vectorizedLoads!=0) {
+                    int width=p.widths[level],height=p.heights[level],off=p.offsets[level];
+                    for(uint chunk=lane;chunk<132u;chunk+=gl_WorkGroupSize.x) {
+                        int ty=int(chunk)/6;
+                        int tx=int(chunk%6u)*4;
+                        int gx=currentTileBase.x+tx,gy=currentTileBase.y+ty;
+                        if(tx<=18 && gx>=0 && gx+3<width && gy>=0 && gy<height) {
+                            int index=off+gy*width+gx;
+                            int aligned=index&~3;
+                            int shift=index&3;
+                            uvec4 lo=currImage.pixels4[aligned>>2];
+                            uvec4 hi=shift==0?lo:currImage.pixels4[(aligned>>2)+1];
+                            for(int k=0;k<4;k++) {
+                                int component=shift+k;
+                                currentTile[ty*22+tx+k]=component<4?lo[component]:hi[component-4];
+                            }
+                        } else {
+                            for(int k=0;k<4 && tx+k<22;k++)
+                                currentTile[ty*22+tx+k]=uint(grayAt(true,level,gx+k,gy));
+                        }
+                    }
+                } else {
+                    for(uint t=lane;t<uint(22*22);t+=gl_WorkGroupSize.x) {
+                        int tx=int(t)%22, ty=int(t)/22;
+                        currentTile[t]=uint(grayAt(true,level,currentTileBase.x+tx,currentTileBase.y+ty));
+                    }
+                }
+                barrier();
+            }
+            if(currentTileLoadNeeded!=0) {
+                if(lane==0u)currentTileValid=1;
+                barrier();
+            }
+        }
+        vec2 localB=vec2(0.0);
+        for(uint i=lane;i<uint(WIN*WIN);i+=gl_WorkGroupSize.x) {
+            int x=int(i)%WIN, y=int(i)/WIN;
+            float currentI;
+            if(p.tileCache!=0) {
+                int tileIndex=y*22+x;
+                float a=float(currentTile[tileIndex]&255u);
+                float b=float(currentTile[tileIndex+1]&255u);
+                float c=float(currentTile[tileIndex+22]&255u);
+                float d=float(currentTile[tileIndex+23]&255u);
+                currentI=mix(mix(a,b,currentTileFrac.x),mix(c,d,currentTileFrac.x),currentTileFrac.y)*32.0;
+            } else {
+                currentI=grayBilinear(true,level,
+                    currentTopLeft+vec2(float(x),float(y)))*32.0;
+            }
+            float diff=currentI-patchI[i];
+            localB+=diff*patchG[i]*FS;
+        }
+        reductionB[lane]=localB;
+        barrier();
+        for(uint stride=gl_WorkGroupSize.x>>1u;stride>0u;stride>>=1u) {
+            if(lane<stride)reductionB[lane]+=reductionB[lane+stride];
+            barrier();
+        }
+        if(lane==0u) {
+            vec2 b=reductionB[0];
+            vec2 delta=vec2((a12*b.y-a22*b.x)*invDet,(a12*b.x-a11*b.y)*invDet);
+            currentTopLeft+=delta;
+            nextPoint=currentTopLeft+vec2(float(HALF));
+            if(p.earlyExitMode!=0 && dot(delta,delta)<=EPS*EPS)done=1;
+            else if(p.earlyExitMode!=0 && iter>0&&abs(delta.x+previousDelta.x)<EPS&&abs(delta.y+previousDelta.y)<EPS) {
+                nextPoint-=delta*0.5;
+                currentTopLeft=nextPoint-vec2(float(HALF));
+                done=1;
+            }
+            previousDelta=delta;
+            iterationCount++;
+        }
+        barrier();
+        if(done!=0)break;
+    }
+
+    if(lane==0u&&done==0) {
+        trackOk=(level>0||!outside(nextPoint-vec2(float(HALF)),level))?1:0;
+        trackResult=nextPoint;
+    } else if(lane==0u&&done!=0&&trackOk!=0) {
+        // Coarse-level early-out already placed the accepted point in trackResult.
+        if(level==0)trackOk=!outside(nextPoint-vec2(float(HALF)),level)?1:0;
+        else trackOk=1;
+        trackResult=nextPoint;
+    }
+    if(lane==0u && p.metricsEnabled!=0)flow.values[2000u+pointIndex*4u+uint(level)]=float(iterationCount);
+    barrier();
+    return trackOk!=0;
+}
+
+void main() {
+    uint pointIndex=gl_WorkGroupID.x;
+    uint lane=gl_LocalInvocationID.x;
+    if(pointIndex>=uint(p.pointCount))return;
+    if(lane==0u)originalPoint=vec2(points.xy[pointIndex*2u],points.xy[pointIndex*2u+1u]);
+    barrier();
+    if(any(isnan(originalPoint))||any(isinf(originalPoint))){
+        if(lane==0u){uint b=pointIndex*5u;flow.values[b]=0.0;flow.values[b+1u]=0.0;flow.values[b+2u]=0.0;flow.values[b+3u]=0.0;flow.values[b+4u]=0.0;}
+        return;
+    }
+    if(lane==0u)nextPoint=vec2(0.0);
+    barrier();
+    bool valid=true;
+    int maxLevel=p.levels-1;
+    for(int level=maxLevel;level>=0;level--) {
+        float scale=1.0/float(1<<level);
+        vec2 previousPoint=originalPoint*scale;
+        vec2 startPoint=level==maxLevel?previousPoint:nextPoint*2.0;
+        bool ok=trackLevel(level,previousPoint,startPoint,lane,pointIndex);
+        if(lane==0u) {
+            if(ok)nextPoint=trackResult;
+            else if(level==0)valid=false;
+        }
+        barrier();
+    }
+    if(lane==0u) {
+        uint outBase=pointIndex*5u;
+        flow.values[outBase]=originalPoint.x;
+        flow.values[outBase+1u]=originalPoint.y;
+        flow.values[outBase+2u]=nextPoint.x;
+        flow.values[outBase+3u]=nextPoint.y;
+        flow.values[outBase+4u]=valid?1.0:0.0;
+    }
+}

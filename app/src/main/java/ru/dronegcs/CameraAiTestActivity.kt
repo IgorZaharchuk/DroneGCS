@@ -12,6 +12,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.content.res.Configuration
 import android.os.SystemClock
 import android.util.Size
 import android.graphics.Canvas
@@ -20,6 +21,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.view.Gravity
+import android.view.Surface
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
@@ -41,7 +43,7 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
-import ru.dronegcs.ai.backend.litert.Yolo11nLiteRtDetector
+import ru.dronegcs.ai.backend.litert.TrackedYoloDetector
 import ru.dronegcs.ai.core.Detection
 import ru.dronegcs.ai.core.FramePlane
 import ru.dronegcs.ai.core.LatestFrameProcessor
@@ -51,6 +53,8 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.Locale
 import java.util.TreeMap
+import java.nio.ByteBuffer
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Temporary phone-camera input for validating real YOLO inference independently
@@ -67,12 +71,22 @@ class CameraAiTestActivity : ComponentActivity() {
     private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var frameProcessor: LatestFrameProcessor? = null
     private var cameraProvider: ProcessCameraProvider? = null
+    private var cameraPreviewUseCase: Preview? = null
+    private var cameraAnalysisUseCase: ImageAnalysis? = null
+    private var cameraSensorOrientation = 0
     private var receivedFrames = 0L
     private var lastUpdateMs = 0L
     private var lastCount = 0L
     private var lastCaptureCount = 0L
+    private var lastFileLogAtMs = 0L
     private val captureFrameCount = java.util.concurrent.atomic.AtomicLong(0L)
+    private val acquiredFrameCount = java.util.concurrent.atomic.AtomicLong(0L)
+    private val rejectedFrameCount = java.util.concurrent.atomic.AtomicLong(0L)
+    private val submittedFrameCount = java.util.concurrent.atomic.AtomicLong(0L)
+    @Volatile private var detectorInitializationStage = "Waiting for detector initialization"
     @Volatile private var cameraTimestampSource = "UNKNOWN"
+    @Volatile private var cameraDisplayRotationDegrees = 0
+    @Volatile private var cameraModeDiagnostics = "Camera mode: pending"
     @Volatile private var camera2SensorDiagnostics = "Camera2 sensor: waiting for matched capture results"
     private val captureMetadataLock = Any()
     private val captureMetadataByTimestamp = TreeMap<Long, CaptureMetadata>()
@@ -90,11 +104,15 @@ class CameraAiTestActivity : ComponentActivity() {
     private val permissionRequest =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (granted) startCamera()
-            else statusView.text = "Camera permission denied."
+            else {
+                AppFileLogger.log(this, "phone_camera_permission", "granted=false", "WARN")
+                statusView.text = "Camera permission denied."
+            }
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppFileLogger.log(this, "phone_camera_ai_lifecycle", "state=created; model=YOLO26n-W8A8-1280")
 
         previewView = PreviewView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
@@ -104,7 +122,7 @@ class CameraAiTestActivity : ComponentActivity() {
             scaleType = PreviewView.ScaleType.FILL_CENTER
         }
         statusView = TextView(this).apply {
-            text = "Phone camera AI test\\nLoading YOLO11n COCO / LiteRT NPU-only diagnostic…"
+            text = "Phone camera AI test\nLoading YOLO26n W8A8 1280 / HTP BURST diagnostic…"
             setTextColor(Color.WHITE)
             textSize = 10f
             typeface = Typeface.MONOSPACE
@@ -206,17 +224,32 @@ class CameraAiTestActivity : ComponentActivity() {
 
     @OptIn(ExperimentalCamera2Interop::class)
     private fun startCamera() {
+        AppFileLogger.log(this, "phone_camera_start", "requested=1920x1080; model=YOLO26n-W8A8-1280")
         val providerFuture = ProcessCameraProvider.getInstance(this)
         providerFuture.addListener({
             try {
                 val provider = providerFuture.get()
                 cameraProvider = provider
 
-                // Select a real Camera2-supported 60 FPS range; never invent one.
+                // Prefer an exact 60 FPS AE range; otherwise use the highest range Camera2 advertises.
                 val backCameraInfo = provider.availableCameraInfos.firstOrNull {
                     it.lensFacing == CameraSelector.LENS_FACING_BACK
                 } ?: error("Back camera is unavailable")
                 val camera2Info = Camera2CameraInfo.from(backCameraInfo)
+                val sensorOrientation = camera2Info.getCameraCharacteristic(
+                    CameraCharacteristics.SENSOR_ORIENTATION
+                ) ?: error("Camera sensor orientation is unavailable")
+                @Suppress("DEPRECATION")
+                val displayRotation = windowManager.defaultDisplay.rotation
+                val displayRotationDegrees = when (displayRotation) {
+                    Surface.ROTATION_0 -> 0
+                    Surface.ROTATION_90 -> 90
+                    Surface.ROTATION_180 -> 180
+                    Surface.ROTATION_270 -> 270
+                    else -> 0
+                }
+                cameraSensorOrientation = sensorOrientation
+                cameraDisplayRotationDegrees = relativeCameraRotation(sensorOrientation, displayRotationDegrees)
                 val timestampSource = camera2Info.getCameraCharacteristic(
                     CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE
                 )
@@ -229,20 +262,21 @@ class CameraAiTestActivity : ComponentActivity() {
                     .getCameraCharacteristic(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
                     .orEmpty()
                 val requestedFpsRange = supportedFpsRanges
-                    .filter { it.lower == 60 && it.upper == 60 }
-                    .firstOrNull()
-                    ?: error("Camera does not advertise an exact 60 FPS AE range: $supportedFpsRanges")
+                    .firstOrNull { it.lower == 60 && it.upper == 60 }
+                    ?: supportedFpsRanges.maxByOrNull { it.upper * 1000 + it.lower }
+                    ?: error("Camera does not advertise an AE FPS range")
 
-                // Full HD is a strict requirement for the production camera profile.
-                // Do not silently bind a different resolution.
+                // Prefer Full HD, but allow CameraX to select a supported lower mode.
+                // Report the negotiated size and FPS rather than refusing to start.
                 val fullHdSelector = ResolutionSelector.Builder()
                     .setResolutionStrategy(
-                        ResolutionStrategy(Size(1920, 1080), ResolutionStrategy.FALLBACK_RULE_NONE)
+                        ResolutionStrategy(Size(1920, 1080), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER)
                     )
                     .build()
 
                 val previewBuilder = Preview.Builder()
                     .setResolutionSelector(fullHdSelector)
+                    .setTargetRotation(displayRotation)
                 Camera2Interop.Extender(previewBuilder).setSessionCaptureCallback(
                     object : CameraCaptureSession.CaptureCallback() {
                         override fun onCaptureCompleted(
@@ -268,20 +302,36 @@ class CameraAiTestActivity : ComponentActivity() {
                         }
                     }
                 )
-                requestedFpsRange?.let(previewBuilder::setTargetFrameRate)
+                requestedFpsRange.let(previewBuilder::setTargetFrameRate)
                 val preview = previewBuilder.build().also {
                     it.surfaceProvider = previewView.surfaceProvider
                 }
                 val analysisBuilder = ImageAnalysis.Builder()
                     .setResolutionSelector(fullHdSelector)
+                    // Keep native three-plane YUV_420_888 buffers; do not repack to NV21.
+                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
+                    // Match analysis rotation to PreviewView. Vulkan rotates YUV on-GPU;
+                    // GMC/tracker coordinates are mapped back to the sensor frame.
+                    .setTargetRotation(displayRotation)
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 // ImageAnalysis.Builder has no target-FPS API. The Preview use case
                 // requests the session frame rate; ImageAnalysis receives frames from
                 // that same camera session and keeps only the latest pending frame.
                 val analysis = analysisBuilder.build()
+                cameraPreviewUseCase = preview
+                cameraAnalysisUseCase = analysis
 
                 frameProcessor = LatestFrameProcessor(
-                    detector = Yolo11nLiteRtDetector(this),
+                    detector = TrackedYoloDetector(this) { stage ->
+                        detectorInitializationStage = stage
+                        AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_ai_init_stage", "stage=$stage")
+                        runOnUiThread {
+                            statusView.text = "Phone camera AI test\n$stage…\n" +
+                                "$cameraModeDiagnostics\n" +
+                                "Captured: ${captureFrameCount.get()} | acquired: ${acquiredFrameCount.get()} | " +
+                                "submitted: ${submittedFrameCount.get()} | rejected: ${rejectedFrameCount.get()} | AI results: $receivedFrames"
+                        }
+                    },
                     onResult = { result ->
                         receivedFrames++
                         val now = SystemClock.elapsedRealtime()
@@ -333,6 +383,11 @@ class CameraAiTestActivity : ComponentActivity() {
                             val dropped = processorStats?.replacedFrames ?: 0L
                             val submitted = processorStats?.submittedFrames ?: 0L
                             val detections = result.detections
+                            if (now - lastFileLogAtMs >= 5_000L) {
+                                lastFileLogAtMs = now
+                                AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_ai_metrics",
+                                    "capture_fps=%.1f; ai_fps=%.1f; inference_ms=%.1f; preprocess_ms=%s; frame_age_ms=%s; submitted=$submitted; replaced=$dropped; detections=${detections.size}; frame=${result.sourceWidth}x${result.sourceHeight}; backend=${result.diagnostics ?: "n/a"}".format(Locale.US, captureFps, fps, aiWorkMs, preprocessMs.formatOrNA(), frameAgeMs.formatOrNA()))
+                            }
                             runOnUiThread {
                                 detectionOverlay.setDetections(
                                     detections = detections,
@@ -360,8 +415,9 @@ class CameraAiTestActivity : ComponentActivity() {
                                         aiWorkMs.formatOrNA(),
                                     ) +
                                     "Camera timestamp source: $cameraTimestampSource\n" +
-                                    "Frame: ${result.sourceWidth}×${result.sourceHeight}\n" +
-                                    "YOLO11n / LiteRT NPU-only diagnostic: %.1f ms\n".format(inferenceMs) +
+                                    "Frame: ${result.sourceWidth}×${result.sourceHeight} | rotation=${result.sourceRotationDegrees}°\n" +
+                                    "$cameraModeDiagnostics\n" +
+                                    "YOLO26n W8A8 1280 / HTP: %.1f ms\n".format(inferenceMs) +
                                     "Objects: ${detections.size}\n$previewText\n" +
                                     (result.diagnostics ?: "No backend diagnostics") + "\n" +
                                     camera2SensorDiagnostics + "\n\n" +
@@ -370,46 +426,186 @@ class CameraAiTestActivity : ComponentActivity() {
                         }
                     },
                     onError = { error ->
+                        AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_ai_stopped", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
                         runOnUiThread {
-                            statusView.text = "YOLO / LiteRT error: ${error.message}"
+                            detectionOverlay.setDetections(emptyList(), 0, 0, 0)
+                            statusView.text = "YOLO26n / HTP / Vulkan stopped: ${error.message}\nRestart the phone-camera test to reinitialize the same hardware path."
                         }
                     },
+                    stopOnError = true,
                 )
 
                 analysis.setAnalyzer(cameraExecutor) { image ->
-                    captureFrameCount.incrementAndGet()
+                    val captured = captureFrameCount.incrementAndGet()
                     val processor = frameProcessor
-                    if (processor == null) image.close()
-                    else processor.submit(CameraXVideoFrame(image))
+                    if (processor == null) {
+                        image.close()
+                    } else {
+                        try {
+                            val crop = image.cropRect
+                            val planes = image.planes
+                            val frame = CameraXVideoFrame(image)
+                            acquiredFrameCount.incrementAndGet()
+                            if (captured <= 3L) {
+                                AppFileLogger.log(
+                                    this@CameraAiTestActivity,
+                                    "phone_camera_frame_geometry",
+                                    "image=${image.width}x${image.height}; crop=${crop.left},${crop.top},${crop.right},${crop.bottom}; " +
+                                        "planes=${planes.size}; y_pixel_stride=${planes.getOrNull(0)?.pixelStride}; " +
+                                        "y_row_stride=${planes.getOrNull(0)?.rowStride}; rotation=${image.imageInfo.rotationDegrees}"
+                                )
+                            }
+                            processor.submit(frame)
+                            val submitted = submittedFrameCount.incrementAndGet()
+                            if (captured % 120L == 0L) {
+                                val detail = "captured=$captured; acquired=${acquiredFrameCount.get()}; " +
+                                    "submitted=$submitted; rejected=${rejectedFrameCount.get()}; " +
+                                    "processor_submitted=${processor.submittedFrames}; replaced=${processor.replacedFrames}; " +
+                                    "ai_results=$receivedFrames; stage=$detectorInitializationStage"
+                                AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_frame_flow", detail)
+                                runOnUiThread {
+                                    if (receivedFrames == 0L) {
+                                        statusView.text = "Phone camera AI test\n$detectorInitializationStage\n" +
+                                            "$cameraModeDiagnostics\n" + detail.replace("; ", "\n")
+                                    }
+                                }
+                            }
+                        } catch (error: Throwable) {
+                            rejectedFrameCount.incrementAndGet()
+                            image.close()
+                            processor.close()
+                            frameProcessor = null
+                            AppFileLogger.log(
+                                this@CameraAiTestActivity,
+                                "phone_camera_frame_acquire_failed",
+                                "error=${error.javaClass.simpleName}: ${error.message}; captured=$captured; " +
+                                    "acquired=${acquiredFrameCount.get()}; rejected=${rejectedFrameCount.get()}",
+                                "ERROR",
+                            )
+                            runOnUiThread {
+                                detectionOverlay.setDetections(emptyList(), 0, 0, 0)
+                                statusView.text = "Camera YUV_420_888 frame acquisition failed: ${error.message}"
+                            }
+                        }
+                    }
                 }
 
-                provider.unbindAll()
                 lastUpdateMs = SystemClock.elapsedRealtime()
                 lastCount = receivedFrames
                 lastCaptureCount = captureFrameCount.get()
-                provider.bindToLifecycle(
-                    this,
-                    CameraSelector.DEFAULT_BACK_CAMERA,
-                    preview,
-                    analysis,
-                )
-                val actualPreviewSize = preview.resolutionInfo?.resolution
-                    ?: error("CameraX did not report the negotiated Preview resolution")
-                val actualAnalysisSize = analysis.resolutionInfo?.resolution
-                    ?: error("CameraX did not report the negotiated Analysis resolution")
-                check(actualPreviewSize == Size(1920, 1080) && actualAnalysisSize == Size(1920, 1080)) {
-                    "Strict 1080p60 profile unavailable: Preview=$actualPreviewSize, Analysis=$actualAnalysisSize, requested FPS=$requestedFpsRange"
+                previewView.post {
+                    try {
+                        // The display may rotate while CameraX is being initialized.
+                        // Read the settled rotation after PreviewView has been laid out.
+                        val bindRotation = previewView.display?.rotation ?: displayRotation
+                        preview.targetRotation = bindRotation
+                        analysis.targetRotation = bindRotation
+                        cameraDisplayRotationDegrees = relativeCameraRotation(
+                            cameraSensorOrientation,
+                            surfaceRotationDegrees(bindRotation),
+                        )
+                        bindCameraUseCases(
+                            provider = provider,
+                            preview = preview,
+                            analysis = analysis,
+                            unbindAll = true,
+                        )
+                        val actualPreviewSize = preview.resolutionInfo?.resolution
+                            ?: error("CameraX did not report the negotiated Preview resolution")
+                        val actualAnalysisSize = analysis.resolutionInfo?.resolution
+                            ?: error("CameraX did not report the negotiated Analysis resolution")
+                        check(actualPreviewSize.width > 0 && actualPreviewSize.height > 0 &&
+                            actualAnalysisSize.width > 0 && actualAnalysisSize.height > 0) {
+                            "CameraX returned an invalid negotiated resolution"
+                        }
+                        cameraModeDiagnostics =
+                            "Preview=$actualPreviewSize | Analysis=$actualAnalysisSize | " +
+                                "viewport=${previewView.width}×${previewView.height} FILL_CENTER | " +
+                                "AE FPS=$requestedFpsRange | rotation=$cameraDisplayRotationDegrees°"
+                        AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_mode",
+                            "preview=$actualPreviewSize; analysis=$actualAnalysisSize; " +
+                                "viewport=${previewView.width}x${previewView.height}; ae_fps=$requestedFpsRange; " +
+                                "timestamp_source=$cameraTimestampSource; rotation=$cameraDisplayRotationDegrees")
+                        statusView.text =
+                            "Phone camera AI test\nLoading YOLO26n W8A8 1280 / HTP BURST diagnostic…\n" +
+                            "Requested 1920×1080; negotiated Preview=$actualPreviewSize, " +
+                            "Analysis=$actualAnalysisSize; AE FPS range=$requestedFpsRange."
+                    } catch (error: Exception) {
+                        AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_bind_failed",
+                            "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
+                        statusView.text = "Camera bind failed: ${error.message}"
+                    }
                 }
-                statusView.text =
-                    "Phone camera AI test\nLoading YOLO11n COCO / LiteRT NPU-only diagnostic…\n" +
-                    "Requested/negotiated: Preview 1920×1080, Analysis 1920×1080; AE FPS range: $requestedFpsRange."
             } catch (error: Exception) {
+                AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_start_failed", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
                 statusView.text = "Camera start failed: ${error.message}"
             }
         }, ContextCompat.getMainExecutor(this))
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val provider = cameraProvider ?: return
+        val preview = cameraPreviewUseCase ?: return
+        val analysis = cameraAnalysisUseCase ?: return
+        @Suppress("DEPRECATION")
+        val rotation = previewView.display?.rotation ?: windowManager.defaultDisplay.rotation
+        previewView.post {
+            try {
+                preview.targetRotation = rotation
+                analysis.targetRotation = rotation
+                bindCameraUseCases(
+                    provider = provider,
+                    preview = preview,
+                    analysis = analysis,
+                    unbindAll = false,
+                )
+                val rotationDegrees = surfaceRotationDegrees(rotation)
+                cameraDisplayRotationDegrees = relativeCameraRotation(cameraSensorOrientation, rotationDegrees)
+                cameraModeDiagnostics =
+                    "Preview=${preview.resolutionInfo?.resolution} | Analysis=${analysis.resolutionInfo?.resolution} | " +
+                        "viewport=${previewView.width}×${previewView.height} FILL_CENTER | rotation=$cameraDisplayRotationDegrees°"
+                AppFileLogger.log(this, "phone_camera_rotation",
+                    "display_rotation=$rotationDegrees; sensor_orientation=$cameraSensorOrientation; " +
+                        "frame_rotation=$cameraDisplayRotationDegrees; viewport=${previewView.width}x${previewView.height}")
+            } catch (error: Exception) {
+                AppFileLogger.log(this, "phone_camera_rotation_failed",
+                    "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
+                runOnUiThread {
+                    statusView.text = "Camera rotation update failed: ${error.message}"
+                }
+            }
+        }
+    }
+
+    private fun bindCameraUseCases(
+        provider: ProcessCameraProvider,
+        preview: Preview,
+        analysis: ImageAnalysis,
+        unbindAll: Boolean,
+    ) {
+        // Match the previously validated independent Preview/Analysis binding.
+        // A shared ViewPort can alter crop geometry and chroma alignment for the
+        // direct YUV 4:2:0 GPU input path.
+        if (unbindAll) provider.unbindAll() else provider.unbind(preview, analysis)
+        provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+    }
+
+    private fun surfaceRotationDegrees(rotation: Int): Int = when (rotation) {
+        Surface.ROTATION_0 -> 0
+        Surface.ROTATION_90 -> 90
+        Surface.ROTATION_180 -> 180
+        Surface.ROTATION_270 -> 270
+        else -> 0
+    }
+
+    private fun relativeCameraRotation(sensorOrientation: Int, displayRotationDegrees: Int): Int =
+        ((sensorOrientation - displayRotationDegrees) % 360 + 360) % 360
+
     override fun onDestroy() {
+        AppFileLogger.log(this, "phone_camera_ai_lifecycle", "state=destroyed; captured_frames=${captureFrameCount.get()}; ai_frames=$receivedFrames")
+        cameraPreviewUseCase = null
+        cameraAnalysisUseCase = null
         cameraProvider?.unbindAll()
         frameProcessor?.close()
         frameProcessor = null
@@ -423,30 +619,44 @@ class CameraAiTestActivity : ComponentActivity() {
         private val crop = image.cropRect
         override val width: Int = crop.width()
         override val height: Int = crop.height()
-        override val pixelFormat: PixelFormat = PixelFormat.YUV_420_888
-        override val timestampNs: Long get() = image.imageInfo.timestamp
-        override val receivedAtNs: Long = SystemClock.elapsedRealtimeNanos()
-        override val rotationDegrees: Int get() = image.imageInfo.rotationDegrees
         override val planes: List<FramePlane> = image.planes.mapIndexed { index, plane ->
-            // ImageProxy planes describe the full buffer. Shift each plane view
-            // to the crop origin while retaining its original row/pixel strides.
+            // Preserve native CameraX YUV planes and their strides, as in the
+            // previously working direct ImageProxy path.
             val chromaPlane = index > 0
             val left = if (chromaPlane) crop.left / 2 else crop.left
             val top = if (chromaPlane) crop.top / 2 else crop.top
             val buffer = plane.buffer.duplicate().apply {
                 position(position() + top * plane.rowStride + left * plane.pixelStride)
             }
-            FramePlane(
-                buffer = buffer,
-                rowStride = plane.rowStride,
-                pixelStride = plane.pixelStride,
-            )
+            FramePlane(buffer, plane.rowStride, plane.pixelStride)
+        }
+        private val released = AtomicBoolean(false)
+
+        init {
+            require(width > 0 && height > 0 && width % 2 == 0 && height % 2 == 0) {
+                "Camera YUV crop must have positive even dimensions: ${width}x${height}"
+            }
+            require(crop.left % 2 == 0 && crop.top % 2 == 0) {
+                "Camera YUV crop origin must be chroma-aligned: left=${crop.left}, top=${crop.top}"
+            }
+            require(image.planes.size == 3) {
+                "Expected three YUV_420_888 planes, got ${image.planes.size}"
+            }
+            require(image.planes[0].pixelStride == 1) {
+                "Camera Y plane must have pixelStride=1; got ${image.planes[0].pixelStride}"
+            }
         }
 
-        override fun close() = image.close()
+        override val pixelFormat: PixelFormat = PixelFormat.YUV_420_888
+        override val timestampNs: Long get() = image.imageInfo.timestamp
+        override val receivedAtNs: Long = SystemClock.elapsedRealtimeNanos()
+        override val rotationDegrees: Int get() = image.imageInfo.rotationDegrees
+
+        override fun close() {
+            if (released.compareAndSet(false, true)) image.close()
+        }
     }
 }
-
 
 /** Draws source-frame detections in the same center-cropped space as PreviewView. */
 private class DetectionOverlayView(context: android.content.Context) : View(context) {
@@ -496,24 +706,25 @@ private class DetectionOverlayView(context: android.content.Context) : View(cont
 
         detections.forEach { detection ->
             val box = detection.box
-            // Preprocessing now rotates the image into upright coordinates, so
-            // detections are already expressed in the same orientation as PreviewView.
-            val corners = arrayOf(
-                box.left to box.top,
-                box.right to box.top,
-                box.right to box.bottom,
-                box.left to box.bottom,
-            )
-            val left = corners.minOf { offsetX + it.first * frameWidth * scale }
-            val top = corners.minOf { offsetY + it.second * frameHeight * scale }
-            val right = corners.maxOf { offsetX + it.first * frameWidth * scale }
-            val bottom = corners.maxOf { offsetY + it.second * frameHeight * scale }
+            // Detector/GMC operate in the sensor's native unrotated coordinates.
+            // Rotate only the overlay coordinates to match PreviewView's display transform.
+            val displayBox = when (rotationDegrees) {
+                90 -> floatArrayOf(1f - box.bottom, box.left, 1f - box.top, box.right)
+                180 -> floatArrayOf(1f - box.right, 1f - box.bottom, 1f - box.left, 1f - box.top)
+                270 -> floatArrayOf(box.top, 1f - box.right, box.bottom, 1f - box.left)
+                else -> floatArrayOf(box.left, box.top, box.right, box.bottom)
+            }
+            val left = offsetX + displayBox[0] * frameWidth * scale
+            val top = offsetY + displayBox[1] * frameHeight * scale
+            val right = offsetX + displayBox[2] * frameWidth * scale
+            val bottom = offsetY + displayBox[3] * frameHeight * scale
             if (right <= left || bottom <= top) return@forEach
 
             val rect = RectF(left, top, right, bottom)
             canvas.drawRect(rect, boxPaint)
 
-            val label = "${detection.label} ${(detection.confidence * 100).toInt()}%"
+            val trackSuffix = detection.trackId?.let { " #$it" }.orEmpty()
+            val label = "${detection.label} ${(detection.confidence * 100).toInt()}%$trackSuffix"
             val textWidth = labelPaint.measureText(label)
             val textHeight = labelPaint.textSize
             val labelTop = (top - textHeight - 8f).coerceAtLeast(0f)

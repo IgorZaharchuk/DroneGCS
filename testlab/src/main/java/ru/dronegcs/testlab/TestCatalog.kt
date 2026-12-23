@@ -29,16 +29,26 @@ internal object TestCatalog {
                     "thermal=${thermalLabel(thermal)}; nativeLib=${nativeFile.exists()}; sha256=$digest",
             )
         },
+        LabTest("gmc-lk-microbenchmark", "GPU optimization", "GMC LK baseline vs early-exit and 32/64/128 workgroups with flow parity") { context, shouldStop ->
+            GmcLkMicrobenchmark.run(context, shouldStop)
+        },
+        LabTest("gmc-camera-motion-benchmark", "GPU optimization", "Deterministic virtual camera pan, yaw, zoom and combined motion with exact ground truth and Rust RANSAC diagnostics") { context, shouldStop ->
+            GmcCameraMotionBenchmark.run(context, shouldStop)
+        },
+        LabTest("device-hardware-qualification", "Hardware qualification", "MediaCodec hardware decoders, Vulkan runtime and Android HardwareBuffer capability inventory; no production path changes") { _, shouldStop ->
+            if (shouldStop()) TestOutcome(TestStatus.SKIP, "Cancelled before hardware qualification")
+            else DeviceHardwareQualification.run()
+        },
         LabTest("rootcore-capability-audit", "RootCore", "Read-only inventory of CPU, GPU, HTP, DMA-BUF, thermal and scheduler interfaces") { context, shouldStop ->
             if (shouldStop()) TestOutcome(TestStatus.SKIP, "Cancelled before RootCore audit")
             else RootCoreCapabilityAudit.run(context)
         },
         LabTest(
-            "yolo11n-vs-yolo26n",
-            "AI model comparison",
-            "Same 960 frames: per-frame YOLO11n vs YOLO26n object differences, class totals and CSV export; FP32 HTP BURST/VTCM MAX",
+            "ultralytics-tracker-video-benchmark",
+            "AI tracking research",
+            "Full testvideo-v1.mp4 run: YOLO26n FP32/W8A8 at 960 and 1280 with P3 descriptors, Rust tracker and per-observation CSV",
         ) { context, shouldStop ->
-            Yolo26ComparisonBenchmark.run(context, shouldStop)
+            UltralyticsTrackerVideoBenchmark.run(context, shouldStop)
         },
     )
 
