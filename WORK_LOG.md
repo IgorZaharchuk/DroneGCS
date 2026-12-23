@@ -1687,3 +1687,6 @@
 - Исправлены только метаданные Markdown-ячеек (индексы 0, 4, 6, 8, 10, 13, 15); кодовая ячейка загрузки VisDrone не менялась.
 - Статическая проверка JSON и основных nbformat cell invariants: issues: cell 9: missing code fields. Реальное открытие в Google Colab/nbformat не выполнялось.
 - Commit: 4dea2055a7048e389213f38bb1652a6ff649bcfc. PR #15 остаётся Draft/open/unmerged.
+
+
+- Дополнительная проверка после нормализации code cell 9: все 16 ячеек имеют допустимый cell type/source; Markdown cells не содержат code-only fields; все code cells имеют `execution_count` и массив `outputs`. Результат: PASS. Commit notebook: 3791c2e5140646fc642afb07612be6acf8fecc37. Это статическая проверка структуры, не запуск nbformat/Colab.
