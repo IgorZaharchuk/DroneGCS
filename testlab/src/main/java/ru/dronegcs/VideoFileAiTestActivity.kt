@@ -77,6 +77,7 @@ class VideoFileAiTestActivity : Activity() {
                         var processed = 0L
                         var detectorFrames = 0L
                         var decoded = 0L
+                        var staleFramesDropped = 0L
                         while (generation.get() == runId) {
                             val frame = source.nextFrameOrNull() ?: break
                             decoded++
@@ -85,6 +86,14 @@ class VideoFileAiTestActivity : Activity() {
                             val dueNs = wallStartNs + (ptsUs - firstPtsUs) * 1000L
                             val waitNs = dueNs - SystemClock.elapsedRealtimeNanos()
                             if (waitNs > 0L) Thread.sleep(waitNs / 1_000_000L, (waitNs % 1_000_000L).toInt())
+                            if (dueNs + 250_000_000L < SystemClock.elapsedRealtimeNanos()) {
+                                staleFramesDropped++
+                                frame.close()
+                                if (staleFramesDropped == 1L || staleFramesDropped % 120L == 0L) {
+                                    AppFileLogger.log(this, "video_file_stale_frame_drop", "count=$staleFramesDropped; pts_us=$ptsUs; playback_lag_over_ms=250")
+                                }
+                                continue
+                            }
                             val timestampNs = frame.timestampNs.coerceAtLeast(1L)
                             if (!cadence.shouldSubmitFrame(timestampNs)) { frame.close(); continue }
                             val runYolo = cadence.shouldRunDetector(timestampNs)
@@ -100,7 +109,7 @@ class VideoFileAiTestActivity : Activity() {
                                 AppFileLogger.log(this, "video_file_ai_frame", "decoded=$decoded; cv_frames=$processed; yolo_frames=$detectorFrames; pts_us=$ptsUs; detector_executed=${result.detectorExecuted}; stable=${cadence.isStableTracking()}; gmc_motion_px=${result.gmcMotionMagnitudePx}; candidate_classes=${candidateClasses.sorted()}; track_classes=${trackIdsByClass.keys.sorted()}; objects=${detections.size}; frame=${result.sourceWidth}x${result.sourceHeight}; diagnostics=${result.diagnostics.orEmpty()}")
                             }
                         }
-                        AppFileLogger.log(this, "video_file_ai_complete", "decoded=$decoded; cv_frames=$processed; yolo_frames=$detectorFrames; source=${uri.lastPathSegment}")
+                        AppFileLogger.log(this, "video_file_ai_complete", "decoded=$decoded; cv_frames=$processed; yolo_frames=$detectorFrames; stale_dropped=$staleFramesDropped; source=${uri.lastPathSegment}")
                     }
                 }
             } catch (error: Throwable) {
