@@ -148,7 +148,7 @@ class MainActivity : ComponentActivity() {
                     },
                     onOpenCamera = {
                         AppFileLogger.log(this, "diagnostic_activity_open", "activity=usb_uvc_camera")
-                        startActivity(Intent(this, UvcCaptureActivity::class.java))
+                        startActivity(Intent(this, CameraAiTestActivity::class.java).putExtra(UvcCaptureHostActivity.EXTRA_SOURCE_USB, true))
                     }
                 )
             }

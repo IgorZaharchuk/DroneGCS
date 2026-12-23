@@ -65,11 +65,11 @@ private fun isUvcVideoDevice(device: UsbDevice): Boolean {
     }
 }
 
-class UvcCaptureActivity : FragmentActivity() {
-    private lateinit var statusText: TextView
-    private lateinit var retryButton: Button
-    private lateinit var statusOverlay: LinearLayout
-    private val cameraContainerId = View.generateViewId()
+open class UvcCaptureHostActivity : FragmentActivity() {
+    protected lateinit var statusText: TextView
+    protected lateinit var retryButton: Button
+    protected lateinit var statusOverlay: LinearLayout
+    protected val cameraContainerId = View.generateViewId()
     private var permissionReceiverRegistered = false
     private val permissionAction by lazy { "$packageName.USB_PERMISSION" }
     private val preferences by lazy {
@@ -77,6 +77,7 @@ class UvcCaptureActivity : FragmentActivity() {
     }
 
     private var usbLifecycleReceiverRegistered = false
+    private var uvcModeActive = false
     private var reconnectGeneration = 0
     private var activeUsbDeviceId: Int? = null
     private var pendingFormatRetry: Runnable? = null
@@ -120,8 +121,8 @@ class UvcCaptureActivity : FragmentActivity() {
             if (!isUvcVideoDevice(device)) return
 
             when (intent.action) {
-                UsbManager.ACTION_USB_DEVICE_DETACHED -> handleUvcDeviceDetached()
-                UsbManager.ACTION_USB_DEVICE_ATTACHED -> scheduleUvcReconnect()
+                UsbManager.ACTION_USB_DEVICE_DETACHED -> if (uvcModeActive) handleUvcDeviceDetached()
+                UsbManager.ACTION_USB_DEVICE_ATTACHED -> if (uvcModeActive) scheduleUvcReconnect()
             }
         }
     }
@@ -130,7 +131,7 @@ class UvcCaptureActivity : FragmentActivity() {
         val generation = ++reconnectGeneration
 
         fun checkForDevice(attempt: Int) {
-            if (generation != reconnectGeneration || isFinishing || isDestroyed ||
+            if (!uvcModeActive || generation != reconnectGeneration || isFinishing || isDestroyed ||
                 !usbLifecycleReceiverRegistered
             ) return
 
@@ -243,7 +244,7 @@ class UvcCaptureActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
-        reconcileUsbSession()
+        if (uvcModeActive) reconcileUsbSession()
     }
 
     override fun onStop() {
@@ -261,7 +262,7 @@ class UvcCaptureActivity : FragmentActivity() {
     }
 
     private fun reconcileUsbSession() {
-        if (!::statusOverlay.isInitialized || isFinishing || isDestroyed) return
+        if (!uvcModeActive || !::statusOverlay.isInitialized || isFinishing || isDestroyed) return
         val usbManager = getSystemService(Context.USB_SERVICE) as UsbManager
         val currentDevice = usbManager.deviceList.values.firstOrNull(::isUvcVideoDevice)
         val currentId = currentDevice?.deviceId
@@ -306,71 +307,22 @@ class UvcCaptureActivity : FragmentActivity() {
         showPermissionState("USB capture device disconnected. UVC stream stopped; camera resources released.")
     }
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        AppFileLogger.log(this, "uvc_activity_lifecycle", "state=created")
-
-        applyImmersiveMode()
-
-        val density = resources.displayMetrics.density
-        fun dp(value: Int) = (value * density).toInt()
-        val root = FrameLayout(this).apply {
-            setBackgroundColor(Color.BLACK)
-        }
-
-        // Keep the camera host edge-to-edge; permission/status UI is only an overlay.
-        val container = FrameLayout(this).apply { id = cameraContainerId }
-        root.addView(container, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT
-        ))
-
-        statusText = TextView(this).apply {
-            setTextColor(Color.WHITE)
-            textSize = 15f
-            text = "Detecting USB video capture device…"
-        }
-        retryButton = Button(this).apply {
-            text = "Retry detection"
-            setOnClickListener { requestCameraPermission() }
-        }
-        statusOverlay = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            setBackgroundColor(Color.argb(190, 0, 0, 0))
-            addView(statusText)
-            addView(retryButton)
-        }
-        root.addView(statusOverlay, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP
-        ).apply {
-            setMargins(dp(8), dp(8), dp(8), 0)
-        })
-        setContentView(root)
-
-        if (savedInstanceState == null) requestCameraPermission()
+    protected fun startUvcCapture() {
+        uvcModeActive = true
+        AppFileLogger.log(this, "capture_source_selected", "source=usb_uvc;screen=CameraAiTestActivity")
+        requestCameraPermission()
     }
 
-    private fun applyImmersiveMode() {
-        window.statusBarColor = Color.BLACK
-        @Suppress("DEPRECATION")
-        window.decorView.systemUiVisibility =
-            View.SYSTEM_UI_FLAG_FULLSCREEN or
-                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
-                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
-                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
-                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+    protected fun stopUvcCapture() {
+        uvcModeActive = false
+        invalidatePendingCameraWork()
+        activeUsbDeviceId = null
+        supportFragmentManager.findFragmentByTag(CAMERA_TAG)?.let { fragment ->
+            supportFragmentManager.beginTransaction().remove(fragment).commitNowAllowingStateLoss()
+        }
     }
 
-    override fun onWindowFocusChanged(hasFocus: Boolean) {
-        super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) applyImmersiveMode()
-    }
-
-    private fun requestCameraPermission() {
+    protected fun requestCameraPermission() {
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             showPermissionState("Camera permission is required for USB video. Allow it to continue.")
             requestPermissions(arrayOf(Manifest.permission.CAMERA), CAMERA_PERMISSION_REQUEST)
@@ -520,11 +472,12 @@ class UvcCaptureActivity : FragmentActivity() {
         private const val CAMERA_PERMISSION_REQUEST = 2311
         private const val EXTRA_SESSION_GENERATION = "extra_usb_session_generation"
         private const val EXTRA_DEVICE_ID = "extra_usb_device_id"
-        private const val CAMERA_TAG = "uvc-camera"
+        protected const val CAMERA_TAG = "uvc-camera"
         private const val PREFERENCES_NAME = "uvc_camera_settings"
         internal const val KEY_ACTIVE_FORMAT = "active_format"
         internal const val FORMAT_MJPEG = "FORMAT_MJPEG"
         internal const val FORMAT_YUYV = "FORMAT_YUYV"
+        const val EXTRA_SOURCE_USB = "extra_capture_source_usb"
     }
 }
 
@@ -625,7 +578,7 @@ class UvcCaptureFragment : CameraFragment() {
         get() = context?.packageName == "ru.dronegcs.testlab"
 
     private val requestedFormat: String
-        get() = preferences.getString(UvcCaptureActivity.KEY_ACTIVE_FORMAT, UvcCaptureActivity.FORMAT_MJPEG)
+        get() = preferences.getString(UvcCaptureHostActivity.KEY_ACTIVE_FORMAT, UvcCaptureActivity.FORMAT_MJPEG)
             ?: UvcCaptureActivity.FORMAT_MJPEG
 
     private val rawFrameCallback = object : IRawFrameCallback {

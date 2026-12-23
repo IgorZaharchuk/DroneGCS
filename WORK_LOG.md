@@ -2054,3 +2054,11 @@ Validation: implemented on feature branch; CI pending; Fold 7 verification pendi
 - Implemented: изменения на `feature/testlab-video-file-source`; `main` не менялся, PR #18 остаётся Draft/unmerged.
 - CI passed: pending для HEAD после унификации.
 - Physical device verified: нет; Fold 7 ещё не проверен на этом изменении.
+
+
+## 2026-12-24 — Unified Test Lab capture screen (implementation in progress)
+
+- **Implemented in PR #18:** UVC session/permission/reconnect/format-negotiation host logic is now in `UvcCaptureHostActivity`, a base class of `CameraAiTestActivity`; the standalone `UvcCaptureActivity` screen is removed. USB entry from Test Lab routes to the shared capture Activity. The shared capture layout owns the UVC fragment container and uses the existing diagnostics panel for USB permission/retry status. Phone Camera and Video File remain in the same capture Activity; source changes restart that same screen with a source-mode extra so the previous AI pipeline can close before the new source starts.
+- **CI-passed:** pending; no build result is claimed.
+- **Physical-device-verified:** pending; no Fold 7 USB validation is claimed.
+- **Follow-up required:** consolidate the UVC fragment's detailed USB metrics and model/copy controls into the shared diagnostics panel; verify Phone/USB/Video switching, permission/reconnect and format retry on device.

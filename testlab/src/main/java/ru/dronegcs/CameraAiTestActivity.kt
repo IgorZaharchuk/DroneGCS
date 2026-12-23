@@ -167,13 +167,13 @@ class CameraAiTestActivity : ComponentActivity() {
             setOnClickListener { setDiagnosticsCollapsed(!diagnosticsCollapsed) }
         }
         val sourceButton = Button(this).apply {
-            text = if (selectedVideoUri == null) "Видеофайл" else "Камера"
+            text = if (startWithUsb || selectedVideoUri != null) "Камера" else "Видеофайл"
             textSize = 10f
             minHeight = (34 * resources.displayMetrics.density).toInt()
             setPadding(8, 0, 8, 0)
             setOnClickListener {
-                if (selectedVideoUri == null) videoPicker.launch(arrayOf("video/*"))
-                else replaceCaptureSource(null)
+                if (startWithUsb || selectedVideoUri != null) replaceCaptureSource(null)
+                else videoPicker.launch(arrayOf("video/*"))
             }
         }
         val copyButton = Button(this).apply {
