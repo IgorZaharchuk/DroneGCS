@@ -251,7 +251,7 @@ def quantize_static_w8a8(source_model: Path, output_model: Path, calibration_sam
         from litert_quantizer import qtyping, quantizer, recipe
     except ImportError as error:
         raise RuntimeError(
-            "W8A8 export requires the pinned ai-edge-quantizer package; "
+            "W8A8 export requires the pinned litert-quantizer package; "
             "install testlab/scripts/requirements-visdrone-export.txt"
         ) from error
 
@@ -317,7 +317,7 @@ def main() -> int:
         "Pillow": "12.1.0",
     }
     if args.precision == "w8a8":
-        expected_toolchain["ai-edge-quantizer"] = "0.10.1"
+        expected_toolchain["litert-quantizer"] = "0.13.0"
     for package, expected in expected_toolchain.items():
         actual = package_version(package)
         if actual != expected:
@@ -440,7 +440,7 @@ def main() -> int:
             "ultralytics": package_version("ultralytics"),
             "litert_torch": package_version("litert-torch"),
             "ai_edge_litert": package_version("ai-edge-litert"),
-            "ai_edge_quantizer": package_version("ai-edge-quantizer"),
+            "litert_quantizer": package_version("litert-quantizer"),
         },
         "precision": args.precision,
         "quantization": {
