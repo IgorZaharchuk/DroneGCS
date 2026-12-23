@@ -1,6 +1,9 @@
 name: VisDrone Runner capacity diagnostic
 
 on:
+  push:
+    branches:
+      - feature/testlab-production-parity
   workflow_dispatch:
 
 permissions:
