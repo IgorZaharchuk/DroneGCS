@@ -11,6 +11,11 @@ on:
       - "docs/**"
       - "**/*.md"
   workflow_dispatch:
+    inputs:
+      visdrone_w8a8_drive_file_id:
+        description: "Public Google Drive file ID for the W8A8 package ZIP (only this file needs link access)"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -75,6 +80,64 @@ jobs:
           curl -fL --retry 3 "https://github.com/IgorZaharchuk/DroneGCS/releases/download/Testvideo/Screen_Recording_20261217_111637_YouTube.mp4" -o testlab/src/main/assets/virtual-video/testvideo-v1.mp4
           test "$(stat -c%s testlab/src/main/assets/virtual-video/testvideo-v1.mp4)" = "20549518"
           echo "5fde84dc63832eb28099b0ed3b690896479feca7ce43d69e339b5fe7c1ea3f42  testlab/src/main/assets/virtual-video/testvideo-v1.mp4" | sha256sum --check
+
+      - name: Bundle verified VisDrone W8A8 package into Test Lab APK
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.visdrone_w8a8_drive_file_id != '' }}
+        shell: bash
+        env:
+          DRIVE_FILE_ID: ${{ inputs.visdrone_w8a8_drive_file_id }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$DRIVE_FILE_ID" =~ ^[A-Za-z0-9_-]{20,}$ ]]; then
+            echo "Invalid Google Drive file ID"
+            exit 1
+          fi
+          python -m pip install --disable-pip-version-check gdown==5.2.0
+          mkdir -p testlab/src/main/assets/visdrone
+          PACKAGE="$RUNNER_TEMP/visdrone-w8a8-package.zip"
+          gdown --fuzzy "https://drive.google.com/file/d/$DRIVE_FILE_ID/view?usp=sharing" --output "$PACKAGE"
+          test -s "$PACKAGE"
+          python - "$PACKAGE" <<'PY'
+          import hashlib
+          import json
+          import pathlib
+          import sys
+          import zipfile
+
+          package = pathlib.Path(sys.argv[1])
+          with zipfile.ZipFile(package) as archive:
+              names = archive.namelist()
+              if sorted(names) != ["manifest.json", "model.tflite"]:
+                  raise SystemExit(f"Unexpected W8A8 ZIP entries: {names}")
+              model = archive.read("model.tflite")
+              manifest_raw = archive.read("manifest.json")
+          if not model or len(model) > 64 * 1024 * 1024:
+              raise SystemExit(f"Invalid model size: {len(model)}")
+          if not manifest_raw or len(manifest_raw) > 2 * 1024 * 1024:
+              raise SystemExit(f"Invalid manifest size: {len(manifest_raw)}")
+          manifest = json.loads(manifest_raw)
+          if manifest.get("precision") != "w8a8":
+              raise SystemExit("Package is not W8A8")
+          if manifest.get("profile") != "visdrone-yolo26s-1024-w8a8":
+              raise SystemExit("Unexpected VisDrone profile")
+          if manifest.get("model_sha256") != hashlib.sha256(model).hexdigest():
+              raise SystemExit("Model SHA-256 does not match manifest")
+          quant = manifest.get("quantization", {})
+          if quant.get("scheme") != "static_wi8_ai8":
+              raise SystemExit("Model is not statically quantized W8A8")
+          if quant.get("calibration_dataset_profile") != "visdrone-vid-train-val-v1":
+              raise SystemExit("Unexpected calibration dataset profile")
+          if int(quant.get("calibration_frame_count", 0)) < 300:
+              raise SystemExit("Insufficient calibration frames")
+          if int(quant.get("held_out_frame_count", 0)) < 300:
+              raise SystemExit("Insufficient held-out validation frames")
+          print(f"Verified package: {package.stat().st_size} bytes")
+          print(f"Model: {len(model)} bytes; SHA-256: {manifest['model_sha256']}")
+          print(f"Calibration/held-out: {quant['calibration_frame_count']}/{quant['held_out_frame_count']} frames")
+          PY
+          cp "$PACKAGE" testlab/src/main/assets/visdrone/w8a8-package.zip
+          echo "Bundled verified W8A8 ZIP into Test Lab APK assets"
+          echo "- VisDrone W8A8 package: embedded (Google Drive file ID supplied at dispatch)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify Production-shared resources and assets are mirrored in Test Lab
         run: python scripts/check_testlab_parity.py resources
