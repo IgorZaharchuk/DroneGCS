@@ -243,11 +243,18 @@ internal object GmcCameraMotionBenchmark {
                     val frame = source.nextFrameOrNull()
                         ?: throw BenchmarkStop("Video ended during ${scenario.name} at frame $frameNo")
                     try {
-                        val input = frame.planes.single().buffer.slice()
+                        require(frame.planes.size == 3) {
+                            "GMC source must be decoded as YUV_420_888 with Y, U and V planes; got ${frame.planes.size}"
+                        }
+                        val lumaPlane = frame.planes[0]
+                        require(lumaPlane.pixelStride == 1) {
+                            "GMC luma plane must have pixelStride=1; got ${lumaPlane.pixelStride}"
+                        }
+                        val input = lumaPlane.buffer.slice()
                         val pose = scenario.pose(frameNo, outWidth, outHeight)
                         val warpStarted = SystemClock.elapsedRealtimeNanos()
                         warpLuma(
-                            input, frame.width, frame.height, frame.planes.single().rowStride,
+                            input, frame.width, frame.height, lumaPlane.rowStride,
                             warped, outWidth, outHeight, pose,
                         )
                         val warpCpuMs = elapsedMs(warpStarted)

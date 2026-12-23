@@ -62,7 +62,13 @@ internal object UltralyticsTrackerVideoBenchmark {
     private data class Summary(
         val name: String, val frames: Int, val observations: Int,
         val uniqueTracks: Int, val reappeared: Int, val noTrackFrames: Int,
-        val times: List<Double>,
+        val times: List<Double>, val gmcTimes: List<Double>,
+    )
+
+    private data class GpuGmcEvidence(
+        val wallMs: Double,
+        val stageTimestamps: String,
+        val dispatches: String,
     )
 
     private val scenarios = listOf(
@@ -101,7 +107,8 @@ internal object UltralyticsTrackerVideoBenchmark {
                     writer.appendLine(
                         "scenario,frame,pts_ms,video_decode_ms,warp_ms,detector_ms,inference_ms,frame_age_ms,htp_prep_ms,htp_write_ms," +
                             "htp_run_ms,htp_read_ms,decode_ms,decoder_candidates,above_floor,tracker_candidates," +
-                            "recovery_candidates,p3_descriptors,gmc_valid_pairs,thermal,track_event,track_id," +
+                            "recovery_candidates,p3_descriptors,gmc_valid_pairs,gmc_wall_ms,gmc_gpu_stage_timestamps,gmc_dispatches," +
+                            "thermal,track_event,track_id," +
                             "source_class_id,source_class,canonical_class_id,source_class_history,confidence," +
                             "left,top,right,bottom,camera_scale,camera_angle_deg,camera_shift_x,camera_shift_y," +
                             "gt_delta_scale,gt_delta_angle_deg,gt_delta_tx,gt_delta_ty,observed_track_age_frames,gap_frames_since_previous_observation,diagnostics_raw"
@@ -122,7 +129,8 @@ internal object UltralyticsTrackerVideoBenchmark {
             val details = summaries.joinToString(" | ") { s ->
                 s.name + ": frames=" + s.frames + "; observations=" + s.observations +
                     "; uniqueTracks=" + s.uniqueTracks + "; reappeared=" + s.reappeared +
-                    "; noTrackFrames=" + s.noTrackFrames + "; detector p50/p95/max=" + stats(s.times) + " ms"
+                    "; noTrackFrames=" + s.noTrackFrames + "; detector p50/p95/p99/max=" + stats(s.times) +
+                    " ms; GPU-GMC wall p50/p95/p99/max=" + stats(s.gmcTimes) + " ms"
             }
             return TestOutcome(
                 if (totalObservations > 0) TestStatus.PASS else TestStatus.FAIL,
@@ -155,6 +163,7 @@ internal object UltralyticsTrackerVideoBenchmark {
         shouldStop: () -> Boolean,
     ): Summary {
         val times = ArrayList<Double>(MEASURE)
+        val gmcTimes = ArrayList<Double>(MEASURE)
         val lastSeen = HashMap<Long, Int>()
         val firstSeen = HashMap<Long, Int>()
         var observations = 0
@@ -189,11 +198,13 @@ internal object UltralyticsTrackerVideoBenchmark {
                     decoded.close()
                 }
                 val detectorMs = (SystemClock.elapsedRealtimeNanos() - detectorStarted) / 1_000_000.0
+                val diagnostics = result.diagnostics.orEmpty()
+                val gpuGmc = requireGpuGmcEvidence(diagnostics, frameNo)
                 if (frameNo >= WARMUP) {
                     measured++
                     times += detectorMs
+                    gmcTimes += gpuGmc.wallMs
                     val delta = previous?.let { pose.delta(it) }
-                    val diagnostics = result.diagnostics.orEmpty()
                     val rows = if (result.detections.isEmpty()) listOf(null) else result.detections
                     if (result.detections.isEmpty()) noTrackFrames++
                     rows.forEach { detection ->
@@ -221,8 +232,9 @@ internal object UltralyticsTrackerVideoBenchmark {
                                 metric(diagnostics, "decodeMs"), metric(diagnostics, "decoderCandidates"),
                                 metric(diagnostics, "aboveFloor"), metric(diagnostics, "trackerCandidates"),
                                 metric(diagnostics, "recoveryCandidates"), metric(diagnostics, "p3Descriptors"),
-                                metric(diagnostics, "gmcValidPairs"), thermalStatus.toString(), event,
-                                trackId?.toString().orEmpty(), detection?.classId?.toString().orEmpty(),
+                                metric(diagnostics, "gmcValidPairs"), fmt(gpuGmc.wallMs),
+                                csv(gpuGmc.stageTimestamps), csv(gpuGmc.dispatches),
+                                thermalStatus.toString(), event, trackId?.toString().orEmpty(), detection?.classId?.toString().orEmpty(),
                                 csv(detection?.label.orEmpty()), detection?.canonicalClassId?.toString().orEmpty(),
                                 csv(detection?.sourceClassHistory?.joinToString("|").orEmpty()),
                                 detection?.confidence?.let(::fmt).orEmpty(),
@@ -248,7 +260,51 @@ internal object UltralyticsTrackerVideoBenchmark {
                 }
             }
         }
-        return Summary(scenario.name, measured, observations, lastSeen.size, reappeared, noTrackFrames, times)
+        return Summary(scenario.name, measured, observations, lastSeen.size, reappeared, noTrackFrames, times, gmcTimes)
+    }
+
+    /**
+     * Require proof from the completed Vulkan GMC submission for every decoded frame.
+     * READY/device inventory is deliberately insufficient: this checks queue submit,
+     * fence completion, GPU timestamps and the actual per-stage dispatch counters.
+     */
+    private fun requireGpuGmcEvidence(diagnostics: String, frameNo: Int): GpuGmcEvidence {
+        val timing = diagnostics.substringAfter("gmcGpuStages=", "")
+            .substringBefore("; decodeStagesMs=").trim()
+        check(timing.startsWith("gpuSubmit=ok;gpuFence=signaled;gpuTimestampMs=")) {
+            "Frame $frameNo has no completed Vulkan GMC submission/fence: $timing"
+        }
+        check(!timing.contains("unsupported") && !timing.contains("read-failed") &&
+            !timing.contains("gpuTimestamp=failed")) {
+            "Frame $frameNo has invalid Vulkan GMC timestamp evidence: $timing"
+        }
+        val timestampText = timing.substringAfter(";gpuTimestampMs=", "").substringBefore(";dispatches=")
+        val dispatchText = timing.substringAfter(";dispatches=", "")
+        check(timestampText.isNotBlank() && dispatchText.isNotBlank()) {
+            "Frame $frameNo is missing Vulkan GMC timestamp/dispatch payload: $timing"
+        }
+        val dispatchCounts = dispatchText.split(",").mapNotNull { item ->
+            val parts = item.split(":", limit = 2)
+            if (parts.size == 2) parts[0] to parts[1].toIntOrNull() else null
+        }.toMap()
+        val requiredStages = mutableListOf("half", "cornerResponse", "compact", "sort", "select", "pyramid", "scharr")
+        if (frameNo > 0) requiredStages += "lk"
+        requiredStages.forEach { stage ->
+            check((dispatchCounts[stage] ?: 0) > 0) {
+                "Frame $frameNo Vulkan GMC stage did not dispatch: $stage; $timing"
+            }
+        }
+        val timestampStages = listOf("half", "cornerResponse", "compact", "sorting", "select", "pyramid", "scharr", "lk")
+        timestampStages.forEach { stage ->
+            val stageMs = Regex("(?:^|[,;])" + stage + ":([0-9]+(?:\\\\.[0-9]+)?)")
+                .find(timing)?.groupValues?.get(1)?.toDoubleOrNull()
+            check(stageMs != null && stageMs >= 0.0) {
+                "Frame $frameNo is missing GPU timestamp for $stage: $timing"
+            }
+        }
+        val wallMs = metric(diagnostics, "gmcWallMs").toDoubleOrNull()
+            ?: error("Frame $frameNo is missing GMC wall time: $diagnostics")
+        return GpuGmcEvidence(wallMs, timestampText, dispatchText)
     }
 
     /**
@@ -338,6 +394,7 @@ internal object UltralyticsTrackerVideoBenchmark {
         if (values.isEmpty()) return "n/a"
         val sorted = values.sorted()
         fun percentile(p: Double) = sorted[((sorted.size - 1) * p).roundToInt()]
-        return "p50=" + fmt(percentile(.50)) + "/p95=" + fmt(percentile(.95)) + "/max=" + fmt(sorted.last())
+        return "p50=" + fmt(percentile(.50)) + "/p95=" + fmt(percentile(.95)) +
+            "/p99=" + fmt(percentile(.99)) + "/max=" + fmt(sorted.last())
     }
 }

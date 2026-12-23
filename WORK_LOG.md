@@ -7,7 +7,7 @@
 - Дата последнего обновления: 2026-12-23.
 - Репозиторий: `IgorZaharchuk/DroneGCS`.
 - Рабочая ветка: `feature/testlab-production-parity`.
-- Последний проверенный code HEAD перед этим журналирующим обновлением: `59f2cf208fefb9cf21599a2ac790f9f9adfae6fc`; в ветке присутствуют W8A8 exporter, VisDrone-VID calibration/audit, Colab notebook и Runner diagnostic workflow.
+- Последний проверенный code HEAD перед этим изменением: `3c648621bafea2df812c341761fb51d5c076e9f9`; в ветке присутствуют W8A8 exporter, VisDrone-VID calibration/audit, Colab notebook и Runner diagnostic workflow.
 - PR: #15, draft, открыт; base — `feature/production-gpu-gmc-yolo26`.
 - Слияние запрещено без отдельной команды пользователя: «сливаем».
 - Сборки Android выполняются GitHub Actions; локальная Android/NDK-сборка не требуется.
@@ -1758,3 +1758,14 @@
 - ZIP копируется в testlab/src/main/assets/visdrone/w8a8-package.zip до Gradle сборки. Ранее реализованная установка через VisDroneModelStore на первом запуске остаётся без изменений. Ресурс остаётся только в Test Lab APK; Production APK не получает модель или Drive ID.
 - Это изменение workflow и фиксации источника; после коммита требуется новый Android CI run. До его успешного завершения нельзя утверждать, что новая конфигурация скачала файл и собрала APK. Автоматическая установка на Fold 7 также требует повторной проверки после установки нового APK.
 - Основа: branch HEAD до изменения 4edc1be42ed4cf6d871ba807420e595cb7d69d7f; PR #15 остаётся open/unmerged. Слияние не выполнялось.
+
+
+## 2026-12-23 — исправление GMC и строгая GPU-проверка видеопайплайна
+
+- Исправлена причина падения `gmc-camera-motion-benchmark`: MediaCodec источник выдаёт YUV_420_888 с тремя плоскостями, а GMC harness ошибочно вызывал `frame.planes.single()`. Теперь тест явно проверяет три плоскости, берёт Y-плоскость и проверяет `pixelStride=1`; U/V не подменяют луму.
+- В `ultralytics-tracker-video-benchmark` добавлен обязательный per-frame GPU evidence gate на каждом декодированном кадре (включая warm-up): успешный Vulkan queue submit, signaled fence, доступные GPU timestamp intervals и ненулевые dispatch counts для half-gray, corner response, compaction, sort, select, pyramid, Scharr и LK (LK после первого кадра).
+- Integrated benchmark теперь завершается FAIL, если GPU GMC не исполнил требуемые стадии. Сам факт `Vulkan READY`, наличие Adreno или HTP PASS больше не позволяют пройти этот тест.
+- CSV расширен колонками фактического GMC wall time, GPU stage timestamps и dispatch counters. Сводка показывает detector и GPU-GMC p50/p95/p99/max. Существующие HTP diagnostics, P3, реальные VisDrone detections и общий Production Rust tracker остаются в том же прогоне на `testvideo-v1.mp4`.
+- Синтетический affine GMC harness сохраняет точную ground truth и Rust RANSAC проверку; он использует Y plane исходного YUV420 кадра, а не требует ошибочно одноплоскостный VideoFrame.
+- Изменены только Test Lab benchmark sources и этот журнал; Production source sets/runtime не менялись. Кодовые изменения подготовлены для CI; Android/NDK build, JVM tests и проверка на Fold 7 ещё не запускались на момент записи.
+- PR #15 остаётся Draft/open/unmerged. Слияние не выполнялось.
