@@ -6,9 +6,9 @@
 
 - Дата последнего обновления: 2026-12-23.
 - Репозиторий: `IgorZaharchuk/DroneGCS`.
-- Рабочая ветка: `feature/testlab-production-parity`.
-- Текущий code HEAD на момент аудита: `dc16d34284944ad5b6200560bc8c10b940cc4881` (два коммита после `3c64862`: исправление GMC plane handling/GPU evidence и decimal timestamp parser).
-- PR: #15, draft, открыт; base — `feature/production-gpu-gmc-yolo26`.
+- Рабочая ветка: `feature/tap-to-lock-target`.
+- HEAD до актуализации документации: `0c08133458a94d154571eee4dd9da5621c1cdbb3` (исправление CI #1360 и восстановление WORK_LOG).
+- Старый PR #15 закрыт; текущая рабочая ветка `feature/tap-to-lock-target` не сливается в `main` без отдельной команды пользователя «сливаем».
 - Слияние запрещено без отдельной команды пользователя: «сливаем».
 - Сборки Android выполняются GitHub Actions; локальная Android/NDK-сборка не требуется.
 - Устройство для основной проверки: Samsung Galaxy Z Fold 7 (SM-F966B, Snapdragon 8 Elite / SM8750, Android 17). S21+ Exynos 2100 — вторичная совместимость.
@@ -1817,3 +1817,17 @@
 - В `feature/tap-to-lock-target` исправлен тест: структура теперь требует минимум 16 ячеек, допустимые типы `code/markdown` и list-valued source у каждой ячейки. Это сохраняет проверку корректной структуры, не привязывая контракт к случайному точному количеству ячеек.
 - Commit исправления теста: `ae4025c405460265601c0f9535f33b636099769a`. Commit восстановления/обновления WORK_LOG: будет указан после записи.
 - CI после исправления ещё не запускался/не подтверждён. Android APK build, native compile и устройство не проверены.
+
+
+## 2026-12-23 — архитектурный аудит: Test Lab и Production разведены в документации
+
+- Проверено состояние `main` и рабочей ветки по GitHub-файлам и коммитам. Перед этим изменением рабочая ветка `feature/tap-to-lock-target` находилась на `0c08133458a94d154571eee4dd9da5621c1cdbb3`; `main` не изменяется.
+- Подтверждено: `app/src/main/java/ru/dronegcs/MainActivity.kt` — минимальная Production shell с явным статусом NOT READY. Это текущая архитектурная граница, а не случайно потерянный Test Lab экран.
+- Подтверждено: Test Lab владеет диагностическими Activity; `testlab/build.gradle.kts` не подключает старое дерево `app/src/main/java`. Общий CV/runtime находится в отдельных модулях.
+- Подтверждено: Test Lab получает общий tracker .so, собираемый Gradle-задачей Production. Это один общий native tracker build; наличие общего .so не доказывает, что Production shell уже вызывает полный live pipeline.
+- Подтверждено: Test Lab release использует debug signing config и пока предназначен для контролируемых полевых проверок, не для публичной дистрибуции.
+- Исправлен `docs/DRONEGCS_RUNTIME_CONFIGURATION.txt`: документ теперь описывает текущий Test Lab runtime отдельно от Production integration gates. Удалены устаревшие утверждения о текущем COCO/YOLO26n, 400 GMC points и работающем Production UVC Activity; зафиксированы VisDrone-YOLO26s-W8A8, input 1024, output [1,14,21504], P3 C=128 / 128x128, YUYV Test Lab path и GMC top-K=128 / WIN=21.
+- Зафиксировано, что Production UVC формат/путь должен быть повторно проверен при интеграции; Test Lab YUYV не является доказательством Production YUYV. Исторический Production NV21 path нельзя переносить в статус текущего работающего pipeline без проверки исходников.
+- Отдельный файл roadmap по поиску в доступных GitHub results не найден; актуальные следующие шаги и acceptance gates внесены в runtime document и этот журнал. Исторические TODO выше не удалялись, но их старые Production/runtime статусы не следует считать актуальными.
+- Не менялись алгоритм GMC, 128-point selection, WIN=21, модель, Rust tracker или Android source sets. На устройстве и CI после документационных изменений проверки не запускались; этот commit является только документационным.
+- Production `main` не менялся; merge не выполнялся.
