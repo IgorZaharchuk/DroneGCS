@@ -1982,3 +1982,13 @@ CI run #1394 (commit f4ba7e4) reached the Rust tracker tests and failed:
 - CI 1431 failed in `VisDroneDetector.kt:375`: the diagnostic string invoked `SourcePixelCrop.width` and `height` as functions, although they are integer properties. This was the only reported Kotlin compilation error; the preceding AI core/preprocess/YOLO unit-test step completed successfully.
 - Replaced `crop.width()` / `crop.height()` with the property accesses `crop.width` / `crop.height` in the YUV input diagnostic.
 - Implemented: yes, commit `5721fbc` on `feature/testlab-video-file-source`. CI passed: pending a new Actions run. Physical Fold 7 verification: pending. `main` unchanged; PR #18 remains Draft/unmerged; GMC top-K remains 128.
+
+## 2026-12-23 — расширение диагностики CV/GMC/video (PR #18)
+
+Implemented:
+- Исправлено форматирование capture_ai_metrics: .format() ранее применялся только к последнему фрагменту конкатенации, оставляя первые placeholders буквальными.
+- Добавлено событие cv_frame_result на каждый завершённый CV update: source, sequence, PTS и monotonic timestamps, решение запуска YOLO, размеры/rotation, frame age, queue wait, все YOLO candidate boxes, tracker boxes/IDs, class history и полный backend stage report. Используется тот же AppFileLogger и существующий ZIP.
+- Video probe теперь пишет реальный Media.Image.cropRect, row/pixel strides всех плоскостей и delta PTS.
+- GMC native report сообщает причину пропуска LK: no_previous_frame, no_previous_points, pyramid_level_count_changed, pyramid_dimensions_changed или flow_output_missing; также пишет previous point count и current selected points.
+
+Validation: implemented on feature branch; CI pending; Fold 7 verification pending. main unchanged; PR #18 remains Draft/unmerged; GMC top-K=128, WIN=21 and W8A8 unchanged.
