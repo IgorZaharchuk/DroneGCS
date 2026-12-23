@@ -49,7 +49,7 @@ import java.util.Locale
 import ru.dronegcs.ai.backend.litert.VisDroneDetector
 import ru.dronegcs.ai.core.AdaptiveCvCadenceController
 import ru.dronegcs.ai.core.FramePlane
-import ru.dronegcs.ai.core.LatestFrameProcessor
+import ru.dronegcs.ai.core.SharedAiPipeline
 import ru.dronegcs.ai.core.PixelFormat
 import ru.dronegcs.ai.core.VideoFrame
 import java.nio.ByteBuffer
@@ -538,7 +538,7 @@ class UvcCaptureFragment : CameraFragment() {
     private lateinit var detectionOverlay: UvcDetectionOverlayView
     private lateinit var copyDiagnosticsButton: Button
     private var latestAiReport = "USB AI: waiting for frames…"
-    @Volatile private var aiFrameProcessor: LatestFrameProcessor? = null
+    @Volatile private var aiFrameProcessor: SharedAiPipeline? = null
     @Volatile private var aiModelGeneration = 0
     private var aiClosePending = false
     private var aiStartPending = false
@@ -687,7 +687,7 @@ class UvcCaptureFragment : CameraFragment() {
                         cvBufferAcquireFailedCount.incrementAndGet()
                     } else {
                         cvSubmittedCount.incrementAndGet()
-                        processor.submit(frame)
+                        processor.submitAccepted(frame)
                     }
                 } else {
                     cvGateRejectedCount.incrementAndGet()
@@ -1222,19 +1222,11 @@ class UvcCaptureFragment : CameraFragment() {
         ) { stage ->
             AppFileLogger.log(requireContext(), "uvc_ai_initialization_stage", "generation=$generation; $stage")
         }
-        aiFrameProcessor = LatestFrameProcessor(
+        aiFrameProcessor = SharedAiPipeline(
             detector = detector,
+            cadence = cvCadence,
             onResult = { result ->
                 val count = aiResultCount.incrementAndGet()
-                cvCadence.onTrackingResult(
-                    result.frameTimestampNs,
-                    result.detections.groupBy { it.classId }.mapValues { (_, items) ->
-                        items.mapNotNull { it.trackId }.toSet()
-                    },
-                    result.gmcMotionMagnitudePx,
-                    result.detectorExecuted,
-                    result.yoloCandidates.map { it.classId }.toSet(),
-                )
                 if (result.detectorExecuted) aiDetectorResultCount.incrementAndGet()
                 val now = SystemClock.elapsedRealtime()
                 val nowNs = SystemClock.elapsedRealtimeNanos()
@@ -1382,10 +1374,8 @@ class UvcCaptureFragment : CameraFragment() {
                 }
             },
             stopOnError = true,
-            shouldRunNeuralInference = { frame ->
-                val run = cvCadence.shouldRunDetector(frame.timestampNs)
+            onDetectorGate = { run ->
                 if (run) yoloGateRunCount.incrementAndGet() else yoloGateSkipCount.incrementAndGet()
-                run
             },
         )
     }
