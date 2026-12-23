@@ -1,0 +1,77 @@
+package ru.dronegcs.ai.core
+
+/**
+ * Separates camera cadence from CV cadence. Starts in search mode (20 Hz tracker,
+ * 10 Hz detector) and reduces work after a sustained period with live tracks
+ * (15 Hz tracker, 5 Hz detector). Losing all tracks immediately restores search
+ * cadence. All decisions use source monotonic timestamps.
+ */
+class AdaptiveCvCadenceController(
+    private val searchTrackerIntervalNs: Long = 50_000_000L,
+    private val stableTrackerIntervalNs: Long = 66_666_667L,
+    private val searchDetectorIntervalNs: Long = 100_000_000L,
+    private val stableDetectorIntervalNs: Long = 200_000_000L,
+    private val stableAfterNs: Long = 2_000_000_000L,
+) {
+    private var lastSubmittedNs = 0L
+    private var lastDetectionNs = 0L
+    private var stableSinceNs = 0L
+    @Volatile private var stableTracking = false
+
+    init {
+        require(searchTrackerIntervalNs > 0L && stableTrackerIntervalNs >= searchTrackerIntervalNs)
+        require(searchDetectorIntervalNs > 0L && stableDetectorIntervalNs >= searchDetectorIntervalNs)
+        require(stableAfterNs > 0L)
+    }
+
+    @Synchronized
+    fun shouldSubmitFrame(timestampNs: Long): Boolean {
+        if (timestampNs <= 0L) return false
+        if (lastSubmittedNs != 0L && timestampNs <= lastSubmittedNs) {
+            resetLocked()
+        }
+        val interval = if (stableTracking) stableTrackerIntervalNs else searchTrackerIntervalNs
+        if (lastSubmittedNs != 0L && timestampNs - lastSubmittedNs < interval) return false
+        lastSubmittedNs = timestampNs
+        return true
+    }
+
+    @Synchronized
+    fun shouldRunDetector(timestampNs: Long): Boolean {
+        if (timestampNs <= 0L) return true
+        if (lastDetectionNs != 0L && timestampNs <= lastDetectionNs) {
+            lastDetectionNs = 0L
+        }
+        val interval = if (stableTracking) stableDetectorIntervalNs else searchDetectorIntervalNs
+        if (lastDetectionNs != 0L && timestampNs - lastDetectionNs < interval) return false
+        lastDetectionNs = timestampNs
+        return true
+    }
+
+    @Synchronized
+    fun onTrackingResult(timestampNs: Long, trackedCount: Int) {
+        if (trackedCount <= 0) {
+            stableSinceNs = 0L
+            stableTracking = false
+            return
+        }
+        if (stableSinceNs == 0L || timestampNs <= stableSinceNs) {
+            stableSinceNs = timestampNs
+            stableTracking = false
+        } else if (timestampNs - stableSinceNs >= stableAfterNs) {
+            stableTracking = true
+        }
+    }
+
+    @Synchronized
+    fun reset() = resetLocked()
+
+    private fun resetLocked() {
+        lastSubmittedNs = 0L
+        lastDetectionNs = 0L
+        stableSinceNs = 0L
+        stableTracking = false
+    }
+
+    fun isStableTracking(): Boolean = stableTracking
+}
