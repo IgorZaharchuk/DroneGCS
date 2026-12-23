@@ -1893,3 +1893,11 @@ CI run #1394 (commit f4ba7e4) reached the Rust tracker tests and failed:
 - Ограничения текущего промежуточного состояния: видео отображается отдельным `VideoView`, а AI использует отдельный MediaCodec decode экземпляр; синхронизация overlay с playback ещё не откалибрована. AI уже использует `AdaptiveCvCadenceController`; единый общий source abstraction для USB/phone/file ещё не завершён; segmentation masks/free-space не реализованы. Это не следует считать завершённой общей архитектурой трёх источников.
 - Ветка ещё не прошла CI: Kotlin compile/unit tests, Rust tests, Production/Test Lab APK packaging пока не подтверждены. Физическая проверка на Galaxy Z Fold 7 не выполнялась. Не заявлять работоспособность на устройстве до проверки.
 - Production source sets и `main` не менялись.
+
+## 2026-12-23 — исправление первой Kotlin-сборки video-file source
+
+- GitHub Actions run #1412 на commit `d9d8319` прошёл Python validation, подготовку модели/SDK и AI core/preprocess/YOLO unit tests, но остановился на `:testlab:compileReleaseKotlin`.
+- Ошибки были локализованы в `VideoFileAiTestActivity.kt`: имя `overlay` внутри `FrameLayout.apply` разрешалось как Android `ViewGroup.overlay`, из-за чего `addView` получал не View; отдельный блок после `runOnUiThread` Kotlin интерпретировал как trailing lambda.
+- Исправлено явное обращение к полю Activity через `this@VideoFileAiTestActivity.overlay`; лишний блок вокруг per-frame logger вызова убран.
+- Commit с исправлением: `3ff9af49210727164db34f06a2a1af3fac847c0e`.
+- Повторная Android CI сборка для нового HEAD ещё не подтверждена. Не считать APK собранными; физическая проверка Fold 7 также не выполнялась.
