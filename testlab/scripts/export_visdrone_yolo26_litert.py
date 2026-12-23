@@ -9,7 +9,7 @@ W8A8 normalizes only the four box-coordinate channels to [0,1]; its sidecar
 manifest makes this different output semantic explicit for the runtime adapter.
 
 This is an offline exporter. It never uploads or copies model weights to GitHub.
-Run in a trusted Linux x86_64 environment with Python 3.11/3.12, torch and the
+Run in a trusted Linux x86_64 environment with Python 3.11–3.13, torch and the
 pinned Ultralytics 8.4.90 / LiteRT exporter dependencies installed.
 """
 
