@@ -26,7 +26,7 @@ internal object GmcCameraMotionBenchmark {
     private const val MEASURE = 80
     private const val TARGET_WIDTH = 1440
     private const val TARGET_HEIGHT = 1080
-    private const val POINTS = 400
+    private const val POINTS = 128
     private const val FLOW_STRIDE = 5
     private const val FLOW_SIZE = 3600
     private const val FULL_FLOW_SIZE = POINTS * FLOW_STRIDE
