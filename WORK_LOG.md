@@ -1854,7 +1854,7 @@ Implemented on branch `feature/adaptive-cv-cadence` (not merged):
 - Split `VisDroneDetector` behavior: GPU GMC and the existing Rust tracker advance on every selected CV frame; HTP YOLO, decode and P3 sampling run only when the detector scheduler says so. Tracker-only updates pass empty detections and preserve source PTS.
 - Rust tracker now emits established motion-predicted tracks for up to 350 ms after their last detector observation, with confidence decay. This is necessary because the upstream tracker previously returned no visible hits on empty-detection frames. The existing tracker remains the only tracker.
 - JNI output is bounded by the caller-provided arrays.
-- Added Kotlin cadence-controller tests and a Rust test for prediction horizon. Updated runtime configuration documentation.
+- Added Kotlin cadence-controller tests (including class-specific loss, forced reacquisition, motion boost and processor gating) and a Rust test for prediction horizon. Updated runtime configuration documentation.
 
 Preserved: VisDrone-YOLO26s-W8A8, GMC top-K=128, WIN=21, HTP FastRPC path, Vulkan GMC, no CPU fallback, no COCO. No Production Activity/source-set changes.
 
