@@ -1847,8 +1847,8 @@
 User approved decoupling camera/video rate from CV and adaptive reduction of detector/tracker work while tracks remain stable.
 
 Implemented on branch `feature/adaptive-cv-cadence` (not merged):
-- Added `AdaptiveCvCadenceController`: search mode samples CV at 20 Hz and YOLO at 10 Hz; after 2 seconds with at least one continuously retained track ID it reduces to 15 Hz CV / 5 Hz YOLO. Losing all reportable tracks immediately restores search cadence.
-- Added a motion-triggered boost: mean valid GPU GMC flow displacement >= 8 px at half resolution restores search cadence for at least 1 second. Threshold is provisional and must be tuned from Fold 7 logs.
+- Added `AdaptiveCvCadenceController`: search mode samples CV at 20 Hz and YOLO at 10 Hz; after 2 seconds with at least one continuously retained track ID it reduces to 15 Hz CV / 5 Hz YOLO. Losing all reportable tracks immediately restores search cadence and forces YOLO on the next selected CV frame.
+- Added a motion-triggered boost: mean valid GPU GMC flow displacement >= 8 px at half resolution restores search cadence for at least 1 second and forces YOLO on the next selected CV frame; flow validity flags are scanned across all 128 sparse records. Threshold is provisional and must be tuned from Fold 7 logs.
 - UVC raw YUYV callback gates frame copies before the bounded CV buffer pool. The independent camera preview/display callback is unchanged.
 - Added `CadencedDetector` and an optional cadence gate to `LatestFrameProcessor`.
 - Split `VisDroneDetector` behavior: GPU GMC and the existing Rust tracker advance on every selected CV frame; HTP YOLO, decode and P3 sampling run only when the detector scheduler says so. Tracker-only updates pass empty detections and preserve source PTS.
