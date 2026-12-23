@@ -106,6 +106,8 @@ internal class VirtualVideoSource(
                         if (info.size > 0 && info.presentationTimeUs >= startPositionUs) {
                             val image = decoder.getOutputImage(outputIndex)
                                 ?: error("MediaCodec decoder did not expose a YUV output image")
+                            val crop = image.cropRect
+                            val planeStrides = image.planes.joinToString("|") { "${it.rowStride}/${it.pixelStride}" }
                             frame = image.use { imageToYuv420(it, info.presentationTimeUs) }
                             decodedFrames++
                             if (decodedFrames <= 3L || decodedFrames % 30L == 0L) {
@@ -115,9 +117,9 @@ internal class VirtualVideoSource(
                                 val vStats = planeStats(planes[2].buffer)
                                 AppFileLogger.log(appContext, "video_file_decode_probe",
                                     "frame_id=$decodedFrames; pts_us=${info.presentationTimeUs}; " +
-                                        "image_crop=${image.cropRect.left},${image.cropRect.top},${image.cropRect.right},${image.cropRect.bottom}; " +
+                                        "image_crop=${crop.left},${crop.top},${crop.right},${crop.bottom}; " +
                                         "size=${frame.width}x${frame.height}; format=YUV_420_888; " +
-                                        "plane_strides=${image.planes.joinToString("|") { "${it.rowStride}/${it.pixelStride}" }}; " +
+                                        "plane_strides=$planeStrides; " +
                                         "pts_delta_us=${if (lastOutputPtsUs >= 0L) info.presentationTimeUs - lastOutputPtsUs else -1L}; " +
                                         "y_direct=${planes[0].buffer.isDirect};u_direct=${planes[1].buffer.isDirect};v_direct=${planes[2].buffer.isDirect}; " +
                                         "y_capacity=${planes[0].buffer.capacity()};u_capacity=${planes[1].buffer.capacity()};v_capacity=${planes[2].buffer.capacity()}; " +
