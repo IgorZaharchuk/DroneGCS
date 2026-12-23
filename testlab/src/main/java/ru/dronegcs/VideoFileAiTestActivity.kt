@@ -8,6 +8,7 @@ import android.view.View
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.MediaController
 import android.widget.TextView
 import android.widget.VideoView
 import android.graphics.Canvas
@@ -45,6 +46,7 @@ class VideoFileAiTestActivity : Activity() {
         val reload = Button(this).apply { text = "Reconnect / reload .tflite"; setOnClickListener { startPlaybackAndAi() } }
         val back = Button(this).apply { text = "Back"; setOnClickListener { finish() } }
         setContentView(LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; addView(preview, LinearLayout.LayoutParams(-1, 0, 1f)); addView(reload); addView(back) })
+        video.setMediaController(MediaController(this))
         video.setVideoURI(sourceUri)
         video.setOnPreparedListener { player -> player.isLooping = false; video.start() }
         video.setOnCompletionListener { AppFileLogger.log(this, "video_file_playback_complete", "source=${sourceUri?.lastPathSegment}") }
@@ -57,6 +59,8 @@ class VideoFileAiTestActivity : Activity() {
         worker = Executors.newSingleThreadExecutor()
         stop.set(false)
         overlay.setDetections(emptyList(), 0, 0)
+        video.seekTo(0)
+        video.start()
         status.text = "Initializing VisDrone W8A8 / HTP…"
         AppFileLogger.log(this, "video_file_ai_start", "uri_scheme=${uri.scheme}; source=${uri.lastPathSegment}; cadence_target_hz=5")
         worker.execute {
