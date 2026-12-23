@@ -1969,3 +1969,10 @@ CI run #1394 (commit f4ba7e4) reached the Rust tracker tests and failed:
 - Probe reads at most 2048 evenly spaced float values, avoiding a full extra tensor pass.
 - This completes the main boundary evidence: MediaCodec Y/U/V plane probes → exact JNI input positions/limits/strides/crop → native Vulkan CHW readback probe → existing FastRPC stage timings and HTP output.
 - CI and Fold 7 validation remain pending; `main` unchanged, PR #18 Draft/unmerged, GMC top-K remains 128.
+
+
+### CI 1430 correction
+- CI 1430 exposed two native compile errors: the CHW probe had been inserted into the legacy NV21 function rather than the YUV420 HTP function, and the mapped output is `void*`.
+- Moved the probe into `runReducedCopyYuv420Htp()`, immediately after successful Vulkan YUV420 preprocessing and before FastRPC input copy; added an explicit `const float*` cast for the mapped CHW buffer.
+- The legacy NV21 path no longer contains or references the diagnostic probe.
+- Implemented: yes (`2a1472b`); CI passed: pending; physical Fold 7 verification: pending. Main unchanged; PR #18 remains unmerged; GMC top-K remains 128.
