@@ -35,7 +35,7 @@ class VisDroneColabNotebookContractTest(unittest.TestCase):
         self.assertIn("Use CPython 3.11, 3.12 or 3.13", self.cells)
         self.assertIn("litert-quantizer==0.13.0", self.cells)
         self.assertNotIn("ai-edge-quantizer", self.cells)
-        self.assertIn('REPO_COMMIT = \"ac396a51a087555a9ac1fe2a14b07bf3b114079e\"', self.cells)
+        self.assertIn('REPO_COMMIT = \"3168effebffa2076f483597a2d2a2e441f0f938a\"', self.cells)
 
     def test_notebook_uses_maintained_quantizer_package(self):
         self.assertIn("from litert_quantizer import", self.cells)
