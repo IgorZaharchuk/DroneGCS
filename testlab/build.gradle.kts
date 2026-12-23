@@ -64,7 +64,7 @@ androidExtension.apply {
     }
 
     androidResources {
-        noCompress += "mp4"
+        noCompress += listOf("mp4", "zip")
     }
 }
 
