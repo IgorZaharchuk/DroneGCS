@@ -1168,7 +1168,11 @@ class UvcCaptureFragment : CameraFragment() {
             detector = detector,
             onResult = { result ->
                 val count = aiResultCount.incrementAndGet()
-                cvCadence.onTrackingResult(result.frameTimestampNs, result.detections.size)
+                cvCadence.onTrackingResult(
+                    result.frameTimestampNs,
+                    result.detections.size,
+                    result.gmcMotionMagnitudePx,
+                )
                 if (result.detectorExecuted) aiDetectorResultCount.incrementAndGet()
                 val now = SystemClock.elapsedRealtime()
                 val detectorFps = aiDetectorResultCount.get() * 1000.0 /
