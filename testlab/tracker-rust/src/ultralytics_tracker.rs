@@ -1200,7 +1200,7 @@ impl UltralyticsTracker {
             let confidence = (t.confidence * (-age / 0.5).exp()).clamp(0.0, 1.0);
             hits.push(Hit {
                 idx: None,
-                xyxy: corners(&t.state),
+                xyxy: corners(&t.state).map(|value| value as f32),
                 id: t.id,
                 score: confidence as f32,
                 cls: t.label as f32,
