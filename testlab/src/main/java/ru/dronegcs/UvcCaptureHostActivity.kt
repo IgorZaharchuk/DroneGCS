@@ -472,7 +472,7 @@ open class UvcCaptureHostActivity : FragmentActivity() {
         private const val CAMERA_PERMISSION_REQUEST = 2311
         private const val EXTRA_SESSION_GENERATION = "extra_usb_session_generation"
         private const val EXTRA_DEVICE_ID = "extra_usb_device_id"
-        protected const val CAMERA_TAG = "uvc-camera"
+        private const val CAMERA_TAG = "uvc-camera"
         private const val PREFERENCES_NAME = "uvc_camera_settings"
         internal const val KEY_ACTIVE_FORMAT = "active_format"
         internal const val FORMAT_MJPEG = "FORMAT_MJPEG"
@@ -578,8 +578,8 @@ class UvcCaptureFragment : CameraFragment() {
         get() = context?.packageName == "ru.dronegcs.testlab"
 
     private val requestedFormat: String
-        get() = preferences.getString(UvcCaptureHostActivity.KEY_ACTIVE_FORMAT, UvcCaptureActivity.FORMAT_MJPEG)
-            ?: UvcCaptureActivity.FORMAT_MJPEG
+        get() = preferences.getString(UvcCaptureHostActivity.KEY_ACTIVE_FORMAT, UvcCaptureHostActivity.FORMAT_MJPEG)
+            ?: UvcCaptureHostActivity.FORMAT_MJPEG
 
     private val rawFrameCallback = object : IRawFrameCallback {
         override fun onFrame(
@@ -603,7 +603,7 @@ class UvcCaptureFragment : CameraFragment() {
             }
             if (receivedCount == 1L) {
                 testStartedAtMs = SystemClock.elapsedRealtime()
-                (activity as? UvcCaptureActivity)?.let {
+                (activity as? UvcCaptureHostActivity)?.let {
                     AppFileLogger.log(it, "uvc_first_frame", "size=${width}x${height}; format=YUYV; bytes=$actualBytes")
                 }
                 updateStatus("Raw YUYV stream active; GPU preprocessing enabled")
@@ -614,7 +614,7 @@ class UvcCaptureFragment : CameraFragment() {
             val logNow = SystemClock.elapsedRealtime()
             if (logNow - lastFileLogAtMs >= 1_000L) {
                 lastFileLogAtMs = logNow
-                (activity as? UvcCaptureActivity)?.let {
+                (activity as? UvcCaptureHostActivity)?.let {
                     AppFileLogger.log(
                         it, "uvc_capture_metrics",
                         "frames=$receivedCount; size=${width}x${height}; format=YUYV; bytes=$actualBytes; " +
@@ -733,7 +733,7 @@ class UvcCaptureFragment : CameraFragment() {
             val receivedCount = frameCount.incrementAndGet()
             if (receivedCount == 1L) {
                 testStartedAtMs = SystemClock.elapsedRealtime()
-                (activity as? UvcCaptureActivity)?.let { AppFileLogger.log(it, "uvc_first_frame", "size=${width}x${height}; format=${format.name}; bytes=${data.size}") }
+                (activity as? UvcCaptureHostActivity)?.let { AppFileLogger.log(it, "uvc_first_frame", "size=${width}x${height}; format=${format.name}; bytes=${data.size}") }
                 updateStatus("Video stream active; decoded frames are arriving")
                 mainHandler.post { if (isAdded) refreshSupportedModes() }
             }
@@ -742,7 +742,7 @@ class UvcCaptureFragment : CameraFragment() {
             val logNow = SystemClock.elapsedRealtime()
             if (logNow - lastFileLogAtMs >= 1_000L) {
                 lastFileLogAtMs = logNow
-                (activity as? UvcCaptureActivity)?.let { AppFileLogger.log(it, "uvc_capture_metrics", "frames=$receivedCount; size=${width}x${height}; format=${format.name}; bytes=${data.size}; long_gaps=$longFrameGaps; worst_interval_ms=%.1f; callback_overhead_ms=%.2f".format(Locale.US, worstFrameIntervalMs, worstCallbackOverheadMs)) }
+                (activity as? UvcCaptureHostActivity)?.let { AppFileLogger.log(it, "uvc_capture_metrics", "frames=$receivedCount; size=${width}x${height}; format=${format.name}; bytes=${data.size}; long_gaps=$longFrameGaps; worst_interval_ms=%.1f; callback_overhead_ms=%.2f".format(Locale.US, worstFrameIntervalMs, worstCallbackOverheadMs)) }
             }
 
             // AUSBC exposes packed NV21 as a heap ByteArray. Copy it into a
@@ -1007,7 +1007,7 @@ class UvcCaptureFragment : CameraFragment() {
     }
 
     override fun getCameraRequest(): CameraRequest {
-        val format = if (requestedFormat == UvcCaptureActivity.FORMAT_YUYV) {
+        val format = if (requestedFormat == UvcCaptureHostActivity.FORMAT_YUYV) {
             CameraRequest.PreviewFormat.FORMAT_YUYV
         } else {
             CameraRequest.PreviewFormat.FORMAT_MJPEG
@@ -1035,7 +1035,7 @@ class UvcCaptureFragment : CameraFragment() {
     ) {
         when (code) {
             ICameraStateCallBack.State.OPENED -> {
-                (activity as? UvcCaptureActivity)?.let { AppFileLogger.log(it, "uvc_camera_state", "state=OPENED; message=$msg; format=$requestedFormat") }
+                (activity as? UvcCaptureHostActivity)?.let { AppFileLogger.log(it, "uvc_camera_state", "state=OPENED; message=$msg; format=$requestedFormat") }
                 // AUSBC may rebuild/clear the preview container while attaching its TextureView.
                 // Reattach the overlay after camera startup instead of assuming it survived.
                 ensureDetectionOverlayAttached()
@@ -1056,7 +1056,7 @@ class UvcCaptureFragment : CameraFragment() {
 
                 mainHandler.postDelayed({
                     if (isAdded && frameCount.get() == 0L && fallbackStarted.compareAndSet(false, true)) {
-                        (activity as? UvcCaptureActivity)?.retryWithNextFormat(
+                        (activity as? UvcCaptureHostActivity)?.retryWithNextFormat(
                             requestedFormat,
                             "camera opened but no frames arrived"
                         )
@@ -1064,16 +1064,16 @@ class UvcCaptureFragment : CameraFragment() {
                 }, 7000)
             }
             ICameraStateCallBack.State.CLOSED -> {
-                (activity as? UvcCaptureActivity)?.let { AppFileLogger.log(it, "uvc_camera_state", "state=CLOSED; message=$msg") }
+                (activity as? UvcCaptureHostActivity)?.let { AppFileLogger.log(it, "uvc_camera_state", "state=CLOSED; message=$msg") }
                 (getCurrentCamera() as? CameraUVC)?.setRawFrameCallback(null)
                 removePreviewDataCallBack(previewCallback)
                 stopUsbAiProcessor()
                 updateStatus("UVC camera closed")
             }
             ICameraStateCallBack.State.ERROR -> {
-                (activity as? UvcCaptureActivity)?.let { AppFileLogger.log(it, "uvc_camera_state", "state=ERROR; message=$msg", "ERROR") }
+                (activity as? UvcCaptureHostActivity)?.let { AppFileLogger.log(it, "uvc_camera_state", "state=ERROR; message=$msg", "ERROR") }
                 if (fallbackStarted.compareAndSet(false, true)) {
-                    (activity as? UvcCaptureActivity)?.retryWithNextFormat(
+                    (activity as? UvcCaptureHostActivity)?.retryWithNextFormat(
                         requestedFormat,
                         msg ?: "camera open error"
                     )
@@ -1083,7 +1083,7 @@ class UvcCaptureFragment : CameraFragment() {
     }
 
     override fun clear() {
-        (activity as? UvcCaptureActivity)?.let { AppFileLogger.log(it, "uvc_fragment_lifecycle", "state=cleared; captured_frames=${frameCount.get()}; ai_frames=${aiResultCount.get()}") }
+        (activity as? UvcCaptureHostActivity)?.let { AppFileLogger.log(it, "uvc_fragment_lifecycle", "state=cleared; captured_frames=${frameCount.get()}; ai_frames=${aiResultCount.get()}") }
         (getCurrentCamera() as? CameraUVC)?.setRawFrameCallback(null)
         removePreviewDataCallBack(previewCallback)
         stopUsbAiProcessor()
@@ -1247,7 +1247,7 @@ class UvcCaptureFragment : CameraFragment() {
                 val processor = aiFrameProcessor
                 if (now - lastAiFileLogAtMs >= 1_000L) {
                     lastAiFileLogAtMs = now
-                    (activity as? UvcCaptureActivity)?.let {
+                    (activity as? UvcCaptureHostActivity)?.let {
                         val gmcMotion = "%.2f".format(Locale.US, result.gmcMotionMagnitudePx)
                         val frameAge = "%.2f".format(Locale.US, ageMs)
                         val lifetimeYoloFps = yoloCompletedTotal * 1000.0 /
@@ -1315,7 +1315,7 @@ class UvcCaptureFragment : CameraFragment() {
                 }
             },
             onError = { error ->
-                (activity as? UvcCaptureActivity)?.let { AppFileLogger.log(it, "uvc_ai_stopped", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR") }
+                (activity as? UvcCaptureHostActivity)?.let { AppFileLogger.log(it, "uvc_ai_stopped", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR") }
                 mainHandler.post {
                     if (isAdded && generation == aiModelGeneration && ::aiStatsText.isInitialized) {
                         if (::detectionOverlay.isInitialized) {

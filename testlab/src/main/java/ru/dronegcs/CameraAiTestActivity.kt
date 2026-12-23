@@ -33,7 +33,7 @@ import android.widget.TextView
 import android.widget.Toast
 import android.widget.VideoView
 import android.widget.MediaController
-import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.Camera2Interop
@@ -66,7 +66,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Temporary phone-camera input for validating real YOLO inference independently
  * from the HDMI/UVC path. Preview and analysis remain separate CameraX use cases.
  */
-class CameraAiTestActivity : ComponentActivity() {
+class CameraAiTestActivity : UvcCaptureHostActivity() {
     private lateinit var previewView: PreviewView
     private lateinit var videoView: VideoView
     private var selectedVideoUri: Uri? = null
@@ -134,6 +134,7 @@ class CameraAiTestActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         selectedVideoUri = intent.data
+        val startWithUsb = intent.getBooleanExtra(UvcCaptureHostActivity.EXTRA_SOURCE_USB, false)
         AppFileLogger.log(this, "capture_ai_lifecycle", "state=created; source=${if (selectedVideoUri == null) "phone_camera" else "video_file"}; model=VisDrone-10-class")
 
         previewView = PreviewView(this).apply {
@@ -176,6 +177,16 @@ class CameraAiTestActivity : ComponentActivity() {
                 else videoPicker.launch(arrayOf("video/*"))
             }
         }
+        val usbButton = Button(this).apply {
+            text = "USB"
+            textSize = 10f
+            minHeight = (34 * resources.displayMetrics.density).toInt()
+            setPadding(8, 0, 8, 0)
+            setOnClickListener {
+                if (startWithUsb) replaceCaptureSource(null, useUsb = false)
+                else replaceCaptureSource(null, useUsb = true)
+            }
+        }
         val copyButton = Button(this).apply {
             text = "Копировать"
             textSize = 10f
@@ -196,6 +207,7 @@ class CameraAiTestActivity : ComponentActivity() {
                 setPadding(6, 0, 6, 0)
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(sourceButton)
+            addView(usbButton)
             addView(copyButton)
             addView(collapseButton)
         }
@@ -225,6 +237,7 @@ class CameraAiTestActivity : ComponentActivity() {
         val root = FrameLayout(this).apply {
             addView(previewView)
             addView(videoView)
+            addView(FrameLayout(this@CameraAiTestActivity).apply { id = cameraContainerId; visibility = if (startWithUsb) View.VISIBLE else View.GONE })
             addView(detectionOverlay)
             addView(diagnosticsPanel)
             addView(expandDiagnosticsButton, FrameLayout.LayoutParams(
@@ -235,10 +248,42 @@ class CameraAiTestActivity : ComponentActivity() {
                 setMargins(0, (64 * resources.displayMetrics.density).toInt(), 8, 0)
             })
         }
+        statusText = TextView(this).apply {
+            text = "Detecting USB video device…"
+            setTextColor(Color.WHITE)
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setPadding(10, 7, 10, 7)
+        }
+        retryButton = Button(this).apply {
+            text = "Retry USB"
+            textSize = 10f
+            setOnClickListener { requestCameraPermission() }
+        }
+        statusOverlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xCC000000.toInt())
+            setPadding(8, 6, 8, 6)
+            addView(statusText)
+            addView(retryButton)
+            visibility = if (startWithUsb) View.VISIBLE else View.GONE
+        }
+        root.addView(statusOverlay, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM
+        ).apply {
+            setMargins(8, 0, 8, 8)
+        })
         setContentView(root)
 
         val videoUri = selectedVideoUri
-        if (videoUri != null) {
+        if (startWithUsb) {
+            previewView.visibility = View.GONE
+            videoView.visibility = View.GONE
+            detectionOverlay.visibility = View.GONE
+            startUvcCapture()
+        } else if (videoUri != null) {
             previewView.visibility = View.GONE
             videoView.visibility = View.VISIBLE
             startVideoFile(videoUri)
@@ -252,8 +297,9 @@ class CameraAiTestActivity : ComponentActivity() {
     }
 
 
-    private fun replaceCaptureSource(uri: Uri?) {
+    private fun replaceCaptureSource(uri: Uri?, useUsb: Boolean = false) {
         fileSourceActive = false
+        stopUvcCapture()
         if (::videoView.isInitialized) videoView.stopPlayback()
         cameraProvider?.unbindAll()
         val processor = frameProcessor
@@ -261,6 +307,7 @@ class CameraAiTestActivity : ComponentActivity() {
         val launchReplacement = {
             val intent = Intent(this, CameraAiTestActivity::class.java)
             if (uri != null) intent.setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            intent.putExtra(UvcCaptureHostActivity.EXTRA_SOURCE_USB, useUsb)
             startActivity(intent)
             finish()
         }
