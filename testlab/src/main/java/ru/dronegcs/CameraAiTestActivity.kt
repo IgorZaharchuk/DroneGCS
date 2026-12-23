@@ -490,7 +490,9 @@ class CameraAiTestActivity : ComponentActivity() {
                     var submitted = 0L
                     var stale = 0L
                     while (fileSourceActive && !Thread.currentThread().isInterrupted) {
-                        val frame = source.nextFrameOrNull() ?: break
+                        val frame = source.nextFrameOrNull { timestampNs ->
+                            frameProcessor?.shouldAcceptFrame(timestampNs) ?: false
+                        } ?: break
                         decoded++
                         val ptsNs = frame.timestampNs
                         if (firstPtsNs < 0L) {
@@ -518,21 +520,17 @@ class CameraAiTestActivity : ComponentActivity() {
                             continue
                         }
                         captureFrameCount.incrementAndGet()
-                        if (cvCadence.shouldSubmitFrame(ptsNs)) {
-                            frameProcessor?.submit(frame) ?: frame.close()
-                            submitted++
-                        } else {
-                            frame.close()
-                        }
+                        frameProcessor?.submitAccepted(frame) ?: frame.close()
+                        submitted++
                         if (decoded % 120L == 0L) {
                             AppFileLogger.log(this, "video_file_common_capture_progress",
-                                "decoded=$decoded; submitted=$submitted; stale_dropped=$stale; " +
+                                "decoded=$decoded; cadence_skipped=${source.cadenceSkippedFrames}; submitted=$submitted; stale_dropped=$stale; " +
                                     "processor_submitted=${frameProcessor?.submittedFrames ?: 0}; " +
                                     "replaced=${frameProcessor?.replacedFrames ?: 0}; pts_ns=$ptsNs")
                         }
                     }
                     AppFileLogger.log(this, "video_file_common_capture_complete",
-                        "decoded=$decoded; submitted=$submitted; stale_dropped=$stale; " +
+                        "decoded=$decoded; cadence_skipped=${source.cadenceSkippedFrames}; submitted=$submitted; stale_dropped=$stale; " +
                             "processed=${frameProcessor?.processedFrames ?: 0}; failed=${frameProcessor?.failedFrames ?: 0}")
                 }
             } catch (error: Throwable) {
@@ -654,6 +652,12 @@ class CameraAiTestActivity : ComponentActivity() {
                         image.close()
                     } else {
                         try {
+                            val timestampNs = image.imageInfo.timestamp
+                            if (!processor.shouldAcceptFrame(timestampNs)) {
+                                rejectedFrameCount.incrementAndGet()
+                                image.close()
+                                return@setAnalyzer
+                            }
                             val crop = image.cropRect
                             val planes = image.planes
                             val frame = CameraXVideoFrame(image)
@@ -667,11 +671,7 @@ class CameraAiTestActivity : ComponentActivity() {
                                         "y_row_stride=${planes.getOrNull(0)?.rowStride}; rotation=${image.imageInfo.rotationDegrees}"
                                 )
                             }
-                            if (cvCadence.shouldSubmitFrame(frame.timestampNs)) {
-                                processor.submitAccepted(frame)
-                            } else {
-                                frame.close()
-                            }
+                            processor.submitAccepted(frame)
                             val submitted = submittedFrameCount.incrementAndGet()
                             if (captured % 120L == 0L) {
                                 val detail = "captured=$captured; acquired=${acquiredFrameCount.get()}; " +
