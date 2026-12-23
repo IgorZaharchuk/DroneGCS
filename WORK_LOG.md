@@ -1882,3 +1882,14 @@ CI run #1394 (commit f4ba7e4) reached the Rust tracker tests and failed:
 - Fix on this branch: emit motion-predicted hits only when the current detector input is empty (`dets.is_empty()`). This preserves the existing detector-frame association behavior while keeping short-gap predictions between YOLO passes.
 - Commit: `bb7c9cf076e55419e02fa9aa6290b4f48ca1a143`.
 - The failed run stopped at Rust tests; Kotlin tests and Android/Gradle APK builds were not reached. Await CI for the fix; no device validation yet.
+
+## 2026-12-23 — Test Lab: произвольный видеофайл как третий источник (начальная реализация)
+
+- Создана рабочая ветка `feature/testlab-video-file-source` от adaptive CV cadence candidate; `main` не изменялся, merge не выполнялся.
+- В `TestCatalog` оставлены только идентификация устройства и аппаратная инвентаризация MediaCodec/Vulkan/HardwareBuffer. Удалены из сборки Test Lab прежние фиксированный intersection tracker benchmark и синтетический GMC camera-motion benchmark; каталог больше не запускает эти тесты.
+- `VirtualVideoSource` теперь принимает пользовательский Android content URI через `MediaExtractor.setDataSource(context, uri, null)`, декодирует MediaCodec output в три плоскости YUV_420_888 и выдаёт общий `VideoFrame`. Жёстко заданный URL/размер/SHA intersection video удалён.
+- Добавлен Test-Lab-only `VideoFileAiTestActivity`: системный `OpenDocument` picker открывает `video/*`; видео отображается через `VideoView`, параллельный MediaCodec decoder подаёт YUV_420_888 кадры в `VisDroneDetector` с целевой частотой AI 5 Hz; overlay рисует bbox, класс, confidence и track ID. Кнопка повторно инициализирует текущую W8A8 модель/HTP detector без перезапуска приложения.
+- В `VirtualVideoSource` добавлены события открытия/закрытия источника, codec/MIME, разрешение, FPS/duration, PTS, число декодированных кадров и среднее время копирования YUV-плоскостей. События идут через существующий `AppFileLogger`, поэтому попадают в его rotating live logs и далее в тот же `DroneGCS-TestLab-*.zip`; отдельный архив не создаётся. Существующий `telemetry.jsonl` Test Lab продолжает содержать timestamped device/RootCore telemetry.
+- Ограничения текущего промежуточного состояния: видео отображается отдельным `VideoView`, а AI использует отдельный MediaCodec decode экземпляр; синхронизация overlay с playback ещё не откалибрована. AI пока запускается с фиксированной частотой 5 Hz и не подключён к общему `AdaptiveCvCadenceController`; segmentation masks/free-space не реализованы. Это не следует считать завершённой общей архитектурой трёх источников.
+- Ветка ещё не прошла CI: Kotlin compile/unit tests, Rust tests, Production/Test Lab APK packaging пока не подтверждены. Физическая проверка на Galaxy Z Fold 7 не выполнялась. Не заявлять работоспособность на устройстве до проверки.
+- Production source sets и `main` не менялись.
