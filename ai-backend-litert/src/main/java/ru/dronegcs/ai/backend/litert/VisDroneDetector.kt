@@ -372,7 +372,7 @@ class VisDroneDetector(
                 ";positions=${y.buffer.position()},${u.buffer.position()},${v.buffer.position()}" +
                 ";limits=${y.buffer.limit()},${u.buffer.limit()},${v.buffer.limit()}" +
                 ";strides=${y.rowStride}/${y.pixelStride},${u.rowStride}/${u.pixelStride},${v.rowStride}/${v.pixelStride}" +
-                ";crop=${crop.left},${crop.top},${crop.width()},${crop.height()}" +
+                ";crop=${crop.left},${crop.top},${crop.width},${crop.height}" +
                 ";rotation=${frame.rotationDegrees};ptsNs=${frame.timestampNs};receivedNs=${frame.receivedAtNs}"
         } else "inputFormat=${frame.pixelFormat}"
         val diagnostics = buildString {
