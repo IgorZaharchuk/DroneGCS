@@ -16,7 +16,7 @@ import android.provider.OpenableColumns
 
 /**
  * User-selected content-URI video source. MediaCodec decodes the selected file
- * and copies its three YUV_420_888 planes directly into the shared VideoFrame contract.
+ * and delivers only cadence-selected frames into the shared VideoFrame contract.
  */
 internal class VirtualVideoSource(
     private val context: Context,
@@ -37,6 +37,8 @@ internal class VirtualVideoSource(
     private var lastInputPtsUs = -1L
     private val info = MediaCodec.BufferInfo()
     var decodedFrames: Long = 0
+        private set
+    var cadenceSkippedFrames: Long = 0
         private set
     var nextFrameWallNs: Long = 0
         private set
@@ -91,7 +93,7 @@ internal class VirtualVideoSource(
     }
 
     /** Returns null at the end of the current clip instead of silently looping. */
-    fun nextFrameOrNull(): VideoFrame? {
+    fun nextFrameOrNull(shouldDeliverFrame: (Long) -> Boolean = { true }): VideoFrame? {
         val nextFrameStartNs = SystemClock.elapsedRealtimeNanos()
         while (true) {
             if (outputEos) return null
@@ -104,12 +106,14 @@ internal class VirtualVideoSource(
                     var frame: VideoFrame? = null
                     try {
                         if (info.size > 0 && info.presentationTimeUs >= startPositionUs) {
-                            val image = decoder.getOutputImage(outputIndex)
-                                ?: error("MediaCodec decoder did not expose a YUV output image")
-                            val crop = image.cropRect
-                            val planeStrides = image.planes.joinToString("|") { "${it.rowStride}/${it.pixelStride}" }
-                            frame = image.use { imageToYuv420(it, info.presentationTimeUs) }
                             decodedFrames++
+                            val frameTimestampNs = info.presentationTimeUs * 1_000L
+                            if (shouldDeliverFrame(frameTimestampNs)) {
+                                val image = decoder.getOutputImage(outputIndex)
+                                    ?: error("MediaCodec decoder did not expose a YUV output image")
+                                val crop = image.cropRect
+                                val planeStrides = image.planes.joinToString("|") { "${it.rowStride}/${it.pixelStride}" }
+                                frame = image.use { imageToYuv420(it, info.presentationTimeUs) }
                             if (decodedFrames <= 3L || decodedFrames % 30L == 0L) {
                                 val planes = frame.planes
                                 val yStats = planeStats(planes[0].buffer)
@@ -125,8 +129,11 @@ internal class VirtualVideoSource(
                                         "y_capacity=${planes[0].buffer.capacity()};u_capacity=${planes[1].buffer.capacity()};v_capacity=${planes[2].buffer.capacity()}; " +
                                         "Y{$yStats};U{$uStats};V{$vStats}; " +
                                         "yuv_copy_avg_ms=" + String.format(java.util.Locale.US, "%.3f", conversionWallNs / 1_000_000.0 / decodedFrames))
+                                lastOutputPtsUs = info.presentationTimeUs
+                            } else {
+                                cadenceSkippedFrames++
+                                lastOutputPtsUs = info.presentationTimeUs
                             }
-                            lastOutputPtsUs = info.presentationTimeUs
                         }
                         if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outputEos = true
                     } finally {
