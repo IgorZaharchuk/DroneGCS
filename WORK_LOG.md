@@ -1873,3 +1873,4 @@ CI correction after the initial Rust check:
 
 Additional diagnostic separation:
 - InferenceResult now exposes YOLO candidates independently from Rust-tracked/predicted objects. UVC metrics log per-class YOLO candidate counts/confidences and per-class track IDs separately. This allows a later Fold 7 archive to distinguish detector misses (no person candidate) from tracker association/continuity loss (person candidate present, track absent or ID changed).
+- When YOLO produces candidates for a class but the tracker emits no track for that class, cadence also boosts and forces another detector pass. This prevents a stable car track from hiding person candidates that fail association.
