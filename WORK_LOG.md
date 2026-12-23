@@ -1835,7 +1835,7 @@
 
 ## 2026-12-23 — PR #16 открыт для повторного CI после исправления #1360
 
-- Создан Draft PR #16: `feature/tap-to-lock-target` → `main`. После синхронизации WORK_LOG текущий PR HEAD: `500f47ac6d9c2304eca3ac78460766779961aec4`.
+- Создан Draft PR #16: `feature/tap-to-lock-target` → `main`. PR автоматически синхронизируется с последним HEAD рабочей ветки; точный HEAD смотреть в PR.
 - PR включает исправление `test_visdrone_colab_notebook.py` (коммит `ae4025c405460265601c0f9535f33b636099769a`) и документационные обновления runtime/WORK_LOG.
 - Причина открытия PR: workflow `.github/workflows/android.yml` запускается для `pull_request`, тогда как push trigger ограничен `main`; docs-only commits игнорируются через `paths-ignore`. Поэтому PR нужен, чтобы выполнить CI с исправленным тестом без изменения `main`.
 - PR #16 открыт как Draft и не слит. `main` остаётся на `e05125de2df7f44f5a20e4d8e66006cc149af64f`.
