@@ -10,6 +10,7 @@ import android.util.Range
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.net.Uri
@@ -111,6 +112,14 @@ class CameraAiTestActivity : ComponentActivity() {
         val pipelineDepth: Int?,
     )
 
+    private val videoPicker =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) {
+                runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+                replaceCaptureSource(uri)
+            }
+        }
+
     private val permissionRequest =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (granted) startCamera()
@@ -155,6 +164,16 @@ class CameraAiTestActivity : ComponentActivity() {
             setPadding(8, 0, 8, 0)
             setOnClickListener { setDiagnosticsCollapsed(!diagnosticsCollapsed) }
         }
+        val sourceButton = Button(this).apply {
+            text = if (selectedVideoUri == null) "Видеофайл" else "Камера"
+            textSize = 10f
+            minHeight = (34 * resources.displayMetrics.density).toInt()
+            setPadding(8, 0, 8, 0)
+            setOnClickListener {
+                if (selectedVideoUri == null) videoPicker.launch(arrayOf("video/*"))
+                else replaceCaptureSource(null)
+            }
+        }
         val copyButton = Button(this).apply {
             text = "Копировать"
             textSize = 10f
@@ -174,6 +193,7 @@ class CameraAiTestActivity : ComponentActivity() {
                 typeface = Typeface.DEFAULT_BOLD
                 setPadding(6, 0, 6, 0)
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(sourceButton)
             addView(copyButton)
             addView(collapseButton)
         }
@@ -226,6 +246,26 @@ class CameraAiTestActivity : ComponentActivity() {
             startCamera()
         } else {
             permissionRequest.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+
+    private fun replaceCaptureSource(uri: Uri?) {
+        fileSourceActive = false
+        if (::videoView.isInitialized) videoView.stopPlayback()
+        cameraProvider?.unbindAll()
+        val processor = frameProcessor
+        frameProcessor = null
+        val launchReplacement = {
+            val intent = Intent(this, CameraAiTestActivity::class.java)
+            if (uri != null) intent.setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            startActivity(intent)
+            finish()
+        }
+        if (processor != null) processor.closeAsync {
+            runOnUiThread { launchReplacement() }
+        } else {
+            launchReplacement()
         }
     }
 
