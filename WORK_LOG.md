@@ -1628,3 +1628,23 @@
 - Изменения: `4ceb6c7` (exporter docstring), `ac396a5` (requirements), `5f3717b` (notebook), `f7f76e3` (regression test). Перед этой записью HEAD ветки: `f7f76e365f2dc2cf36331fbfa394b3075a8da457`.
 - Реальная установка зависимостей, импорт torch/Ultralytics/LiteRT, запуск notebook и W8A8 export в Colab не выполнялись. Поэтому Python 3.13 теперь разрешён по опубликованной совместимости пакетов, но end-to-end совместимость ещё не подтверждена.
 - PR #15 остаётся Draft/open/unmerged. Слияние не выполнялось.
+
+## Этап 2026-12-23 — исправление конфликта зависимостей Colab W8A8
+
+### Причина
+- Пользовательский Colab запуск на CPython 3.13 прошёл проверку версии Python и начал установку пакетов.
+- Установка остановилась на несовместимой тройке: `ai-edge-quantizer==0.10.1` требует строго `ai-edge-litert==2.3.0`, тогда как ноутбук закреплял `ai-edge-litert==2.5.0`, а `litert-torch==0.12.0` требует линейку `litert-quantizer==0.13.*`.
+- Это не проблема Python 3.13 и не ошибка pip. Старый `ai-edge-quantizer` deprecated; проект переименован в LiteRT Quantizer.
+
+### Исправлено в ветке
+- `testlab/scripts/requirements-visdrone-export.txt`: заменён старый пакет на `litert-quantizer==0.13.0`.
+- `testlab/notebooks/export_visdrone_yolo26_litert_colab.ipynb`: pip install теперь устанавливает `litert-quantizer==0.13.0` совместно с `litert-torch==0.12.0` и `ai-edge-litert==2.5.0`.
+- `testlab/scripts/export_visdrone_yolo26_litert.py`: Python import переведён с `ai_edge_quantizer` на `litert_quantizer`; API quantizer/recipe/qtyping сохранён.
+- `testlab/scripts/test_visdrone_colab_notebook.py`: добавлены проверки закреплённой версии и нового import, а также запрет старого пакета.
+- Официальная миграция Google указывает, что API не изменился, изменились имя пакета и import namespace.
+
+### Проверка / ограничения
+- Проверены актуальные файлы и SHA на `feature/testlab-production-parity`; правки находятся в PR #15, который остаётся Draft/open/unmerged.
+- Colab dependency installation, exporter execution, W8A8 calibration/export и runtime validation ещё не запускались после исправления. Не считать конфликт закрытым на уровне реального Colab install до успешного повторного запуска ячейки установки.
+- Следующий шаг: открыть свежую версию notebook из ветки и повторно выполнить установочную ячейку; ожидаемые pins — `litert-torch==0.12.0`, `ai-edge-litert==2.5.0`, `litert-quantizer==0.13.0`.
+
