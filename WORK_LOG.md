@@ -1863,3 +1863,4 @@ Validation status at log entry:
 - CI must verify Kotlin compilation, Rust compilation/tests, Production/Test Lab APK packaging, and shared tracker packaging.
 - Device validation must compare dense vs adaptive cadence on identical recordings; specifically verify class-wise people/car detection, track-ID continuity, reacquisition, GMC motion boost behavior, measured CV FPS vs YOLO FPS, frame age, queue replacements, CPU/GPU/HTP and thermal behavior.
 - 60 FPS is a video target only; this implementation intentionally does not promise 60 FPS CV.
+- Stable-mode entry is class-aware: every previously represented VisDrone class must retain at least one of its prior track IDs. Loss of a class (for example, people disappearing while cars remain) resets to search cadence and forces YOLO on the next selected CV frame.
