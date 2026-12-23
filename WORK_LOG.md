@@ -1864,3 +1864,9 @@ Validation status at log entry:
 - Device validation must compare dense vs adaptive cadence on identical recordings; specifically verify class-wise people/car detection, track-ID continuity, reacquisition, GMC motion boost behavior, measured CV FPS vs YOLO FPS, frame age, queue replacements, CPU/GPU/HTP and thermal behavior.
 - 60 FPS is a video target only; this implementation intentionally does not promise 60 FPS CV.
 - Stable-mode entry is class-aware: every previously represented VisDrone class must retain at least one of its prior track IDs. Loss of a class (for example, people disappearing while cars remain) resets to search cadence and forces YOLO on the next selected CV frame.
+
+CI correction after the initial Rust check:
+- Run #1378 compiled the Rust tracker and found one type mismatch in the new prediction output: corners() returns [f64; 4], while JNI Hit.xyxy stores [f32; 4].
+- Fixed by explicitly converting each predicted coordinate to f32.
+- The same run stopped before Kotlin unit tests and Android/Gradle APK builds. Do not treat those as passed.
+- A fresh CI run on the corrected branch head is required; Fold 7 validation remains pending.
