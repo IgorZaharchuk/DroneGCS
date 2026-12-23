@@ -309,26 +309,29 @@ class CameraAiTestActivity : ComponentActivity() {
                     else Double.NaN
                     val aiWorkMs = (result.inferenceCompletedNs - result.inferenceStartedNs)
                         .coerceAtLeast(0L) / 1_000_000.0
-                    val matchedMetadata = synchronized(captureMetadataLock) {
-                        captureMetadataByTimestamp.remove(result.frameTimestampNs)
+                    if (selectedVideoUri == null) {
+                        val matchedMetadata = synchronized(captureMetadataLock) {
+                            captureMetadataByTimestamp.remove(result.frameTimestampNs)
+                        }
+                        if (matchedMetadata != null) matchedCaptureResults++ else unmatchedCaptureResults++
+                        camera2SensorDiagnostics = matchedMetadata?.let { metadata ->
+                            "Camera2 matched: exposure=${metadata.exposureNs.toMillisOrNA()} | " +
+                                "frameDuration=${metadata.frameDurationNs.toMillisOrNA()} | " +
+                                "rollingShutterSkew=${metadata.rollingShutterSkewNs.toMillisOrNA()} | " +
+                                "pipelineDepth=${metadata.pipelineDepth ?: "n/a"} | " +
+                                "matches=$matchedCaptureResults misses=$unmatchedCaptureResults"
+                        } ?: "Camera2 result timestamp not matched | matches=$matchedCaptureResults misses=$unmatchedCaptureResults"
+                    } else {
+                        camera2SensorDiagnostics = "Video PTS timestamp; Camera2 sensor metadata not applicable"
                     }
-                    if (matchedMetadata != null) matchedCaptureResults++
-                    else unmatchedCaptureResults++
-                    camera2SensorDiagnostics = matchedMetadata?.let { metadata ->
-                        "Camera2 matched: exposure=${metadata.exposureNs.toMillisOrNA()} | " +
-                            "frameDuration=${metadata.frameDurationNs.toMillisOrNA()} | " +
-                            "rollingShutterSkew=${metadata.rollingShutterSkewNs.toMillisOrNA()} | " +
-                            "pipelineDepth=${metadata.pipelineDepth ?: "n/a"} | " +
-                            "matches=$matchedCaptureResults misses=$unmatchedCaptureResults"
-                    } ?: "Camera2 result timestamp not matched | matches=$matchedCaptureResults misses=$unmatchedCaptureResults"
                     val processorStats = frameProcessor
                     val dropped = processorStats?.replacedFrames ?: 0L
                     val submitted = processorStats?.submittedFrames ?: 0L
                     val detections = result.detections
                     if (now - lastFileLogAtMs >= 1_000L) {
                         lastFileLogAtMs = now
-                        AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_ai_metrics",
-                            "capture_fps=%.1f; ai_fps=%.1f; inference_ms=%.1f; preprocess_ms=%s; frame_age_ms=%s; " +
+                        AppFileLogger.log(this@CameraAiTestActivity, "capture_ai_metrics",
+                            "source_fps=%.1f; ai_fps=%.1f; inference_ms=%.1f; preprocess_ms=%s; frame_age_ms=%s; " +
                                 "sensor_to_analyzer_ms=%s; analyzer_to_preprocess_ms=%s; preprocess_to_inference_ms=%s; " +
                                 "submitted=$submitted; replaced=$dropped; acquired=${acquiredFrameCount.get()}; rejected=${rejectedFrameCount.get()}; " +
                                 "detections=${detections.size}; frame=${result.sourceWidth}x${result.sourceHeight}; backend=${result.diagnostics ?: "n/a"}".format(
@@ -392,16 +395,16 @@ class CameraAiTestActivity : ComponentActivity() {
         camera2SensorDiagnostics = "Camera2 sensor metadata: not applicable to file source"
         createAiProcessor()
         videoView.setMediaController(MediaController(this))
-        videoView.setVideoURI(uri)
         videoView.setOnPreparedListener { player ->
             player.isLooping = false
             videoView.start()
         }
         videoView.setOnCompletionListener {
             fileSourceActive = false
-            AppFileLogger.log(this, "video_file_playback_complete", "source=\${uri.lastPathSegment}")
+            AppFileLogger.log(this, "video_file_playback_complete", "source=${uri.lastPathSegment}")
         }
-        AppFileLogger.log(this, "video_file_common_capture_start", "source=\${uri.lastPathSegment}; display=CameraAiTestActivity; ai_processor=LatestFrameProcessor; cadence=adaptive")
+        videoView.setVideoURI(uri)
+        AppFileLogger.log(this, "video_file_common_capture_start", "source=${uri.lastPathSegment}; display=CameraAiTestActivity; ai_processor=LatestFrameProcessor; cadence=adaptive")
         fileSourceExecutor.execute {
             try {
                 VirtualVideoSource(this, uri).use { source ->
@@ -447,20 +450,20 @@ class CameraAiTestActivity : ComponentActivity() {
                         }
                         if (decoded % 120L == 0L) {
                             AppFileLogger.log(this, "video_file_common_capture_progress",
-                                "decoded=\$decoded; submitted=\$submitted; stale_dropped=\$stale; " +
-                                    "processor_submitted=\${frameProcessor?.submittedFrames ?: 0}; " +
-                                    "replaced=\${frameProcessor?.replacedFrames ?: 0}; pts_ns=\$ptsNs")
+                                "decoded=$decoded; submitted=$submitted; stale_dropped=$stale; " +
+                                    "processor_submitted=${frameProcessor?.submittedFrames ?: 0}; " +
+                                    "replaced=${frameProcessor?.replacedFrames ?: 0}; pts_ns=$ptsNs")
                         }
                     }
                     AppFileLogger.log(this, "video_file_common_capture_complete",
-                        "decoded=\$decoded; submitted=\$submitted; stale_dropped=\$stale; " +
-                            "processed=\${frameProcessor?.processedFrames ?: 0}; failed=\${frameProcessor?.failedFrames ?: 0}")
+                        "decoded=$decoded; submitted=$submitted; stale_dropped=$stale; " +
+                            "processed=${frameProcessor?.processedFrames ?: 0}; failed=${frameProcessor?.failedFrames ?: 0}")
                 }
             } catch (error: Throwable) {
                 if (fileSourceActive) {
                     AppFileLogger.log(this, "video_file_common_capture_failed",
-                        "error=\${error.javaClass.simpleName}: \${error.message}", "ERROR")
-                    runOnUiThread { statusView.text = "Video source failed: \${error.message}" }
+                        "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
+                    runOnUiThread { statusView.text = "Video source failed: ${error.message}" }
                 }
             }
         }
