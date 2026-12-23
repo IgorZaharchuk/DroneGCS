@@ -1976,3 +1976,9 @@ CI run #1394 (commit f4ba7e4) reached the Rust tracker tests and failed:
 - Moved the probe into `runReducedCopyYuv420Htp()`, immediately after successful Vulkan YUV420 preprocessing and before FastRPC input copy; added an explicit `const float*` cast for the mapped CHW buffer.
 - The legacy NV21 path no longer contains or references the diagnostic probe.
 - Implemented: yes (`2a1472b`); CI passed: pending; physical Fold 7 verification: pending. Main unchanged; PR #18 remains unmerged; GMC top-K remains 128.
+
+
+### CI 1431 correction — Kotlin YUV crop diagnostics
+- CI 1431 failed in `VisDroneDetector.kt:375`: the diagnostic string invoked `SourcePixelCrop.width` and `height` as functions, although they are integer properties. This was the only reported Kotlin compilation error; the preceding AI core/preprocess/YOLO unit-test step completed successfully.
+- Replaced `crop.width()` / `crop.height()` with the property accesses `crop.width` / `crop.height` in the YUV input diagnostic.
+- Implemented: yes, commit `5721fbc` on `feature/testlab-video-file-source`. CI passed: pending a new Actions run. Physical Fold 7 verification: pending. `main` unchanged; PR #18 remains Draft/unmerged; GMC top-K remains 128.
