@@ -514,7 +514,8 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     if(!initGmc(r))return false;
     r->error.clear();
     const auto hostStart=std::chrono::steady_clock::now();
-    auto hostInputReady=hostStart, hostDescriptorsReady=hostStart, hostCommandEnded=hostStart;
+    auto hostBuffersReady=hostStart, hostInputReady=hostStart, hostDescriptorsReady=hostStart;
+    auto hostCommandStart=hostStart, hostCommandEnded=hostStart;
     auto hostFenceSignaled=hostStart, hostQueryReadback=hostStart;
     const int halfWidth=width/2,halfHeight=height/2;
     if(!luma||width<6||height<6||(pixelStride!=1&&pixelStride!=2)||
@@ -556,6 +557,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
        !ensureBuffer(r,&r->gmcGradients[slot],totalPixels*sizeof(uint32_t))||
        !ensureBuffer(r,&r->gmcPoints[slot],128u*2u*sizeof(float))||
        !ensureBuffer(r,&r->gmcFlow,400u*9u*sizeof(float),VK_BUFFER_USAGE_TRANSFER_DST_BIT))return false;
+    hostBuffersReady=std::chrono::steady_clock::now();
 
     const char* lkSkipReason = !flowOutput ? "flow_output_missing" :
         previousSlot < 0 ? "no_previous_frame" :
@@ -629,6 +631,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vr=vkBeginCommandBuffer(r->command,&begin);
     if(vr!=VK_SUCCESS){r->error=vkError("vkBeginCommandBuffer(GMC)",vr);return false;}
+    hostCommandStart=std::chrono::steady_clock::now();
 
     VkBufferMemoryBarrier hostBarriers[2]{};
     Buffer* hostBuffers[2]={&r->gmcLuma,&r->gmcMaximum};
@@ -917,9 +920,11 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     hostQueryReadback=std::chrono::steady_clock::now();
     auto hostMs=[](auto a,auto b){return std::chrono::duration<double,std::milli>(b-a).count();};
     { std::ostringstream host; host.setf(std::ios::fixed); host.precision(3);
-      host << ";hostMs=input_copy_flush:" << hostMs(hostStart,hostInputReady)
+      host << ";hostMs=buffer_ensure:" << hostMs(hostStart,hostBuffersReady)
+           << ",input_copy_flush:" << hostMs(hostBuffersReady,hostInputReady)
            << ",descriptor_update:" << hostMs(hostInputReady,hostDescriptorsReady)
-           << ",command_record:" << hostMs(hostDescriptorsReady,hostCommandEnded)
+           << ",pre_command_sync:" << hostMs(hostDescriptorsReady,hostCommandStart)
+           << ",command_record:" << hostMs(hostCommandStart,hostCommandEnded)
            << ",submit_fence_wait:" << hostMs(hostCommandEnded,hostFenceSignaled)
            << ",query_readback:" << hostMs(hostFenceSignaled,hostQueryReadback)
            << ",total:" << hostMs(hostStart,hostQueryReadback);
