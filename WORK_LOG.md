@@ -1841,3 +1841,25 @@
 - PR #16 открыт как Draft и не слит. `main` остаётся на `e05125de2df7f44f5a20e4d8e66006cc149af64f`.
 - На момент последней проверки GitHub Actions run не появился в доступных результатах, а combined commit status вернул пустой список. CI пока НЕ подтверждён. Не считать исправление проверенным и не утверждать, что Android APK/Gradle/native build прошли.
 - Изменения runtime-кода, GMC, 128-point selection, WIN=21, модели и tracker отсутствуют. Fold 7 не проверялся.
+
+## 2026-12-23 — Adaptive sparse CV cadence candidate
+
+User approved decoupling camera/video rate from CV and adaptive reduction of detector/tracker work while tracks remain stable.
+
+Implemented on branch `feature/adaptive-cv-cadence` (not merged):
+- Added `AdaptiveCvCadenceController`: search mode samples CV at 20 Hz and YOLO at 10 Hz; after 2 seconds with live tracks it reduces to 15 Hz CV / 5 Hz YOLO. Losing all reportable tracks immediately restores search cadence.
+- Added a motion-triggered boost: mean valid GPU GMC flow displacement >= 8 px at half resolution restores search cadence for at least 1 second. Threshold is provisional and must be tuned from Fold 7 logs.
+- UVC raw YUYV callback gates frame copies before the bounded CV buffer pool. The independent camera preview/display callback is unchanged.
+- Added `CadencedDetector` and an optional cadence gate to `LatestFrameProcessor`.
+- Split `VisDroneDetector` behavior: GPU GMC and the existing Rust tracker advance on every selected CV frame; HTP YOLO, decode and P3 sampling run only when the detector scheduler says so. Tracker-only updates pass empty detections and preserve source PTS.
+- Rust tracker now emits established motion-predicted tracks for up to 350 ms after their last detector observation, with confidence decay. This is necessary because the upstream tracker previously returned no visible hits on empty-detection frames. The existing tracker remains the only tracker.
+- JNI output is bounded by the caller-provided arrays.
+- Added Kotlin cadence-controller tests and a Rust test for prediction horizon. Updated runtime configuration documentation.
+
+Preserved: VisDrone-YOLO26s-W8A8, GMC top-K=128, WIN=21, HTP FastRPC path, Vulkan GMC, no CPU fallback, no COCO. No Production Activity/source-set changes.
+
+Validation status at log entry:
+- No Android build, Gradle tests, Cargo tests, GitHub Actions run, or Fold 7 device test has yet been run for this branch.
+- CI must verify Kotlin compilation, Rust compilation/tests, Production/Test Lab APK packaging, and shared tracker packaging.
+- Device validation must compare dense vs adaptive cadence on identical recordings; specifically verify class-wise people/car detection, track-ID continuity, reacquisition, GMC motion boost behavior, measured CV FPS vs YOLO FPS, frame age, queue replacements, CPU/GPU/HTP and thermal behavior.
+- 60 FPS is a video target only; this implementation intentionally does not promise 60 FPS CV.
