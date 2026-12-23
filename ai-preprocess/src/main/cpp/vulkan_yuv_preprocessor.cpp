@@ -513,6 +513,9 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     int width,int height,int rowStride,int pixelStride,JNIEnv* env,int* selectedCount,jfloatArray flowOutput) {
     if(!initGmc(r))return false;
     r->error.clear();
+    const auto hostStart=std::chrono::steady_clock::now();
+    auto hostInputReady=hostStart, hostDescriptorsReady=hostStart, hostCommandEnded=hostStart;
+    auto hostFenceSignaled=hostStart, hostQueryReadback=hostStart;
     const int halfWidth=width/2,halfHeight=height/2;
     if(!luma||width<6||height<6||(pixelStride!=1&&pixelStride!=2)||
        uint64_t(width)*uint64_t(pixelStride)>uint64_t(rowStride)||halfWidth<3||halfHeight<3||
@@ -574,6 +577,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     std::memcpy(r->gmcLuma.mapped,luma,copyBytes);
     *static_cast<uint32_t*>(r->gmcMaximum.mapped)=0u;
     if(!flush(r,r->gmcLuma)||!flush(r,r->gmcMaximum))return false;
+    hostInputReady=std::chrono::steady_clock::now();
 
     Buffer& pyramid=r->gmcPyramid[slot];
     Buffer& gradients=r->gmcGradients[slot];
@@ -613,6 +617,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     addWrites(r->gmcScharrDescriptorSet,scharrInfos,2,15);
     if(runLk)addWrites(r->gmcLkDescriptorSet,lkInfos,5,17);
     vkUpdateDescriptorSets(r->device,runLk?22:17,writes,0,nullptr);
+    hostDescriptorsReady=std::chrono::steady_clock::now();
 
     VkResult vr=vkWaitForFences(r->device,1,&r->fence,VK_TRUE,UINT64_MAX);
     if(vr!=VK_SUCCESS){r->error=vkError("vkWaitForFences(GMC)",vr);return false;}
@@ -870,11 +875,13 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     if(runLk) vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,1,&hostRead,0,nullptr);
     vr=vkEndCommandBuffer(r->command);
     if(vr!=VK_SUCCESS){r->error=vkError("vkEndCommandBuffer(GMC)",vr);return false;}
+    hostCommandEnded=std::chrono::steady_clock::now();
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO}; submit.commandBufferCount=1; submit.pCommandBuffers=&r->command;
     vr=vkQueueSubmit(r->queue,1,&submit,r->fence);
     if(vr!=VK_SUCCESS){r->error=vkError("vkQueueSubmit(GMC)",vr);return false;}
     vr=vkWaitForFences(r->device,1,&r->fence,VK_TRUE,UINT64_MAX);
     if(vr!=VK_SUCCESS){r->error=vkError("vkWaitForFences(GMC compute)",vr);return false;}
+    hostFenceSignaled=std::chrono::steady_clock::now();
     if(r->gmcTimestampPool){
         uint64_t timestamps[9]{};
         vr=vkGetQueryPoolResults(r->device,r->gmcTimestampPool,0,9,sizeof(timestamps),timestamps,sizeof(uint64_t),VK_QUERY_RESULT_64_BIT);
@@ -898,7 +905,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
                    << ";lkPoints=" << lkPointCount
                    << ";lkSkipReason=" << (runLk ? "none" : lkSkipReason)
                    << ";previousPointCount=" << (previousSlot >= 0 ? r->gmcPointCounts[previousSlot] : 0)
-                   << ";currentSelectedPoints=" << selectedCount
+                   << ";currentSelectedPoints=" << (selectedCount ? *selectedCount : 0)
                    << ";dispatches=half:1,cornerResponse:1,compact:1,sort:" << sortDispatchCount
                    << ",select:1,pyramid:" << pyramidDispatchCount
                    << ",scharr:" << scharrDispatchCount << ",lk:" << lkDispatchCount
@@ -907,6 +914,17 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
             r->lastGmcGpuTimings=timing.str();
         }else r->lastGmcGpuTimings="gpuTimestamp=read-failed:"+std::to_string(static_cast<int>(vr));
     }else r->lastGmcGpuTimings="gpuTimestamp=unsupported";
+    hostQueryReadback=std::chrono::steady_clock::now();
+    auto hostMs=[](auto a,auto b){return std::chrono::duration<double,std::milli>(b-a).count();};
+    { std::ostringstream host; host.setf(std::ios::fixed); host.precision(3);
+      host << ";hostMs=input_copy_flush:" << hostMs(hostStart,hostInputReady)
+           << ",descriptor_update:" << hostMs(hostInputReady,hostDescriptorsReady)
+           << ",command_record:" << hostMs(hostDescriptorsReady,hostCommandEnded)
+           << ",submit_fence_wait:" << hostMs(hostCommandEnded,hostFenceSignaled)
+           << ",query_readback:" << hostMs(hostFenceSignaled,hostQueryReadback)
+           << ",total:" << hostMs(hostStart,hostQueryReadback);
+      r->lastGmcGpuTimings += host.str();
+    }
     if(runLk&&!invalidate(r,r->gmcFlow))return false;
     int validFlowCount=0;
     std::array<jfloat,3600> flowValues{};
