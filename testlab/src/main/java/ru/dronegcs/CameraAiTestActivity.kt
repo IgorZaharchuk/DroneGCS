@@ -71,6 +71,8 @@ class CameraAiTestActivity : ComponentActivity() {
     private lateinit var videoView: VideoView
     private var selectedVideoUri: Uri? = null
     @Volatile private var fileSourceActive = false
+    @Volatile private var detectorReady = false
+    private val videoPlaybackStarted = AtomicBoolean(false)
     private val fileSourceExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val cvCadence = AdaptiveCvCadenceController()
     private lateinit var statusView: TextView
@@ -297,6 +299,12 @@ class CameraAiTestActivity : ComponentActivity() {
                 nativeLibraryDir = applicationInfo.nativeLibraryDir,
             ) { stage ->
                 detectorInitializationStage = stage
+                if (stage.startsWith("PASS |")) {
+                    detectorReady = true
+                    selectedVideoUri?.let { uri ->
+                        runOnUiThread { if (fileSourceActive) beginVideoPlayback(uri) }
+                    }
+                }
                 AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_ai_init_stage", "stage=$stage")
                 runOnUiThread {
                     statusView.text = "${if (selectedVideoUri == null) "Phone camera AI test" else "Video file AI test"}\n$stage…\n" +
@@ -328,9 +336,15 @@ class CameraAiTestActivity : ComponentActivity() {
                     lastUpdateMs = now
                     val inferenceMs =
                         (result.inferenceCompletedNs - result.inferenceStartedNs) / 1_000_000.0
-                    val frameAgeMs = if (cameraTimestampSource == "REALTIME")
-                        (result.inferenceCompletedNs - result.frameTimestampNs).coerceAtLeast(0L) / 1_000_000.0
-                    else Double.NaN
+                    val frameAgeMs = when (cameraTimestampSource) {
+                        "REALTIME" -> (result.inferenceCompletedNs - result.frameTimestampNs).coerceAtLeast(0L) / 1_000_000.0
+                        "VIDEO_PTS" -> if (result.frameReceivedNs > 0L)
+                            (result.inferenceCompletedNs - result.frameReceivedNs).coerceAtLeast(0L) / 1_000_000.0
+                            else Double.NaN
+                        else -> Double.NaN
+                    }
+                    val queueWaitMs = if (result.frameReceivedNs > 0L && result.inferenceStartedNs >= result.frameReceivedNs)
+                        (result.inferenceStartedNs - result.frameReceivedNs) / 1_000_000.0 else Double.NaN
                     val cameraToAnalyzerMs = if (
                         cameraTimestampSource == "REALTIME" && result.frameReceivedNs > 0L
                     ) (result.frameReceivedNs - result.frameTimestampNs).coerceAtLeast(0L) / 1_000_000.0
@@ -379,15 +393,17 @@ class CameraAiTestActivity : ComponentActivity() {
                                 cameraToAnalyzerMs.formatOrNA(), analyzerToPreprocessMs.formatOrNA(),
                                 preprocessToInferenceMs.formatOrNA()))
                     }
+                    val overlayDetections = if (detections.isNotEmpty()) detections
+                        else if (result.detectorExecuted) result.yoloCandidates else emptyList()
                     runOnUiThread {
                         detectionOverlay.setDetections(
-                            detections = detections,
+                            detections = overlayDetections,
                             sourceWidth = result.sourceWidth,
                             sourceHeight = result.sourceHeight,
                             rotationDegrees = result.sourceRotationDegrees,
                         )
                     }
-                    val previewText = detections.take(5).joinToString(", ") {
+                    val previewText = overlayDetections.take(5).joinToString(", ") {
                         "${it.label} ${(it.confidence * 100).toInt()}%"
                     }.ifEmpty { "none" }
                     runOnUiThread {
@@ -396,6 +412,7 @@ class CameraAiTestActivity : ComponentActivity() {
                             "Capture: %.1f FPS | AI: %.1f FPS\n".format(captureFps, fps) +
                             "AI submitted: $submitted | replaced: $dropped\n" +
                             "Frame age: %.1f ms\n".format(frameAgeMs) +
+                            (if (cameraTimestampSource == "VIDEO_PTS") "Video queue: %.1f ms | decode→result: %.1f ms\n".format(queueWaitMs, frameAgeMs) else "") +
                             "Age split ms: sensor→analyzer=%s | analyzer→prep=%s | prep=%s\n".format(
                                 cameraToAnalyzerMs.formatOrNA(),
                                 analyzerToPreprocessMs.formatOrNA(),
@@ -409,7 +426,7 @@ class CameraAiTestActivity : ComponentActivity() {
                             "Frame: ${result.sourceWidth}×${result.sourceHeight} | rotation=${result.sourceRotationDegrees}°\n" +
                             "$cameraModeDiagnostics\n" +
                             "VisDrone / HTP: %.1f ms\n".format(inferenceMs) +
-                            "Objects: ${detections.size}\n$previewText\n" +
+                            "Tracks: ${detections.size} | YOLO boxes: ${result.yoloCandidates.size}\n$previewText\n" +
                             (result.diagnostics ?: "No backend diagnostics") + "\n" +
                             camera2SensorDiagnostics + "\n\n" +
                             deviceDiagnostics.snapshot()
@@ -433,7 +450,14 @@ class CameraAiTestActivity : ComponentActivity() {
         cameraTimestampSource = "VIDEO_PTS"
         cameraModeDiagnostics = "Video file source · MediaCodec YUV_420_888"
         camera2SensorDiagnostics = "Camera2 sensor metadata: not applicable to file source"
+        statusView.text = "Video file AI test\nInitializing VisDrone / Vulkan / HTP before playback…"
         createAiProcessor()
+        if (detectorReady) beginVideoPlayback(uri)
+    }
+
+    /** Start display and paced YUV decoding only after the persistent HTP/GPU session is ready. */
+    private fun beginVideoPlayback(uri: Uri) {
+        if (!fileSourceActive || !detectorReady || !videoPlaybackStarted.compareAndSet(false, true)) return
         videoView.setMediaController(MediaController(this))
         videoView.setOnPreparedListener { player ->
             player.isLooping = false
@@ -725,6 +749,19 @@ class CameraAiTestActivity : ComponentActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        if (selectedVideoUri != null) {
+            // VideoView is backed by a SurfaceView. Re-measure it and the overlay
+            // after Fold posture/orientation changes so both keep the same FIT_CENTER transform.
+            videoView.post {
+                videoView.requestLayout()
+                videoView.invalidate()
+                detectionOverlay.requestLayout()
+                detectionOverlay.invalidate()
+                AppFileLogger.log(this, "video_file_display_rotation",
+                    "orientation=" + newConfig.orientation + "; viewport=" + videoView.width + "x" + videoView.height)
+            }
+            return
+        }
         val provider = cameraProvider ?: return
         val preview = cameraPreviewUseCase ?: return
         val analysis = cameraAnalysisUseCase ?: return
