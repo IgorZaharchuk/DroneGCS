@@ -544,6 +544,22 @@ class UvcCaptureFragment : CameraFragment() {
     private var aiStartPending = false
     private val aiResultCount = AtomicLong(0)
     private val aiDetectorResultCount = AtomicLong(0)
+    private val cvGateAcceptedCount = AtomicLong(0)
+    private val cvGateRejectedCount = AtomicLong(0)
+    private val cvBufferAcquireFailedCount = AtomicLong(0)
+    private val cvSubmittedCount = AtomicLong(0)
+    private val yoloGateRunCount = AtomicLong(0)
+    private val yoloGateSkipCount = AtomicLong(0)
+    private val invalidSourceTimestampCount = AtomicLong(0)
+    private val nonMonotonicSourceTimestampCount = AtomicLong(0)
+    private val lastSourceTimestampNs = AtomicLong(Long.MIN_VALUE)
+    @Volatile private var rateWindowAtNs = 0L
+    @Volatile private var rateWindowCapture = 0L
+    @Volatile private var rateWindowCvAccepted = 0L
+    @Volatile private var rateWindowCvSubmitted = 0L
+    @Volatile private var rateWindowCvCompleted = 0L
+    @Volatile private var rateWindowYoloRequested = 0L
+    @Volatile private var rateWindowYoloCompleted = 0L
     @Volatile private var aiStartedAtMs = 0L
     private val cvCadence = AdaptiveCvCadenceController()
     @Volatile private var aiLastResultAtMs = 0L
@@ -621,6 +637,14 @@ class UvcCaptureFragment : CameraFragment() {
             if (!useRawUvcAi || format != IRawFrameCallback.FORMAT_YUYV || width <= 0 || height <= 0) return
             val callbackStartedNanos = SystemClock.elapsedRealtimeNanos()
             val receivedCount = frameCount.incrementAndGet()
+            if (timestampNs <= 0L) {
+                invalidSourceTimestampCount.incrementAndGet()
+            } else {
+                val previousTimestamp = lastSourceTimestampNs.getAndSet(timestampNs)
+                if (previousTimestamp != Long.MIN_VALUE && timestampNs <= previousTimestamp) {
+                    nonMonotonicSourceTimestampCount.incrementAndGet()
+                }
+            }
             if (receivedCount == 1L) {
                 testStartedAtMs = SystemClock.elapsedRealtime()
                 (activity as? UvcCaptureActivity)?.let {
@@ -648,10 +672,22 @@ class UvcCaptureFragment : CameraFragment() {
             // Native preview memory is valid only until this callback returns.
             // Copy synchronously into a bounded, Kotlin-owned direct-buffer pool.
             aiFrameProcessor?.let { processor ->
-                if (cvCadence.shouldSubmitFrame(timestampNs)) {
-                    aiRawFrameBufferPool.acquire(
-                        data, actualBytes, width, height, timestampNs, callbackStartedNanos
-                    )?.let(processor::submit)
+                // Use the callback-arrival monotonic clock for cadence. The UVC
+                // library timestamp is diagnostic-only because its clock domain
+                // and zero/reset behaviour are not part of our contract.
+                if (cvCadence.shouldSubmitFrame(callbackStartedNanos)) {
+                    cvGateAcceptedCount.incrementAndGet()
+                    val frame = aiRawFrameBufferPool.acquire(
+                        data, actualBytes, width, height, callbackStartedNanos, callbackStartedNanos
+                    )
+                    if (frame == null) {
+                        cvBufferAcquireFailedCount.incrementAndGet()
+                    } else {
+                        cvSubmittedCount.incrementAndGet()
+                        processor.submit(frame)
+                    }
+                } else {
+                    cvGateRejectedCount.incrementAndGet()
                 }
             }
 
@@ -1146,6 +1182,22 @@ class UvcCaptureFragment : CameraFragment() {
         val generation = ++aiModelGeneration
         aiResultCount.set(0)
         aiDetectorResultCount.set(0)
+        cvGateAcceptedCount.set(0)
+        cvGateRejectedCount.set(0)
+        cvBufferAcquireFailedCount.set(0)
+        cvSubmittedCount.set(0)
+        yoloGateRunCount.set(0)
+        yoloGateSkipCount.set(0)
+        invalidSourceTimestampCount.set(0)
+        nonMonotonicSourceTimestampCount.set(0)
+        lastSourceTimestampNs.set(Long.MIN_VALUE)
+        rateWindowAtNs = SystemClock.elapsedRealtimeNanos()
+        rateWindowCapture = frameCount.get()
+        rateWindowCvAccepted = 0L
+        rateWindowCvSubmitted = 0L
+        rateWindowCvCompleted = 0L
+        rateWindowYoloRequested = 0L
+        rateWindowYoloCompleted = 0L
         cvCadence.reset()
         aiStartedAtMs = SystemClock.elapsedRealtime()
         aiLastResultAtMs = aiStartedAtMs
@@ -1177,10 +1229,8 @@ class UvcCaptureFragment : CameraFragment() {
                     result.detectorExecuted,
                     result.yoloCandidates.map { it.classId }.toSet(),
                 )
-                if (result.detectorExecuted) aiDetectorResultCount.incrementAndGet()
                 val now = SystemClock.elapsedRealtime()
-                val detectorFps = aiDetectorResultCount.get() * 1000.0 /
-                    (now - aiStartedAtMs).coerceAtLeast(1L)
+                val nowNs = SystemClock.elapsedRealtimeNanos()
                 val elapsed = (now - aiLastResultAtMs).coerceAtLeast(1L)
                 val fps = if (elapsed >= 500L) {
                     val value = (count - aiLastResultCount) * 1000.0 / elapsed
@@ -1188,6 +1238,33 @@ class UvcCaptureFragment : CameraFragment() {
                     aiLastResultAtMs = now
                     value
                 } else null
+                val rateWindowNs = (nowNs - rateWindowAtNs).coerceAtLeast(1L)
+                val rateWindowSeconds = rateWindowNs / 1_000_000_000.0
+                val captureTotal = frameCount.get()
+                val cvAcceptedTotal = cvGateAcceptedCount.get()
+                val cvSubmittedTotal = cvSubmittedCount.get()
+                val cvCompletedTotal = aiResultCount.get()
+                val yoloRequestedTotal = yoloGateRunCount.get()
+                val yoloCompletedTotal = aiDetectorResultCount.get()
+                val rateMetrics = if (rateWindowNs >= 1_000_000_000L) {
+                    val value = "capture_fps=%.2f;cv_gate_fps=%.2f;cv_submit_fps=%.2f;cv_complete_fps=%.2f;yolo_gate_fps=%.2f;yolo_complete_fps=%.2f".format(
+                        Locale.US,
+                        (captureTotal - rateWindowCapture).coerceAtLeast(0L) / rateWindowSeconds,
+                        (cvAcceptedTotal - rateWindowCvAccepted).coerceAtLeast(0L) / rateWindowSeconds,
+                        (cvSubmittedTotal - rateWindowCvSubmitted).coerceAtLeast(0L) / rateWindowSeconds,
+                        (cvCompletedTotal - rateWindowCvCompleted).coerceAtLeast(0L) / rateWindowSeconds,
+                        (yoloRequestedTotal - rateWindowYoloRequested).coerceAtLeast(0L) / rateWindowSeconds,
+                        (yoloCompletedTotal - rateWindowYoloCompleted).coerceAtLeast(0L) / rateWindowSeconds,
+                    )
+                    rateWindowAtNs = nowNs
+                    rateWindowCapture = captureTotal
+                    rateWindowCvAccepted = cvAcceptedTotal
+                    rateWindowCvSubmitted = cvSubmittedTotal
+                    rateWindowCvCompleted = cvCompletedTotal
+                    rateWindowYoloRequested = yoloRequestedTotal
+                    rateWindowYoloCompleted = yoloCompletedTotal
+                    value
+                } else "warming"
                 val detections = result.detections.take(5).joinToString(", ") {
                     "${it.label}#${it.trackId ?: "—"} ${(it.confidence * 100).toInt()}%"
                 }.ifEmpty { "none" }
@@ -1215,14 +1292,42 @@ class UvcCaptureFragment : CameraFragment() {
                 val processor = aiFrameProcessor
                 if (now - lastAiFileLogAtMs >= 1_000L) {
                     lastAiFileLogAtMs = now
-                    (activity as? UvcCaptureActivity)?.let { AppFileLogger.log(it, "uvc_ai_metrics", "cv_fps=${fps?.let { value -> "%.1f".format(Locale.US, value) } ?: "warming"}; detector_avg_fps=%.1f; frame_age_ms=%.1f; submitted=${processor?.submittedFrames ?: 0}; replaced=${processor?.replacedFrames ?: 0}; processed=${processor?.processedFrames ?: 0}; failed=${processor?.failedFrames ?: 0}; dropped=${processor?.droppedFrames ?: 0}; yolo_candidates=${result.yoloCandidates.size}; yolo_classes=$yoloClassSummary; yolo_trace=$yoloTrace; tracked_objects=${result.detections.size}; track_classes=$trackClassSummary; tracks=${result.detections.count { it.trackId != null }}; track_trace=$trackTrace; gmc_motion_mean_px=%.2f; detector_executed=${result.detectorExecuted}; cadence=${if (cvCadence.isStableTracking()) "stable" else "search"}; gmc_target_pairs=128; frame=${result.sourceWidth}x${result.sourceHeight}; backend=${result.diagnostics ?: "n/a"}".format(Locale.US, result.gmcMotionMagnitudePx, detectorFps, ageMs)) }
+                    (activity as? UvcCaptureActivity)?.let {
+                        val gmcMotion = "%.2f".format(Locale.US, result.gmcMotionMagnitudePx)
+                        val frameAge = "%.2f".format(Locale.US, ageMs)
+                        val lifetimeYoloFps = yoloCompletedTotal * 1000.0 /
+                            (now - aiStartedAtMs).coerceAtLeast(1L)
+                        AppFileLogger.log(
+                            it,
+                            "uvc_ai_metrics",
+                            "cv_fps=${fps?.let { value -> "%.2f".format(Locale.US, value) } ?: "warming"};" +
+                                "detector_avg_fps=%.2f;frame_age_ms=$frameAge;gmc_motion_mean_px=$gmcMotion;".format(Locale.US, lifetimeYoloFps) +
+                                "rate_window_s=%.2f;$rateMetrics;".format(Locale.US, rateWindowSeconds) +
+                                "capture_total=$captureTotal;cv_gate_accepted=$cvAcceptedTotal;cv_gate_rejected=${cvGateRejectedCount.get()};" +
+                                "cv_buffer_acquire_failed=${cvBufferAcquireFailedCount.get()};cv_submitted=$cvSubmittedTotal;cv_completed=$cvCompletedTotal;" +
+                                "yolo_gate_requested=$yoloRequestedTotal;yolo_gate_skipped=${yoloGateSkipCount.get()};yolo_completed=$yoloCompletedTotal;" +
+                                "processor_submitted=${processor?.submittedFrames ?: 0};processor_replaced=${processor?.replacedFrames ?: 0};" +
+                                "processor_processed=${processor?.processedFrames ?: 0};processor_failed=${processor?.failedFrames ?: 0};processor_dropped=${processor?.droppedFrames ?: 0};" +
+                                "source_timestamp_invalid=${invalidSourceTimestampCount.get()};source_timestamp_non_monotonic=${nonMonotonicSourceTimestampCount.get()};" +
+                                "yolo_candidates=${result.yoloCandidates.size};yolo_classes=$yoloClassSummary;yolo_trace=$yoloTrace;" +
+                                "tracked_objects=${result.detections.size};track_classes=$trackClassSummary;tracks=${result.detections.count { it.trackId != null }};" +
+                                "track_trace=$trackTrace;detector_executed=${result.detectorExecuted};cadence=${if (cvCadence.isStableTracking()) "stable" else "search"};" +
+                                "controller=${cvCadence.diagnosticsSnapshot(nowNs)};gmc_target_pairs=128;" +
+                                "frame=${result.sourceWidth}x${result.sourceHeight};backend=${result.diagnostics ?: "n/a"}"
+                        )
+                    }
                 }
                 val text = buildString {
                     append("USB AI: ")
                     append("CV %.1f FPS | YOLO %.1f FPS | %s | age %.1f ms".format(
-                        Locale.US, fps ?: 0.0, detectorFps,
+                        Locale.US, fps ?: 0.0,
+                        yoloCompletedTotal * 1000.0 / (now - aiStartedAtMs).coerceAtLeast(1L),
                         if (cvCadence.isStableTracking()) "stable" else "search", ageMs,
                     ))
+                    append("\nRolling rates: $rateMetrics")
+                    append("\nCV gate accepted/rejected: $cvAcceptedTotal/${cvGateRejectedCount.get()} | submitted: $cvSubmittedTotal | completed: $cvCompletedTotal")
+                    append("\nYOLO gate requested/skipped/completed: $yoloRequestedTotal/${yoloGateSkipCount.get()}/$yoloCompletedTotal")
+                    append("\nTimestamp anomalies: invalid=${invalidSourceTimestampCount.get()} non_monotonic=${nonMonotonicSourceTimestampCount.get()}")
                     append("\nTimestamp source: AUSBC callback arrival; UVC sensor timestamp unavailable")
                     append("\nAI submitted: ${processor?.submittedFrames ?: 0} | replaced: ${processor?.replacedFrames ?: 0} | processed: ${processor?.processedFrames ?: 0} | failed: ${processor?.failedFrames ?: 0} | dropped: ${processor?.droppedFrames ?: 0}")
                     append("\nYOLO candidates: ${result.yoloCandidates.size} | $yoloClassSummary")
@@ -1267,7 +1372,11 @@ class UvcCaptureFragment : CameraFragment() {
                 }
             },
             stopOnError = true,
-            shouldRunNeuralInference = { frame -> cvCadence.shouldRunDetector(frame.timestampNs) },
+            shouldRunNeuralInference = { frame ->
+                val run = cvCadence.shouldRunDetector(frame.timestampNs)
+                if (run) yoloGateRunCount.incrementAndGet() else yoloGateSkipCount.incrementAndGet()
+                run
+            },
         )
     }
 

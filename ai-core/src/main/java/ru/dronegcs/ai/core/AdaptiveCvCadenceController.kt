@@ -125,5 +125,18 @@ class AdaptiveCvCadenceController(
         forceDetectorOnNextFrame = true
     }
 
+    @Synchronized
+    fun diagnosticsSnapshot(timestampNs: Long): String {
+        val stableMode = stableTracking && timestampNs >= boostUntilNs
+        val trackerInterval = if (stableMode) stableTrackerIntervalNs else searchTrackerIntervalNs
+        val detectorInterval = if (stableMode) stableDetectorIntervalNs else searchDetectorIntervalNs
+        return "tracker_interval_ms=%.2f;detector_interval_ms=%.2f;stable=$stableTracking;forced_next_detector=$forceDetectorOnNextFrame;boost_remaining_ms=%.1f".format(
+            java.util.Locale.US,
+            trackerInterval / 1_000_000.0,
+            detectorInterval / 1_000_000.0,
+            (boostUntilNs - timestampNs).coerceAtLeast(0L) / 1_000_000.0,
+        )
+    }
+
     fun isStableTracking(): Boolean = stableTracking
 }

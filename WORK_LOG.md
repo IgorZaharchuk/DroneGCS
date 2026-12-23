@@ -2004,3 +2004,19 @@ Validation: implemented on feature branch; CI pending; Fold 7 verification pendi
 - Исправлен lifetime в диагностике MediaCodec: cropRect и plane strides теперь копируются в локальные значения до image.use/releaseOutputBuffer; логирование не обращается к уже освобождённому Image.
 
 - Host-side GMC timing further split into buffer allocation/ensure, luma copy+flush, descriptor update, pre-command fence/reset synchronization, command recording, submit+fence wait and query readback. This avoids mislabelling allocation or prior-fence stalls as GPU compute.
+
+
+## 2026-12-24 — достоверная диагностика фактических UVC/CV/YOLO частот
+
+**Implemented on `feature/testlab-video-file-source`**
+- Исправлено неверное позиционное форматирование `uvc_ai_metrics`: значения detector average FPS, frame age и GMC motion больше не подставляются в чужие поля. Строка теперь собирается из именованных величин.
+- Cadence UVC теперь использует монотонное время прихода callback (`elapsedRealtimeNanos`) как timestamp CV-кадра. AUSBC timestamp сохраняется отдельно для диагностики и проверяется на нулевые и немонотонные значения; cadence больше не зависит от неизвестной clock domain UVC-библиотеки.
+- Добавлены независимые счётчики входящих UVC callbacks, CV gate accepted/rejected, отказов буферного пула, фактически submitted frames, завершённых CV updates, YOLO gate requested/skipped и завершённых YOLO inference.
+- Добавлены rolling rates за измерительное окно, lifetime YOLO average, totals, processor replaced/failed/dropped и timestamp anomaly counters. Частоты отбора, отправки, завершения и реального YOLO больше не смешиваются.
+- Логируется snapshot cadence controller: текущие интервалы CV/YOLO, stable/search, forced-next-detector и остаток motion boost. UI показывает rolling rates и независимые счётчики.
+- Все данные идут через существующий AppFileLogger в тот же диагностический ZIP; отдельный экспорт не добавлен.
+
+**Validation**
+- Implemented: изменения внесены в PR #18 feature branch; `main` не менялся, PR #18 остаётся Draft.
+- CI passed: не проверено новым Actions run.
+- Physical device verified: нет; требуется новый ZIP с Fold 7.
