@@ -114,21 +114,22 @@ internal class VirtualVideoSource(
                                 val crop = image.cropRect
                                 val planeStrides = image.planes.joinToString("|") { "${it.rowStride}/${it.pixelStride}" }
                                 frame = image.use { imageToYuv420(it, info.presentationTimeUs) }
-                            if (decodedFrames <= 3L || decodedFrames % 30L == 0L) {
-                                val planes = frame.planes
-                                val yStats = planeStats(planes[0].buffer)
-                                val uStats = planeStats(planes[1].buffer)
-                                val vStats = planeStats(planes[2].buffer)
-                                AppFileLogger.log(appContext, "video_file_decode_probe",
-                                    "frame_id=$decodedFrames; pts_us=${info.presentationTimeUs}; " +
-                                        "image_crop=${crop.left},${crop.top},${crop.right},${crop.bottom}; " +
-                                        "size=${frame.width}x${frame.height}; format=YUV_420_888; " +
-                                        "plane_strides=$planeStrides; " +
-                                        "pts_delta_us=${if (lastOutputPtsUs >= 0L) info.presentationTimeUs - lastOutputPtsUs else -1L}; " +
-                                        "y_direct=${planes[0].buffer.isDirect};u_direct=${planes[1].buffer.isDirect};v_direct=${planes[2].buffer.isDirect}; " +
-                                        "y_capacity=${planes[0].buffer.capacity()};u_capacity=${planes[1].buffer.capacity()};v_capacity=${planes[2].buffer.capacity()}; " +
-                                        "Y{$yStats};U{$uStats};V{$vStats}; " +
-                                        "yuv_copy_avg_ms=" + String.format(java.util.Locale.US, "%.3f", conversionWallNs / 1_000_000.0 / decodedFrames))
+                                if (decodedFrames <= 3L || decodedFrames % 30L == 0L) {
+                                    val planes = frame.planes
+                                    val yStats = planeStats(planes[0].buffer)
+                                    val uStats = planeStats(planes[1].buffer)
+                                    val vStats = planeStats(planes[2].buffer)
+                                    AppFileLogger.log(appContext, "video_file_decode_probe",
+                                        "frame_id=$decodedFrames; pts_us=${info.presentationTimeUs}; " +
+                                            "image_crop=${crop.left},${crop.top},${crop.right},${crop.bottom}; " +
+                                            "size=${frame.width}x${frame.height}; format=YUV_420_888; " +
+                                            "plane_strides=$planeStrides; " +
+                                            "pts_delta_us=${if (lastOutputPtsUs >= 0L) info.presentationTimeUs - lastOutputPtsUs else -1L}; " +
+                                            "y_direct=${planes[0].buffer.isDirect};u_direct=${planes[1].buffer.isDirect};v_direct=${planes[2].buffer.isDirect}; " +
+                                            "y_capacity=${planes[0].buffer.capacity()};u_capacity=${planes[1].buffer.capacity()};v_capacity=${planes[2].buffer.capacity()}; " +
+                                            "Y{$yStats};U{$uStats};V{$vStats}; " +
+                                            "yuv_copy_avg_ms=" + String.format(java.util.Locale.US, "%.3f", conversionWallNs / 1_000_000.0 / decodedFrames))
+                                }
                                 lastOutputPtsUs = info.presentationTimeUs
                             } else {
                                 cadenceSkippedFrames++
