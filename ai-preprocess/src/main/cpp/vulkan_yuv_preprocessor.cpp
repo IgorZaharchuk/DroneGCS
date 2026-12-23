@@ -554,12 +554,19 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
        !ensureBuffer(r,&r->gmcPoints[slot],128u*2u*sizeof(float))||
        !ensureBuffer(r,&r->gmcFlow,400u*9u*sizeof(float),VK_BUFFER_USAGE_TRANSFER_DST_BIT))return false;
 
+    const char* lkSkipReason = !flowOutput ? "flow_output_missing" :
+        previousSlot < 0 ? "no_previous_frame" :
+        r->gmcPointCounts[previousSlot] == 0 ? "no_previous_points" : "ready";
     bool runLk=flowOutput&&previousSlot>=0&&r->gmcPointCounts[previousSlot]>0;
     if(runLk){
-        runLk=r->gmcLevelCounts[previousSlot]==levels;
+        if(r->gmcLevelCounts[previousSlot]!=levels) {
+            runLk=false; lkSkipReason="pyramid_level_count_changed";
+        }
         for(int level=0;runLk&&level<levels;level++){
-            runLk=r->gmcPyramidWidths[previousSlot][level]==widths[level]&&
-                  r->gmcPyramidHeights[previousSlot][level]==heights[level];
+            if(r->gmcPyramidWidths[previousSlot][level]!=widths[level]||
+               r->gmcPyramidHeights[previousSlot][level]!=heights[level]) {
+                runLk=false; lkSkipReason="pyramid_dimensions_changed";
+            }
         }
         if(runLk&&!ensureBuffer(r,&r->gmcPoints[previousSlot],128u*2u*sizeof(float)))return false;
     }
@@ -889,6 +896,9 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
                    << ",lk:" << elapsedMs(7,8)
                    << ";lkExecuted=" << (lkDispatchCount>0?"yes":"no")
                    << ";lkPoints=" << lkPointCount
+                   << ";lkSkipReason=" << (runLk ? "none" : lkSkipReason)
+                   << ";previousPointCount=" << (previousSlot >= 0 ? r->gmcPointCounts[previousSlot] : 0)
+                   << ";currentSelectedPoints=" << selectedCount
                    << ";dispatches=half:1,cornerResponse:1,compact:1,sort:" << sortDispatchCount
                    << ",select:1,pyramid:" << pyramidDispatchCount
                    << ",scharr:" << scharrDispatchCount << ",lk:" << lkDispatchCount
