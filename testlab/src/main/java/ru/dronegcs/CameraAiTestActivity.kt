@@ -51,7 +51,7 @@ import ru.dronegcs.ai.backend.litert.VisDroneDetector
 import ru.dronegcs.ai.core.Detection
 import ru.dronegcs.ai.core.AdaptiveCvCadenceController
 import ru.dronegcs.ai.core.FramePlane
-import ru.dronegcs.ai.core.LatestFrameProcessor
+import ru.dronegcs.ai.core.SharedAiPipeline
 import ru.dronegcs.ai.core.PixelFormat
 import ru.dronegcs.ai.core.VideoFrame
 import ru.dronegcs.testlab.VirtualVideoSource
@@ -82,7 +82,7 @@ class CameraAiTestActivity : ComponentActivity() {
     private lateinit var detectionOverlay: DetectionOverlayView
     private var diagnosticsCollapsed = false
     private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
-    private var frameProcessor: LatestFrameProcessor? = null
+    private var frameProcessor: SharedAiPipeline? = null
     private var cameraProvider: ProcessCameraProvider? = null
     private var cameraPreviewUseCase: Preview? = null
     private var cameraAnalysisUseCase: ImageAnalysis? = null
@@ -293,7 +293,7 @@ class CameraAiTestActivity : ComponentActivity() {
         if (frameProcessor != null) return
         cvCadence.reset()
         val modelFile = VisDroneModelStore.modelFile(this@CameraAiTestActivity)
-        frameProcessor = LatestFrameProcessor(
+        frameProcessor = SharedAiPipeline(
             detector = VisDroneDetector(
                 modelPath = modelFile.absolutePath,
                 nativeLibraryDir = applicationInfo.nativeLibraryDir,
@@ -313,17 +313,9 @@ class CameraAiTestActivity : ComponentActivity() {
                         "submitted: ${submittedFrameCount.get()} | rejected: ${rejectedFrameCount.get()} | AI results: $receivedFrames"
                 }
             },
+            cadence = cvCadence,
             onResult = { result ->
                 receivedFrames++
-                cvCadence.onTrackingResult(
-                    result.frameTimestampNs,
-                    result.detections.groupBy { it.classId }.mapValues { (_, items) ->
-                        items.mapNotNull { it.trackId }.toSet()
-                    },
-                    result.gmcMotionMagnitudePx,
-                    result.detectorExecuted,
-                    result.yoloCandidates.map { it.classId }.toSet(),
-                )
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastUpdateMs >= 500) {
                     val fps = (receivedFrames - lastCount) * 1000.0 /
@@ -462,8 +454,7 @@ class CameraAiTestActivity : ComponentActivity() {
                 }
             },
             stopOnError = true,
-                    shouldRunNeuralInference = { frame -> cvCadence.shouldRunDetector(frame.timestampNs) },
-                )
+        )
     }
 
     private fun startVideoFile(uri: Uri) {
@@ -677,7 +668,7 @@ class CameraAiTestActivity : ComponentActivity() {
                                 )
                             }
                             if (cvCadence.shouldSubmitFrame(frame.timestampNs)) {
-                                processor.submit(frame)
+                                processor.submitAccepted(frame)
                             } else {
                                 frame.close()
                             }
