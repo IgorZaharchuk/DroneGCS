@@ -1960,3 +1960,12 @@ CI run #1394 (commit f4ba7e4) reached the Rust tracker tests and failed:
 - CI passed: not yet checked for these commits.
 - Physical device verified: no; Fold 7 test still required.
 - `main` unchanged; PR #18 remains Draft and unmerged. GMC selection remains 128.
+
+
+### Video-file diagnostics — post-Vulkan tensor proof
+
+- Added native-side bounded sampling immediately after `runVulkanYuv420ToTensor()` and before the FastRPC input copy. The HTP report now includes CHW FP32 sample count, min/max/mean/stddev, deterministic hash and `valid=yes/no`.
+- The probe fails the YUV420 HTP path if the mapped CHW tensor is missing or contains no finite samples. The validity flag additionally checks finite sample coverage, normalized range tolerance and non-zero variance; this is diagnostic evidence, not a substitute for visual reference comparison.
+- Probe reads at most 2048 evenly spaced float values, avoiding a full extra tensor pass.
+- This completes the main boundary evidence: MediaCodec Y/U/V plane probes → exact JNI input positions/limits/strides/crop → native Vulkan CHW readback probe → existing FastRPC stage timings and HTP output.
+- CI and Fold 7 validation remain pending; `main` unchanged, PR #18 Draft/unmerged, GMC top-K remains 128.
