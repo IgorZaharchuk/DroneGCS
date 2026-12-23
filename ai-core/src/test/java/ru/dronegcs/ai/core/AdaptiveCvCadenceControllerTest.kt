@@ -20,8 +20,8 @@ class AdaptiveCvCadenceControllerTest {
     @Test
     fun stableTracksReduceCadenceToFifteenAndFiveHertz() {
         val cadence = AdaptiveCvCadenceController()
-        cadence.onTrackingResult(1_000_000_000L, setOf(11L, 12L))
-        cadence.onTrackingResult(3_000_000_000L, setOf(11L, 12L))
+        cadence.onTrackingResult(1_000_000_000L, mapOf(0 to setOf(11L), 1 to setOf(12L)))
+        cadence.onTrackingResult(3_000_000_000L, mapOf(0 to setOf(11L), 1 to setOf(12L)))
         assertTrue(cadence.isStableTracking())
 
         assertTrue(cadence.shouldSubmitFrame(3_000_000_000L))
@@ -36,47 +36,62 @@ class AdaptiveCvCadenceControllerTest {
     @Test
     fun lossOfAllTracksImmediatelyRestoresSearchCadence() {
         val cadence = AdaptiveCvCadenceController()
-        cadence.onTrackingResult(1_000_000_000L, setOf(7L))
-        cadence.onTrackingResult(3_000_000_000L, setOf(7L))
+        cadence.onTrackingResult(1_000_000_000L, mapOf(0 to setOf(7L)))
+        cadence.onTrackingResult(3_000_000_000L, mapOf(0 to setOf(7L)))
         assertTrue(cadence.isStableTracking())
 
         assertTrue(cadence.shouldRunDetector(3_000_000_000L))
         assertFalse(cadence.shouldRunDetector(3_050_000_000L))
-        cadence.onTrackingResult(3_100_000_000L, emptySet())
+        cadence.onTrackingResult(3_100_000_000L, emptyMap())
         assertFalse(cadence.isStableTracking())
         assertTrue(cadence.shouldSubmitFrame(3_100_000_000L))
+        assertTrue(cadence.shouldRunDetector(3_100_000_000L))
+    }
+
+    @Test
+    fun lossOfOneClassForcesImmediateDetectionEvenIfAnotherClassRemains() {
+        val cadence = AdaptiveCvCadenceController()
+        val carAndPerson = mapOf(0 to setOf(10L), 1 to setOf(20L))
+        cadence.onTrackingResult(1_000_000_000L, carAndPerson)
+        cadence.onTrackingResult(3_000_000_000L, carAndPerson)
+        assertTrue(cadence.isStableTracking())
+        assertTrue(cadence.shouldRunDetector(3_000_000_000L))
+        assertFalse(cadence.shouldRunDetector(3_050_000_000L))
+
+        cadence.onTrackingResult(3_100_000_000L, mapOf(0 to setOf(10L)))
+        assertFalse(cadence.isStableTracking())
         assertTrue(cadence.shouldRunDetector(3_100_000_000L))
     }
 
     @Test
     fun replacementOfAllTrackIdsRestartsStabilityWindow() {
         val cadence = AdaptiveCvCadenceController()
-        cadence.onTrackingResult(1_000_000_000L, setOf(1L))
-        cadence.onTrackingResult(2_900_000_000L, setOf(1L))
-        cadence.onTrackingResult(3_000_000_000L, setOf(2L))
+        cadence.onTrackingResult(1_000_000_000L, mapOf(0 to setOf(1L)))
+        cadence.onTrackingResult(2_900_000_000L, mapOf(0 to setOf(1L)))
+        cadence.onTrackingResult(3_000_000_000L, mapOf(0 to setOf(2L)))
         assertFalse(cadence.isStableTracking())
-        cadence.onTrackingResult(5_000_000_000L, setOf(2L))
+        cadence.onTrackingResult(5_000_000_000L, mapOf(0 to setOf(2L)))
         assertTrue(cadence.isStableTracking())
     }
 
     @Test
     fun strongCameraMotionImmediatelyBoostsBothCadences() {
         val cadence = AdaptiveCvCadenceController()
-        cadence.onTrackingResult(1_000_000_000L, setOf(11L, 12L))
-        cadence.onTrackingResult(3_000_000_000L, setOf(11L, 12L))
+        cadence.onTrackingResult(1_000_000_000L, mapOf(0 to setOf(11L), 1 to setOf(12L)))
+        cadence.onTrackingResult(3_000_000_000L, mapOf(0 to setOf(11L), 1 to setOf(12L)))
         assertTrue(cadence.isStableTracking())
         assertTrue(cadence.shouldRunDetector(3_000_000_000L))
         assertFalse(cadence.shouldRunDetector(3_050_000_000L))
 
-        cadence.onTrackingResult(3_100_000_000L, setOf(11L, 12L), motionMagnitudePx = 9f)
+        cadence.onTrackingResult(3_100_000_000L, mapOf(0 to setOf(11L), 1 to setOf(12L)), motionMagnitudePx = 9f)
         assertFalse(cadence.isStableTracking())
         assertTrue(cadence.shouldSubmitFrame(3_100_000_000L))
         assertFalse(cadence.shouldSubmitFrame(3_149_000_000L))
         assertTrue(cadence.shouldSubmitFrame(3_150_000_000L))
         assertTrue(cadence.shouldRunDetector(3_100_000_000L))
-        cadence.onTrackingResult(4_100_000_000L, setOf(11L, 12L))
+        cadence.onTrackingResult(4_100_000_000L, mapOf(0 to setOf(11L), 1 to setOf(12L)))
         assertFalse(cadence.isStableTracking())
-        cadence.onTrackingResult(6_100_000_000L, setOf(11L, 12L))
+        cadence.onTrackingResult(6_100_000_000L, mapOf(0 to setOf(11L), 1 to setOf(12L)))
         assertTrue(cadence.isStableTracking())
     }
 
