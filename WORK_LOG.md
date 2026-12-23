@@ -1946,3 +1946,17 @@ CI run #1394 (commit f4ba7e4) reached the Rust tracker tests and failed:
 - **Implemented:** изменения внесены в PR #18 feature branch. main не менялся, PR остаётся Draft.
 - **CI passed:** ещё не проверено новым run.
 - **Physical device verified:** только пользовательский тест выявил проблему; исправление на Fold 7 ещё не проверено.
+
+
+## 2026-12-23 — video-file YUV input diagnostics (phase 1)
+
+**Implemented on `feature/testlab-video-file-source`**
+- Added bounded, deterministic Y/U/V plane probes in `VirtualVideoSource` for the first three decoded frames and then every 30 frames. Each probe records direct-buffer status, capacity, sampled min/max/mean/standard deviation and FNV-style sample hash, together with frame index, PTS, dimensions and average plane-copy time. Sampling is bounded to at most 2048 bytes per plane and does not scan or copy the complete frame a second time.
+- Added exact YUV420 input-contract fields to VisDrone inference diagnostics: direct-buffer flags, positions, limits, row/pixel strides, selected crop origin/size, rotation, PTS and monotonic receive timestamp. These values accompany the native Vulkan/HTP report in the existing per-frame diagnostics and therefore flow through the existing Test Lab logger/ZIP.
+- This is intended to distinguish bad/empty/repeated MediaCodec planes from incorrect crop/stride/offset arguments at the Kotlin-to-native Vulkan boundary. It does not yet prove the post-Vulkan CHW FP32 tensor contents; that requires native-side instrumentation immediately after Vulkan readback and before the FastRPC copy.
+
+**Validation**
+- Implemented: yes; commits `8c1da1b` and `24676d4` on PR #18 branch.
+- CI passed: not yet checked for these commits.
+- Physical device verified: no; Fold 7 test still required.
+- `main` unchanged; PR #18 remains Draft and unmerged. GMC selection remains 128.
