@@ -30,6 +30,7 @@ internal class VirtualVideoSource(
     private var decoder: MediaCodec
     private var inputEos = false
     private var outputEos = false
+    private var lastOutputPtsUs = -1L
     private val info = MediaCodec.BufferInfo()
     var decodedFrames: Long = 0
         private set
@@ -110,13 +111,16 @@ internal class VirtualVideoSource(
                                 val vStats = planeStats(planes[2].buffer)
                                 AppFileLogger.log(appContext, "video_file_decode_probe",
                                     "frame_id=$decodedFrames; pts_us=${info.presentationTimeUs}; " +
-                                        "image_crop=${imageCropForLog(frame.width, frame.height)}; " +
+                                        "image_crop=${image.cropRect.left},${image.cropRect.top},${image.cropRect.right},${image.cropRect.bottom}; " +
                                         "size=${frame.width}x${frame.height}; format=YUV_420_888; " +
+                                        "plane_strides=${image.planes.joinToString("|") { "${it.rowStride}/${it.pixelStride}" }}; " +
+                                        "pts_delta_us=${if (lastOutputPtsUs >= 0L) info.presentationTimeUs - lastOutputPtsUs else -1L}; " +
                                         "y_direct=${planes[0].buffer.isDirect};u_direct=${planes[1].buffer.isDirect};v_direct=${planes[2].buffer.isDirect}; " +
                                         "y_capacity=${planes[0].buffer.capacity()};u_capacity=${planes[1].buffer.capacity()};v_capacity=${planes[2].buffer.capacity()}; " +
                                         "Y{$yStats};U{$uStats};V{$vStats}; " +
                                         "yuv_copy_avg_ms=" + String.format(java.util.Locale.US, "%.3f", conversionWallNs / 1_000_000.0 / decodedFrames))
                             }
+                            lastOutputPtsUs = info.presentationTimeUs
                         }
                         if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outputEos = true
                     } finally {
@@ -174,8 +178,6 @@ internal class VirtualVideoSource(
             override fun close() = Unit
         }
     }
-
-    private fun imageCropForLog(width: Int, height: Int): String = "${width}x${height}"
 
     /**
      * Deterministic bounded sample of a direct YUV plane. The checksum and moments
