@@ -248,7 +248,7 @@ def load_w8a8_calibration_samples(manifest_path: Path, imgsz: int):
 def quantize_static_w8a8(source_model: Path, output_model: Path, calibration_samples) -> None:
     """Apply LiteRT's calibrated static INT8 weights + INT8 activations recipe."""
     try:
-        from ai_edge_quantizer import qtyping, quantizer, recipe
+        from litert_quantizer import qtyping, quantizer, recipe
     except ImportError as error:
         raise RuntimeError(
             "W8A8 export requires the pinned ai-edge-quantizer package; "
