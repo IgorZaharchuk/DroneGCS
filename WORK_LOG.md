@@ -1831,3 +1831,13 @@
 - Отдельный файл roadmap по поиску в доступных GitHub results не найден; актуальные следующие шаги и acceptance gates внесены в runtime document и этот журнал. Исторические TODO выше не удалялись, но их старые Production/runtime статусы не следует считать актуальными.
 - Не менялись алгоритм GMC, 128-point selection, WIN=21, модель, Rust tracker или Android source sets. На устройстве и CI после документационных изменений проверки не запускались; этот commit является только документационным.
 - Production `main` не менялся; merge не выполнялся.
+
+
+## 2026-12-23 — PR #16 открыт для повторного CI после исправления #1360
+
+- Создан Draft PR #16: `feature/tap-to-lock-target` → `main`, HEAD `09f870192c4b3ea3dde659445d19886270918db8`.
+- PR включает исправление `test_visdrone_colab_notebook.py` (коммит `ae4025c405460265601c0f9535f33b636099769a`) и документационные обновления runtime/WORK_LOG.
+- Причина открытия PR: workflow `.github/workflows/android.yml` запускается для `pull_request`, тогда как push trigger ограничен `main`; docs-only commits игнорируются через `paths-ignore`. Поэтому PR нужен, чтобы выполнить CI с исправленным тестом без изменения `main`.
+- PR #16 открыт как Draft и не слит. `main` остаётся на `e05125de2df7f44f5a20e4d8e66006cc149af64f`.
+- На момент этой записи GitHub connector не вернул workflow run для head SHA; CI пока НЕ подтверждён. Не считать исправление проверенным и не утверждать, что Android APK/Gradle/native build прошли.
+- Изменения runtime-кода, GMC, 128-point selection, WIN=21, модели и tracker отсутствуют. Fold 7 не проверялся.
