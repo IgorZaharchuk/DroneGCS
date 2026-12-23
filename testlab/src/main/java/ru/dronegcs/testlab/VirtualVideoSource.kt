@@ -6,12 +6,14 @@ import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.os.SystemClock
+import ru.dronegcs.AppFileLogger
 import ru.dronegcs.ai.core.FramePlane
 import ru.dronegcs.ai.core.PixelFormat
 import ru.dronegcs.ai.core.VideoFrame
 import ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor
 import java.nio.ByteBuffer
 import java.io.File
+import android.provider.OpenableColumns
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
@@ -33,6 +35,7 @@ internal class VirtualVideoSource private constructor(
     constructor(context: Context, startPositionUs: Long = 0L) :
         this(context, null, resolveVideoFile(context), startPositionUs)
 
+    private val appContext = context.applicationContext
     private val extractor = MediaExtractor().apply {
         if (sourceUri != null) setDataSource(context, sourceUri, null)
         else setDataSource(checkNotNull(sourceFile).absolutePath)
@@ -66,6 +69,18 @@ internal class VirtualVideoSource private constructor(
         sourceWidth = format.getInteger(MediaFormat.KEY_WIDTH)
         sourceHeight = format.getInteger(MediaFormat.KEY_HEIGHT)
         decoder = createDecoder()
+        val sourceName = sourceUri?.let { uri ->
+            runCatching {
+                appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+            }.getOrNull()
+        } ?: sourceFile?.name ?: "unknown"
+        val durationUs = format.getLongOrNull(MediaFormat.KEY_DURATION)
+        val frameRate = format.getIntegerOrNull(MediaFormat.KEY_FRAME_RATE)
+        AppFileLogger.log(appContext, "video_file_source_opened",
+            "name=$sourceName; uri_scheme=${sourceUri?.scheme ?: "file"}; width=$sourceWidth; height=$sourceHeight; " +
+                "mime=${format.getString(MediaFormat.KEY_MIME)}; fps=${frameRate ?: "n/a"}; " +
+                "duration_ms=${durationUs?.div(1000L) ?: "n/a"}; pixel_format=YUV_420_888; decoder=${decoder.name}")
     }
 
     private fun resolveVideoFile(context: Context): File {
@@ -148,6 +163,12 @@ internal class VirtualVideoSource private constructor(
                                 ?: error("MediaCodec decoder did not expose a YUV output image")
                             frame = image.use { imageToYuv420(it, info.presentationTimeUs) }
                             decodedFrames++
+                            if (decodedFrames == 1L || decodedFrames % 120L == 0L) {
+                                AppFileLogger.log(appContext, "video_file_decode_progress",
+                                    "frames=$decodedFrames; pts_us=${info.presentationTimeUs}; " +
+                                        "width=${frame.width}; height=${frame.height}; format=YUV_420_888; " +
+                                        "yuv_copy_avg_ms=" + String.format(java.util.Locale.US, "%.3f", conversionWallNs / 1_000_000.0 / decodedFrames))
+                            }
                         }
                         if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outputEos = true
                     } finally {
@@ -262,6 +283,8 @@ internal class VirtualVideoSource private constructor(
         try { decoder.stop() } catch (_: Throwable) { }
         decoder.release()
         extractor.release()
+        AppFileLogger.log(appContext, "video_file_source_closed",
+            "decoded_frames=$decodedFrames; source=${sourceUri?.lastPathSegment ?: sourceFile?.name ?: "unknown"}; " + timingSummary())
     }
 
     companion object {
@@ -272,3 +295,9 @@ internal class VirtualVideoSource private constructor(
         private const val PARITY_FRAME_COUNT = 3
     }
 }
+
+private fun MediaFormat.getLongOrNull(key: String): Long? =
+    if (containsKey(key)) runCatching { getLong(key) }.getOrNull() else null
+
+private fun MediaFormat.getIntegerOrNull(key: String): Int? =
+    if (containsKey(key)) runCatching { getInteger(key) }.getOrNull() else null
