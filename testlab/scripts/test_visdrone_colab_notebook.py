@@ -29,6 +29,12 @@ class VisDroneColabNotebookContractTest(unittest.TestCase):
             for cell in self.notebook["cells"]
         ))
 
+    def test_notebook_accepts_colab_python_313(self):
+        self.assertIn("sys.version_info < (3, 11)", self.cells)
+        self.assertIn("sys.version_info >= (3, 14)", self.cells)
+        self.assertIn("Use CPython 3.11, 3.12 or 3.13", self.cells)
+        self.assertIn('REPO_COMMIT = \"ac396a51a087555a9ac1fe2a14b07bf3b114079e\"', self.cells)
+
     def test_manifest_assertions_match_official_vid_profile(self):
         self.assertIn('"visdrone-vid-train-val-v1"', self.cells)
         self.assertIn('quant["calibration_frame_count"] == 400', self.cells)
