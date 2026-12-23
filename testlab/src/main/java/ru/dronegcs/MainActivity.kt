@@ -89,6 +89,31 @@ class MainActivity : ComponentActivity() {
         visDroneModelImported.value = VisDroneModelStore.hasW8a8Model(this)
         fp32ReferenceImported.value = VisDroneModelStore.hasFp32Reference(this)
         AppFileLogger.log(this, "app_created", "version=0.1.0; device=${Build.MODEL}")
+        // A bundled model is installed off the UI thread and validated through
+        // the same transactional importer used by the manual ZIP picker.
+        Thread({
+            try {
+                val installed = VisDroneModelStore.installBundledW8a8(this)
+                if (installed != null) {
+                    AppFileLogger.log(
+                        this,
+                        "visdrone_model_bundled_install",
+                        "profile=W8A8; sha256=${VisDroneModelStore.sha256(installed)}; bytes=${installed.length()}",
+                    )
+                }
+                mainHandler.post {
+                    visDroneModelImported.value = VisDroneModelStore.hasW8a8Model(this)
+                    fp32ReferenceImported.value = VisDroneModelStore.hasFp32Reference(this)
+                }
+            } catch (error: Throwable) {
+                AppFileLogger.log(
+                    this,
+                    "visdrone_model_bundled_install_failed",
+                    error.message ?: error.javaClass.simpleName,
+                    "ERROR",
+                )
+            }
+        }, "visdrone-model-install").start()
         refreshUsbDevices()
         setContent {
             MaterialTheme {
