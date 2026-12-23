@@ -843,7 +843,9 @@ private class DetectionOverlayView(context: android.content.Context) : View(cont
         val frameWidth = if (rotated) sourceHeight.toFloat() else sourceWidth.toFloat()
         val frameHeight = if (rotated) sourceWidth.toFloat() else sourceHeight.toFloat()
         // PreviewView.ScaleType.FILL_CENTER: scale uniformly, then crop the excess.
-        val scale = maxOf(width / frameWidth, height / frameHeight)
+        // CameraX PreviewView uses FILL_CENTER; VideoView letterboxes with FIT_CENTER.
+        val scale = if (selectedVideoUri != null) minOf(width / frameWidth, height / frameHeight)
+            else maxOf(width / frameWidth, height / frameHeight)
         val offsetX = (width - frameWidth * scale) / 2f
         val offsetY = (height - frameHeight * scale) / 2f
 
