@@ -1922,3 +1922,13 @@ CI run #1394 (commit f4ba7e4) reached the Rust tracker tests and failed:
 - Implemented: код этапа 1 записан в feature/testlab-video-file-source; main не менялся, PR #18 остаётся Draft.
 - CI passed: НЕТ подтверждённого CI run для нового HEAD.
 - Physical device verified: НЕТ.
+
+
+## 2026-12-23 — исправление CI #1423: общий экран камеры/видеофайла
+
+- GitHub Actions run #1423 (51389073327) на HEAD d6878c4985972f8444b461d8296cb62284a7ba1f завершился ошибкой :testlab:compileReleaseKotlin. Подготовка SDK/модели и AI core/preprocess/YOLO unit tests прошли.
+- Ошибка 1: top-level DetectionOverlayView обращался к selectedVideoUri, который является полем CameraAiTestActivity и недоступен из этого класса. Исправлено явным свойством fitCenter, которое устанавливает Activity; overlay больше не зависит от внутреннего состояния Activity.
+- Ошибка 2: legacy TestLabActivity.onActivityResult всё ещё запускал удалённый VideoFileAiTestActivity. Переключён на CameraAiTestActivity с тем же URI и grant flag.
+- Implemented: оба compile blocker исправлены в feature branch; main не менялся, PR #18 остаётся Draft.
+- CI passed: исправление ещё не проверено новым GitHub Actions run.
+- Physical device verified: НЕТ; Galaxy Z Fold 7 не тестировался.
