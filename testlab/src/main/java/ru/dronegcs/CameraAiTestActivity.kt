@@ -210,7 +210,7 @@ class CameraAiTestActivity : ComponentActivity() {
                 setMargins(8, (64 * resources.displayMetrics.density).toInt(), 8, 0)
             }
         }
-        detectionOverlay = DetectionOverlayView(this)
+        detectionOverlay = DetectionOverlayView(this).apply { fitCenter = selectedVideoUri != null }
         expandDiagnosticsButton = Button(this).apply {
             text = "DIAG"
             textSize = 10f
@@ -861,6 +861,7 @@ private class DetectionOverlayView(context: android.content.Context) : View(cont
     private var sourceWidth = 0
     private var sourceHeight = 0
     private var rotationDegrees = 0
+    var fitCenter: Boolean = false
 
     fun setDetections(
         detections: List<Detection>,
@@ -884,7 +885,7 @@ private class DetectionOverlayView(context: android.content.Context) : View(cont
         val frameHeight = if (rotated) sourceWidth.toFloat() else sourceHeight.toFloat()
         // PreviewView.ScaleType.FILL_CENTER: scale uniformly, then crop the excess.
         // CameraX PreviewView uses FILL_CENTER; VideoView letterboxes with FIT_CENTER.
-        val scale = if (selectedVideoUri != null) minOf(width / frameWidth, height / frameHeight)
+        val scale = if (fitCenter) minOf(width / frameWidth, height / frameHeight)
             else maxOf(width / frameWidth, height / frameHeight)
         val offsetX = (width - frameWidth * scale) / 2f
         val offsetY = (height - frameHeight * scale) / 2f
