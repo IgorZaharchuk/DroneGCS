@@ -1739,3 +1739,13 @@
 - Новый commit с исправлением теста: `57cdcfd51fdc306d5b451600c440e727cdf8c218`.
 - Проверка workflow ещё не повторена на новом commit; Kotlin/Gradle/APK build и тест устройства пока не подтверждены.
 - PR #15 остаётся Draft/open/unmerged.
+
+
+## 2026-12-23 — исправление устаревших проверок Colab notebook в CI
+
+- Проверены Android CI runs #1346 (`51250333697`) и #1347 (`51250363080`): оба завершились failure до Android/Gradle сборки.
+- В #1347 шаги Python syntax/model tooling прошли успешно; упал следующий шаг `Test read-only segmentation dataset audit`, потому что regression test искал старые английские фразы `Downloading directly to Colab` и `Create a copy of the official archive in your Google Drive`, тогда как актуальный notebook содержит соответствующие инструкции на русском.
+- Исправлен `testlab/scripts/test_visdrone_colab_notebook.py`: проверки теперь сверяют реальные русские формулировки и точное имя `local_archive.unlink()`. Контракт dataset cell, Drive fallback и отсутствие `files.upload()` сохранены.
+- Test fix commit: `63046a8e29a6c3749d04491e8998abe31917a766`.
+- Новый CI после этого исправления ещё не завершён; не утверждать, что Android APK собраны. Google Drive W8A8 ZIP пользователя пока не проверен CI и не встроен в APK.
+- PR #15 остаётся Draft/open/unmerged; слияние не выполнялось.
