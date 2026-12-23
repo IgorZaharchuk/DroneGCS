@@ -1999,3 +1999,5 @@ Validation: implemented on feature branch; CI pending; Fold 7 verification pendi
 - Video source считает compressed extractor samples/bytes, first/last input PTS, last decoded output PTS и EOS flags. Это позволит сопоставить реальный диапазон demux/decode с заявленной duration из MediaFormat.
 - Увеличен rotating AppFileLogger ring: 4 файла по 8 MiB (32 MiB суммарно), все файлы по-прежнему включаются в тот же Test Lab ZIP и публикуются в Download/DroneGCS.
 - Validation: CI run for the initial diagnostics commit is running; subsequent native/video/logger commits require the latest-head run. No physical Fold 7 verification yet.
+- Дополнительно добавлены счётчики capture/acquired/submitted/replaced/rejected в per-frame trace и отдельное событие cv_overlay_applied после фактического применения результата на UI thread. Теперь можно отличить: кадр не дошёл до CV, результат не сформирован, или результат сформирован, но overlay не применён.
+- Расширенный AppFileLogger ring: 4×8 MiB; при экспорте все rotating logs остаются в app-live-logs внутри того же ZIP.
