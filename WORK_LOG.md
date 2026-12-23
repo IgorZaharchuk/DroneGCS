@@ -1874,3 +1874,11 @@ CI correction after the initial Rust check:
 Additional diagnostic separation:
 - InferenceResult now exposes YOLO candidates independently from Rust-tracked/predicted objects. UVC metrics log per-class YOLO candidate counts/confidences and per-class track IDs separately. This allows a later Fold 7 archive to distinguish detector misses (no person candidate) from tracker association/continuity loss (person candidate present, track absent or ID changed).
 - When YOLO produces candidates for a class but the tracker emits no track for that class, cadence also boosts and forces another detector pass. This prevents a stable car track from hiding person candidates that fail association.
+
+CI run #1394 (commit f4ba7e4) reached the Rust tracker tests and failed:
+- 26 passed, 1 failed, 5 ignored.
+- Existing regression test `test_ultralytics_tracker_follows_appearance_between_two_tracks` expected only the matched track [1], but received [1, 2].
+- Root cause: the new motion-prediction output appended stale-but-established unmatched tracks even on frames where YOLO had run and supplied non-empty detections. Prediction is intended only for detector-skipped frames.
+- Fix on this branch: emit motion-predicted hits only when the current detector input is empty (`dets.is_empty()`). This preserves the existing detector-frame association behavior while keeping short-gap predictions between YOLO passes.
+- Commit: `bb7c9cf076e55419e02fa9aa6290b4f48ca1a143`.
+- The failed run stopped at Rust tests; Kotlin tests and Android/Gradle APK builds were not reached. Await CI for the fix; no device validation yet.
