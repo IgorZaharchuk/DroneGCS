@@ -1,5 +1,7 @@
 package ru.dronegcs.testlab
 
+import ru.dronegcs.AppFileLogger
+
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
