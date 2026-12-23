@@ -12,34 +12,19 @@ import ru.dronegcs.ai.core.PixelFormat
 import ru.dronegcs.ai.core.VideoFrame
 import ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor
 import java.nio.ByteBuffer
-import java.io.File
 import android.provider.OpenableColumns
-import java.net.HttpURLConnection
-import java.net.URL
-import java.security.MessageDigest
 
 /**
- * Reproducible virtual video source backed by the published Testvideo release.
- * MediaCodec decodes the clip and copies its three YUV_420_888 planes directly.
+ * User-selected content-URI video source. MediaCodec decodes the selected file
+ * and copies its three YUV_420_888 planes directly into the shared VideoFrame contract.
  */
-internal class VirtualVideoSource private constructor(
-    context: Context,
-    sourceUri: Uri?,
-    sourceFile: File?,
-    private val startPositionUs: Long,
+internal class VirtualVideoSource(
+    private val context: Context,
+    private val sourceUri: Uri,
+    private val startPositionUs: Long = 0L,
 ) : AutoCloseable {
-    constructor(context: Context, sourceUri: Uri, startPositionUs: Long = 0L) :
-        this(context, sourceUri, null, startPositionUs)
-
-    /** Compatibility constructor for the legacy reproducible benchmark clip. */
-    constructor(context: Context, startPositionUs: Long = 0L) :
-        this(context, null, resolveVideoFile(context), startPositionUs)
-
     private val appContext = context.applicationContext
-    private val extractor = MediaExtractor().apply {
-        if (sourceUri != null) setDataSource(context, sourceUri, null)
-        else setDataSource(checkNotNull(sourceFile).absolutePath)
-    }
+    private val extractor = MediaExtractor().apply { setDataSource(context, sourceUri, null) }
     private val trackIndex: Int
     private val format: MediaFormat
     private var decoder: MediaCodec
@@ -74,60 +59,13 @@ internal class VirtualVideoSource private constructor(
                 appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                     ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
             }.getOrNull()
-        } ?: sourceFile?.name ?: "unknown"
+        } ?: "selected-content-uri"
         val durationUs = format.getLongOrNull(MediaFormat.KEY_DURATION)
         val frameRate = format.getIntegerOrNull(MediaFormat.KEY_FRAME_RATE)
         AppFileLogger.log(appContext, "video_file_source_opened",
-            "name=$sourceName; uri_scheme=${sourceUri?.scheme ?: "file"}; width=$sourceWidth; height=$sourceHeight; " +
+            "name=$sourceName; uri_scheme=${sourceUri.scheme ?: "unknown"}; width=$sourceWidth; height=$sourceHeight; " +
                 "mime=${format.getString(MediaFormat.KEY_MIME)}; fps=${frameRate ?: "n/a"}; " +
                 "duration_ms=${durationUs?.div(1000L) ?: "n/a"}; pixel_format=YUV_420_888; decoder=${decoder.name}")
-    }
-
-    private fun resolveVideoFile(context: Context): File {
-        val target = File(context.cacheDir, "testvideo-v1.mp4")
-        if (target.isFile && target.length() == TEST_VIDEO_BYTES && sha256(target) == TEST_VIDEO_SHA256) {
-            return target
-        }
-        val partial = File(context.cacheDir, "testvideo-v1.mp4.partial")
-        partial.delete()
-        val connection = (URL(TEST_VIDEO_URL).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 30_000
-            readTimeout = 60_000
-            instanceFollowRedirects = true
-        }
-        try {
-            connection.connect()
-            check(connection.responseCode in 200..299) {
-                "Test video download HTTP ${connection.responseCode}"
-            }
-            connection.inputStream.use { input ->
-                partial.outputStream().buffered().use { output ->
-                    input.copyTo(output, 1024 * 1024)
-                }
-            }
-        } finally {
-            connection.disconnect()
-        }
-        check(partial.length() == TEST_VIDEO_BYTES) {
-            "Test video size mismatch: expected $TEST_VIDEO_BYTES, got ${partial.length()}"
-        }
-        check(sha256(partial) == TEST_VIDEO_SHA256) { "Test video SHA-256 mismatch" }
-        target.delete()
-        check(partial.renameTo(target)) { "Unable to activate downloaded test video" }
-        return target
-    }
-
-    private fun sha256(file: File): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { input ->
-            val buffer = ByteArray(64 * 1024)
-            while (true) {
-                val count = input.read(buffer)
-                if (count < 0) break
-                digest.update(buffer, 0, count)
-            }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
 
     private fun createDecoder(): MediaCodec {
@@ -284,16 +222,9 @@ internal class VirtualVideoSource private constructor(
         decoder.release()
         extractor.release()
         AppFileLogger.log(appContext, "video_file_source_closed",
-            "decoded_frames=$decodedFrames; source=${sourceUri?.lastPathSegment ?: sourceFile?.name ?: "unknown"}; " + timingSummary())
+            "decoded_frames=$decodedFrames; source=${sourceUri.lastPathSegment ?: "selected-video"}; " + timingSummary())
     }
 
-    companion object {
-        private const val TEST_VIDEO_URL =
-            "https://github.com/IgorZaharchuk/DroneGCS/releases/download/Testvideo/Screen_Recording_20261217_111637_YouTube.mp4"
-        private const val TEST_VIDEO_BYTES = 20_549_518L
-        private const val TEST_VIDEO_SHA256 = "5fde84dc63832eb28099b0ed3b690896479feca7ce43d69e339b5fe7c1ea3f42"
-        private const val PARITY_FRAME_COUNT = 3
-    }
 }
 
 private fun MediaFormat.getLongOrNull(key: String): Long? =
