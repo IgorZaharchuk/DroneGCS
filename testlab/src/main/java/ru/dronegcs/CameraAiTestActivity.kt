@@ -12,6 +12,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.net.Uri
 import android.content.res.Configuration
 import android.os.SystemClock
 import android.util.Size
@@ -29,6 +30,8 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import android.widget.VideoView
+import android.widget.MediaController
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.camera2.interop.Camera2CameraInfo
@@ -45,10 +48,12 @@ import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import ru.dronegcs.ai.backend.litert.VisDroneDetector
 import ru.dronegcs.ai.core.Detection
+import ru.dronegcs.ai.core.AdaptiveCvCadenceController
 import ru.dronegcs.ai.core.FramePlane
 import ru.dronegcs.ai.core.LatestFrameProcessor
 import ru.dronegcs.ai.core.PixelFormat
 import ru.dronegcs.ai.core.VideoFrame
+import ru.dronegcs.testlab.VirtualVideoSource
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.Locale
@@ -62,6 +67,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class CameraAiTestActivity : ComponentActivity() {
     private lateinit var previewView: PreviewView
+    private lateinit var videoView: VideoView
+    private var selectedVideoUri: Uri? = null
+    @Volatile private var fileSourceActive = false
+    private val fileSourceExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val cvCadence = AdaptiveCvCadenceController()
     private lateinit var statusView: TextView
     private lateinit var diagnosticsPanel: LinearLayout
     private lateinit var collapseButton: Button
@@ -112,7 +122,8 @@ class CameraAiTestActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        AppFileLogger.log(this, "phone_camera_ai_lifecycle", "state=created; model=VisDrone-10-class")
+        selectedVideoUri = intent.data
+        AppFileLogger.log(this, "capture_ai_lifecycle", "state=created; source=${if (selectedVideoUri == null) "phone_camera" else "video_file"}; model=VisDrone-10-class")
 
         previewView = PreviewView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
@@ -120,6 +131,13 @@ class CameraAiTestActivity : ComponentActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
             scaleType = PreviewView.ScaleType.FILL_CENTER
+        }
+        videoView = VideoView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            visibility = if (selectedVideoUri == null) View.GONE else View.VISIBLE
         }
         statusView = TextView(this).apply {
             text = "Phone camera AI test\nImport the verified VisDrone model from the Test Lab home screen…"
@@ -184,6 +202,7 @@ class CameraAiTestActivity : ComponentActivity() {
         }
         val root = FrameLayout(this).apply {
             addView(previewView)
+            addView(videoView)
             addView(detectionOverlay)
             addView(diagnosticsPanel)
             addView(expandDiagnosticsButton, FrameLayout.LayoutParams(
@@ -196,7 +215,12 @@ class CameraAiTestActivity : ComponentActivity() {
         }
         setContentView(root)
 
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
+        val videoUri = selectedVideoUri
+        if (videoUri != null) {
+            previewView.visibility = View.GONE
+            videoView.visibility = View.VISIBLE
+            startVideoFile(videoUri)
+        } else if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
         ) {
             startCamera()
@@ -221,6 +245,218 @@ class CameraAiTestActivity : ComponentActivity() {
         clipboard.setPrimaryClip(ClipData.newPlainText("DroneGCS camera diagnostics", text))
         Toast.makeText(this, "Диагностика скопирована", Toast.LENGTH_SHORT).show()
     }
+
+
+    private fun createAiProcessor() {
+        if (frameProcessor != null) return
+        cvCadence.reset()
+val modelFile = VisDroneModelStore.modelFile(this@CameraAiTestActivity)
+        frameProcessor = LatestFrameProcessor(
+            detector = VisDroneDetector(
+                modelPath = modelFile.absolutePath,
+                nativeLibraryDir = applicationInfo.nativeLibraryDir,
+            ) { stage ->
+                detectorInitializationStage = stage
+                AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_ai_init_stage", "stage=$stage")
+                runOnUiThread {
+                    statusView.text = "Phone camera AI test\n$stage…\n" +
+                        "$cameraModeDiagnostics\n" +
+                        "Captured: ${captureFrameCount.get()} | acquired: ${acquiredFrameCount.get()} | " +
+                        "submitted: ${submittedFrameCount.get()} | rejected: ${rejectedFrameCount.get()} | AI results: $receivedFrames"
+                }
+            },
+            onResult = { result ->
+                receivedFrames++
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastUpdateMs >= 500) {
+                    val fps = (receivedFrames - lastCount) * 1000.0 /
+                        (now - lastUpdateMs).coerceAtLeast(1)
+                    lastCount = receivedFrames
+                    val captureCount = captureFrameCount.get()
+                    val captureFps = (captureCount - lastCaptureCount) * 1000.0 /
+                        (now - lastUpdateMs).coerceAtLeast(1)
+                    lastCaptureCount = captureCount
+                    lastUpdateMs = now
+                    val inferenceMs =
+                        (result.inferenceCompletedNs - result.inferenceStartedNs) / 1_000_000.0
+                    val frameAgeMs = if (cameraTimestampSource == "REALTIME")
+                        (result.inferenceCompletedNs - result.frameTimestampNs).coerceAtLeast(0L) / 1_000_000.0
+                    else Double.NaN
+                    val cameraToAnalyzerMs = if (
+                        cameraTimestampSource == "REALTIME" && result.frameReceivedNs > 0L
+                    ) (result.frameReceivedNs - result.frameTimestampNs).coerceAtLeast(0L) / 1_000_000.0
+                    else Double.NaN
+                    val analyzerToPreprocessMs = if (
+                        result.frameReceivedNs > 0L && result.preprocessStartedNs > 0L
+                    ) (result.preprocessStartedNs - result.frameReceivedNs).coerceAtLeast(0L) / 1_000_000.0
+                    else Double.NaN
+                    val preprocessMs = if (
+                        result.preprocessStartedNs > 0L && result.preprocessCompletedNs > 0L
+                    ) (result.preprocessCompletedNs - result.preprocessStartedNs).coerceAtLeast(0L) / 1_000_000.0
+                    else Double.NaN
+                    val preprocessToInferenceMs = if (
+                        result.preprocessCompletedNs > 0L
+                    ) (result.inferenceStartedNs - result.preprocessCompletedNs).coerceAtLeast(0L) / 1_000_000.0
+                    else Double.NaN
+                    val aiWorkMs = (result.inferenceCompletedNs - result.inferenceStartedNs)
+                        .coerceAtLeast(0L) / 1_000_000.0
+                    val matchedMetadata = synchronized(captureMetadataLock) {
+                        captureMetadataByTimestamp.remove(result.frameTimestampNs)
+                    }
+                    if (matchedMetadata != null) matchedCaptureResults++
+                    else unmatchedCaptureResults++
+                    camera2SensorDiagnostics = matchedMetadata?.let { metadata ->
+                        "Camera2 matched: exposure=${metadata.exposureNs.toMillisOrNA()} | " +
+                            "frameDuration=${metadata.frameDurationNs.toMillisOrNA()} | " +
+                            "rollingShutterSkew=${metadata.rollingShutterSkewNs.toMillisOrNA()} | " +
+                            "pipelineDepth=${metadata.pipelineDepth ?: "n/a"} | " +
+                            "matches=$matchedCaptureResults misses=$unmatchedCaptureResults"
+                    } ?: "Camera2 result timestamp not matched | matches=$matchedCaptureResults misses=$unmatchedCaptureResults"
+                    val processorStats = frameProcessor
+                    val dropped = processorStats?.replacedFrames ?: 0L
+                    val submitted = processorStats?.submittedFrames ?: 0L
+                    val detections = result.detections
+                    if (now - lastFileLogAtMs >= 1_000L) {
+                        lastFileLogAtMs = now
+                        AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_ai_metrics",
+                            "capture_fps=%.1f; ai_fps=%.1f; inference_ms=%.1f; preprocess_ms=%s; frame_age_ms=%s; " +
+                                "sensor_to_analyzer_ms=%s; analyzer_to_preprocess_ms=%s; preprocess_to_inference_ms=%s; " +
+                                "submitted=$submitted; replaced=$dropped; acquired=${acquiredFrameCount.get()}; rejected=${rejectedFrameCount.get()}; " +
+                                "detections=${detections.size}; frame=${result.sourceWidth}x${result.sourceHeight}; backend=${result.diagnostics ?: "n/a"}".format(
+                                Locale.US, captureFps, fps, aiWorkMs, preprocessMs.formatOrNA(), frameAgeMs.formatOrNA(),
+                                cameraToAnalyzerMs.formatOrNA(), analyzerToPreprocessMs.formatOrNA(),
+                                preprocessToInferenceMs.formatOrNA()))
+                    }
+                    runOnUiThread {
+                        detectionOverlay.setDetections(
+                            detections = detections,
+                            sourceWidth = result.sourceWidth,
+                            sourceHeight = result.sourceHeight,
+                            rotationDegrees = result.sourceRotationDegrees,
+                        )
+                    }
+                    val previewText = detections.take(5).joinToString(", ") {
+                        "${it.label} ${(it.confidence * 100).toInt()}%"
+                    }.ifEmpty { "none" }
+                    runOnUiThread {
+                        statusView.text =
+                            "Phone camera AI test\n" +
+                            "Capture: %.1f FPS | AI: %.1f FPS\n".format(captureFps, fps) +
+                            "AI submitted: $submitted | replaced: $dropped\n" +
+                            "Frame age: %.1f ms\n".format(frameAgeMs) +
+                            "Age split ms: sensor→analyzer=%s | analyzer→prep=%s | prep=%s\n".format(
+                                cameraToAnalyzerMs.formatOrNA(),
+                                analyzerToPreprocessMs.formatOrNA(),
+                                preprocessMs.formatOrNA(),
+                            ) +
+                            "Pipeline ms: prep→inference=%s | inference=%s\n".format(
+                                preprocessToInferenceMs.formatOrNA(),
+                                aiWorkMs.formatOrNA(),
+                            ) +
+                            "Camera timestamp source: $cameraTimestampSource\n" +
+                            "Frame: ${result.sourceWidth}×${result.sourceHeight} | rotation=${result.sourceRotationDegrees}°\n" +
+                            "$cameraModeDiagnostics\n" +
+                            "VisDrone / HTP: %.1f ms\n".format(inferenceMs) +
+                            "Objects: ${detections.size}\n$previewText\n" +
+                            (result.diagnostics ?: "No backend diagnostics") + "\n" +
+                            camera2SensorDiagnostics + "\n\n" +
+                            deviceDiagnostics.snapshot()
+                    }
+                }
+            },
+            onError = { error ->
+                AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_ai_stopped", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
+                runOnUiThread {
+                    detectionOverlay.setDetections(emptyList(), 0, 0, 0)
+                    statusView.text = "VisDrone / HTP / Vulkan stopped: ${error.message}\nRestart the phone-camera test to reinitialize the same hardware path."
+                }
+            },
+            stopOnError = true,
+                    shouldRunNeuralInference = { frame -> cvCadence.shouldRunDetector(frame.timestampNs) },
+                )
+    }
+
+    private fun startVideoFile(uri: Uri) {
+        fileSourceActive = true
+        cameraTimestampSource = "VIDEO_PTS"
+        cameraModeDiagnostics = "Video file source · MediaCodec YUV_420_888"
+        camera2SensorDiagnostics = "Camera2 sensor metadata: not applicable to file source"
+        createAiProcessor()
+        videoView.setMediaController(MediaController(this))
+        videoView.setVideoURI(uri)
+        videoView.setOnPreparedListener { player ->
+            player.isLooping = false
+            videoView.start()
+        }
+        videoView.setOnCompletionListener {
+            fileSourceActive = false
+            AppFileLogger.log(this, "video_file_playback_complete", "source=\${uri.lastPathSegment}")
+        }
+        AppFileLogger.log(this, "video_file_common_capture_start", "source=\${uri.lastPathSegment}; display=CameraAiTestActivity; ai_processor=LatestFrameProcessor; cadence=adaptive")
+        fileSourceExecutor.execute {
+            try {
+                VirtualVideoSource(this, uri).use { source ->
+                    var firstPtsNs = -1L
+                    var wallStartNs = 0L
+                    var decoded = 0L
+                    var submitted = 0L
+                    var stale = 0L
+                    while (fileSourceActive && !Thread.currentThread().isInterrupted) {
+                        val frame = source.nextFrameOrNull() ?: break
+                        decoded++
+                        val ptsNs = frame.timestampNs
+                        if (firstPtsNs < 0L) {
+                            firstPtsNs = ptsNs
+                            wallStartNs = SystemClock.elapsedRealtimeNanos()
+                        }
+                        val dueNs = wallStartNs + (ptsNs - firstPtsNs).coerceAtLeast(0L)
+                        val waitNs = dueNs - SystemClock.elapsedRealtimeNanos()
+                        if (waitNs > 0L) {
+                            try {
+                                Thread.sleep(waitNs / 1_000_000L, (waitNs % 1_000_000L).toInt())
+                            } catch (_: InterruptedException) {
+                                frame.close()
+                                Thread.currentThread().interrupt()
+                                break
+                            }
+                        }
+                        if (!fileSourceActive) {
+                            frame.close()
+                            break
+                        }
+                        if (dueNs + 250_000_000L < SystemClock.elapsedRealtimeNanos()) {
+                            stale++
+                            frame.close()
+                            continue
+                        }
+                        captureFrameCount.incrementAndGet()
+                        if (cvCadence.shouldSubmitFrame(ptsNs)) {
+                            frameProcessor?.submit(frame) ?: frame.close()
+                            submitted++
+                        } else {
+                            frame.close()
+                        }
+                        if (decoded % 120L == 0L) {
+                            AppFileLogger.log(this, "video_file_common_capture_progress",
+                                "decoded=\$decoded; submitted=\$submitted; stale_dropped=\$stale; " +
+                                    "processor_submitted=\${frameProcessor?.submittedFrames ?: 0}; " +
+                                    "replaced=\${frameProcessor?.replacedFrames ?: 0}; pts_ns=\$ptsNs")
+                        }
+                    }
+                    AppFileLogger.log(this, "video_file_common_capture_complete",
+                        "decoded=\$decoded; submitted=\$submitted; stale_dropped=\$stale; " +
+                            "processed=\${frameProcessor?.processedFrames ?: 0}; failed=\${frameProcessor?.failedFrames ?: 0}")
+                }
+            } catch (error: Throwable) {
+                if (fileSourceActive) {
+                    AppFileLogger.log(this, "video_file_common_capture_failed",
+                        "error=\${error.javaClass.simpleName}: \${error.message}", "ERROR")
+                    runOnUiThread { statusView.text = "Video source failed: \${error.message}" }
+                }
+            }
+        }
+    }
+
 
     @OptIn(ExperimentalCamera2Interop::class)
     private fun startCamera() {
@@ -321,129 +557,7 @@ class CameraAiTestActivity : ComponentActivity() {
                 cameraPreviewUseCase = preview
                 cameraAnalysisUseCase = analysis
 
-                val modelFile = VisDroneModelStore.modelFile(this@CameraAiTestActivity)
-                frameProcessor = LatestFrameProcessor(
-                    detector = VisDroneDetector(
-                        modelPath = modelFile.absolutePath,
-                        nativeLibraryDir = applicationInfo.nativeLibraryDir,
-                    ) { stage ->
-                        detectorInitializationStage = stage
-                        AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_ai_init_stage", "stage=$stage")
-                        runOnUiThread {
-                            statusView.text = "Phone camera AI test\n$stage…\n" +
-                                "$cameraModeDiagnostics\n" +
-                                "Captured: ${captureFrameCount.get()} | acquired: ${acquiredFrameCount.get()} | " +
-                                "submitted: ${submittedFrameCount.get()} | rejected: ${rejectedFrameCount.get()} | AI results: $receivedFrames"
-                        }
-                    },
-                    onResult = { result ->
-                        receivedFrames++
-                        val now = SystemClock.elapsedRealtime()
-                        if (now - lastUpdateMs >= 500) {
-                            val fps = (receivedFrames - lastCount) * 1000.0 /
-                                (now - lastUpdateMs).coerceAtLeast(1)
-                            lastCount = receivedFrames
-                            val captureCount = captureFrameCount.get()
-                            val captureFps = (captureCount - lastCaptureCount) * 1000.0 /
-                                (now - lastUpdateMs).coerceAtLeast(1)
-                            lastCaptureCount = captureCount
-                            lastUpdateMs = now
-                            val inferenceMs =
-                                (result.inferenceCompletedNs - result.inferenceStartedNs) / 1_000_000.0
-                            val frameAgeMs = if (cameraTimestampSource == "REALTIME")
-                                (result.inferenceCompletedNs - result.frameTimestampNs).coerceAtLeast(0L) / 1_000_000.0
-                            else Double.NaN
-                            val cameraToAnalyzerMs = if (
-                                cameraTimestampSource == "REALTIME" && result.frameReceivedNs > 0L
-                            ) (result.frameReceivedNs - result.frameTimestampNs).coerceAtLeast(0L) / 1_000_000.0
-                            else Double.NaN
-                            val analyzerToPreprocessMs = if (
-                                result.frameReceivedNs > 0L && result.preprocessStartedNs > 0L
-                            ) (result.preprocessStartedNs - result.frameReceivedNs).coerceAtLeast(0L) / 1_000_000.0
-                            else Double.NaN
-                            val preprocessMs = if (
-                                result.preprocessStartedNs > 0L && result.preprocessCompletedNs > 0L
-                            ) (result.preprocessCompletedNs - result.preprocessStartedNs).coerceAtLeast(0L) / 1_000_000.0
-                            else Double.NaN
-                            val preprocessToInferenceMs = if (
-                                result.preprocessCompletedNs > 0L
-                            ) (result.inferenceStartedNs - result.preprocessCompletedNs).coerceAtLeast(0L) / 1_000_000.0
-                            else Double.NaN
-                            val aiWorkMs = (result.inferenceCompletedNs - result.inferenceStartedNs)
-                                .coerceAtLeast(0L) / 1_000_000.0
-                            val matchedMetadata = synchronized(captureMetadataLock) {
-                                captureMetadataByTimestamp.remove(result.frameTimestampNs)
-                            }
-                            if (matchedMetadata != null) matchedCaptureResults++
-                            else unmatchedCaptureResults++
-                            camera2SensorDiagnostics = matchedMetadata?.let { metadata ->
-                                "Camera2 matched: exposure=${metadata.exposureNs.toMillisOrNA()} | " +
-                                    "frameDuration=${metadata.frameDurationNs.toMillisOrNA()} | " +
-                                    "rollingShutterSkew=${metadata.rollingShutterSkewNs.toMillisOrNA()} | " +
-                                    "pipelineDepth=${metadata.pipelineDepth ?: "n/a"} | " +
-                                    "matches=$matchedCaptureResults misses=$unmatchedCaptureResults"
-                            } ?: "Camera2 result timestamp not matched | matches=$matchedCaptureResults misses=$unmatchedCaptureResults"
-                            val processorStats = frameProcessor
-                            val dropped = processorStats?.replacedFrames ?: 0L
-                            val submitted = processorStats?.submittedFrames ?: 0L
-                            val detections = result.detections
-                            if (now - lastFileLogAtMs >= 1_000L) {
-                                lastFileLogAtMs = now
-                                AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_ai_metrics",
-                                    "capture_fps=%.1f; ai_fps=%.1f; inference_ms=%.1f; preprocess_ms=%s; frame_age_ms=%s; " +
-                                        "sensor_to_analyzer_ms=%s; analyzer_to_preprocess_ms=%s; preprocess_to_inference_ms=%s; " +
-                                        "submitted=$submitted; replaced=$dropped; acquired=${acquiredFrameCount.get()}; rejected=${rejectedFrameCount.get()}; " +
-                                        "detections=${detections.size}; frame=${result.sourceWidth}x${result.sourceHeight}; backend=${result.diagnostics ?: "n/a"}".format(
-                                        Locale.US, captureFps, fps, aiWorkMs, preprocessMs.formatOrNA(), frameAgeMs.formatOrNA(),
-                                        cameraToAnalyzerMs.formatOrNA(), analyzerToPreprocessMs.formatOrNA(),
-                                        preprocessToInferenceMs.formatOrNA()))
-                            }
-                            runOnUiThread {
-                                detectionOverlay.setDetections(
-                                    detections = detections,
-                                    sourceWidth = result.sourceWidth,
-                                    sourceHeight = result.sourceHeight,
-                                    rotationDegrees = result.sourceRotationDegrees,
-                                )
-                            }
-                            val previewText = detections.take(5).joinToString(", ") {
-                                "${it.label} ${(it.confidence * 100).toInt()}%"
-                            }.ifEmpty { "none" }
-                            runOnUiThread {
-                                statusView.text =
-                                    "Phone camera AI test\n" +
-                                    "Capture: %.1f FPS | AI: %.1f FPS\n".format(captureFps, fps) +
-                                    "AI submitted: $submitted | replaced: $dropped\n" +
-                                    "Frame age: %.1f ms\n".format(frameAgeMs) +
-                                    "Age split ms: sensor→analyzer=%s | analyzer→prep=%s | prep=%s\n".format(
-                                        cameraToAnalyzerMs.formatOrNA(),
-                                        analyzerToPreprocessMs.formatOrNA(),
-                                        preprocessMs.formatOrNA(),
-                                    ) +
-                                    "Pipeline ms: prep→inference=%s | inference=%s\n".format(
-                                        preprocessToInferenceMs.formatOrNA(),
-                                        aiWorkMs.formatOrNA(),
-                                    ) +
-                                    "Camera timestamp source: $cameraTimestampSource\n" +
-                                    "Frame: ${result.sourceWidth}×${result.sourceHeight} | rotation=${result.sourceRotationDegrees}°\n" +
-                                    "$cameraModeDiagnostics\n" +
-                                    "VisDrone / HTP: %.1f ms\n".format(inferenceMs) +
-                                    "Objects: ${detections.size}\n$previewText\n" +
-                                    (result.diagnostics ?: "No backend diagnostics") + "\n" +
-                                    camera2SensorDiagnostics + "\n\n" +
-                                    deviceDiagnostics.snapshot()
-                            }
-                        }
-                    },
-                    onError = { error ->
-                        AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_ai_stopped", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
-                        runOnUiThread {
-                            detectionOverlay.setDetections(emptyList(), 0, 0, 0)
-                            statusView.text = "VisDrone / HTP / Vulkan stopped: ${error.message}\nRestart the phone-camera test to reinitialize the same hardware path."
-                        }
-                    },
-                    stopOnError = true,
-                )
+                createAiProcessor()
 
                 analysis.setAnalyzer(cameraExecutor) { image ->
                     val captured = captureFrameCount.incrementAndGet()
@@ -465,7 +579,11 @@ class CameraAiTestActivity : ComponentActivity() {
                                         "y_row_stride=${planes.getOrNull(0)?.rowStride}; rotation=${image.imageInfo.rotationDegrees}"
                                 )
                             }
-                            processor.submit(frame)
+                            if (cvCadence.shouldSubmitFrame(frame.timestampNs)) {
+                                processor.submit(frame)
+                            } else {
+                                frame.close()
+                            }
                             val submitted = submittedFrameCount.incrementAndGet()
                             if (captured % 120L == 0L) {
                                 val detail = "captured=$captured; acquired=${acquiredFrameCount.get()}; " +
@@ -613,7 +731,10 @@ class CameraAiTestActivity : ComponentActivity() {
         ((sensorOrientation - displayRotationDegrees) % 360 + 360) % 360
 
     override fun onDestroy() {
-        AppFileLogger.log(this, "phone_camera_ai_lifecycle", "state=destroyed; captured_frames=${captureFrameCount.get()}; ai_frames=$receivedFrames")
+        fileSourceActive = false
+        if (::videoView.isInitialized) videoView.stopPlayback()
+        fileSourceExecutor.shutdownNow()
+        AppFileLogger.log(this, "capture_ai_lifecycle", "state=destroyed; source=${if (selectedVideoUri == null) "phone_camera" else "video_file"}; captured_frames=${captureFrameCount.get()}; ai_frames=$receivedFrames")
         cameraPreviewUseCase = null
         cameraAnalysisUseCase = null
         cameraProvider?.unbindAll()
