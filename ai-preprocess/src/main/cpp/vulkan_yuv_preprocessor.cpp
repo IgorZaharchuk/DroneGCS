@@ -1859,41 +1859,6 @@ std::string runReducedCopyNv21Htp(
     const double preprocessMs = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - preprocessStart).count();
 
-    // Bounded post-Vulkan readback probe before the single FastRPC copy.
-    const float* chw = r->output.mapped;
-    const size_t chwCount = session.inputElements;
-    if (!chw || chwCount == 0) return "FAIL | Vulkan CHW output mapping is empty";
-    const size_t probeCount = std::min<size_t>(2048, chwCount);
-    const size_t probeStride = std::max<size_t>(1, chwCount / probeCount);
-    double probeSum = 0.0, probeSumSquares = 0.0;
-    float probeMin = std::numeric_limits<float>::infinity();
-    float probeMax = -std::numeric_limits<float>::infinity();
-    size_t probeFinite = 0;
-    uint64_t probeHash = 1469598103934665603ULL;
-    for (size_t i = 0, index = 0; i < probeCount && index < chwCount; ++i, index += probeStride) {
-        const float value = chw[index];
-        if (!std::isfinite(value)) continue;
-        ++probeFinite;
-        probeMin = std::min(probeMin, value);
-        probeMax = std::max(probeMax, value);
-        probeSum += value;
-        probeSumSquares += static_cast<double>(value) * value;
-        uint32_t bits = 0;
-        std::memcpy(&bits, &value, sizeof(bits));
-        probeHash ^= bits;
-        probeHash *= 1099511628211ULL;
-    }
-    if (probeFinite == 0) return "FAIL | Vulkan CHW output contains no finite samples";
-    const double probeMean = probeSum / probeFinite;
-    const double probeStd = std::sqrt(std::max(0.0, probeSumSquares / probeFinite - probeMean * probeMean));
-    const bool probeValid = probeFinite == probeCount && probeMin >= -0.01f &&
-        probeMax <= 1.01f && probeStd > 0.0001;
-    const std::string tensorProbe =
-        "; chwProbe=samples:" + std::to_string(probeFinite) +
-        ",min:" + std::to_string(probeMin) + ",max:" + std::to_string(probeMax) +
-        ",mean:" + std::to_string(probeMean) + ",std:" + std::to_string(probeStd) +
-        ",hash:" + std::to_string(probeHash) + ",valid:" + (probeValid ? "yes" : "no");
-
     const auto transferStart = std::chrono::steady_clock::now();
     auto inputLock = session.inputs[0].Lock(TensorBuffer::LockMode::kWrite);
     if (!inputLock || !*inputLock) return "FAIL | HTP input Lock(kWrite) failed";
@@ -1991,6 +1956,41 @@ std::string runReducedCopyYuv420Htp(
     }
     const double preprocessMs = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - preprocessStart).count();
+
+    // Bounded post-Vulkan readback probe before the single FastRPC copy.
+    const float* chw = static_cast<const float*>(r->output.mapped);
+    const size_t chwCount = session.inputElements;
+    if (!chw || chwCount == 0) return "FAIL | Vulkan CHW output mapping is empty";
+    const size_t probeCount = std::min<size_t>(2048, chwCount);
+    const size_t probeStride = std::max<size_t>(1, chwCount / probeCount);
+    double probeSum = 0.0, probeSumSquares = 0.0;
+    float probeMin = std::numeric_limits<float>::infinity();
+    float probeMax = -std::numeric_limits<float>::infinity();
+    size_t probeFinite = 0;
+    uint64_t probeHash = 1469598103934665603ULL;
+    for (size_t i = 0, index = 0; i < probeCount && index < chwCount; ++i, index += probeStride) {
+        const float value = chw[index];
+        if (!std::isfinite(value)) continue;
+        ++probeFinite;
+        probeMin = std::min(probeMin, value);
+        probeMax = std::max(probeMax, value);
+        probeSum += value;
+        probeSumSquares += static_cast<double>(value) * value;
+        uint32_t bits = 0;
+        std::memcpy(&bits, &value, sizeof(bits));
+        probeHash ^= bits;
+        probeHash *= 1099511628211ULL;
+    }
+    if (probeFinite == 0) return "FAIL | Vulkan CHW output contains no finite samples";
+    const double probeMean = probeSum / probeFinite;
+    const double probeStd = std::sqrt(std::max(0.0, probeSumSquares / probeFinite - probeMean * probeMean));
+    const bool probeValid = probeFinite == probeCount && probeMin >= -0.01f &&
+        probeMax <= 1.01f && probeStd > 0.0001;
+    const std::string tensorProbe =
+        "; chwProbe=samples:" + std::to_string(probeFinite) +
+        ",min:" + std::to_string(probeMin) + ",max:" + std::to_string(probeMax) +
+        ",mean:" + std::to_string(probeMean) + ",std:" + std::to_string(probeStd) +
+        ",hash:" + std::to_string(probeHash) + ",valid:" + (probeValid ? "yes" : "no");
 
     const auto transferStart = std::chrono::steady_clock::now();
     auto inputLock = session.inputs[0].Lock(TensorBuffer::LockMode::kWrite);
