@@ -560,6 +560,8 @@ class UvcCaptureFragment : CameraFragment() {
     @Volatile private var rateWindowCvCompleted = 0L
     @Volatile private var rateWindowYoloRequested = 0L
     @Volatile private var rateWindowYoloCompleted = 0L
+    @Volatile private var lastRateMetrics = "warming"
+    @Volatile private var lastRateWindowSeconds = 0.0
     @Volatile private var aiStartedAtMs = 0L
     private val cvCadence = AdaptiveCvCadenceController()
     @Volatile private var aiLastResultAtMs = 0L
@@ -1198,6 +1200,8 @@ class UvcCaptureFragment : CameraFragment() {
         rateWindowCvCompleted = 0L
         rateWindowYoloRequested = 0L
         rateWindowYoloCompleted = 0L
+        lastRateMetrics = "warming"
+        lastRateWindowSeconds = 0.0
         cvCadence.reset()
         aiStartedAtMs = SystemClock.elapsedRealtime()
         aiLastResultAtMs = aiStartedAtMs
@@ -1256,6 +1260,8 @@ class UvcCaptureFragment : CameraFragment() {
                         (yoloRequestedTotal - rateWindowYoloRequested).coerceAtLeast(0L) / rateWindowSeconds,
                         (yoloCompletedTotal - rateWindowYoloCompleted).coerceAtLeast(0L) / rateWindowSeconds,
                     )
+                    lastRateMetrics = value
+                    lastRateWindowSeconds = rateWindowSeconds
                     rateWindowAtNs = nowNs
                     rateWindowCapture = captureTotal
                     rateWindowCvAccepted = cvAcceptedTotal
@@ -1264,7 +1270,7 @@ class UvcCaptureFragment : CameraFragment() {
                     rateWindowYoloRequested = yoloRequestedTotal
                     rateWindowYoloCompleted = yoloCompletedTotal
                     value
-                } else "warming"
+                } else lastRateMetrics
                 val detections = result.detections.take(5).joinToString(", ") {
                     "${it.label}#${it.trackId ?: "—"} ${(it.confidence * 100).toInt()}%"
                 }.ifEmpty { "none" }
@@ -1302,7 +1308,7 @@ class UvcCaptureFragment : CameraFragment() {
                             "uvc_ai_metrics",
                             "cv_fps=${fps?.let { value -> "%.2f".format(Locale.US, value) } ?: "warming"};" +
                                 "detector_avg_fps=%.2f;frame_age_ms=$frameAge;gmc_motion_mean_px=$gmcMotion;".format(Locale.US, lifetimeYoloFps) +
-                                "rate_window_s=%.2f;$rateMetrics;".format(Locale.US, rateWindowSeconds) +
+                                "rate_window_s=%.2f;$rateMetrics;".format(Locale.US, lastRateWindowSeconds) +
                                 "capture_total=$captureTotal;cv_gate_accepted=$cvAcceptedTotal;cv_gate_rejected=${cvGateRejectedCount.get()};" +
                                 "cv_buffer_acquire_failed=${cvBufferAcquireFailedCount.get()};cv_submitted=$cvSubmittedTotal;cv_completed=$cvCompletedTotal;" +
                                 "yolo_gate_requested=$yoloRequestedTotal;yolo_gate_skipped=${yoloGateSkipCount.get()};yolo_completed=$yoloCompletedTotal;" +
