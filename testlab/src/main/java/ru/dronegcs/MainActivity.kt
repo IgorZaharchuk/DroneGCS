@@ -77,7 +77,7 @@ class MainActivity : ComponentActivity() {
         if (uri != null) {
             runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             AppFileLogger.log(this, "video_file_selected", "uri_scheme=${uri.scheme}; source=${uri.lastPathSegment}")
-            startActivity(Intent(this, VideoFileAiTestActivity::class.java).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+            startActivity(Intent(this, CameraAiTestActivity::class.java).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
         }
     }
     private val usbReceiver = object : BroadcastReceiver() {
