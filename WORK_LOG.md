@@ -1729,3 +1729,13 @@
 - Проверки Kotlin/Gradle/CI и реальная сборка APK после этих изменений ещё не запускались. Не подтверждено на устройстве; требуется успешный GitHub Actions run и проверка Test Lab на Fold 7.
 
 - Colab notebook package cell now creates the exact two-entry W8A8 ZIP directly in `MyDrive/DroneGCS/visdrone-calibration/` rather than triggering a browser download. The user can share only this ZIP file and pass its Drive file ID to Android CI.
+
+
+## 2026-12-23 — исправление CI regression test
+
+- Проверен Android CI run `51248834940` на commit `ae844e827728db4c8f4ef3cafaf2b22c5f81a1ed`: job остановился на шаге `Validate Python patch and model tooling syntax`, до Android/Gradle сборки.
+- Причина: в `testlab/scripts/test_visdrone_colab_notebook.py` строка проверки содержала буквальные символы `\\n` после Python-выражения, что вызвало `SyntaxError: unexpected character after line continuation character` (строка 48).
+- Исправлено на две обычные Python-строки: сборка `dataset_cell` и отдельный `assertNotIn`.
+- Новый commit с исправлением теста: `57cdcfd51fdc306d5b451600c440e727cdf8c218`.
+- Проверка workflow ещё не повторена на новом commit; Kotlin/Gradle/APK build и тест устройства пока не подтверждены.
+- PR #15 остаётся Draft/open/unmerged.
