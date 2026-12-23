@@ -91,6 +91,9 @@ class AdaptiveCvCadenceController(
                 val currentIds = activeTracks[classId].orEmpty()
                 currentIds.isNotEmpty() && previousIds.intersect(currentIds).isNotEmpty()
             }
+        if (!continuous && lastTrackIdsByClass.isNotEmpty()) {
+            forceDetectorOnNextFrame = true
+        }
         if (!continuous || stableSinceNs == 0L || timestampNs <= stableSinceNs) {
             stableSinceNs = timestampNs
             stableTracking = false
