@@ -1932,3 +1932,17 @@ CI run #1394 (commit f4ba7e4) reached the Rust tracker tests and failed:
 - Implemented: оба compile blocker исправлены в feature branch; main не менялся, PR #18 остаётся Draft.
 - CI passed: исправление ещё не проверено новым GitHub Actions run.
 - Physical device verified: НЕТ; Galaxy Z Fold 7 не тестировался.
+
+
+
+## 2026-12-23 — исправление воспроизведения видео и отображения YOLO
+
+- По диагностике пользователя: первый результат имел queueWait≈4517 ms, captureToResult≈5203 ms, GMC wall≈662 ms, HTP≈20 ms; YOLO вернул 59 tracker candidates, но tracker output был пустым. PTS видео не является системным monotonic timestamp, поэтому Frame age ранее отображался NaN.
+- Видеофайл теперь не запускает ни VideoView, ни YUV decode/pacing до callback PASS от инициализации VisDrone/Vulkan/HTP; это исключает накопление/замену кадров во время нескольких секунд старта HTP.
+- Overlay теперь показывает YOLO candidate boxes, когда detector выполнился, но tracker ещё не выдал подтверждённые tracks. Диагностика отдельно показывает Tracks и YOLO boxes.
+- Для VIDEO_PTS Frame age считается от времени получения декодированного кадра до результата; дополнительно показывается queue wait. Сравнение PTS с SystemClock не используется.
+- Adaptive cadence теперь принимает первый кадр с PTS=0 вместо его отбрасывания.
+- При изменении ориентации/позы Fold в file mode запрашивается повторный layout VideoView и overlay; камера продолжает использовать прежнюю CameraX rotation ветку.
+- **Implemented:** изменения внесены в PR #18 feature branch. main не менялся, PR остаётся Draft.
+- **CI passed:** ещё не проверено новым run.
+- **Physical device verified:** только пользовательский тест выявил проблему; исправление на Fold 7 ещё не проверено.
