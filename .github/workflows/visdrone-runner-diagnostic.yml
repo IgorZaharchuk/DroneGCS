@@ -84,7 +84,7 @@ jobs:
                       headers = response.headers
                       sample = response.read(4)
                       content_range = headers.get("Content-Range", "")
-                      match = re.search(r"/(\\d+)$", content_range)
+                      match = re.search(r"/(\d+)$", content_range)
                       size = int(match.group(1)) if match else None
                       if size is None and status == 200:
                           length = headers.get("Content-Length")
