@@ -244,6 +244,23 @@ class VisDroneDetector(
                 "NV21 is not part of the active VisDrone Test Lab path; use packed YUYV or YUV_420_888",
             )
         }
+        var motionMagnitudeSum = 0.0
+        var motionMagnitudeCount = 0
+        for (index in 0 until gmcValidCount) {
+            val base = index * 5
+            if (gmcFlow[base + 4] > 0.5f) {
+                val dx = gmcFlow[base + 2] - gmcFlow[base]
+                val dy = gmcFlow[base + 3] - gmcFlow[base + 1]
+                val magnitude = kotlin.math.sqrt(dx * dx + dy * dy)
+                if (magnitude.isFinite()) {
+                    motionMagnitudeSum += magnitude
+                    motionMagnitudeCount++
+                }
+            }
+        }
+        val gmcMotionMagnitudePx = if (motionMagnitudeCount > 0) {
+            (motionMagnitudeSum / motionMagnitudeCount).toFloat()
+        } else 0f
         if (runNeuralInference) {
             check(htpReport.startsWith("PASS | ")) { "VisDrone HTP inference failed: $htpReport" }
         }
@@ -356,7 +373,7 @@ class VisDroneDetector(
             append("; recoveryCandidates=${decoded?.recoveryCandidates?.size ?: 0}")
             append("; p3Channels=${VisDroneYolo26Profile.P3_CHANNELS}")
             append("; p3Descriptors=${p3Descriptors.size}")
-            append("; gmcValidPairs=$gmcValidCount")
+            append("; gmcValidPairs=$gmcValidCount; gmcMotionMeanPx=%.2f".format(gmcMotionMagnitudePx))
             append("; gmcGpuStages=")
             append(VulkanYuvPreprocessor.gmcTimingInfo())
             append("; decodeStagesMs=%.2f".format(
@@ -365,6 +382,7 @@ class VisDroneDetector(
         }
         return InferenceResult(
             detectorExecuted = runNeuralInference,
+            gmcMotionMagnitudePx = gmcMotionMagnitudePx,
             frameTimestampNs = frame.timestampNs,
             inferenceStartedNs = inferenceStartedNs,
             inferenceCompletedNs = completedNs,
