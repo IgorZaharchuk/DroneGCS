@@ -18,7 +18,7 @@ class AdaptiveCvCadenceController(
     private var lastSubmittedNs = 0L
     private var lastDetectionNs = 0L
     private var stableSinceNs = 0L
-    private var lastTrackIds: Set<Long> = emptySet()
+    private var lastTrackIdsByClass: Map<Int, Set<Long>> = emptyMap()
     @Volatile private var stableTracking = false
     private var boostUntilNs = 0L
     private var forceDetectorOnNextFrame = true
@@ -59,16 +59,21 @@ class AdaptiveCvCadenceController(
     }
 
     @Synchronized
-    fun onTrackingResult(timestampNs: Long, trackIds: Set<Long>, motionMagnitudePx: Float = 0f) {
+    fun onTrackingResult(
+        timestampNs: Long,
+        trackIdsByClass: Map<Int, Set<Long>>,
+        motionMagnitudePx: Float = 0f,
+    ) {
         if (motionMagnitudePx.isFinite() && motionMagnitudePx >= motionBoostThresholdPx) {
             boostUntilNs = maxOf(boostUntilNs, timestampNs + motionBoostHoldNs)
             stableSinceNs = 0L
             stableTracking = false
             forceDetectorOnNextFrame = true
         }
-        if (trackIds.isEmpty()) {
+        val activeTracks = trackIdsByClass.filterValues { it.isNotEmpty() }
+        if (activeTracks.isEmpty()) {
             stableSinceNs = 0L
-            lastTrackIds = emptySet()
+            lastTrackIdsByClass = emptyMap()
             stableTracking = false
             forceDetectorOnNextFrame = true
             return
@@ -76,17 +81,23 @@ class AdaptiveCvCadenceController(
         if (timestampNs < boostUntilNs) {
             stableSinceNs = 0L
             stableTracking = false
-            lastTrackIds = trackIds
+            lastTrackIdsByClass = activeTracks
             return
         }
-        val continuous = lastTrackIds.intersect(trackIds).isNotEmpty()
+        // Every class that was previously represented must retain at least one
+        // identity. A stable car track must not hide a lost people track.
+        val continuous = lastTrackIdsByClass.isNotEmpty() &&
+            lastTrackIdsByClass.all { (classId, previousIds) ->
+                val currentIds = activeTracks[classId].orEmpty()
+                currentIds.isNotEmpty() && previousIds.intersect(currentIds).isNotEmpty()
+            }
         if (!continuous || stableSinceNs == 0L || timestampNs <= stableSinceNs) {
             stableSinceNs = timestampNs
             stableTracking = false
         } else if (timestampNs - stableSinceNs >= stableAfterNs) {
             stableTracking = true
         }
-        lastTrackIds = trackIds
+        lastTrackIdsByClass = activeTracks
     }
 
     @Synchronized
@@ -97,7 +108,7 @@ class AdaptiveCvCadenceController(
         lastDetectionNs = 0L
         stableSinceNs = 0L
         stableTracking = false
-        lastTrackIds = emptySet()
+        lastTrackIdsByClass = emptyMap()
         boostUntilNs = 0L
         forceDetectorOnNextFrame = true
     }
