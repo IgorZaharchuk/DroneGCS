@@ -21,6 +21,7 @@ class AdaptiveCvCadenceController(
     private var lastTrackIds: Set<Long> = emptySet()
     @Volatile private var stableTracking = false
     private var boostUntilNs = 0L
+    private var forceDetectorOnNextFrame = true
 
     init {
         require(searchTrackerIntervalNs > 0L && stableTrackerIntervalNs >= searchTrackerIntervalNs)
@@ -43,6 +44,11 @@ class AdaptiveCvCadenceController(
     @Synchronized
     fun shouldRunDetector(timestampNs: Long): Boolean {
         if (timestampNs <= 0L) return true
+        if (forceDetectorOnNextFrame) {
+            forceDetectorOnNextFrame = false
+            lastDetectionNs = timestampNs
+            return true
+        }
         if (lastDetectionNs != 0L && timestampNs <= lastDetectionNs) {
             lastDetectionNs = 0L
         }
@@ -58,11 +64,13 @@ class AdaptiveCvCadenceController(
             boostUntilNs = maxOf(boostUntilNs, timestampNs + motionBoostHoldNs)
             stableSinceNs = 0L
             stableTracking = false
+            forceDetectorOnNextFrame = true
         }
         if (trackIds.isEmpty()) {
             stableSinceNs = 0L
             lastTrackIds = emptySet()
             stableTracking = false
+            forceDetectorOnNextFrame = true
             return
         }
         if (timestampNs < boostUntilNs) {
@@ -91,6 +99,7 @@ class AdaptiveCvCadenceController(
         stableTracking = false
         lastTrackIds = emptySet()
         boostUntilNs = 0L
+        forceDetectorOnNextFrame = true
     }
 
     fun isStableTracking(): Boolean = stableTracking
