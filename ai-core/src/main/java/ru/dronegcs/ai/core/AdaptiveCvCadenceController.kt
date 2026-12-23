@@ -12,11 +12,14 @@ class AdaptiveCvCadenceController(
     private val searchDetectorIntervalNs: Long = 100_000_000L,
     private val stableDetectorIntervalNs: Long = 200_000_000L,
     private val stableAfterNs: Long = 2_000_000_000L,
+    private val motionBoostThresholdPx: Float = 8f,
+    private val motionBoostHoldNs: Long = 1_000_000_000L,
 ) {
     private var lastSubmittedNs = 0L
     private var lastDetectionNs = 0L
     private var stableSinceNs = 0L
     @Volatile private var stableTracking = false
+    private var boostUntilNs = 0L
 
     init {
         require(searchTrackerIntervalNs > 0L && stableTrackerIntervalNs >= searchTrackerIntervalNs)
@@ -30,7 +33,7 @@ class AdaptiveCvCadenceController(
         if (lastSubmittedNs != 0L && timestampNs <= lastSubmittedNs) {
             resetLocked()
         }
-        val interval = if (stableTracking) stableTrackerIntervalNs else searchTrackerIntervalNs
+        val interval = if (stableTracking && timestampNs >= boostUntilNs) stableTrackerIntervalNs else searchTrackerIntervalNs
         if (lastSubmittedNs != 0L && timestampNs - lastSubmittedNs < interval) return false
         lastSubmittedNs = timestampNs
         return true
@@ -42,14 +45,19 @@ class AdaptiveCvCadenceController(
         if (lastDetectionNs != 0L && timestampNs <= lastDetectionNs) {
             lastDetectionNs = 0L
         }
-        val interval = if (stableTracking) stableDetectorIntervalNs else searchDetectorIntervalNs
+        val interval = if (stableTracking && timestampNs >= boostUntilNs) stableDetectorIntervalNs else searchDetectorIntervalNs
         if (lastDetectionNs != 0L && timestampNs - lastDetectionNs < interval) return false
         lastDetectionNs = timestampNs
         return true
     }
 
     @Synchronized
-    fun onTrackingResult(timestampNs: Long, trackedCount: Int) {
+    fun onTrackingResult(timestampNs: Long, trackedCount: Int, motionMagnitudePx: Float = 0f) {
+        if (motionMagnitudePx.isFinite() && motionMagnitudePx >= motionBoostThresholdPx) {
+            boostUntilNs = maxOf(boostUntilNs, timestampNs + motionBoostHoldNs)
+            stableSinceNs = 0L
+            stableTracking = false
+        }
         if (trackedCount <= 0) {
             stableSinceNs = 0L
             stableTracking = false
