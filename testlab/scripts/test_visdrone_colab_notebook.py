@@ -33,7 +33,13 @@ class VisDroneColabNotebookContractTest(unittest.TestCase):
         self.assertIn("sys.version_info < (3, 11)", self.cells)
         self.assertIn("sys.version_info >= (3, 14)", self.cells)
         self.assertIn("Use CPython 3.11, 3.12 or 3.13", self.cells)
+        self.assertIn("litert-quantizer==0.13.0", self.cells)
+        self.assertNotIn("ai-edge-quantizer", self.cells)
         self.assertIn('REPO_COMMIT = \"ac396a51a087555a9ac1fe2a14b07bf3b114079e\"', self.cells)
+
+    def test_notebook_uses_maintained_quantizer_package(self):
+        self.assertIn("from litert_quantizer import", self.cells)
+        self.assertNotIn("from ai_edge_quantizer import", self.cells)
 
     def test_manifest_assertions_match_official_vid_profile(self):
         self.assertIn('"visdrone-vid-train-val-v1"', self.cells)
