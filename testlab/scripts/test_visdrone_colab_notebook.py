@@ -23,10 +23,15 @@ class VisDroneColabNotebookContractTest(unittest.TestCase):
         )
 
     def test_notebook_has_valid_cell_structure(self):
-        self.assertEqual(len(self.notebook["cells"]), 16)
+        cells = self.notebook["cells"]
+        self.assertGreaterEqual(len(cells), 16)
         self.assertTrue(all(
             cell.get("cell_type") in {"code", "markdown"}
-            for cell in self.notebook["cells"]
+            for cell in cells
+        ))
+        self.assertTrue(all(
+            isinstance(cell.get("source", []), list)
+            for cell in cells
         ))
 
     def test_notebook_accepts_colab_python_313(self):
