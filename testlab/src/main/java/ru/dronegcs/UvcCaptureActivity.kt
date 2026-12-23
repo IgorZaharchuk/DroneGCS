@@ -1170,7 +1170,7 @@ class UvcCaptureFragment : CameraFragment() {
                 val count = aiResultCount.incrementAndGet()
                 cvCadence.onTrackingResult(
                     result.frameTimestampNs,
-                    result.detections.size,
+                    result.detections.mapNotNull { it.trackId }.toSet(),
                     result.gmcMotionMagnitudePx,
                 )
                 if (result.detectorExecuted) aiDetectorResultCount.incrementAndGet()
