@@ -467,9 +467,11 @@ pub extern "system" fn Java_ru_dronegcs_ai_backend_litert_UltralyticsTrackerNati
         Err(error) => return fail(&mut env, &error.to_string()),
     };
 
-    let mut flat_rows = Vec::with_capacity(hits.len() * 7);
-    let mut ids = Vec::with_capacity(hits.len());
-    for hit in &hits {
+    let output_capacity = (output_len / 7).min(ids_len);
+    let visible_hits = hits.iter().take(output_capacity);
+    let mut flat_rows = Vec::with_capacity(output_capacity * 7);
+    let mut ids = Vec::with_capacity(output_capacity);
+    for hit in visible_hits {
         flat_rows.extend_from_slice(&[
             hit.detection_index as f32,
             hit.xyxy[0],
@@ -487,7 +489,7 @@ pub extern "system" fn Java_ru_dronegcs_ai_backend_litert_UltralyticsTrackerNati
     if let Err(error) = env.set_long_array_region(&output_ids, 0, &ids) {
         return fail(&mut env, &error.to_string());
     }
-    hits.len() as jni::sys::jint
+    ids.len() as jni::sys::jint
 }
 
 
