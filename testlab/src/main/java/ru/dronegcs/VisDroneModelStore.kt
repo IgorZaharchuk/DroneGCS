@@ -52,6 +52,25 @@ internal object VisDroneModelStore {
     fun hasFp32Reference(context: Context): Boolean =
         referenceModelFile(context).isFile
 
+    /**
+     * Installs the CI-bundled W8A8 package on first launch.
+     * Returns null when this APK has no bundled model or a verified model is
+     * already installed. The same strict ZIP/manifest validation as manual
+     * import is used; FP32 is never installed as an inference fallback.
+     */
+    fun installBundledW8a8(context: Context): File? {
+        if (hasW8a8Model(context)) return null
+        val bundledNames = context.assets.list("visdrone") ?: return null
+        if ("w8a8-package.zip" !in bundledNames) return null
+        val parent = modelDirectory(context)
+        check(parent.exists() || parent.mkdirs()) {
+            "Unable to create private VisDrone model directory"
+        }
+        context.assets.open("visdrone/w8a8-package.zip").buffered().use { source ->
+            return importW8a8Package(parent, source)
+        }
+    }
+
     fun sha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
         file.inputStream().buffered().use { source ->
