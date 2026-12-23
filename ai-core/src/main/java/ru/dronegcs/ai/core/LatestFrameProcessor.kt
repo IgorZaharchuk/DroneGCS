@@ -23,6 +23,7 @@ class LatestFrameProcessor(
         Thread(runnable, "dronegcs-ai-preprocess").apply { isDaemon = true }
     },
     private val stopOnError: Boolean = false,
+    private val shouldRunNeuralInference: ((VideoFrame) -> Boolean)? = null,
 ) : AutoCloseable {
     private val lock = Any()
     private val pipelinedDetector = detector as? PipelinedDetector
@@ -171,7 +172,14 @@ class LatestFrameProcessor(
             } ?: return
 
             try {
-                val result = detector.detect(frame)
+                val result = if (detector is CadencedDetector) {
+                    detector.detect(
+                        frame,
+                        runNeuralInference = shouldRunNeuralInference?.invoke(frame) ?: true,
+                    )
+                } else {
+                    detector.detect(frame)
+                }
                 processedFrames++
                 try {
                     onResult(result)
