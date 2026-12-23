@@ -364,7 +364,19 @@ class VisDroneDetector(
         val queueWaitMs = if (frame.receivedAtNs > 0L && inferenceStartedNs >= frame.receivedAtNs) {
             (inferenceStartedNs - frame.receivedAtNs) / 1_000_000.0
         } else Double.NaN
+        val yuvInputProbe = if (frame.pixelFormat == PixelFormat.YUV_420_888) {
+            val y = frame.planes[0]
+            val u = frame.planes[1]
+            val v = frame.planes[2]
+            "yuvInput=direct:${y.buffer.isDirect},${u.buffer.isDirect},${v.buffer.isDirect}" +
+                ";positions=${y.buffer.position()},${u.buffer.position()},${v.buffer.position()}" +
+                ";limits=${y.buffer.limit()},${u.buffer.limit()},${v.buffer.limit()}" +
+                ";strides=${y.rowStride}/${y.pixelStride},${u.rowStride}/${u.pixelStride},${v.rowStride}/${v.pixelStride}" +
+                ";crop=${crop.left},${crop.top},${crop.width()},${crop.height()}" +
+                ";rotation=${frame.rotationDegrees};ptsNs=${frame.timestampNs};receivedNs=${frame.receivedAtNs}"
+        } else "inputFormat=${frame.pixelFormat}"
         val diagnostics = buildString {
+            append("$yuvInputProbe;")
             append("pipelineMs=%.2f;captureToResultMs=%.2f;queueWaitMs=%.2f;gmcWallMs=%.2f;htpWallMs=%.2f;decodeWallMs=%.2f;p3WallMs=%.2f;trackerWallMs=%.2f;resultMapMs=%.2f;".format(
                 processingWallMs, captureToResultMs, queueWaitMs, gmcWallMs, htpWallMs,
                 decodeWallMs, p3WallMs, trackerWallMs, resultMappingWallMs,
