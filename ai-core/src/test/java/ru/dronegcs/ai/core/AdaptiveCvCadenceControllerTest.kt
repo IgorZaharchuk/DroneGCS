@@ -47,10 +47,21 @@ class AdaptiveCvCadenceControllerTest {
     }
 
     @Test
+    fun replacementOfAllTrackIdsRestartsStabilityWindow() {
+        val cadence = AdaptiveCvCadenceController()
+        cadence.onTrackingResult(1_000_000_000L, setOf(1L))
+        cadence.onTrackingResult(2_900_000_000L, setOf(1L))
+        cadence.onTrackingResult(3_000_000_000L, setOf(2L))
+        assertFalse(cadence.isStableTracking())
+        cadence.onTrackingResult(5_000_000_000L, setOf(2L))
+        assertTrue(cadence.isStableTracking())
+    }
+
+    @Test
     fun strongCameraMotionImmediatelyBoostsBothCadences() {
         val cadence = AdaptiveCvCadenceController()
-        cadence.onTrackingResult(1_000_000_000L, 2)
-        cadence.onTrackingResult(3_000_000_000L, 2)
+        cadence.onTrackingResult(1_000_000_000L, setOf(11L, 12L))
+        cadence.onTrackingResult(3_000_000_000L, setOf(11L, 12L))
         assertTrue(cadence.isStableTracking())
 
         cadence.onTrackingResult(3_100_000_000L, setOf(11L, 12L), motionMagnitudePx = 9f)
