@@ -382,16 +382,31 @@ class CameraAiTestActivity : ComponentActivity() {
                     val dropped = processorStats?.replacedFrames ?: 0L
                     val submitted = processorStats?.submittedFrames ?: 0L
                     val detections = result.detections
+                    val candidateTrace = result.yoloCandidates.joinToString("|") { d ->
+                        "${d.classId},${d.confidence},${d.box.left},${d.box.top},${d.box.right},${d.box.bottom}"
+                    }
+                    val trackTrace = detections.joinToString("|") { d ->
+                        "${d.trackId ?: -1},${d.classId},${d.canonicalClassId ?: -1},${d.confidence}," +
+                            "${d.box.left},${d.box.top},${d.box.right},${d.box.bottom},history=${d.sourceClassHistory.joinToString(",")}"
+                    }
+                    AppFileLogger.log(this@CameraAiTestActivity, "cv_frame_result",
+                        "seq=$receivedFrames;source=${if (selectedVideoUri == null) "phone_camera" else "video_file"};" +
+                            "pts_ns=${result.frameTimestampNs};received_ns=${result.frameReceivedNs};" +
+                            "inference_start_ns=${result.inferenceStartedNs};inference_end_ns=${result.inferenceCompletedNs};" +
+                            "detector_executed=${result.detectorExecuted};width=${result.sourceWidth};height=${result.sourceHeight};" +
+                            "rotation=${result.sourceRotationDegrees};yolo_candidates=${result.yoloCandidates.size};tracks=${detections.size};" +
+                            "frame_age_ms=${frameAgeMs.formatOrNA()};queue_wait_ms=${queueWaitMs.formatOrNA()};" +
+                            "candidate_boxes=$candidateTrace;track_boxes=$trackTrace;backend=${result.diagnostics ?: "n/a"}")
                     if (now - lastFileLogAtMs >= 1_000L) {
                         lastFileLogAtMs = now
-                        AppFileLogger.log(this@CameraAiTestActivity, "capture_ai_metrics",
+                        val metrics = (
                             "source_fps=%.1f; ai_fps=%.1f; inference_ms=%.1f; preprocess_ms=%s; frame_age_ms=%s; " +
                                 "sensor_to_analyzer_ms=%s; analyzer_to_preprocess_ms=%s; preprocess_to_inference_ms=%s; " +
                                 "submitted=$submitted; replaced=$dropped; acquired=${acquiredFrameCount.get()}; rejected=${rejectedFrameCount.get()}; " +
-                                "detections=${detections.size}; frame=${result.sourceWidth}x${result.sourceHeight}; backend=${result.diagnostics ?: "n/a"}".format(
-                                Locale.US, captureFps, fps, aiWorkMs, preprocessMs.formatOrNA(), frameAgeMs.formatOrNA(),
-                                cameraToAnalyzerMs.formatOrNA(), analyzerToPreprocessMs.formatOrNA(),
-                                preprocessToInferenceMs.formatOrNA()))
+                                "detections=${detections.size}; frame=${result.sourceWidth}x${result.sourceHeight}; backend=${result.diagnostics ?: "n/a"}"
+                            ).format(Locale.US, captureFps, fps, aiWorkMs, preprocessMs.formatOrNA(), frameAgeMs.formatOrNA(),
+                                cameraToAnalyzerMs.formatOrNA(), analyzerToPreprocessMs.formatOrNA(), preprocessToInferenceMs.formatOrNA())
+                        AppFileLogger.log(this@CameraAiTestActivity, "capture_ai_metrics", metrics)
                     }
                     val overlayDetections = if (detections.isNotEmpty()) detections
                         else if (result.detectorExecuted) result.yoloCandidates else emptyList()
