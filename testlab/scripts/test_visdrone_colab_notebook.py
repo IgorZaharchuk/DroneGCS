@@ -37,6 +37,16 @@ class VisDroneColabNotebookContractTest(unittest.TestCase):
         self.assertNotIn("ai-edge-quantizer", self.cells)
         self.assertIn('REPO_COMMIT = \"3168effebffa2076f483597a2d2a2e441f0f938a\"', self.cells)
 
+    def test_dataset_download_has_colab_and_drive_fallback(self):
+        self.assertIn("Downloading directly to Colab", self.cells)
+        self.assertIn('DRIVE_ARCHIVE_DIR = Path("/content/drive/MyDrive/DroneGCS/visdrone")', self.cells)
+        self.assertIn('drive.mount("/content/drive")', self.cells)
+        self.assertIn("def is_readable_zip(path):", self.cells)
+        self.assertIn("def obtain_archive(file_id, filename):", self.cells)
+        self.assertIn("archive.unlink()", self.cells)
+        self.assertIn("Create a copy of the official archive in your Google Drive", self.cells)
+        self.assertNotIn("files.upload()", self.cells)
+
     def test_manifest_assertions_match_official_vid_profile(self):
         self.assertIn('"visdrone-vid-train-val-v1"', self.cells)
         self.assertIn('quant["calibration_frame_count"] == 400', self.cells)
