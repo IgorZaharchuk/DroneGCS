@@ -224,7 +224,7 @@ jobs:
                           entry_text = str(entries)
                           print(f"- {split}: largest ZIP member = {largest / gib:.2f} GiB")
                       except Exception as exc:
-                          expanded_text = f"probe failed: {type(exc).__name__}"
+                          expanded_text = f"probe failed: {type(exc).__name__}: {exc}"
                   size_text = f"{size / gib:.2f} GiB" if size is not None else "unknown"
                   host = urllib.parse.urlparse(final_url).netloc
                   print(f"| {split} | {source_name} | {result.replace('|', '/')} | {size_text} | {expanded_text} | {entry_text} | {host} |")
