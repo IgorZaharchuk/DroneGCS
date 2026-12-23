@@ -1617,3 +1617,14 @@
 - Изменения notebook, regression test и workflow отправлены отдельными последовательными коммитами. На момент этой записи CI после этих новых изменений ещё не завершился; regression test не объявляется пройденным до нового CI run.
 - Реальные Google Drive ZIP архивы VisDrone-VID не скачивались и не распаковывались; Colab end-to-end, W8A8 export, paired evaluation, импорт и HTP execution на SM-F966B не выполнялись.
 - Перед добавлением этой записи branch HEAD: `8689fb6d4693e47620a248ccf53622392bb7d17d`. PR #15 остаётся open / Draft / unmerged; merge не выполнялся.
+
+
+## Дополнение 2026-12-23 — Colab Python 3.13
+
+- Пользователь запустил W8A8 Colab notebook в Google Colab с CPython 3.13.18; выполнение останавливалось на нашей собственной guard-проверке, которая запрещала все версии начиная с 3.13.
+- Проверены опубликованные пакеты: PyPI для `ai-edge-litert==2.5.0` содержит CPython 3.13 manylinux x86_64 wheel; PyTorch публикует CPython 3.13 manylinux x86_64 wheels; `ai-edge-quantizer==0.10.1` объявляет Python >=3.10 и классификатор 3.13; `litert-torch==0.12.0` публикует универсальный py3-none-any wheel. Это подтверждает наличие подходящих артефактов, но не заменяет установку и запуск всего набора в Colab.
+- Notebook guard расширен на CPython 3.11–3.13 (верхняя граница теперь <3.14); обновлено сообщение об ошибке. Notebook теперь загружает exporter/audit scripts с code commit `ac396a51a087555a9ac1fe2a14b07bf3b114079e`.
+- В exporter docstring и `requirements-visdrone-export.txt` отражена поддержка Python 3.13. Добавлен regression test, проверяющий guard и pinned code commit.
+- Изменения: `4ceb6c7` (exporter docstring), `ac396a5` (requirements), `5f3717b` (notebook), `f7f76e3` (regression test). Перед этой записью HEAD ветки: `f7f76e365f2dc2cf36331fbfa394b3075a8da457`.
+- Реальная установка зависимостей, импорт torch/Ultralytics/LiteRT, запуск notebook и W8A8 export в Colab не выполнялись. Поэтому Python 3.13 теперь разрешён по опубликованной совместимости пакетов, но end-to-end совместимость ещё не подтверждена.
+- PR #15 остаётся Draft/open/unmerged. Слияние не выполнялось.
