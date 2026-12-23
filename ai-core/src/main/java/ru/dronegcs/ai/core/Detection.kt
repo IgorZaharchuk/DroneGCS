@@ -46,4 +46,6 @@ data class InferenceResult(
     val detectorExecuted: Boolean = true,
     /** Mean valid GPU GMC flow displacement in half-resolution pixels. */
     val gmcMotionMagnitudePx: Float = 0f,
+    /** YOLO candidates before Rust association; empty when neural inference was skipped. */
+    val yoloCandidates: List<Detection> = emptyList(),
 )
