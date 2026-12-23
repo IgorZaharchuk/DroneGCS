@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - feature/testlab-production-parity
+    paths:
+      - .github/workflows/visdrone-runner-diagnostic.yml
   workflow_dispatch:
 
 permissions:
@@ -11,7 +13,7 @@ permissions:
 
 concurrency:
   group: visdrone-runner-diagnostic
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   diagnose:
