@@ -246,7 +246,9 @@ class VisDroneDetector(
         }
         var motionMagnitudeSum = 0.0
         var motionMagnitudeCount = 0
-        for (index in 0 until gmcValidCount) {
+        // Flow records are sparse: gmcValidCount is a count, not a compacted prefix length.
+        // The selected top-K buffer contains 128 records; inspect their validity flags.
+        for (index in 0 until minOf(128, gmcFlow.size / 5)) {
             val base = index * 5
             if (gmcFlow[base + 4] > 0.5f) {
                 val dx = gmcFlow[base + 2] - gmcFlow[base]
