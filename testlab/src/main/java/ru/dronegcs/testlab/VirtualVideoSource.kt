@@ -1,6 +1,7 @@
 package ru.dronegcs.testlab
 
 import android.content.Context
+import android.net.Uri
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -19,13 +20,22 @@ import java.security.MessageDigest
  * Reproducible virtual video source backed by the published Testvideo release.
  * MediaCodec decodes the clip and copies its three YUV_420_888 planes directly.
  */
-internal class VirtualVideoSource(
+internal class VirtualVideoSource private constructor(
     context: Context,
-    private val startPositionUs: Long = 0L,
+    sourceUri: Uri?,
+    sourceFile: File?,
+    private val startPositionUs: Long,
 ) : AutoCloseable {
-    private val videoFile = resolveVideoFile(context)
+    constructor(context: Context, sourceUri: Uri, startPositionUs: Long = 0L) :
+        this(context, sourceUri, null, startPositionUs)
+
+    /** Compatibility constructor for the legacy reproducible benchmark clip. */
+    constructor(context: Context, startPositionUs: Long = 0L) :
+        this(context, null, resolveVideoFile(context), startPositionUs)
+
     private val extractor = MediaExtractor().apply {
-        setDataSource(videoFile.absolutePath)
+        if (sourceUri != null) setDataSource(context, sourceUri, null)
+        else setDataSource(checkNotNull(sourceFile).absolutePath)
     }
     private val trackIndex: Int
     private val format: MediaFormat
