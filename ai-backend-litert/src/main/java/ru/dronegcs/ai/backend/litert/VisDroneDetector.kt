@@ -41,7 +41,7 @@ class VisDroneDetector(
     private val gmcFlowRows = FloatArray(400 * 5)
 
     override val backendName: String =
-        "VisDrone YOLO26s W8A8 / 10 source classes / LiteRT FastRPC HTP + P3 + Rust tracker"
+        "VisDrone YOLO26s W8A8 / adaptive 5-10 Hz HTP + 15-20 Hz Vulkan GMC/Rust tracker"
 
     override fun initialize() {
         check(!closed) { "VisDrone detector is closed" }
