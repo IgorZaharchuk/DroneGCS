@@ -530,7 +530,7 @@ class CameraAiTestActivity : ComponentActivity() {
                         }
                     }
                     AppFileLogger.log(this, "video_file_common_capture_complete",
-                        "decoded=$decoded; cadence_skipped=${source.cadenceSkippedFrames}; submitted=$submitted; stale_dropped=$stale; " +
+                        "decoded=${source.decodedFrames}; cadence_skipped=${source.cadenceSkippedFrames}; selected=$selected; submitted=$submitted; stale_dropped=$stale; " +
                             "processed=${frameProcessor?.processedFrames ?: 0}; failed=${frameProcessor?.failedFrames ?: 0}")
                 }
             } catch (error: Throwable) {
