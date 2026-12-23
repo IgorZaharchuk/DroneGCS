@@ -1200,12 +1200,14 @@ class UvcCaptureFragment : CameraFragment() {
                 val processor = aiFrameProcessor
                 if (now - lastAiFileLogAtMs >= 1_000L) {
                     lastAiFileLogAtMs = now
-                    (activity as? UvcCaptureActivity)?.let { AppFileLogger.log(it, "uvc_ai_metrics", "cv_fps=${fps?.let { value -> "%.1f".format(Locale.US, value) } ?: "warming"}; detector_fps=%.1f; frame_age_ms=%.1f; submitted=${processor?.submittedFrames ?: 0}; replaced=${processor?.replacedFrames ?: 0}; processed=${processor?.processedFrames ?: 0}; failed=${processor?.failedFrames ?: 0}; dropped=${processor?.droppedFrames ?: 0}; detections=${result.detections.size}; classes=$classSummary; tracks=${result.detections.count { it.trackId != null }}; detector_executed=${result.detectorExecuted}; cadence=${if (cvCadence.isStableTracking()) "stable" else "search"}; detection_trace=$detectionTrace; gmc_target_pairs=128; frame=${result.sourceWidth}x${result.sourceHeight}; backend=${result.diagnostics ?: "n/a"}".format(Locale.US, detectorFps, ageMs)) }
+                    (activity as? UvcCaptureActivity)?.let { AppFileLogger.log(it, "uvc_ai_metrics", "cv_fps=${fps?.let { value -> "%.1f".format(Locale.US, value) } ?: "warming"}; detector_avg_fps=%.1f; frame_age_ms=%.1f; submitted=${processor?.submittedFrames ?: 0}; replaced=${processor?.replacedFrames ?: 0}; processed=${processor?.processedFrames ?: 0}; failed=${processor?.failedFrames ?: 0}; dropped=${processor?.droppedFrames ?: 0}; detections=${result.detections.size}; classes=$classSummary; tracks=${result.detections.count { it.trackId != null }}; detector_executed=${result.detectorExecuted}; cadence=${if (cvCadence.isStableTracking()) "stable" else "search"}; detection_trace=$detectionTrace; gmc_target_pairs=128; frame=${result.sourceWidth}x${result.sourceHeight}; backend=${result.diagnostics ?: "n/a"}".format(Locale.US, detectorFps, ageMs)) }
                 }
                 val text = buildString {
                     append("USB AI: ")
-                    append(if (fps == null) "warming up" else "%.1f FPS".format(fps))
-                    append(" | CV %.1f FPS | YOLO %.1f FPS | %s | age %.1f ms".format(Locale.US, fps ?: 0.0, detectorFps, if (cvCadence.isStableTracking()) "stable" else "search", ageMs))
+                    append("CV %.1f FPS | YOLO %.1f FPS | %s | age %.1f ms".format(
+                        Locale.US, fps ?: 0.0, detectorFps,
+                        if (cvCadence.isStableTracking()) "stable" else "search", ageMs,
+                    ))
                     append("\nTimestamp source: AUSBC callback arrival; UVC sensor timestamp unavailable")
                     append("\nAI submitted: ${processor?.submittedFrames ?: 0} | replaced: ${processor?.replacedFrames ?: 0} | processed: ${processor?.processedFrames ?: 0} | failed: ${processor?.failedFrames ?: 0} | dropped: ${processor?.droppedFrames ?: 0}")
                     append("\nTracks: ${result.detections.size} | $detections")
