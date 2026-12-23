@@ -7,7 +7,7 @@
 - Дата последнего обновления: 2026-12-23.
 - Репозиторий: `IgorZaharchuk/DroneGCS`.
 - Рабочая ветка: `feature/testlab-production-parity`.
-- Последний проверенный HEAD перед диагностическим этапом: `2da9b279b89940c360aa73ccca29e134ca74b8a8`; в ветке присутствуют W8A8 exporter, VisDrone-VID calibration/audit, Colab notebook и новый ручной Runner diagnostic workflow. После добавления workflow выполняется отдельное обновление этого журнала.
+- Последний проверенный HEAD перед текущим журналирующим обновлением: `171baef1bcf08ad029acf30e045aca535a80b850`; в ветке присутствуют W8A8 exporter, VisDrone-VID calibration/audit, Colab notebook и Runner diagnostic workflow.
 - PR: #15, draft, открыт; base — `feature/production-gpu-gmc-yolo26`.
 - Слияние запрещено без отдельной команды пользователя: «сливаем».
 - Сборки Android выполняются GitHub Actions; локальная Android/NDK-сборка не требуется.
@@ -1694,12 +1694,15 @@
 
 ## Дополнение 2026-12-23 — диагностика GitHub Runner для VisDrone-VID
 
-- По согласию пользователя добавлен отдельный ручной workflow `.github/workflows/visdrone-runner-diagnostic.yml` (trigger: `workflow_dispatch`), не связанный со сборкой Android и не запускающий экспорт/калибровку.
+- По согласию пользователя добавлен отдельный workflow `.github/workflows/visdrone-runner-diagnostic.yml`, не связанный со сборкой Android и не запускающий экспорт/калибровку. Изначально добавлен `workflow_dispatch`; поскольку workflow ещё не находится в default branch, GitHub не публикует его как доступный ручной запуск. Чтобы не сливать PR ради диагностики, добавлен ограниченный `push` trigger только для ветки `feature/testlab-production-parity` и только при изменении самого диагностического workflow. `workflow_dispatch` оставлен для последующего использования после попадания файла в default branch.
 - Workflow фиксирует фактический размер и свободное место корневого диска GitHub-hosted Ubuntu Runner до и после сетевых проверок.
 - Для официальных Google Drive IDs train/val и закреплённого Hugging Face mirror `AndriiDemk/visDrone_copy@1468f1a` выполняются только HTTP Range-запросы байтов 0–3. Ответ закрывается после чтения четырёх байтов; полная загрузка 9-ГБ архивов не выполняется.
 - Проверяется ZIP signature, HTTP status, Content-Range/Content-Length (если сервер сообщает размер), конечный host. Google Drive HTML interstitial/quota response не считается прямым ZIP. Сводка записывается в GitHub Actions Step Summary.
 - Важно: сообщённый размер — размер сжатого ZIP. Workflow явно не утверждает, что этого дискового места хватит для распаковки и экспорта: uncompressed sizes/central directory и пиковое потребление диска ещё не измеряются. Диагностика должна дать фактические размеры/доступность и свободное место, после чего решается вопрос о runner большего диска или потоковой/выборочной обработке.
 - Безопасность: workflow имеет только `contents: read`, не использует secrets, не записывает данные в репозиторий и не скачивает архивы целиком.
 - Статическая проверка: workflow создан и повторно прочитан из GitHub; проверены ручной trigger, URLs/IDs, Range: bytes=0-3, немедленное закрытие response, сводка и отсутствие шагов распаковки/экспорта. Сам workflow ещё не запускался; результат Runner capacity/source probe отсутствует.
-- Workflow commit: `2da9b279b89940c360aa73ccca29e134ca74b8a8`. PR #15 остаётся Draft/open/unmerged; merge не выполнялся.
+- Workflow commits: `2da9b279b89940c360aa73ccca29e134ca74b8a8`, `619fc9abf3337f2df88628e6e76ee699fd10e197`, финальная настройка trigger/path/concurrency — `171baef1bcf08ad029acf30e045aca535a80b850`. Push последнего workflow-коммита должен запустить диагностику; фактический run status нужно проверить отдельно. PR #15 остаётся Draft/open/unmerged; merge не выполнялся.
 - Следующий шаг: запустить Actions → “VisDrone Runner capacity diagnostic” → Run workflow и прислать/проверить сводку. Не запускать Colab и не скачивать архивы на телефон/ПК.
+
+
+- Дополнительная проверка trigger: workflow запускается только при изменении самого файла диагностики в ветке `feature/testlab-production-parity`; обычные изменения кода/WORK_LOG не запускают повторную диагностику. Concurrency настроен на отмену устаревшего запуска при обновлении workflow.
