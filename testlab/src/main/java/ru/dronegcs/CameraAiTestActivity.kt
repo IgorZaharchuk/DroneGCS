@@ -250,7 +250,7 @@ class CameraAiTestActivity : ComponentActivity() {
     private fun createAiProcessor() {
         if (frameProcessor != null) return
         cvCadence.reset()
-val modelFile = VisDroneModelStore.modelFile(this@CameraAiTestActivity)
+        val modelFile = VisDroneModelStore.modelFile(this@CameraAiTestActivity)
         frameProcessor = LatestFrameProcessor(
             detector = VisDroneDetector(
                 modelPath = modelFile.absolutePath,
@@ -259,7 +259,7 @@ val modelFile = VisDroneModelStore.modelFile(this@CameraAiTestActivity)
                 detectorInitializationStage = stage
                 AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_ai_init_stage", "stage=$stage")
                 runOnUiThread {
-                    statusView.text = "Phone camera AI test\n$stage…\n" +
+                    statusView.text = "${if (selectedVideoUri == null) "Phone camera AI test" else "Video file AI test"}\n$stage…\n" +
                         "$cameraModeDiagnostics\n" +
                         "Captured: ${captureFrameCount.get()} | acquired: ${acquiredFrameCount.get()} | " +
                         "submitted: ${submittedFrameCount.get()} | rejected: ${rejectedFrameCount.get()} | AI results: $receivedFrames"
@@ -267,6 +267,15 @@ val modelFile = VisDroneModelStore.modelFile(this@CameraAiTestActivity)
             },
             onResult = { result ->
                 receivedFrames++
+                cvCadence.onTrackingResult(
+                    result.frameTimestampNs,
+                    result.detections.groupBy { it.classId }.mapValues { (_, items) ->
+                        items.mapNotNull { it.trackId }.toSet()
+                    },
+                    result.gmcMotionMagnitudePx,
+                    result.detectorExecuted,
+                    result.yoloCandidates.map { it.classId }.toSet(),
+                )
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastUpdateMs >= 500) {
                     val fps = (receivedFrames - lastCount) * 1000.0 /
@@ -340,7 +349,7 @@ val modelFile = VisDroneModelStore.modelFile(this@CameraAiTestActivity)
                     }.ifEmpty { "none" }
                     runOnUiThread {
                         statusView.text =
-                            "Phone camera AI test\n" +
+                            "${if (selectedVideoUri == null) "Phone camera AI test" else "Video file AI test"}\n" +
                             "Capture: %.1f FPS | AI: %.1f FPS\n".format(captureFps, fps) +
                             "AI submitted: $submitted | replaced: $dropped\n" +
                             "Frame age: %.1f ms\n".format(frameAgeMs) +
