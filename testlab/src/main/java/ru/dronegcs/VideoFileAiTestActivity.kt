@@ -15,6 +15,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
+import ru.dronegcs.ai.core.AdaptiveCvCadenceController
 import ru.dronegcs.ai.core.Detection
 import ru.dronegcs.ai.backend.litert.VisDroneDetector
 import ru.dronegcs.testlab.VirtualVideoSource
@@ -59,7 +60,7 @@ class VideoFileAiTestActivity : Activity() {
         video.seekTo(0)
         video.start()
         status.text = "Initializing VisDrone W8A8 / HTP…"
-        AppFileLogger.log(this, "video_file_ai_start", "uri_scheme=${uri.scheme}; source=${uri.lastPathSegment}; cadence_target_hz=5")
+        AppFileLogger.log(this, "video_file_ai_start", "uri_scheme=${uri.scheme}; source=${uri.lastPathSegment}; cadence=adaptive_search_20hz_gmc_10hz_yolo_stable_15hz_gmc_5hz_yolo")
         worker.execute {
             try {
                 val model = VisDroneModelStore.modelFile(this)
@@ -72,28 +73,34 @@ class VideoFileAiTestActivity : Activity() {
                     VirtualVideoSource(this, uri).use { source ->
                         var firstPtsUs = -1L
                         var wallStartNs = 0L
-                        var nextAiPtsUs = Long.MIN_VALUE
+                        val cadence = AdaptiveCvCadenceController()
                         var processed = 0L
+                        var detectorFrames = 0L
                         var decoded = 0L
                         while (generation.get() == runId) {
                             val frame = source.nextFrameOrNull() ?: break
                             decoded++
                             val ptsUs = frame.timestampNs / 1000L
-                            if (firstPtsUs < 0L) { firstPtsUs = ptsUs; wallStartNs = SystemClock.elapsedRealtimeNanos(); nextAiPtsUs = ptsUs }
+                            if (firstPtsUs < 0L) { firstPtsUs = ptsUs; wallStartNs = SystemClock.elapsedRealtimeNanos() }
                             val dueNs = wallStartNs + (ptsUs - firstPtsUs) * 1000L
                             val waitNs = dueNs - SystemClock.elapsedRealtimeNanos()
                             if (waitNs > 0L) Thread.sleep(waitNs / 1_000_000L, (waitNs % 1_000_000L).toInt())
-                            if (ptsUs < nextAiPtsUs) { frame.close(); continue }
-                            nextAiPtsUs = ptsUs + 200_000L
-                            val result = try { detector.detect(frame) } finally { frame.close() }
+                            val timestampNs = frame.timestampNs.coerceAtLeast(1L)
+                            if (!cadence.shouldSubmitFrame(timestampNs)) { frame.close(); continue }
+                            val runYolo = cadence.shouldRunDetector(timestampNs)
+                            val result = try { detector.detect(frame, runNeuralInference = runYolo) } finally { frame.close() }
                             processed++
+                            if (result.detectorExecuted) detectorFrames++
                             val detections = result.detections
-                            runOnUiThread { overlay.setDetections(detections, result.sourceWidth, result.sourceHeight); status.text = "Video AI · decoded=$decoded · AI=$processed · objects=${detections.size}\n${result.diagnostics.orEmpty()}" }
+                            val trackIdsByClass = detections.filter { it.trackId != null }.groupBy({ it.classId }, { it.trackId!! }).mapValues { it.value.toSet() }
+                            val candidateClasses = result.yoloCandidates.map { it.classId }.toSet()
+                            cadence.onTrackingResult(timestampNs, trackIdsByClass, result.gmcMotionMagnitudePx, result.detectorExecuted, candidateClasses)
+                            runOnUiThread { overlay.setDetections(detections, result.sourceWidth, result.sourceHeight); status.text = "Video AI · decoded=$decoded · CV=$processed · YOLO=$detectorFrames · objects=${detections.size}\n${result.diagnostics.orEmpty()}" }
                             if (processed == 1L || processed % 25L == 0L) {
-                                AppFileLogger.log(this, "video_file_ai_sample", "decoded=$decoded; ai_frames=$processed; pts_us=$ptsUs; objects=${detections.size}; frame=${result.sourceWidth}x${result.sourceHeight}; diagnostics=${result.diagnostics.orEmpty()}")
+                                AppFileLogger.log(this, "video_file_ai_sample", "decoded=$decoded; cv_frames=$processed; yolo_frames=$detectorFrames; pts_us=$ptsUs; detector_executed=${result.detectorExecuted}; stable=${cadence.isStableTracking()}; gmc_motion_px=${result.gmcMotionMagnitudePx}; candidate_classes=${candidateClasses.sorted()}; track_classes=${trackIdsByClass.keys.sorted()}; objects=${detections.size}; frame=${result.sourceWidth}x${result.sourceHeight}; diagnostics=${result.diagnostics.orEmpty()}")
                             }
                         }
-                        AppFileLogger.log(this, "video_file_ai_complete", "decoded=$decoded; ai_frames=$processed; source=${uri.lastPathSegment}")
+                        AppFileLogger.log(this, "video_file_ai_complete", "decoded=$decoded; cv_frames=$processed; yolo_frames=$detectorFrames; source=${uri.lastPathSegment}")
                     }
                 }
             } catch (error: Throwable) {
