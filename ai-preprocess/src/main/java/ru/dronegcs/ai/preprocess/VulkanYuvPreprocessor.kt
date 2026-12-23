@@ -150,7 +150,20 @@ object VulkanYuvPreprocessor {
         nativeProcessGmcFrameDirect(luma, offset, limit, rowStride, width, height, flowOutput)
     } else -1
 
+    /** Packed YUYV GMC path; samples the luma byte at a two-byte pixel stride on GPU. */
+    fun processGmcFrameYuyvDirect(
+        input: ByteBuffer, offset: Int, limit: Int, rowStride: Int,
+        width: Int, height: Int, flowOutput: FloatArray,
+    ): Int = if (NativeYuvPreprocessor.available && input.isDirect && flowOutput.size >= 2000) {
+        nativeProcessGmcFrameYuyvDirect(input, offset, limit, rowStride, width, height, flowOutput)
+    } else -1
+
     private external fun nativeProcessGmcFrameDirect(
+        input: ByteBuffer, offset: Int, limit: Int, rowStride: Int,
+        width: Int, height: Int, flowOutput: FloatArray,
+    ): Int
+
+    private external fun nativeProcessGmcFrameYuyvDirect(
         input: ByteBuffer, offset: Int, limit: Int, rowStride: Int,
         width: Int, height: Int, flowOutput: FloatArray,
     ): Int
@@ -258,7 +271,7 @@ object VulkanYuvPreprocessor {
 
     /**
      * Samples four P3 feature-map points per detection from the most recent HTP inference.
-     * Coordinates are in the 120x120 stride-8 feature grid; output is [detection, point, channel].
+     * Coordinates are in the inputSize/8 stride-8 grid (128x128 for VisDrone 1024); output is [detection, point, channel].
      */
     fun sampleP3Features(points: FloatArray, features: FloatArray): String =
         nativeSampleP3Features(points, features)
@@ -283,7 +296,18 @@ object VulkanYuvPreprocessor {
         rotationDegrees, outputSize, padValue, output,
     )
 
-    /** Three CameraX YUV420 planes -> Vulkan CHW FP32 -> one FastRPC HTP input copy. */
+    /** Packed UVC YUYV -> Vulkan CHW FP32 -> one FastRPC HTP input copy. */
+    fun runReducedCopyYuyvHtp(
+        input: ByteBuffer, inputOffset: Int, inputLimit: Int, rowStride: Int,
+        width: Int, height: Int, rotationDegrees: Int, outputSize: Int, output: FloatArray,
+        padValue: Float = 114f / 255f,
+    ): String = if (input.isDirect) {
+        nativeRunReducedCopyYuyvHtp(
+            input,inputOffset,inputLimit,rowStride,width,height,rotationDegrees,outputSize,padValue,output,
+        )
+    } else "FAIL | YUYV input must be a direct ByteBuffer"
+
+    /** Three CameraX YUV420 planes -> Vulkan CHW FP32 -> one FastRPC HTP input copy. Plane positions may be advanced to a source crop origin. */
     fun runReducedCopyYuv420Htp(
         yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
         uBuffer: ByteBuffer, uPosition: Int, uLimit: Int, uRowStride: Int, uPixelStride: Int,
@@ -316,6 +340,12 @@ object VulkanYuvPreprocessor {
     ): String
 
     private external fun nativeRunReducedCopyNv21Htp(
+        input: ByteBuffer, inputOffset: Int, inputLimit: Int, rowStride: Int,
+        width: Int, height: Int, rotationDegrees: Int, inputSize: Int,
+        padValue: Float, output: FloatArray,
+    ): String
+
+    private external fun nativeRunReducedCopyYuyvHtp(
         input: ByteBuffer, inputOffset: Int, inputLimit: Int, rowStride: Int,
         width: Int, height: Int, rotationDegrees: Int, inputSize: Int,
         padValue: Float, output: FloatArray,

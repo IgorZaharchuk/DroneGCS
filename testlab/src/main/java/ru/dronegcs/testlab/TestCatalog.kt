@@ -29,9 +29,6 @@ internal object TestCatalog {
                     "thermal=${thermalLabel(thermal)}; nativeLib=${nativeFile.exists()}; sha256=$digest",
             )
         },
-        LabTest("gmc-lk-microbenchmark", "GPU optimization", "GMC LK baseline vs early-exit and 32/64/128 workgroups with flow parity") { context, shouldStop ->
-            GmcLkMicrobenchmark.run(context, shouldStop)
-        },
         LabTest("gmc-camera-motion-benchmark", "GPU optimization", "Deterministic virtual camera pan, yaw, zoom and combined motion with exact ground truth and Rust RANSAC diagnostics") { context, shouldStop ->
             GmcCameraMotionBenchmark.run(context, shouldStop)
         },
@@ -46,7 +43,7 @@ internal object TestCatalog {
         LabTest(
             "ultralytics-tracker-video-benchmark",
             "AI tracking research",
-            "Full testvideo-v1.mp4 run: YOLO26n FP32/W8A8 at 960 and 1280 with P3 descriptors, Rust tracker and per-observation CSV",
+            "Intersection video with virtual pan, yaw/roll, zoom and combined camera motion; real VisDrone HTP detector, P3 descriptors, shared Rust tracker and detailed per-track CSV",
         ) { context, shouldStop ->
             UltralyticsTrackerVideoBenchmark.run(context, shouldStop)
         },

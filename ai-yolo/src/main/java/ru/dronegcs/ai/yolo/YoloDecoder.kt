@@ -66,9 +66,14 @@ data class YoloDecoderConfig(
     val iouThreshold: Float = 0.45f,
     val maxDetections: Int = 100,
     val classAwareNms: Boolean = true,
+    /** Optional grouping for NMS; Detection.classId always remains the source class. */
+    val classGroupIds: List<Int>? = null,
 ) {
     init {
         require(classCount > 0) { "classCount must be positive" }
+        require(classGroupIds == null || classGroupIds.size == classCount) {
+            "classGroupIds must contain exactly classCount entries"
+        }
         require(classNames.isEmpty() || classNames.size == classCount) {
             "classNames must be empty or contain exactly classCount entries"
         }
@@ -262,12 +267,14 @@ class YoloDecoder(
             iouThreshold = config.recoveryIouThreshold,
             maxDetections = config.maxRecoveryCandidates,
             classAware = config.classAwareNms,
+            classGroupIds = config.classGroupIds,
         )
         val trackerCandidates = NonMaximumSuppression.apply(
             detections = candidates,
             iouThreshold = config.iouThreshold,
             maxDetections = config.maxDetections,
             classAware = config.classAwareNms,
+            classGroupIds = config.classGroupIds,
         )
         val detections = trackerCandidates.filter { it.confidence >= config.confidenceThreshold }
         val nmsMs = (System.nanoTime() - nmsStartedNs) / 1_000_000.0

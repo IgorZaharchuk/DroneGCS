@@ -132,6 +132,14 @@ class Yuv420Reader(
                 u = sample(frame.planes[1], x / 2, y / 2)
                 v = sample(frame.planes[2], x / 2, y / 2)
             }
+            PixelFormat.YUYV -> {
+                val plane = frame.planes[0]
+                val rowBase = plane.buffer.position() + y * plane.rowStride
+                val pairBase = rowBase + (x and -2) * 2
+                yy = absoluteUnsigned(plane, rowBase + x * 2)
+                u = absoluteUnsigned(plane, pairBase + 1)
+                v = absoluteUnsigned(plane, pairBase + 3)
+            }
         }
         return (yy shl 16) or (u shl 8) or v
     }
@@ -197,7 +205,7 @@ class Yuv420Reader(
     }
 
     private fun validatePlanes(frame: VideoFrame) {
-        val expected = if (frame.pixelFormat == PixelFormat.NV21) 1 else 3
+        val expected = if (frame.pixelFormat == PixelFormat.YUV_420_888) 3 else 1
         require(frame.planes.size == expected) {
             "${frame.pixelFormat} requires $expected plane(s), got ${frame.planes.size}"
         }
@@ -210,6 +218,15 @@ class Yuv420Reader(
             }
             require(frame.planes[0].rowStride >= frame.width) {
                 "NV21 rowStride must be at least the frame width"
+            }
+        } else if (frame.pixelFormat == PixelFormat.YUYV) {
+            require(frame.width % 2 == 0) { "YUYV requires an even frame width" }
+            require(frame.planes[0].pixelStride == 2) {
+                "YUYV pixelStride must be 2"
+            }
+            require(frame.width <= Int.MAX_VALUE / 2 &&
+                frame.planes[0].rowStride >= frame.width * 2) {
+                "YUYV rowStride must be at least width * 2"
             }
         } else {
             require(frame.planes[0].rowStride >= frame.width) {

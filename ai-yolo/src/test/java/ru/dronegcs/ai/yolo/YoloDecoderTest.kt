@@ -184,6 +184,36 @@ class YoloDecoderTest {
         assertEquals(1f, box.bottom, 0.001f)
     }
 
+
+    @Test
+    fun appliesCanonicalVisDroneGroupsToBothTrackerAndRecoveryNms() {
+        val values = FloatArray(2 * 14)
+        values[0] = 50f
+        values[1] = 50f
+        values[2] = 40f
+        values[3] = 40f
+        values[4] = 0.95f // pedestrian
+        values[14] = 51f
+        values[15] = 50f
+        values[16] = 40f
+        values[17] = 40f
+        values[18 + 1] = 0.90f // people
+        val profile = YoloDecoder(
+            YoloDecoderConfig(
+                classCount = 10,
+                classNames = VisDroneLabels.names,
+                confidenceThreshold = 0.25f,
+                candidateConfidenceThreshold = 0.065f,
+                classGroupIds = VisDroneLabels.canonicalGroupIds,
+            ),
+        ).decodeProfiled(tensor(intArrayOf(1, 2, 14), values), transform)
+
+        assertEquals(1, profile.trackerCandidates.size)
+        assertEquals(1, profile.recoveryCandidates.size)
+        assertEquals(0, profile.trackerCandidates.single().classId)
+        assertEquals("pedestrian", profile.trackerCandidates.single().label)
+    }
+
     @Test
     fun nmsCanBeClassAgnosticAndHonorsMaximum() {
         val first = detection(0, 0.9f)

@@ -4,546 +4,397 @@ import android.content.Context
 import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
-import ru.dronegcs.ai.backend.litert.CocoLabels
-import ru.dronegcs.ai.core.Detection
-import ru.dronegcs.ai.preprocess.LetterboxTransform
-import ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor
-import ru.dronegcs.ai.yolo.YoloBoxFormat
-import ru.dronegcs.ai.yolo.YoloCoordinateUnits
-import ru.dronegcs.ai.yolo.YoloDecoder
-import ru.dronegcs.ai.yolo.YoloDecoderConfig
-import ru.dronegcs.ai.yolo.YoloOutputLayout
-import ru.dronegcs.ai.yolo.YoloOutputTensor
-import ru.dronegcs.ai.yolo.YoloScoreActivation
-import ru.dronegcs.ai.yolo.YoloScoreFormat
+import ru.dronegcs.VisDroneModelStore
+import ru.dronegcs.ai.backend.litert.VisDroneDetector
+import ru.dronegcs.ai.core.FramePlane
+import ru.dronegcs.ai.core.PixelFormat
+import ru.dronegcs.ai.core.VideoFrame
 import java.io.File
+import java.nio.ByteBuffer
 import java.util.Locale
-import java.util.zip.CRC32
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.roundToInt
-import kotlin.math.sqrt
+import kotlin.math.sin
 
 /**
- * Runs the real detector-native P3 -> Rust tracker path on identical source frames.
- * Test Lab only: production detector, capture and guidance paths are not touched.
+ * Real VisDrone HTP detector + shared Production Rust tracker over the intersection
+ * clip. Only camera motion is synthetic; detections are never injected.
  */
 internal object UltralyticsTrackerVideoBenchmark {
-    private const val CLASS_COUNT = 80
-    private const val MAX_DETECTIONS = 100
-    private data class Profile(val name:String,val asset:String,val inputSize:Int,val candidates:Int,val p3Type:String)
-    private val profiles = listOf(
-        Profile("YOLO26n-FP32-960","yolo26n-960-ultralytics-tracker.tflite",960,18_900,"FP32"),
-        Profile("YOLO26n-FP32-1280","yolo26n-1280-ultralytics-tracker.tflite",1280,33_600,"FP32"),
-        Profile("YOLO26n-W8A8-960","yolo26n-960-w8a8-ultralytics-tracker.tflite",960,18_900,"INT8"),
-        Profile("YOLO26n-W8A8-1280","yolo26n-1280-w8a8-ultralytics-tracker.tflite",1280,33_600,"INT8"),
+    private const val WARMUP = 8
+    private const val MEASURE = 80
+
+    private data class Pose(
+        val scale: Double, val angle: Double, val shiftX: Double, val shiftY: Double,
+        val width: Int, val height: Int,
+    ) {
+        private val a = scale * cos(angle)
+        private val b = scale * sin(angle)
+        private val tx = width * .5 + shiftX - a * width * .5 + b * height * .5
+        private val ty = height * .5 + shiftY - b * width * .5 - a * height * .5
+
+        fun inverse(x: Double, y: Double): Pair<Double, Double> {
+            val dx = x - tx
+            val dy = y - ty
+            val d = a * a + b * b
+            return ((a * dx + b * dy) / d) to ((-b * dx + a * dy) / d)
+        }
+
+        fun delta(previous: Pose): DoubleArray {
+            val ratio = scale / previous.scale
+            val da = ratio * cos(angle - previous.angle)
+            val db = ratio * sin(angle - previous.angle)
+            val pa = previous.scale * cos(previous.angle)
+            val pb = previous.scale * sin(previous.angle)
+            val ptx = width * .5 + previous.shiftX - pa * width * .5 + pb * height * .5
+            val pty = height * .5 + previous.shiftY - pb * width * .5 - pa * height * .5
+            return doubleArrayOf(
+                hypot(da, db), atan2(db, da) * 180.0 / PI,
+                tx - (da * ptx - db * pty), ty - (db * ptx + da * pty),
+            )
+        }
+    }
+
+    private data class Scenario(val name: String, val pose: (Int, Int, Int) -> Pose)
+    private data class Summary(
+        val name: String, val frames: Int, val observations: Int,
+        val uniqueTracks: Int, val reappeared: Int, val noTrackFrames: Int,
+        val times: List<Double>, val gmcTimes: List<Double>,
     )
 
-    private data class TrackLife(
-        val firstFrame: Int,
-        var lastFrame: Int,
-        var observedFrames: Int,
-        var gapCount: Int,
-        var maxGapFrames: Int,
-        val classId: Int,
+    private data class GpuGmcEvidence(
+        val wallMs: Double,
+        val stageTimestamps: String,
+        val dispatches: String,
     )
 
-    private data class PassResult(
-        val model: String,
-        val checksums: List<Long>,
-        val ptsNs: List<Long>,
-        val csvRows: List<String>,
-        val inputSize: Int,
-        val htpRunMs: List<Double>,
-        val decodeMs: List<Double>,
-        val p3LockMs: List<Double>,
-        val p3SampleMs: List<Double>,
-        val trackerMs: List<Double>,
-        val gmcMs: List<Double>,
-        val gmcValidFlow: List<Double>,
-        val gmcSuppressedFrames: Int,
-        val detections: Long,
-        val trackedDetections: Long,
-        val lives: Map<Long, TrackLife>,
-        val maxActive: Int,
-        val channels: Int,
-        val initMs: Double,
-        val finalThermal: Int,
-    )
-
-    private class BenchmarkStop(message: String) : RuntimeException(message)
-
-    private val decoder = YoloDecoder(
-        YoloDecoderConfig(
-            classCount = CLASS_COUNT,
-            classNames = CocoLabels.names,
-            outputLayout = YoloOutputLayout.CHANNELS_FIRST,
-            boxFormat = YoloBoxFormat.CENTER_XY_WIDTH_HEIGHT,
-            scoreFormat = YoloScoreFormat.CLASS_SCORES_ONLY,
-            scoreActivation = YoloScoreActivation.NONE,
-            coordinateUnits = YoloCoordinateUnits.NORMALIZED,
-            confidenceThreshold = 0.25f,
-            candidateConfidenceThreshold = 0.065f,
-            iouThreshold = 0.45f,
-            maxDetections = MAX_DETECTIONS,
-            classAwareNms = true,
-        )
+    private val scenarios = listOf(
+        Scenario("static-baseline") { _, w, h -> Pose(1.0, 0.0, 0.0, 0.0, w, h) },
+        Scenario("pan-sweep") { f, w, h -> Pose(1.0, 0.0, 55.0 * sin(f * .055), 18.0 * sin(f * .035), w, h) },
+        Scenario("yaw-roll") { f, w, h -> Pose(1.0, Math.toRadians(f * .12), 0.0, 0.0, w, h) },
+        Scenario("zoom-in") { f, w, h -> Pose(1.0 + f * .0015, 0.0, 0.0, 0.0, w, h) },
+        Scenario("combined-maneuver") { f, w, h ->
+            Pose(1.0 + f * .001 + .008 * sin(f * .07),
+                Math.toRadians(f * .07 + .8 * sin(f * .06)),
+                f * 1.1 + 12.0 * sin(f * .08), f * .4 + 8.0 * sin(f * .05), w, h)
+        },
+        Scenario("jitter-reversal") { f, w, h ->
+            Pose(1.0 + .012 * sin(f * .11), Math.toRadians(1.4 * sin(f * .15)),
+                28.0 * sin(f * .22), 14.0 * sin(f * .17), w, h)
+        },
     )
 
     fun run(context: Context, shouldStop: () -> Boolean): TestOutcome {
-        if (!VulkanYuvPreprocessor.deviceInfo().startsWith("READY | ")) {
-            return TestOutcome(TestStatus.SKIP, "Vulkan unavailable; real P3 tracker test requires the shared Vulkan preprocessor")
+        val model = VisDroneModelStore.modelFile(context)
+        if (!model.isFile || model.length() == 0L) {
+            return TestOutcome(TestStatus.SKIP, "Import the SHA-256-verified VisDrone YOLO26s 1024 .tflite model first.")
         }
         val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-        val expectedChecksums = mutableListOf<Long>()
-        val results = mutableListOf<PassResult>()
-        val outputFile = File(context.filesDir, "ultralytics-tracker-video.csv")
-        outputFile.delete()
+        if (thermal(power) >= 3) {
+            return TestOutcome(TestStatus.SKIP, "Thermal guard before video benchmark: " + thermalName(thermal(power)))
+        }
+        val csvFile = File(context.filesDir, "ultralytics-tracker-video.csv")
+        val summaries = ArrayList<Summary>()
+        var totalObservations = 0
+        var totalFrames = 0
         try {
-            profiles.forEachIndexed { modelIndex, profile ->
-                if (shouldStop()) throw BenchmarkStop("Cancelled before ${profile.name}")
-                val result = runModel(context, power, profile, modelIndex + 1,
-                    if (modelIndex == 0) null else expectedChecksums, shouldStop)
-                if (modelIndex == 0) expectedChecksums += result.checksums
-                results += result
-                if (result.finalThermal >= 3) throw BenchmarkStop("Thermal stop after ${profile.name}: ${thermalName(result.finalThermal)}")
+            VisDroneDetector(model.absolutePath, context.applicationInfo.nativeLibraryDir).use { detector ->
+                detector.initialize()
+                csvFile.bufferedWriter().use { writer ->
+                    writer.appendLine(
+                        "scenario,frame,pts_ms,video_decode_ms,warp_ms,detector_ms,inference_ms,frame_age_ms,htp_prep_ms,htp_write_ms," +
+                            "htp_run_ms,htp_read_ms,decode_ms,decoder_candidates,above_floor,tracker_candidates," +
+                            "recovery_candidates,p3_descriptors,gmc_valid_pairs,gmc_wall_ms,gmc_gpu_stage_timestamps,gmc_dispatches," +
+                            "thermal,track_event,track_id," +
+                            "source_class_id,source_class,canonical_class_id,source_class_history,confidence," +
+                            "left,top,right,bottom,camera_scale,camera_angle_deg,camera_shift_x,camera_shift_y," +
+                            "gt_delta_scale,gt_delta_angle_deg,gt_delta_tx,gt_delta_ty,observed_track_age_frames,gap_frames_since_previous_observation,diagnostics_raw"
+                    )
+                    scenarios.forEachIndexed { index, scenario ->
+                        if (shouldStop()) throw IllegalStateException("Cancelled before " + scenario.name)
+                        if (thermal(power) >= 3) throw IllegalStateException(
+                            "Thermal guard before " + scenario.name + ": " + thermalName(thermal(power)),
+                        )
+                        detector.resetTrackingState()
+                        val summary = runScenario(context, power, detector, scenario, index, writer, shouldStop)
+                        summaries += summary
+                        totalObservations += summary.observations
+                        totalFrames += summary.frames
+                    }
+                }
             }
-            check(results.size == profiles.size)
-            results.drop(1).forEach { pass ->
-                check(pass.checksums == results.first().checksums) { "${pass.model} frame CRC32 mismatch" }
-                check(pass.ptsNs == results.first().ptsNs) { "${pass.model} source PTS mismatch" }
-            }
-            outputFile.bufferedWriter().use { writer ->
-                writer.appendLine("model,input_size,row_type,frame_index,pts_ns,frame_crc32,detections_count,tracked_count,detection_index,track_id,class_id,class,confidence,left_px,top_px,right_px,bottom_px,htp_ms,decode_ms,p3_lock_ms,p3_sample_ms,tracker_ms,gmc_ms,gmc_valid_flow,gmc_gpu_stage_ms")
-                results.forEach { pass -> pass.csvRows.forEach(writer::appendLine) }
-            }
-            val report = results.joinToString("\n") { pass ->
-                val durations = pass.lives.values.map { it.lastFrame - it.firstFrame + 1 }
-                "model=${pass.model}; input=${pass.inputSize}; initMs=${fmt(pass.initMs)}; p3Channels=${pass.channels}; " +
-                    "frames=${pass.checksums.size}; detections=${pass.detections}; trackedDetections=${pass.trackedDetections}; " +
-                    "uniqueTrackIds=${pass.lives.size}; maxSimultaneousTracks=${pass.maxActive}; " +
-                    "trackGapCount=${pass.lives.values.sumOf { it.gapCount }}; maxTrackGapFrames=${pass.lives.values.maxOfOrNull { it.maxGapFrames } ?: 0}; " +
-                    "trackSpanFrames[p50/p95/max]=${stats(durations.map(Int::toDouble))}; " +
-                    "HTPRunMs[p50/p95/max]=${stats(pass.htpRunMs)}; " +
-                    "YOLODecodeWallMs[p50/p95/max]=${stats(pass.decodeMs)}; " +
-                    "P3LockMs[p50/p95/max]=${stats(pass.p3LockMs)}; " +
-                    "P3SampleWallMs[p50/p95/max]=${stats(pass.p3SampleMs)}; " +
-                    "TrackerUpdateMs[p50/p95/max]=${stats(pass.trackerMs)}; " +
-                    "VulkanGmcMs[p50/p95/max]=${stats(pass.gmcMs)}; " +
-                    "GmcValidLK[p50/p95/max]=${stats(pass.gmcValidFlow)}; gmcSuppressedFrames=${pass.gmcSuppressedFrames}; " +
-                    "thermalEnd=${thermalName(pass.finalThermal)}"
+            val details = summaries.joinToString(" | ") { s ->
+                s.name + ": frames=" + s.frames + "; observations=" + s.observations +
+                    "; uniqueTracks=" + s.uniqueTracks + "; reappeared=" + s.reappeared +
+                    "; noTrackFrames=" + s.noTrackFrames + "; detector p50/p95/p99/max=" + stats(s.times) +
+                    " ms; GPU-GMC wall p50/p95/p99/max=" + stats(s.gmcTimes) + " ms"
             }
             return TestOutcome(
-                TestStatus.PASS,
-                "benchmark=full-video-five-profile-HTP-P3-UltralyticsTracker; source=testvideo-v1.mp4; " +
-                    "sameFrames=yes; samePTS=yes; frameCRC32=matched; warmup=none; " +
-                    "profiles=YOLO26n-FP32-960|YOLO26n-FP32-1280|YOLO26n-W8A8-960|YOLO26n-W8A8-1280; " +
-                    "transport=FastRPC-one-copy; P3=four-point-256-f32-after-INT8-dequantization; " +
-                    "tracker=Ultralytics-pinned-Rust-no-separate-ReID; cameraMotionWarp=Vulkan-GPU-pyramid+corners+LK-to-CPU-RANSAC; no-CPU-GMC-fallback; suppress-invalid-flow-frames; lowScoreNms=0.065; recoveryNms=0.8/max300; " +
-                    "csv=ultralytics-tracker-video.csv (Test Lab files)\n$report",
+                if (totalObservations > 0) TestStatus.PASS else TestStatus.FAIL,
+                "VISDRONE_VIRTUAL_CAMERA device=" + Build.MODEL +
+                    "; source=testvideo-v1.mp4 (verified Testvideo release); detector=VisDrone-YOLO26s/1024/FP32/HTP; " +
+                    "tracker=shared-Production-Rust; camera=known-ground-truth; warmup=" + WARMUP +
+                    "; measured=" + MEASURE + "/scenario; scenarios=" + scenarios.joinToString("|") { it.name } +
+                    "; frames=" + totalFrames + "; trackObservations=" + totalObservations +
+                    "; videoSha256=5fde84dc63832eb28099b0ed3b690896479feca7ce43d69e339b5fe7c1ea3f42" +
+                    "; objectGroundTruth=not-provided; IDSW/MOTA/IDF1=not-computed; csv=" + csvFile.name + "\n" + details,
             )
-        } catch (stop: BenchmarkStop) {
-            return TestOutcome(TestStatus.SKIP, "${stop.message}\nCompleted models=${results.size}")
         } catch (error: Throwable) {
+            val status = if (
+                shouldStop() ||
+                error.message?.contains("Cancelled") == true ||
+                error.message?.contains("Thermal guard") == true ||
+                error is java.io.IOException
+            ) TestStatus.SKIP else TestStatus.FAIL
             return TestOutcome(
-                if (shouldStop()) TestStatus.SKIP else TestStatus.FAIL,
-                "${error.javaClass.simpleName}: ${error.message}\n" +
-                    error.stackTraceToString().take(5000) +
-                    if (results.isEmpty()) "" else "\nCompleted models:\n" + results.joinToString("\n") { it.model },
+                status,
+                error.javaClass.simpleName + ": " + error.message + "; completed=" +
+                    summaries.size + "/" + scenarios.size + "; partialCSV=" + csvFile.name,
             )
-        } finally {
-            VulkanYuvPreprocessor.shutdown()
         }
     }
 
-    private fun runModel(
-        context: Context,
-        power: PowerManager,
-        profile: Profile,
-        modelIndex: Int,
-        expectedChecksums: List<Long>?,
+    private fun runScenario(
+        context: Context, power: PowerManager, detector: VisDroneDetector,
+        scenario: Scenario, scenarioIndex: Int, writer: java.io.BufferedWriter,
         shouldStop: () -> Boolean,
-    ): PassResult {
-        val modelName = profile.name
-        val inputSize = profile.inputSize
-        val candidates = profile.candidates
-        val modelFile = File(context.cacheDir, profile.asset)
-        if (!modelFile.isFile || modelFile.length() == 0L) {
-            context.assets.open(profile.asset).use { input ->
-                modelFile.outputStream().use { output -> input.copyTo(output) }
-            }
-        }
-
-        var source: VirtualVideoSource? = null
-        var tracker: UltralyticsTrackerSession? = null
-        try {
-            TestLabProgress.report(
-                "$modelName · HTP + P3 + Tracker",
-                "FastRPC one-copy · HTP BURST · VTCM MAX · P3 ${profile.p3Type}",
-                modelIndex,
-                profiles.size,
-                0,
-                0,
-            )
-            val initStarted = SystemClock.elapsedRealtimeNanos()
-            val initReport = VulkanYuvPreprocessor.initializeFastRpcReducedCopyHtpSessionWithP3(
-                modelPath = modelFile.absolutePath,
-                nativeLibraryDir = context.applicationInfo.nativeLibraryDir,
-                inputSize = inputSize,
-                vtcmSizeMb = -1,
-            )
-            val initMs = elapsedMs(initStarted)
-            check(
-                initReport.startsWith("PASS | ") &&
-                    initReport.contains("nonCpuFullyAccelerated=yes") &&
-                    initReport.contains("inputType=FastRPC") &&
-                    initReport.contains("htpPerformanceMode=BURST") &&
-                    initReport.contains("vtcmSizeMb=MAX") &&
-                    initReport.contains("requireFastRpc=yes") &&
-                    initReport.contains("p3Enabled=yes")
-            ) { "$modelName P3 HTP initialization not proven: $initReport" }
-            val p3Type = Regex("p3Quantization=([A-Z0-9]+)").find(initReport)?.groupValues?.get(1)
-                ?: error("$modelName P3 quantization missing: $initReport")
-            check(p3Type == profile.p3Type) { "$modelName expected P3 ${profile.p3Type}, got $p3Type" }
-            check(initReport.contains("p3Grid=${inputSize/8}x${inputSize/8}")) { "$modelName P3 grid mismatch: $initReport" }
-            if (p3Type == "INT8") {
-                val scale = Regex("p3Scale=([0-9.eE+-]+)").find(initReport)?.groupValues?.get(1)?.toDoubleOrNull()
-                    ?: error("INT8 P3 scale missing")
-                val zero = Regex("p3ZeroPoint=(-?\\d+)").find(initReport)?.groupValues?.get(1)?.toIntOrNull()
-                    ?: error("INT8 P3 zero point missing")
-                check(scale > 0.0 && scale.isFinite() && zero in -128..127) { "Invalid INT8 P3 quantization" }
-            }
-            val channels = Regex("p3Channels=(\\d+)").find(initReport)
-                ?.groupValues?.get(1)?.toIntOrNull()
-                ?: error("$modelName P3 channel count missing: $initReport")
-            check(channels == 64) { "Ultralytics tracker requires 64 P3 channels, got $channels" }
-
-            source = VirtualVideoSource(context)
-            tracker = UltralyticsTrackerSession()
-            val output = FloatArray((CLASS_COUNT + 4) * candidates)
-            val shape = intArrayOf(1, CLASS_COUNT + 4, candidates)
-            val checksums = ArrayList<Long>()
-            val ptsValues = ArrayList<Long>()
-            val csvRows = ArrayList<String>()
-            val htpRunTimes = ArrayList<Double>()
-            val decodeTimes = ArrayList<Double>()
-            val p3LockTimes = ArrayList<Double>()
-            val p3SampleTimes = ArrayList<Double>()
-            val trackerTimes = ArrayList<Double>()
-            val gmcTimes = ArrayList<Double>()
-            val gmcFlowCounts = ArrayList<Double>()
-            var gmcSuppressedFrames = 0
-            var gmcHistoryPrimed = false
-            val gmcFlowOutput = FloatArray(2000)
-            val lives = linkedMapOf<Long, TrackLife>()
-            var detectionTotal = 0L
-            var trackedTotal = 0L
-            var maxActive = 0
-            var measuredFrame = 0
-
-            while (true) {
-                if (shouldStop()) throw BenchmarkStop("Cancelled during $modelName at decoded frame ${checksums.size}")
-                val thermal = thermalStatus(power)
-                if (thermal >= 3) throw BenchmarkStop("Thermal stop during $modelName at frame ${checksums.size}: ${thermalName(thermal)}")
-                val frame = source.nextFrameOrNull() ?: break
+    ): Summary {
+        val times = ArrayList<Double>(MEASURE)
+        val gmcTimes = ArrayList<Double>(MEASURE)
+        val lastSeen = HashMap<Long, Int>()
+        val firstSeen = HashMap<Long, Int>()
+        var observations = 0
+        var reappeared = 0
+        var noTrackFrames = 0
+        var measured = 0
+        VirtualVideoSource(context).use { source ->
+            var previous: Pose? = null
+            for (frameNo in 0 until WARMUP + MEASURE) {
+                if (shouldStop()) throw IllegalStateException("Cancelled in " + scenario.name)
+                val thermalStatus = thermal(power)
+                if (thermalStatus >= 3) throw IllegalStateException(
+                    "Thermal guard in " + scenario.name + " frame=" + frameNo + ": " + thermalName(thermalStatus),
+                )
+                val videoDecodeStarted = SystemClock.elapsedRealtimeNanos()
+                val decoded = source.nextFrameOrNull()
+                    ?: throw IllegalStateException("Video ended at frame " + frameNo + " in " + scenario.name)
+                val videoDecodeMs = (SystemClock.elapsedRealtimeNanos() - videoDecodeStarted) / 1_000_000.0
+                require(decoded.width >= 1024 && decoded.height >= 1024) {
+                    "Decoded intersection frame too small for 1024-square input: ${decoded.width}x${decoded.height}"
+                }
+                val pose = scenario.pose(frameNo, decoded.width, decoded.height)
+                val warpStarted = SystemClock.elapsedRealtimeNanos()
+                val warped = warpYuv420(decoded, pose)
+                val warpMs = (SystemClock.elapsedRealtimeNanos() - warpStarted) / 1_000_000.0
+                val result: ru.dronegcs.ai.core.InferenceResult
+                val detectorStarted = SystemClock.elapsedRealtimeNanos()
                 try {
-                    check(frame.pixelFormat == ru.dronegcs.ai.core.PixelFormat.NV21 && frame.planes.size == 1) {
-                        "Tracker benchmark requires packed NV21 frames"
-                    }
-                    val plane = frame.planes.single()
-                    val input = plane.buffer
-                    check(input.isDirect) { "Tracker benchmark NV21 input must be direct" }
-                    val lumaBuffer = input.slice()
-                    val nativeReport = VulkanYuvPreprocessor.runReducedCopyNv21Htp(
-                        input = input,
-                        inputOffset = input.position(),
-                        inputLimit = input.limit(),
-                        rowStride = plane.rowStride,
-                        width = frame.width,
-                        height = frame.height,
-                        rotationDegrees = frame.rotationDegrees,
-                        outputSize = inputSize,
-                        output = output,
-                    )
-                    check(
-                        nativeReport.startsWith("PASS | ") &&
-                            nativeReport.contains("inputType=FastRPC") &&
-                            nativeReport.contains("nonCpuFullyAccelerated=yes") &&
-                            nativeReport.contains("copiesToHtpInput=1")
-                    ) { "$modelName HTP inference failed: $nativeReport" }
-
-                    val htpRunMs = parseMetric(nativeReport, "run")
-                    val decodeStarted = SystemClock.elapsedRealtimeNanos()
-                    val decoded = decoder.decodeProfiled(
-                        YoloOutputTensor(shape, output),
-                        transform(frame.width, frame.height, frame.rotationDegrees, inputSize),
-                    )
-                    val detections = decoded.trackerCandidates.take(MAX_DETECTIONS)
-                    val decodeMs = elapsedMs(decodeStarted)
-                    val features: FloatArray
-                    val p3LockMs: Double
-                    val p3SampleMs: Double
-                    if (detections.isEmpty()) {
-                        features = FloatArray(0)
-                        p3LockMs = 0.0
-                        p3SampleMs = 0.0
-                    } else {
-                        val points = samplePoints(detections, frame.width, frame.height, frame.rotationDegrees, inputSize)
-                        features = FloatArray(detections.size * 4 * channels)
-                        val sampleStarted = SystemClock.elapsedRealtimeNanos()
-                        val sampleReport = VulkanYuvPreprocessor.sampleP3Features(points, features)
-                        p3SampleMs = elapsedMs(sampleStarted)
-                        check(sampleReport.startsWith("PASS | ")) { "$modelName P3 sample failed: $sampleReport" }
-                        check(features.size == detections.size * 256 && features.all(Float::isFinite)) {
-                            "$modelName produced invalid row-aligned P3 descriptors"
+                    result = detector.detect(warped)
+                } finally {
+                    warped.close()
+                    decoded.close()
+                }
+                val detectorMs = (SystemClock.elapsedRealtimeNanos() - detectorStarted) / 1_000_000.0
+                val diagnostics = result.diagnostics.orEmpty()
+                val gpuGmc = requireGpuGmcEvidence(diagnostics, frameNo)
+                if (frameNo >= WARMUP) {
+                    measured++
+                    times += detectorMs
+                    gmcTimes += gpuGmc.wallMs
+                    val delta = previous?.let { pose.delta(it) }
+                    val rows = if (result.detections.isEmpty()) listOf(null) else result.detections
+                    if (result.detections.isEmpty()) noTrackFrames++
+                    rows.forEach { detection ->
+                        val trackId = detection?.trackId
+                        val priorFrame = trackId?.let { lastSeen.put(it, frameNo) }
+                        val firstFrame = trackId?.let { firstSeen.putIfAbsent(it, frameNo) ?: frameNo }
+                        val observedAge = if (firstFrame != null) frameNo - firstFrame + 1 else null
+                        val gapFrames = if (priorFrame != null) (frameNo - priorFrame - 1).coerceAtLeast(0) else null
+                        val event = if (trackId == null) "NO_TRACK" else {
+                            observations++
+                            when {
+                                priorFrame == null -> "NEW"
+                                priorFrame == frameNo - 1 -> "CONTINUED"
+                                else -> { reappeared++; "REAPPEARED" }
+                            }
                         }
-                        normalizeUltralyticsFeatureVectors(features, channels)
-                        p3LockMs = parseMetric(sampleReport, "p3LockMs")
-                    }
-
-                    val gmcStarted = SystemClock.elapsedRealtimeNanos()
-                    val gmcResult = VulkanYuvPreprocessor.processGmcFrameDirect(
-                        luma = lumaBuffer,
-                        offset = lumaBuffer.position(),
-                        limit = lumaBuffer.limit(),
-                        rowStride = plane.rowStride,
-                        width = frame.width,
-                        height = frame.height,
-                        flowOutput = gmcFlowOutput,
-                    )
-                    val gmcMs = elapsedMs(gmcStarted)
-                    val gmcGpuStages = VulkanYuvPreprocessor.gmcTimingInfo().replace(',', '|')
-                    check(gmcResult >= 0) { "Vulkan GPU GMC failed: ${VulkanYuvPreprocessor.gmcStatus()}" }
-                    val gmcValidFlowCount = (0 until 400).count { gmcFlowOutput[it * 5 + 4] > 0.5f }
-                    val hadGmcHistory = gmcHistoryPrimed
-                    val gmcSuppressed = hadGmcHistory && gmcValidFlowCount <= 4
-                    if (gmcSuppressed) {
-                        gmcSuppressedFrames++
-                        VulkanYuvPreprocessor.resetGmcHistory()
-                        tracker?.reset()
-                        gmcHistoryPrimed = false
-                    } else {
-                        gmcHistoryPrimed = true
-                    }
-                    val gmcFlowForTracker = if (hadGmcHistory && !gmcSuppressed) gmcFlowOutput else FloatArray(0)
-
-                    val trackedStarted = SystemClock.elapsedRealtimeNanos()
-                    val tracked = if (gmcSuppressed) {
-                        emptyList()
-                    } else {
-                        checkNotNull(tracker).update(
-                            ptsNs = frame.timestampNs,
-                            frameWidth = frame.width,
-                            frameHeight = frame.height,
-                            detections = detections,
-                            recoveryCandidates = decoded.recoveryCandidates,
-                            p3Descriptors = features,
-                            gmcFlowRows = gmcFlowForTracker,
+                        writer.appendLine(
+                            listOf(
+                                csv(scenario.name), (frameNo - WARMUP).toString(),
+                                fmt(decoded.timestampNs / 1_000_000.0), fmt(videoDecodeMs), fmt(warpMs), fmt(detectorMs),
+                                fmt((result.inferenceCompletedNs - result.inferenceStartedNs) / 1_000_000.0),
+                                if (result.frameReceivedNs > 0L) fmt((result.inferenceCompletedNs - result.frameReceivedNs) / 1_000_000.0) else "",
+                                metric(diagnostics, "prep"), metric(diagnostics, "write"),
+                                metric(diagnostics, "run"), metric(diagnostics, "read"),
+                                metric(diagnostics, "decodeMs"), metric(diagnostics, "decoderCandidates"),
+                                metric(diagnostics, "aboveFloor"), metric(diagnostics, "trackerCandidates"),
+                                metric(diagnostics, "recoveryCandidates"), metric(diagnostics, "p3Descriptors"),
+                                metric(diagnostics, "gmcValidPairs"), fmt(gpuGmc.wallMs),
+                                csv(gpuGmc.stageTimestamps), csv(gpuGmc.dispatches),
+                                thermalStatus.toString(), event, trackId?.toString().orEmpty(), detection?.classId?.toString().orEmpty(),
+                                csv(detection?.label.orEmpty()), detection?.canonicalClassId?.toString().orEmpty(),
+                                csv(detection?.sourceClassHistory?.joinToString("|").orEmpty()),
+                                detection?.confidence?.let(::fmt).orEmpty(),
+                                detection?.box?.left?.let(::fmt).orEmpty(), detection?.box?.top?.let(::fmt).orEmpty(),
+                                detection?.box?.right?.let(::fmt).orEmpty(), detection?.box?.bottom?.let(::fmt).orEmpty(),
+                                fmt(pose.scale), fmt(Math.toDegrees(pose.angle)), fmt(pose.shiftX), fmt(pose.shiftY),
+                                delta?.get(0)?.let(::fmt).orEmpty(), delta?.get(1)?.let(::fmt).orEmpty(),
+                                delta?.get(2)?.let(::fmt).orEmpty(), delta?.get(3)?.let(::fmt).orEmpty(),
+                                observedAge?.toString().orEmpty(), gapFrames?.toString().orEmpty(),
+                                csv(diagnostics),
+                            ).joinToString(","),
                         )
                     }
-                    val trackerMs = elapsedMs(trackedStarted)
-
-                    val checksum = frameChecksum(frame)
-                        if (expectedChecksums != null) {
-                            val expected = expectedChecksums[measuredFrame]
-                            check(checksum == expected) {
-                                "Same-frame replay mismatch at $measuredFrame: CRC32 $checksum vs $expected"
-                            }
-                        }
-                        checksums += checksum
-                        ptsValues += frame.timestampNs
-                        htpRunTimes += htpRunMs
-                        decodeTimes += decodeMs
-                        p3LockTimes += p3LockMs
-                        p3SampleTimes += p3SampleMs
-                        trackerTimes += trackerMs
-                        gmcTimes += gmcMs
-                        gmcFlowCounts += gmcValidFlowCount.toDouble()
-                        detectionTotal += detections.size
-                        trackedTotal += tracked.size
-                        maxActive = maxOf(maxActive, tracked.size)
-                        tracked.forEach { item ->
-                            val life = lives[item.trackId]
-                            if (life == null) {
-                                lives[item.trackId] = TrackLife(measuredFrame, measuredFrame, 1, 0, 0, item.classId)
-                            } else {
-                                val gap = measuredFrame - life.lastFrame - 1
-                                if (gap > 0) {
-                                    life.gapCount++
-                                    life.maxGapFrames = maxOf(life.maxGapFrames, gap)
-                                }
-                                life.lastFrame = measuredFrame
-                                life.observedFrames++
-                                check(life.classId == item.classId) {
-                                    "Track ${item.trackId} changed class ${life.classId}->${item.classId}"
-                                }
-                            }
-                            val label = CocoLabels.names.getOrNull(item.classId) ?: "class-${item.classId}"
-                            csvRows += listOf(
-                                modelName, inputSize.toString(), "TRACK", measuredFrame.toString(),
-                                frame.timestampNs.toString(), checksum.toString(),
-                                detections.size.toString(), tracked.size.toString(),
-                                item.detectionIndex.toString(),
-                                item.trackId.toString(),
-                                item.classId.toString(),
-                                csv(label),
-                                fmt(item.confidence.toDouble()),
-                                fmt(item.left.toDouble()),
-                                fmt(item.top.toDouble()),
-                                fmt(item.right.toDouble()),
-                                fmt(item.bottom.toDouble()),
-                                fmt(htpRunMs),
-                                fmt(decodeMs),
-                                fmt(p3LockMs),
-                                fmt(p3SampleMs),
-                                fmt(trackerMs),
-                                fmt(gmcMs),
-                                gmcValidFlowCount.toString(),
-                                gmcGpuStages,
-                            ).joinToString(",")
-                        }
-                    csvRows += listOf(
-                        modelName, inputSize.toString(), "FRAME", measuredFrame.toString(),
-                        frame.timestampNs.toString(), checksum.toString(),
-                        detections.size.toString(), tracked.size.toString(),
-                        "", "", "", "", "", "", "", "", "",
-                        fmt(htpRunMs), fmt(decodeMs), fmt(p3LockMs), fmt(p3SampleMs), fmt(trackerMs),
-                        fmt(gmcMs), gmcValidFlowCount.toString(), gmcGpuStages,
-                    ).joinToString(",")
-                    measuredFrame++
-
+                }
+                previous = pose
+                if (frameNo % 4 == 0) {
                     TestLabProgress.report(
-                        "$modelName · HTP + P3 + Tracker",
-                        "detections=${detections.size} · tracks=${tracked.size} · P3=${features.size / 256}×256",
-                        modelIndex,
-                        profiles.size,
-                        measuredFrame,
-                        0,
+                        "VisDrone · " + scenario.name,
+                        "detector=" + fmt(detectorMs) + " ms; tracked=" + result.detections.size +
+                            "; thermal=" + thermalName(thermalStatus),
+                        scenarioIndex + 1, scenarios.size, frameNo + 1, WARMUP + MEASURE,
                     )
-                } finally {
-                    frame.close()
                 }
             }
-            check(checksums.isNotEmpty()) { "$modelName decoded no frames" }
-            check(checksums.size == ptsValues.size && checksums.size == htpRunTimes.size) { "$modelName frame/timing count mismatch" }
-            return PassResult(
-                modelName, checksums, ptsValues, csvRows, inputSize, htpRunTimes, decodeTimes, p3LockTimes, p3SampleTimes,
-                trackerTimes, gmcTimes, gmcFlowCounts, gmcSuppressedFrames,
-                detectionTotal, trackedTotal, lives, maxActive, channels, initMs, thermalStatus(power),
+        }
+        return Summary(scenario.name, measured, observations, lastSeen.size, reappeared, noTrackFrames, times, gmcTimes)
+    }
+
+    /**
+     * Require proof from the completed Vulkan GMC submission for every decoded frame.
+     * READY/device inventory is deliberately insufficient: this checks queue submit,
+     * fence completion, GPU timestamps and the actual per-stage dispatch counters.
+     */
+    private fun requireGpuGmcEvidence(diagnostics: String, frameNo: Int): GpuGmcEvidence {
+        val timing = diagnostics.substringAfter("gmcGpuStages=", "")
+            .substringBefore("; decodeStagesMs=").trim()
+        check(timing.startsWith("gpuSubmit=ok;gpuFence=signaled;gpuTimestampMs=")) {
+            "Frame $frameNo has no completed Vulkan GMC submission/fence: $timing"
+        }
+        check(!timing.contains("unsupported") && !timing.contains("read-failed") &&
+            !timing.contains("gpuTimestamp=failed")) {
+            "Frame $frameNo has invalid Vulkan GMC timestamp evidence: $timing"
+        }
+        val timestampText = timing.substringAfter(";gpuTimestampMs=", "").substringBefore(";dispatches=")
+        val dispatchText = timing.substringAfter(";dispatches=", "")
+        check(timestampText.isNotBlank() && dispatchText.isNotBlank()) {
+            "Frame $frameNo is missing Vulkan GMC timestamp/dispatch payload: $timing"
+        }
+        val dispatchCounts = dispatchText.split(",").mapNotNull { item ->
+            val parts = item.split(":", limit = 2)
+            if (parts.size == 2) parts[0] to parts[1].toIntOrNull() else null
+        }.toMap()
+        val requiredStages = mutableListOf("half", "cornerResponse", "compact", "sort", "select", "pyramid", "scharr")
+        if (frameNo > 0) requiredStages += "lk"
+        requiredStages.forEach { stage ->
+            check((dispatchCounts[stage] ?: 0) > 0) {
+                "Frame $frameNo Vulkan GMC stage did not dispatch: $stage; $timing"
+            }
+        }
+        val timestampStages = listOf("half", "cornerResponse", "compact", "sorting", "select", "pyramid", "scharr", "lk")
+        timestampStages.forEach { stage ->
+            val stageMs = Regex("(?:^|[,;]|gpuTimestampMs=)" + stage + ":([0-9]+(?:\\.[0-9]+)?)")
+                .find(timing)?.groupValues?.get(1)?.toDoubleOrNull()
+            check(stageMs != null && stageMs >= 0.0) {
+                "Frame $frameNo is missing GPU timestamp for $stage: $timing"
+            }
+        }
+        val wallMs = metric(diagnostics, "gmcWallMs").toDoubleOrNull()
+            ?: error("Frame $frameNo is missing GMC wall time: $diagnostics")
+        return GpuGmcEvidence(wallMs, timestampText, dispatchText)
+    }
+
+    /**
+     * Apply the known virtual camera transform independently to native Y, U and
+     * V planes. No NV21 packing, unpacking or Bitmap conversion is involved.
+     */
+    private fun warpYuv420(input: VideoFrame, pose: Pose): VideoFrame {
+        require(input.pixelFormat == PixelFormat.YUV_420_888 && input.planes.size == 3) {
+            "Virtual camera expects native YUV_420_888 input"
+        }
+        val y = warpPlane(input.planes[0], input.width, input.height, pose, 1)
+        val u = warpPlane(input.planes[1], input.width / 2, input.height / 2, pose, 2)
+        val v = warpPlane(input.planes[2], input.width / 2, input.height / 2, pose, 2)
+        return object : VideoFrame {
+            override val width = input.width
+            override val height = input.height
+            override val pixelFormat = PixelFormat.YUV_420_888
+            override val timestampNs = input.timestampNs
+            override val receivedAtNs = SystemClock.elapsedRealtimeNanos()
+            override val planes = listOf(
+                FramePlane(y, input.width, 1),
+                FramePlane(u, input.width / 2, 1),
+                FramePlane(v, input.width / 2, 1),
             )
-        } finally {
-            tracker?.close()
-            source?.close()
-            VulkanYuvPreprocessor.shutdown()
+            override fun close() = Unit
         }
     }
 
-    private fun samplePoints(detections: List<Detection>, width: Int, height: Int, rotationDegrees: Int, inputSize: Int): FloatArray {
-        val rotation = ((rotationDegrees % 360) + 360) % 360
-        val sourceWidth = if (rotation == 90 || rotation == 270) height else width
-        val sourceHeight = if (rotation == 90 || rotation == 270) width else height
-        val scale = minOf(inputSize.toFloat() / sourceWidth, inputSize.toFloat() / sourceHeight)
-        val resizedWidth = (sourceWidth * scale).roundToInt().coerceIn(1, inputSize)
-        val resizedHeight = (sourceHeight * scale).roundToInt().coerceIn(1, inputSize)
-        val scaleX = resizedWidth.toFloat() / sourceWidth
-        val scaleY = resizedHeight.toFloat() / sourceHeight
-        val padLeft = ((inputSize - resizedWidth) / 2).toFloat()
-        val padTop = ((inputSize - resizedHeight) / 2).toFloat()
-        val points = FloatArray(detections.size * 8)
-        detections.forEachIndexed { index, detection ->
-            val left = padLeft + detection.box.left * sourceWidth * scaleX
-            val top = padTop + detection.box.top * sourceHeight * scaleY
-            val right = padLeft + detection.box.right * sourceWidth * scaleX
-            val bottom = padTop + detection.box.bottom * sourceHeight * scaleY
-            val xs = floatArrayOf(left + (right - left) * 0.25f, left + (right - left) * 0.75f)
-            val ys = floatArrayOf(top + (bottom - top) * 0.25f, top + (bottom - top) * 0.75f)
-            val offset = index * 8
-            points[offset] = xs[0] / 8f - 0.5f
-            points[offset + 1] = ys[0] / 8f - 0.5f
-            points[offset + 2] = xs[1] / 8f - 0.5f
-            points[offset + 3] = ys[0] / 8f - 0.5f
-            points[offset + 4] = xs[0] / 8f - 0.5f
-            points[offset + 5] = ys[1] / 8f - 0.5f
-            points[offset + 6] = xs[1] / 8f - 0.5f
-            points[offset + 7] = ys[1] / 8f - 0.5f
-        }
-        return points
-    }
-
-    private fun normalizeUltralyticsFeatureVectors(features: FloatArray, channels: Int) {
-        require(channels == 64)
-        val vectorSize = channels * 4
-        require(features.size % vectorSize == 0)
-        var offset = 0
-        while (offset < features.size) {
-            var vectorNorm2 = 0.0
-            for (point in 0 until 4) {
-                var pointNorm2 = 0.0
-                val pointOffset = offset + point * channels
-                for (channel in 0 until channels) {
-                    val value = features[pointOffset + channel].toDouble()
-                    check(value.isFinite())
-                    pointNorm2 += value * value
+    private fun warpPlane(
+        input: FramePlane,
+        planeWidth: Int,
+        planeHeight: Int,
+        pose: Pose,
+        lumaScale: Int,
+    ): ByteBuffer {
+        val source = input.buffer.duplicate()
+        val sourceBase = source.position()
+        val output = ByteBuffer.allocateDirect(planeWidth * planeHeight)
+        for (row in 0 until planeHeight) {
+            for (column in 0 until planeWidth) {
+                val (sourceX, sourceY) = pose.inverse(
+                    (column * lumaScale).toDouble(),
+                    (row * lumaScale).toDouble(),
+                )
+                val x = (sourceX / lumaScale).roundToInt()
+                val y = (sourceY / lumaScale).roundToInt()
+                val value = if (x in 0 until planeWidth && y in 0 until planeHeight) {
+                    source.get(sourceBase + y * input.rowStride + x * input.pixelStride)
+                } else if (lumaScale == 1) {
+                    16.toByte()
+                } else {
+                    128.toByte()
                 }
-                check(pointNorm2 == 0.0 || kotlin.math.abs(sqrt(pointNorm2) - 1.0) < 0.02) {
-                    "P3 point descriptor is not normalized: ${sqrt(pointNorm2)}"
-                }
-                vectorNorm2 += pointNorm2
+                output.put(row * planeWidth + column, value)
             }
-            val vectorNorm = sqrt(vectorNorm2)
-            if (vectorNorm > 1e-12) {
-                for (index in 0 until vectorSize) {
-                    features[offset + index] = (features[offset + index] / vectorNorm).toFloat()
-                }
-            }
-            offset += vectorSize
         }
+        output.position(0)
+        output.limit(output.capacity())
+        return output
     }
 
-    private fun transform(width: Int, height: Int, rotationDegrees: Int, inputSize: Int): LetterboxTransform {
-        val rotation = ((rotationDegrees % 360) + 360) % 360
-        require(rotation == 0 || rotation == 90 || rotation == 180 || rotation == 270)
-        val sourceWidth = if (rotation == 90 || rotation == 270) height else width
-        val sourceHeight = if (rotation == 90 || rotation == 270) width else height
-        val scale = minOf(inputSize.toFloat() / sourceWidth, inputSize.toFloat() / sourceHeight)
-        val resizedWidth = (sourceWidth * scale).roundToInt().coerceIn(1, inputSize)
-        val resizedHeight = (sourceHeight * scale).roundToInt().coerceIn(1, inputSize)
-        return LetterboxTransform(
-            sourceWidth, sourceHeight, inputSize, inputSize, resizedWidth, resizedHeight,
-            resizedWidth.toFloat() / sourceWidth, resizedHeight.toFloat() / sourceHeight,
-            (inputSize - resizedWidth) / 2, (inputSize - resizedHeight) / 2,
-        )
+    private fun metric(text: String, key: String): String {
+        val aliases = when (key) {
+            "prep" -> "prep|prepMs|preprocessMs"
+            "write" -> "write|writeMs"
+            "run" -> "run|runMs|htpRunMs"
+            "read" -> "read|readMs"
+            else -> Regex.escape(key)
+        }
+        return Regex("(?:^|[;,])\\s*(?:$aliases)=([0-9]+(?:\\.[0-9]+)?)")
+            .find(text)?.groupValues?.get(1).orEmpty()
     }
 
-    private fun frameChecksum(frame: ru.dronegcs.ai.core.VideoFrame): Long {
-        val buffer = frame.planes.single().buffer.duplicate()
-        val bytes = ByteArray(buffer.remaining())
-        buffer.get(bytes)
-        return CRC32().apply { update(bytes) }.value
-    }
-
-    private fun parseMetric(report: String, key: String): Double =
-        Regex("$key=([0-9.]+)").find(report)?.groupValues?.get(1)?.toDoubleOrNull()
-            ?: error("Missing $key in P3 sampling report: $report")
-
-    private fun thermalStatus(power: PowerManager) =
+    private fun thermal(power: PowerManager) =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) power.currentThermalStatus else -1
 
-    private fun thermalName(status: Int) = when (status) {
+    private fun thermalName(value: Int) = when (value) {
         0 -> "NONE"; 1 -> "LIGHT"; 2 -> "MODERATE"; 3 -> "SEVERE"
         4 -> "CRITICAL"; 5 -> "EMERGENCY"; 6 -> "SHUTDOWN"
-        else -> "UNKNOWN($status)"
+        else -> "UNKNOWN(" + value + ")"
     }
 
-    private fun elapsedMs(startedNs: Long) =
-        (SystemClock.elapsedRealtimeNanos() - startedNs) / 1_000_000.0
-
+    private fun fmt(value: Double) = String.format(Locale.US, "%.4f", value)
+    private fun fmt(value: Float) = fmt(value.toDouble())
+    private fun csv(value: String) = "\"" + value.replace("\"", "\"\"") + "\""
     private fun stats(values: List<Double>): String {
         if (values.isEmpty()) return "n/a"
         val sorted = values.sorted()
-        fun percentile(fraction: Double) = sorted[((sorted.size - 1) * fraction).roundToInt().coerceIn(0, sorted.lastIndex)]
-        return "${fmt(percentile(.50))}/${fmt(percentile(.95))}/${fmt(sorted.last())}"
+        fun percentile(p: Double) = sorted[((sorted.size - 1) * p).roundToInt()]
+        return "p50=" + fmt(percentile(.50)) + "/p95=" + fmt(percentile(.95)) +
+            "/p99=" + fmt(percentile(.99)) + "/max=" + fmt(sorted.last())
     }
-
-    private fun fmt(value: Double) = "%.3f".format(Locale.US, value)
-
-    private fun csv(value: String) = "\"" + value.replace("\"", "\"\"") + "\""
 }

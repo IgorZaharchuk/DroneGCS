@@ -8,13 +8,14 @@ layout(push_constant) uniform Params {
     int width;
     int height;
     int rowStride;
+    int pixelStride;
     int halfWidth;
     int halfHeight;
     int dstOffset;
 } p;
 
 uint sampleLuma(int x, int y) {
-    int index = y * p.rowStride + x;
+    int index = y * p.rowStride + x * p.pixelStride;
     uint word = src.bytes[index >> 2];
     return (word >> uint((index & 3) * 8)) & 255u;
 }

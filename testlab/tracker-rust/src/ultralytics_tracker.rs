@@ -17,6 +17,23 @@ const INNOVATION_TIME: f64 = 0.22;
 /// Lowest score of a detection that is kept for recovery.
 pub(super) const RECOVERY_FLOOR: f32 = 0.065;
 
+/// Pool four point-major P3 samples into one scene descriptor by averaging
+/// the same channel across the four spatial points. The resulting dimension
+/// remains the model channel count (64 legacy or 128 VisDrone).
+fn pool_four_point_descriptor(full: &[f64]) -> Vec<f64> {
+    if full.is_empty() || full.len() % 4 != 0 {
+        return full.to_vec();
+    }
+    let channels = full.len() / 4;
+    (0..channels)
+        .map(|channel| {
+            (0..4)
+                .map(|point| full[point * channels + channel])
+                .sum::<f64>() / 4.0
+        })
+        .collect()
+}
+
 type V2 = [f64; 2];
 type V4 = [f64; 4];
 
@@ -945,15 +962,9 @@ impl UltralyticsTracker {
                     f.row(i).iter().map(|&v| f64::from(v)).collect()
                 });
                 unit(&mut d.full);
-                // Scene-relative evidence pools 64 channels; the full descriptor ranks candidates.
-                d.feat = if !d.full.is_empty() && d.full.len().is_multiple_of(64) {
-                    let group = d.full.len() / 64;
-                    (d.full.chunks(group))
-                        .map(|g| g.iter().sum::<f64>() / group as f64)
-                        .collect()
-                } else {
-                    d.full.clone()
-                };
+                // Scene-relative evidence pools the same channel across four
+                // point-major samples; full descriptors still rank candidates.
+                d.feat = pool_four_point_descriptor(&d.full);
                 unit(&mut d.feat);
                 d
             })
@@ -1385,6 +1396,26 @@ mod tests {
             last = hits.iter().map(|h| h.id).collect();
         }
         last
+    }
+
+    #[test]
+    fn test_p3_scene_pooling_averages_each_channel_across_four_points() {
+        let full = [
+            1.0, 10.0, 100.0,
+            3.0, 30.0, 300.0,
+            5.0, 50.0, 500.0,
+            7.0, 70.0, 700.0,
+        ];
+        assert_eq!(pool_four_point_descriptor(&full), [4.0, 40.0, 400.0]);
+    }
+
+    #[test]
+    fn test_p3_scene_pooling_preserves_visdrone_128_channel_dimension() {
+        let full = (0..512).map(|value| value as f64).collect::<Vec<_>>();
+        let pooled = pool_four_point_descriptor(&full);
+        assert_eq!(pooled.len(), 128);
+        assert_eq!(pooled[0], (0.0 + 128.0 + 256.0 + 384.0) / 4.0);
+        assert_eq!(pooled[127], (127.0 + 255.0 + 383.0 + 511.0) / 4.0);
     }
 
     #[test]

@@ -1,0 +1,49 @@
+name: VisDrone ONNX inspection
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/testlab-production-parity
+    paths:
+      - "testlab/scripts/inspect_visdrone_onnx.py"
+      - "testlab/scripts/test_inspect_visdrone_onnx.py"
+      - ".github/workflows/visdrone-model-inspection.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: visdrone-onnx-inspection-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  inspect:
+    name: Inspect pinned EdgeFirst VisDrone ONNX artifacts
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install inspection dependency
+        run: python -m pip install --disable-pip-version-check onnx==1.19.0
+
+      - name: Test inspector logic
+        run: python -m unittest discover -s testlab/scripts -p "test_inspect_visdrone_onnx.py" -v
+
+      - name: Download and inspect model artifacts
+        run: python testlab/scripts/inspect_visdrone_onnx.py --output visdrone-onnx-inspection.json
+
+      - name: Upload metadata-only inspection report
+        uses: actions/upload-artifact@v4
+        with:
+          name: visdrone-onnx-inspection
+          path: visdrone-onnx-inspection.json
+          if-no-files-found: error
+          retention-days: 14

@@ -46,6 +46,35 @@ class NonMaximumSuppressionTest {
     }
 
     @Test
+    fun canonicalGroupsSuppressCrossSubclassDuplicatesButKeepSourceClass() {
+        val detections = listOf(
+            detection(2, 0.96f, NormalizedBox(0.10f, 0.10f, 0.80f, 0.80f)), // bicycle
+            detection(6, 0.93f, NormalizedBox(0.11f, 0.11f, 0.81f, 0.81f)), // tricycle
+        )
+        val kept = NonMaximumSuppression.apply(
+            detections,
+            iouThreshold = 0.80f,
+            classAware = true,
+            classGroupIds = VisDroneLabels.canonicalGroupIds,
+        )
+        assertEquals(1, kept.size)
+        assertEquals(2, kept.single().classId)
+        assertEquals("class-2", kept.single().label)
+    }
+
+    @Test
+    fun differentCanonicalGroupsKeepLegitimateOverlap() {
+        val detections = listOf(
+            detection(0, 0.96f, NormalizedBox(0.10f, 0.10f, 0.80f, 0.80f)), // pedestrian
+            detection(3, 0.93f, NormalizedBox(0.11f, 0.11f, 0.81f, 0.81f)), // car
+        )
+        assertEquals(2, NonMaximumSuppression.apply(
+            detections, 0.80f, classAware = true,
+            classGroupIds = VisDroneLabels.canonicalGroupIds,
+        ).size)
+    }
+
+    @Test
     fun maxDetectionsIsEnforcedAfterConfidenceSorting() {
         val detections = (0 until 8).map { index ->
             val left = index * 0.11f

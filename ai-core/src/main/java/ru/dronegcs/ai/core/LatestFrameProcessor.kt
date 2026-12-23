@@ -33,6 +33,9 @@ class LatestFrameProcessor(
     private var inferenceScheduled = false
     private var initialized = false
     private var closed = false
+    private val closeCallbackLock = Any()
+    private var detectorCloseComplete = false
+    private val closeCallbacks = mutableListOf<() -> Unit>()
 
     @Volatile var submittedFrames: Long = 0
         private set
@@ -275,6 +278,36 @@ class LatestFrameProcessor(
         }
     }
 
+    private fun registerCloseCallback(callback: (() -> Unit)?) {
+        if (callback == null) return
+        val invokeNow = synchronized(closeCallbackLock) {
+            if (detectorCloseComplete) {
+                true
+            } else {
+                closeCallbacks += callback
+                false
+            }
+        }
+        if (invokeNow) invokeCloseCallback(callback)
+    }
+
+    private fun completeDetectorClose() {
+        val callbacks = synchronized(closeCallbackLock) {
+            if (detectorCloseComplete) return
+            detectorCloseComplete = true
+            closeCallbacks.toList().also { closeCallbacks.clear() }
+        }
+        callbacks.forEach(::invokeCloseCallback)
+    }
+
+    private fun invokeCloseCallback(callback: () -> Unit) {
+        try {
+            callback()
+        } catch (error: Throwable) {
+            onErrorSafely(error)
+        }
+    }
+
     private fun failInitialization(error: Throwable) {
         val abandoned = synchronized(lock) {
             closed = true
@@ -295,6 +328,8 @@ class LatestFrameProcessor(
             detector.close()
         } catch (closeError: Throwable) {
             onErrorSafely(closeError)
+        } finally {
+            completeDetectorClose()
         }
         executor.shutdown()
     }
@@ -315,6 +350,7 @@ class LatestFrameProcessor(
      * two HTP sessions never overlap.
      */
     fun closeAsync(onClosed: (() -> Unit)? = null) {
+        registerCloseCallback(onClosed)
         val abandoned = synchronized(lock) {
             if (closed) return
             closed = true
@@ -335,12 +371,18 @@ class LatestFrameProcessor(
                     } catch (error: Throwable) {
                         onErrorSafely(error)
                     } finally {
-                        onClosed?.invoke()
+                        completeDetectorClose()
                     }
                 }
             } catch (error: Throwable) {
                 onErrorSafely(error)
-                onClosed?.invoke()
+                try {
+                    detector.close()
+                } catch (closeError: Throwable) {
+                    onErrorSafely(closeError)
+                } finally {
+                    completeDetectorClose()
+                }
             } finally {
                 executor.shutdown()
             }
@@ -360,14 +402,20 @@ class LatestFrameProcessor(
                     } catch (error: Throwable) {
                         onErrorSafely(error)
                     } finally {
-                        onClosed?.invoke()
+                        completeDetectorClose()
                         executor.shutdown()
                     }
                 }
             } catch (error: Throwable) {
                 onErrorSafely(error)
-                onClosed?.invoke()
-                executor.shutdown()
+                try {
+                    detector.close()
+                } catch (closeError: Throwable) {
+                    onErrorSafely(closeError)
+                } finally {
+                    completeDetectorClose()
+                    executor.shutdown()
+                }
             }
         }, "dronegcs-ai-pipeline-close").apply { isDaemon = true }.start()
     }

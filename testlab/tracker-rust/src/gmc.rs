@@ -11,7 +11,7 @@ use rayon::prelude::*;
 
 pub(super) const IDENTITY: Warp = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
 /// Most corners tracked, and the quality of the weakest relative to the strongest.
-const MAX_CORNERS: usize = 400;
+const MAX_CORNERS: usize = 128;
 const QUALITY: f32 = 0.01;
 /// Lucas-Kanade window side, pyramid levels above the frame, iterations and step tolerance.
 const WIN: usize = 21;
@@ -171,7 +171,7 @@ impl Gray {
         })
     }
 
-    /// `cv2.goodFeaturesToTrack(maxCorners=400, qualityLevel=0.01, minDistance=0, blockSize=3)`:
+    /// `cv2.goodFeaturesToTrack(maxCorners=128, qualityLevel=0.01, minDistance=0, blockSize=3)`:
     /// local maxima of the smaller structure tensor eigenvalue, strongest first.
     // `sqrt(b * b + t * t)` rather than `hypot`, which rounds differently from `OpenCV`.
     #[allow(clippy::imprecise_flops)]

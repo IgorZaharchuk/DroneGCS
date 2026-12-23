@@ -1,6 +1,11 @@
+import com.android.build.api.dsl.ApplicationExtension
+import org.gradle.api.file.RelativePath
+import org.gradle.api.tasks.Sync
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 val qnnLibsDir = providers.gradleProperty("npu.libs").orNull?.takeIf { it.isNotBlank() }
@@ -8,17 +13,16 @@ val droneGcsGitSha = providers.gradleProperty("dronegcs.gitSha")
     .orElse(providers.environmentVariable("GITHUB_SHA"))
     .getOrElse("unknown")
 val qnnStage = layout.buildDirectory.dir("qnnJniLibs")
-val trackerRustDir = layout.projectDirectory.dir("tracker-rust")
-val trackerJniStage = layout.buildDirectory.dir("trackerRustJniLibs")
-val trackerRustTarget = "aarch64-linux-android"
 
-android {
+val androidExtension = extensions.getByType<ApplicationExtension>()
+androidExtension.apply {
     namespace = "ru.dronegcs.testlab"
     compileSdk = 37
     compileSdkMinor = 2
 
     buildFeatures {
         buildConfig = true
+        compose = true
     }
 
     defaultConfig {
@@ -30,15 +34,26 @@ android {
         versionName = "0.1.0-testlab"
     }
 
+    buildTypes {
+        getByName("release") {
+            isMinifyEnabled = false
+            isShrinkResources = false
+            // Field-test signing only; replace with the production keystore for distribution.
+            signingConfig = signingConfigs.getByName("debug")
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
 
-    sourceSets["main"].jniLibs.srcDir(trackerJniStage)
+    // Test Lab owns its diagnostic screens; shared CV code lives in dedicated modules.
+    // Both APKs package the very same tracker .so produced by the Production Gradle task.
+    sourceSets["main"].jniLibs.directories.add(rootProject.file("app/build/trackerRustJniLibs").absolutePath)
 
     if (qnnLibsDir != null) {
-        sourceSets["main"].jniLibs.srcDir(qnnStage.get().asFile)
+        sourceSets["main"].jniLibs.directories.add(qnnStage.get().asFile.absolutePath)
     }
 
     packaging {
@@ -49,12 +64,12 @@ android {
     }
 
     androidResources {
-        noCompress += "mp4"
+        noCompress += listOf("mp4", "zip")
     }
 }
 
 if (qnnLibsDir != null) {
-    val stageQnnLibs by tasks.registering(Sync::class) {
+    val stageQnnLibs = tasks.register<Sync>("stageQnnLibs") {
         from(qnnLibsDir) {
             include("**/libQnn*.so")
             eachFile { relativePath = RelativePath(true, name) }
@@ -65,7 +80,24 @@ if (qnnLibsDir != null) {
     tasks.named("preBuild") { dependsOn(stageQnnLibs) }
 }
 
+// Test Lab consumes the one tracker build from :app; no second Cargo build or target tree.
+tasks.named("preBuild") { dependsOn(":app:buildProductionUltralyticsTracker") }
+
 dependencies {
+    // Test-only diagnostics and live video inputs are packaged only in the Test Lab APK.
+    implementation("androidx.activity:activity-compose:1.13.0")
+    implementation("androidx.fragment:fragment-ktx:1.8.9")
+    implementation("androidx.camera:camera-camera2:1.5.3")
+    implementation("androidx.camera:camera-lifecycle:1.5.3")
+    implementation("androidx.camera:camera-view:1.5.3")
+    val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
+    implementation(composeBom)
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.ui:ui-tooling-preview")
+    debugImplementation("androidx.compose.ui:ui-tooling")
+
+    implementation(project(":libausbc"))
+    implementation(project(":libuvc"))
     implementation(project(":ai-core"))
     implementation(project(":ai-preprocess"))
     implementation(project(":ai-yolo"))
@@ -75,29 +107,3 @@ dependencies {
     implementation("com.google.ai.edge.litert:litert:2.4.1")
     implementation("com.google.ai.edge.litert:litert-npu-runtime-qualcomm:2.4.1")
 }
-
-val trackerNdkLinker = android.ndkDirectory.resolve(
-    "toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android29-clang",
-)
-val buildUltralyticsTracker by tasks.registering(Exec::class) {
-    group = "build"
-    description = "Build the Test Lab-only Rust Ultralytics Tracker for Android arm64"
-    workingDir(trackerRustDir.asFile)
-    environment("CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER", trackerNdkLinker.absolutePath)
-    commandLine("cargo", "build", "--release", "--target", trackerRustTarget)
-    inputs.files(fileTree(trackerRustDir) { exclude("target/**") })
-    outputs.file(
-        trackerJniStage.map { it.file("arm64-v8a/libdronegcs_ultralytics_tracker.so") },
-    )
-    doLast {
-        copy {
-            from(
-                trackerRustDir.file(
-                    "target/aarch64-linux-android/release/libdronegcs_ultralytics_tracker.so",
-                ).asFile,
-            )
-            into(trackerJniStage.get().dir("arm64-v8a").asFile)
-        }
-    }
-}
-tasks.named("preBuild") { dependsOn(buildUltralyticsTracker) }

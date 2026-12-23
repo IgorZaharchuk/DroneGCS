@@ -43,7 +43,7 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
-import ru.dronegcs.ai.backend.litert.TrackedYoloDetector
+import ru.dronegcs.ai.backend.litert.VisDroneDetector
 import ru.dronegcs.ai.core.Detection
 import ru.dronegcs.ai.core.FramePlane
 import ru.dronegcs.ai.core.LatestFrameProcessor
@@ -112,7 +112,7 @@ class CameraAiTestActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        AppFileLogger.log(this, "phone_camera_ai_lifecycle", "state=created; model=YOLO26n-W8A8-1280")
+        AppFileLogger.log(this, "phone_camera_ai_lifecycle", "state=created; model=VisDrone-10-class")
 
         previewView = PreviewView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
@@ -122,7 +122,7 @@ class CameraAiTestActivity : ComponentActivity() {
             scaleType = PreviewView.ScaleType.FILL_CENTER
         }
         statusView = TextView(this).apply {
-            text = "Phone camera AI test\nLoading YOLO26n W8A8 1280 / HTP BURST diagnostic…"
+            text = "Phone camera AI test\nImport the verified VisDrone model from the Test Lab home screen…"
             setTextColor(Color.WHITE)
             textSize = 10f
             typeface = Typeface.MONOSPACE
@@ -224,7 +224,7 @@ class CameraAiTestActivity : ComponentActivity() {
 
     @OptIn(ExperimentalCamera2Interop::class)
     private fun startCamera() {
-        AppFileLogger.log(this, "phone_camera_start", "requested=1920x1080; model=YOLO26n-W8A8-1280")
+        AppFileLogger.log(this, "phone_camera_start", "requested=1920x1080; model=VisDrone-10-class")
         val providerFuture = ProcessCameraProvider.getInstance(this)
         providerFuture.addListener({
             try {
@@ -321,8 +321,12 @@ class CameraAiTestActivity : ComponentActivity() {
                 cameraPreviewUseCase = preview
                 cameraAnalysisUseCase = analysis
 
+                val modelFile = VisDroneModelStore.modelFile(this@CameraAiTestActivity)
                 frameProcessor = LatestFrameProcessor(
-                    detector = TrackedYoloDetector(this) { stage ->
+                    detector = VisDroneDetector(
+                        modelPath = modelFile.absolutePath,
+                        nativeLibraryDir = applicationInfo.nativeLibraryDir,
+                    ) { stage ->
                         detectorInitializationStage = stage
                         AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_ai_init_stage", "stage=$stage")
                         runOnUiThread {
@@ -383,10 +387,16 @@ class CameraAiTestActivity : ComponentActivity() {
                             val dropped = processorStats?.replacedFrames ?: 0L
                             val submitted = processorStats?.submittedFrames ?: 0L
                             val detections = result.detections
-                            if (now - lastFileLogAtMs >= 5_000L) {
+                            if (now - lastFileLogAtMs >= 1_000L) {
                                 lastFileLogAtMs = now
                                 AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_ai_metrics",
-                                    "capture_fps=%.1f; ai_fps=%.1f; inference_ms=%.1f; preprocess_ms=%s; frame_age_ms=%s; submitted=$submitted; replaced=$dropped; detections=${detections.size}; frame=${result.sourceWidth}x${result.sourceHeight}; backend=${result.diagnostics ?: "n/a"}".format(Locale.US, captureFps, fps, aiWorkMs, preprocessMs.formatOrNA(), frameAgeMs.formatOrNA()))
+                                    "capture_fps=%.1f; ai_fps=%.1f; inference_ms=%.1f; preprocess_ms=%s; frame_age_ms=%s; " +
+                                        "sensor_to_analyzer_ms=%s; analyzer_to_preprocess_ms=%s; preprocess_to_inference_ms=%s; " +
+                                        "submitted=$submitted; replaced=$dropped; acquired=${acquiredFrameCount.get()}; rejected=${rejectedFrameCount.get()}; " +
+                                        "detections=${detections.size}; frame=${result.sourceWidth}x${result.sourceHeight}; backend=${result.diagnostics ?: "n/a"}".format(
+                                        Locale.US, captureFps, fps, aiWorkMs, preprocessMs.formatOrNA(), frameAgeMs.formatOrNA(),
+                                        cameraToAnalyzerMs.formatOrNA(), analyzerToPreprocessMs.formatOrNA(),
+                                        preprocessToInferenceMs.formatOrNA()))
                             }
                             runOnUiThread {
                                 detectionOverlay.setDetections(
@@ -417,7 +427,7 @@ class CameraAiTestActivity : ComponentActivity() {
                                     "Camera timestamp source: $cameraTimestampSource\n" +
                                     "Frame: ${result.sourceWidth}×${result.sourceHeight} | rotation=${result.sourceRotationDegrees}°\n" +
                                     "$cameraModeDiagnostics\n" +
-                                    "YOLO26n W8A8 1280 / HTP: %.1f ms\n".format(inferenceMs) +
+                                    "VisDrone / HTP: %.1f ms\n".format(inferenceMs) +
                                     "Objects: ${detections.size}\n$previewText\n" +
                                     (result.diagnostics ?: "No backend diagnostics") + "\n" +
                                     camera2SensorDiagnostics + "\n\n" +
@@ -429,7 +439,7 @@ class CameraAiTestActivity : ComponentActivity() {
                         AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_ai_stopped", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
                         runOnUiThread {
                             detectionOverlay.setDetections(emptyList(), 0, 0, 0)
-                            statusView.text = "YOLO26n / HTP / Vulkan stopped: ${error.message}\nRestart the phone-camera test to reinitialize the same hardware path."
+                            statusView.text = "VisDrone / HTP / Vulkan stopped: ${error.message}\nRestart the phone-camera test to reinitialize the same hardware path."
                         }
                     },
                     stopOnError = true,
@@ -527,7 +537,7 @@ class CameraAiTestActivity : ComponentActivity() {
                                 "viewport=${previewView.width}x${previewView.height}; ae_fps=$requestedFpsRange; " +
                                 "timestamp_source=$cameraTimestampSource; rotation=$cameraDisplayRotationDegrees")
                         statusView.text =
-                            "Phone camera AI test\nLoading YOLO26n W8A8 1280 / HTP BURST diagnostic…\n" +
+                            "Phone camera AI test\nVerified VisDrone model missing or HTP initialization failed. Import it from the Test Lab home screen.\n" +
                             "Requested 1920×1080; negotiated Preview=$actualPreviewSize, " +
                             "Analysis=$actualAnalysisSize; AE FPS range=$requestedFpsRange."
                     } catch (error: Exception) {

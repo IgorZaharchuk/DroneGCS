@@ -44,7 +44,16 @@ vec3 readYuv(ivec2 a, ivec2 b, ivec2 c, ivec2 d, float wx, float wy) {
         byteAt(p.yOffset+c.y*p.yStride+c.x*p.yPixel),
         byteAt(p.yOffset+d.y*p.yStride+d.x*p.yPixel),wx,wy);
     float u0,u1,u2,u3,v0,v1,v2,v3;
-    if (p.nv21 != 0) {
+    if (p.nv21 == 2) {
+        int ia=p.nv21Offset+a.y*p.nv21Stride+(a.x & ~1)*2;
+        int ib=p.nv21Offset+b.y*p.nv21Stride+(b.x & ~1)*2;
+        int ic=p.nv21Offset+c.y*p.nv21Stride+(c.x & ~1)*2;
+        int id=p.nv21Offset+d.y*p.nv21Stride+(d.x & ~1)*2;
+        u0=byteAt(ia+1); v0=byteAt(ia+3);
+        u1=byteAt(ib+1); v1=byteAt(ib+3);
+        u2=byteAt(ic+1); v2=byteAt(ic+3);
+        u3=byteAt(id+1); v3=byteAt(id+3);
+    } else if (p.nv21 == 1) {
         int base=p.nv21Offset+p.height*p.nv21Stride;
         int ia=base+(a.y/2)*p.nv21Stride+(a.x & ~1);
         int ib=base+(b.y/2)*p.nv21Stride+(b.x & ~1);

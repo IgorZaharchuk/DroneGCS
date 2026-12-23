@@ -9,7 +9,11 @@ object NonMaximumSuppression {
         iouThreshold: Float,
         maxDetections: Int = 100,
         classAware: Boolean = true,
+        classGroupIds: List<Int>? = null,
     ): List<Detection> {
+        require(classGroupIds == null || detections.all { it.classId in classGroupIds.indices }) {
+            "classGroupIds must cover every detection classId"
+        }
         require(iouThreshold in 0f..1f)
         require(maxDetections > 0)
         if (detections.isEmpty()) return emptyList()
@@ -23,7 +27,11 @@ object NonMaximumSuppression {
 
         for ((_, candidate) in sorted) {
             val suppressed = kept.any { accepted ->
-                (!classAware || accepted.classId == candidate.classId) &&
+                (!classAware || if (classGroupIds == null) {
+                    accepted.classId == candidate.classId
+                } else {
+                    classGroupIds[accepted.classId] == classGroupIds[candidate.classId]
+                }) &&
                     intersectionOverUnion(accepted, candidate) > iouThreshold
             }
             if (!suppressed) {

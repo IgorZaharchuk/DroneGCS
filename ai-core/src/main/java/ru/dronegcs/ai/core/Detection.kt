@@ -19,6 +19,10 @@ data class Detection(
     val confidence: Float,
     val box: NormalizedBox,
     val trackId: Long? = null,
+    /** Canonical association class; null when the detector uses source-class matching. */
+    val canonicalClassId: Int? = null,
+    /** Ordered source-class transitions observed for this track, including the current class. */
+    val sourceClassHistory: List<Int> = emptyList(),
 )
 
 data class InferenceResult(

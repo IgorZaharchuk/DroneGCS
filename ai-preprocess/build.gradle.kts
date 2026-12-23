@@ -1,3 +1,5 @@
+import com.android.build.api.dsl.LibraryExtension
+
 plugins {
     id("com.android.library")
     id("org.jetbrains.kotlin.android")
@@ -5,7 +7,8 @@ plugins {
 
 val litertCcSdkDir = providers.gradleProperty("litert.cc.sdk").orNull
 
-android {
+val androidExtension = extensions.getByType<LibraryExtension>()
+androidExtension.apply {
     namespace = "ru.dronegcs.ai.preprocess"
     compileSdk = 37
     defaultConfig {
@@ -13,6 +16,7 @@ android {
         externalNativeBuild {
             cmake {
                 cppFlags += listOf("-std=c++20")
+                arguments += listOf("-DCMAKE_EXPORT_COMPILE_COMMANDS=ON")
                 if (!litertCcSdkDir.isNullOrBlank()) {
                     arguments += listOf("-DLITERT_CC_SDK_DIR=$litertCcSdkDir")
                 }

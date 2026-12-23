@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build debug and Test Lab APKs
+    name: Build Production and Test Lab release APKs
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -48,54 +48,101 @@ jobs:
       - name: Install LiteRT model export dependencies
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "ultralytics[export-litert]==8.4.248" remotezip==0.12.3
+          python -m pip install numpy Pillow remotezip==0.12.3
 
-      - name: Cache YOLO P3 LiteRT research models for Ultralytics Tracker
-        uses: actions/cache@v4
-        with:
-          path: |
-            testlab/src/main/assets/yolo26n-960-ultralytics-tracker.tflite
-            testlab/src/main/assets/yolo26n-1280-ultralytics-tracker.tflite
-          key: yolo-p3-litert-fp32-960-1280-v2-${{ hashFiles('testlab/scripts/prepare_ultralytics_tracker_models.py', '.github/workflows/android.yml') }}
+      - name: Validate Python patch and model tooling syntax
+        run: >-
+          python -m py_compile
+          scripts/patch_uvc_lame_warnings.py
+          scripts/patch_uvc_android_api.py
+          scripts/patch_litert_opencl_cmake.py
+          testlab/scripts/audit_segmentation_dataset.py
+          testlab/scripts/test_audit_segmentation_dataset.py
+          testlab/scripts/audit_visdrone_calibration.py
+          testlab/scripts/test_audit_visdrone_calibration.py
+          testlab/scripts/export_visdrone_yolo26_litert.py
+          testlab/scripts/prepare_visdrone_vid_calibration.py
+          testlab/scripts/test_prepare_visdrone_vid_calibration.py
+          testlab/scripts/test_visdrone_colab_notebook.py
+      - name: Test read-only segmentation dataset audit
+        run: python -m unittest discover -s testlab/scripts -p 'test_*.py'
 
-      - name: Export and verify YOLO26n FP32 P3 outputs for Test Lab
+      - name: Stage virtual video for VisDrone Test Lab
         shell: bash
         run: |
           set -euo pipefail
-          python testlab/scripts/prepare_ultralytics_tracker_models.py
-
-      - name: Cache YOLO26n W8A8 960/1280 P3 LiteRT research models
-        uses: actions/cache@v4
-        with:
-          path: |
-            testlab/src/main/assets/yolo26n-960-w8a8-ultralytics-tracker.tflite
-            testlab/src/main/assets/yolo26n-1280-w8a8-ultralytics-tracker.tflite
-          key: yolo26n-litert-w8a8-p3-960-1280-v2-${{ hashFiles('testlab/scripts/prepare_yolo26_w8a8_1280.py', '.github/workflows/android.yml') }}
-
-      - name: Export and verify YOLO26n W8A8 960/1280 P3 models
-        shell: bash
-        run: |
-          set -euo pipefail
-          python testlab/scripts/prepare_yolo26_w8a8_1280.py
-
-      - name: Stage YOLO26n models plus virtual video for Test Lab
-        run: |
-          set -euo pipefail
-          mkdir -p testlab/src/main/assets
-          test -s testlab/src/main/assets/yolo26n-960-ultralytics-tracker.tflite
-          test -s testlab/src/main/assets/yolo26n-1280-ultralytics-tracker.tflite
-          test -s testlab/src/main/assets/yolo26n-960-w8a8-ultralytics-tracker.tflite
-          test -s testlab/src/main/assets/yolo26n-1280-w8a8-ultralytics-tracker.tflite
-          mkdir -p app/src/main/assets
-          cp testlab/src/main/assets/yolo26n-1280-w8a8-ultralytics-tracker.tflite app/src/main/assets/
           mkdir -p testlab/src/main/assets/virtual-video
-          ASSET_REV=191fd8f1acb04d7e752b690dc67994d70abb2fde
           curl -fL --retry 3 "https://github.com/IgorZaharchuk/DroneGCS/releases/download/Testvideo/Screen_Recording_20261217_111637_YouTube.mp4" -o testlab/src/main/assets/virtual-video/testvideo-v1.mp4
           test "$(stat -c%s testlab/src/main/assets/virtual-video/testvideo-v1.mp4)" = "20549518"
           echo "5fde84dc63832eb28099b0ed3b690896479feca7ce43d69e339b5fe7c1ea3f42  testlab/src/main/assets/virtual-video/testvideo-v1.mp4" | sha256sum --check
 
+      - name: Bundle pinned VisDrone W8A8 package into every Test Lab APK
+        shell: bash
+        env:
+          DRIVE_FILE_ID: "11-9abvvnYKMKRZGSj_QZ5B5mmk_zMhAY"
+          EXPECTED_MODEL_SHA256: "f3912dd2c5e4b4bae23d449a7e48c0e4ecec2dfe73ed387e362d3e7fb28bba9d"
+        run: |
+          set -euo pipefail
+          if [[ ! "$DRIVE_FILE_ID" =~ ^[A-Za-z0-9_-]{20,}$ ]]; then
+            echo "Invalid Google Drive file ID"
+            exit 1
+          fi
+          python -m pip install --disable-pip-version-check gdown==5.2.0
+          mkdir -p testlab/src/main/assets/visdrone
+          PACKAGE="$RUNNER_TEMP/visdrone-w8a8-package.zip"
+          gdown --fuzzy "https://drive.google.com/file/d/$DRIVE_FILE_ID/view?usp=sharing" --output "$PACKAGE"
+          test -s "$PACKAGE"
+          python - "$PACKAGE" <<'PY'
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import sys
+          import zipfile
+
+          package = pathlib.Path(sys.argv[1])
+          with zipfile.ZipFile(package) as archive:
+              names = archive.namelist()
+              if sorted(names) != ["manifest.json", "model.tflite"]:
+                  raise SystemExit(f"Unexpected W8A8 ZIP entries: {names}")
+              model = archive.read("model.tflite")
+              manifest_raw = archive.read("manifest.json")
+          if not model or len(model) > 64 * 1024 * 1024:
+              raise SystemExit(f"Invalid model size: {len(model)}")
+          if not manifest_raw or len(manifest_raw) > 2 * 1024 * 1024:
+              raise SystemExit(f"Invalid manifest size: {len(manifest_raw)}")
+          manifest = json.loads(manifest_raw)
+          if manifest.get("precision") != "w8a8":
+              raise SystemExit("Package is not W8A8")
+          if manifest.get("profile") != "visdrone-yolo26s-1024-w8a8":
+              raise SystemExit("Unexpected VisDrone profile")
+          actual_model_sha256 = hashlib.sha256(model).hexdigest()
+          if manifest.get("model_sha256") != actual_model_sha256:
+              raise SystemExit("Model SHA-256 does not match manifest")
+          if actual_model_sha256 != os.environ["EXPECTED_MODEL_SHA256"]:
+              raise SystemExit("Model SHA-256 does not match the pinned production candidate")
+          quant = manifest.get("quantization", {})
+          if quant.get("scheme") != "static_wi8_ai8":
+              raise SystemExit("Model is not statically quantized W8A8")
+          if quant.get("calibration_dataset_profile") != "visdrone-vid-train-val-v1":
+              raise SystemExit("Unexpected calibration dataset profile")
+          if int(quant.get("calibration_frame_count", 0)) < 300:
+              raise SystemExit("Insufficient calibration frames")
+          if int(quant.get("held_out_frame_count", 0)) < 300:
+              raise SystemExit("Insufficient held-out validation frames")
+          print(f"Verified package: {package.stat().st_size} bytes")
+          print(f"Model: {len(model)} bytes; SHA-256: {manifest['model_sha256']}")
+          print(f"Calibration/held-out: {quant['calibration_frame_count']}/{quant['held_out_frame_count']} frames")
+          PY
+          cp "$PACKAGE" testlab/src/main/assets/visdrone/w8a8-package.zip
+          echo "Bundled verified W8A8 ZIP into Test Lab APK assets"
+          echo "- VisDrone W8A8 package: automatically embedded in Test Lab APK from the pinned public Drive file" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify Production-shared resources and assets are mirrored in Test Lab
+        run: python scripts/check_testlab_parity.py resources
+
       - name: Cache Qualcomm QAIRT 2.52.0 libraries
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: build/qairt-2.52.0/arm64-v8a
           key: qairt-2.52.0.261104-arm64-v1-${{ hashFiles('scripts/prepare_qairt.py') }}
@@ -133,6 +180,7 @@ jobs:
           curl -fL --retry 3 "https://dl.google.com/dl/android/maven2/com/google/ai/edge/litert/litert/2.4.1/litert-2.4.1.aar" -o "$ROOT/litert-2.4.1.aar"
           unzip -p "$ROOT/litert-2.4.1.aar" jni/arm64-v8a/libLiteRt.so > "$SDK_DIR/libLiteRt.so"
           test -s "$SDK_DIR/libLiteRt.so"
+          python scripts/patch_litert_opencl_cmake.py "$SDK_DIR"
           echo "LITERT_CC_SDK_DIR=$SDK_DIR" >> "$GITHUB_ENV"
           echo "Staged LiteRT C++ SDK at $SDK_DIR"
 
@@ -142,7 +190,7 @@ jobs:
           packages: "platform-tools"
 
       - name: Cache Android SDK packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ${{ env.ANDROID_HOME }}/platforms/android-37.2
@@ -161,13 +209,13 @@ jobs:
           gradle-version: "9.6.0"
 
       - name: Cache prepared customized AUSBC modules
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path:
             uvc/libausbc
             uvc/libuvc
             uvc/libnative
-          key: ausbc-3.6.0-09df386a-v1-${{ hashFiles('scripts/prepare_uvc.sh', 'scripts/patch_uvc_probe.py') }}
+          key: ausbc-3.6.0-09df386a-v3-${{ hashFiles('scripts/prepare_uvc.sh', 'scripts/patch_uvc_probe.py', 'scripts/patch_uvc_raw_callback.py', 'scripts/patch_uvc_lame_warnings.py', 'scripts/patch_uvc_android_api.py') }}
 
       - name: Prepare customized AUSBC modules
         shell: bash
@@ -190,14 +238,67 @@ jobs:
       - name: Run AI core, preprocessing and YOLO unit tests
         run: gradle --no-daemon :ai-core:testDebugUnitTest :ai-preprocess:testDebugUnitTest :ai-yolo:testDebugUnitTest
 
-      - name: Build DroneGCS and Test Lab debug APKs
-        run: gradle --no-daemon :app:assembleDebug :testlab:assembleDebug -Pnpu.libs="$GITHUB_WORKSPACE/build/qairt-2.52.0" -Plitert.cc.sdk="$LITERT_CC_SDK_DIR" -Pdronegcs.gitSha="$GITHUB_SHA"
+      - name: Build DroneGCS and Test Lab Release APKs
+        run: gradle --no-daemon :app:assembleRelease :testlab:assembleRelease -Pnpu.libs="$GITHUB_WORKSPACE/build/qairt-2.52.0" -Plitert.cc.sdk="$LITERT_CC_SDK_DIR" -Pdronegcs.gitSha="$GITHUB_SHA"
+
+      - name: Inspect native compile flags for GMC and Vulkan sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t DATABASES < <(find ai-preprocess/.cxx -name compile_commands.json -type f)
+          if [[ ${#DATABASES[@]} -eq 0 ]]; then
+            echo "ERROR: CMake compile_commands.json was not generated"
+            exit 1
+          fi
+          python - "${DATABASES[@]}" <<'PY'
+          import json, pathlib, re, sys
+          needles = ("vulkan_yuv_preprocessor.cpp", "vulkan_compute_backend.cpp",
+                     "yuv_preprocessor.cpp", "nv21_preprocessor.cpp",
+                     "yolo_score_reducer.cpp")
+          found = set()
+          dependency_units = 0
+          unoptimized_dependencies = []
+          yuv_command = None
+          for name in sys.argv[1:]:
+              entries = json.loads(pathlib.Path(name).read_text())
+              for entry in entries:
+                  source = entry.get("file", "")
+                  command = entry.get("command") or " ".join(entry.get("arguments", []))
+                  if any(source.endswith(item) for item in needles):
+                      print(f"\\nSOURCE: {source}\\nCOMMAND: {command}")
+                      found.add(pathlib.Path(source).name)
+                  if any(token in source.lower() for token in ("litert_cc_sdk", "abseil", "flatbuffers")):
+                      dependency_units += 1
+                      if not re.search(r"(?<!\\S)-O[123sz](?!\\S)", command):
+                          unoptimized_dependencies.append(source)
+                  if source.endswith("vulkan_yuv_preprocessor.cpp"):
+                      yuv_command = command
+          missing = set(needles) - found
+          if missing:
+              raise SystemExit("Missing compile commands for: " + ", ".join(sorted(missing)))
+          if dependency_units == 0:
+              raise SystemExit("No LiteRT/Abseil/FlatBuffers compile units found in Release compile database")
+          if unoptimized_dependencies:
+              raise SystemExit("Unoptimized native dependencies: " + ", ".join(unoptimized_dependencies[:20]))
+          if yuv_command is None or "-fno-fast-math" not in yuv_command:
+              raise SystemExit("vulkan_yuv_preprocessor.cpp must explicitly disable fast-math for finite-value guards")
+          print(f"Release optimization verified for {dependency_units} LiteRT/Abseil/FlatBuffers translation units")
+          PY
+
+      - name: Upload native compile commands
+        uses: actions/upload-artifact@v7
+        with:
+          name: DroneGCS-native-compile-commands
+          path: ai-preprocess/.cxx/**/compile_commands.json
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Verify Qualcomm HTP libraries are packaged exactly once
         shell: bash
         run: |
           set -euo pipefail
-          for APK in app/build/outputs/apk/debug/*.apk testlab/build/outputs/apk/debug/*.apk; do
+          for APK in app/build/outputs/apk/release/*.apk testlab/build/outputs/apk/release/*.apk; do
             test -f "$APK"
             APK_LIBS="$(mktemp)"
             trap 'rm -f "$APK_LIBS"' EXIT
@@ -221,28 +322,25 @@ jobs:
             trap - EXIT
           done
 
-      - name: Verify production tracker native library is packaged exactly once
-        shell: bash
-        run: |
-          set -euo pipefail
-          APK="app/build/outputs/apk/debug/app-debug.apk"
-          test -f "$APK"
-          count="$(unzip -Z1 "$APK" | awk '$1 == "lib/arm64-v8a/libdronegcs_ultralytics_tracker.so" { count++ } END { print count + 0 }')"
-          test "$count" -eq 1
+      - name: Verify identical tracker binary in Production and Test Lab APKs
+        run: >-
+          python scripts/check_testlab_parity.py tracker-apks
+          app/build/outputs/apk/release/app-release.apk
+          testlab/build/outputs/apk/release/testlab-release.apk
 
-      - name: Upload DroneGCS debug APK
-        uses: actions/upload-artifact@v4
+      - name: Upload DroneGCS Release APK
+        uses: actions/upload-artifact@v7
         with:
-          name: DroneGCS-LiteRT-QNN-debug
-          path: app/build/outputs/apk/debug/*.apk
+          name: DroneGCS-LiteRT-QNN-release
+          path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error
           retention-days: 14
 
-      - name: Upload DroneGCS Test Lab APK
-        uses: actions/upload-artifact@v4
+      - name: Upload DroneGCS Test Lab Release APK
+        uses: actions/upload-artifact@v7
         with:
-          name: DroneGCS-Test-Lab-debug
-          path: testlab/build/outputs/apk/debug/*.apk
+          name: DroneGCS-Test-Lab-release
+          path: testlab/build/outputs/apk/release/*.apk
           if-no-files-found: error
           retention-days: 14
 

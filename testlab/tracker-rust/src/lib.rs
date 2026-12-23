@@ -14,7 +14,9 @@ type Warp = [[f64; 3]; 2];
 #[cfg(test)]
 const IDENTITY: Warp = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
 
+// Four sampled P3 points from the legacy 64-channel or VisDrone 128-channel feature map.
 const DESCRIPTOR_LEN: usize = 256;
+const VISDRONE_DESCRIPTOR_LEN: usize = 512;
 const DEFAULT_DT_SECONDS: f64 = 1.0 / 30.0;
 
 #[derive(Debug, Clone, Copy)]
@@ -59,7 +61,7 @@ impl std::error::Error for TrackerError {}
 /// Stateful upstream Ultralytics Tracker core, without an external ReID model.
 ///
 /// Input detections and P3 descriptor rows must have identical ordering. Each
-/// descriptor is the four-point, 64-channel P3 vector (256 FP32 values).
+/// descriptor is four-point P3: 64 channels (256 FP32 values) or VisDrone 128 channels (512).
 /// Timestamp is source presentation time in nanoseconds, not processing time.
 pub struct Tracker {
     inner: ultralytics_tracker::UltralyticsTracker,
@@ -101,16 +103,38 @@ impl Tracker {
             return Err(TrackerError::InvalidFrameSize);
         }
         let features = if let Some(values) = p3_descriptors {
-            let expected = detections.len().saturating_mul(DESCRIPTOR_LEN);
-            if values.len() != expected {
-                return Err(TrackerError::InvalidDescriptorLength {
-                    expected,
-                    actual: values.len(),
-                });
-            }
+            let descriptor_len = if detections.is_empty() {
+                if !values.is_empty() {
+                    return Err(TrackerError::InvalidDescriptorLength {
+                        expected: 0,
+                        actual: values.len(),
+                    });
+                }
+                DESCRIPTOR_LEN
+            } else {
+                if values.len() % detections.len() != 0 {
+                    return Err(TrackerError::InvalidDescriptorLength {
+                        expected: detections.len() * DESCRIPTOR_LEN,
+                        actual: values.len(),
+                    });
+                }
+                let row_len = values.len() / detections.len();
+                if row_len != DESCRIPTOR_LEN && row_len != VISDRONE_DESCRIPTOR_LEN {
+                    let expected_row_len = if row_len > DESCRIPTOR_LEN {
+                        VISDRONE_DESCRIPTOR_LEN
+                    } else {
+                        DESCRIPTOR_LEN
+                    };
+                    return Err(TrackerError::InvalidDescriptorLength {
+                        expected: detections.len() * expected_row_len,
+                        actual: values.len(),
+                    });
+                }
+                row_len
+            };
             Some(
                 ndarray::Array2::from_shape_vec(
-                    (detections.len(), DESCRIPTOR_LEN),
+                    (detections.len(), descriptor_len),
                     values.to_vec(),
                 )
                 .expect("validated descriptor matrix shape"),
@@ -185,6 +209,57 @@ mod tests {
         };
         let error = tracker.update(1, 640, 480, &[detection], &[], Some(&[0.0; 255]), &[]).unwrap_err();
         assert_eq!(error, TrackerError::InvalidDescriptorLength { expected: 256, actual: 255 });
+        assert_eq!(tracker.last_pts_ns(), None);
+    }
+
+    #[test]
+    fn accepts_legacy_64_channel_four_point_descriptors() {
+        let mut tracker = Tracker::new(0.25).unwrap();
+        let detection = Detection {
+            xyxy: [1.0, 1.0, 20.0, 20.0],
+            confidence: 0.9,
+            class_id: 0,
+        };
+        assert!(tracker.update(
+            1,
+            640,
+            480,
+            &[detection],
+            &[],
+            Some(&[0.0; 256]),
+            &[],
+        ).is_ok());
+    }
+
+    #[test]
+    fn accepts_visdrone_128_channel_four_point_descriptors() {
+        let mut tracker = Tracker::new(0.25).unwrap();
+        let detection = Detection {
+            xyxy: [1.0, 1.0, 20.0, 20.0],
+            confidence: 0.9,
+            class_id: 0,
+        };
+        assert!(tracker.update(
+            1,
+            640,
+            480,
+            &[detection],
+            &[],
+            Some(&[0.0; 512]),
+            &[],
+        ).is_ok());
+    }
+
+    #[test]
+    fn rejects_incomplete_visdrone_128_channel_descriptor() {
+        let mut tracker = Tracker::new(0.25).unwrap();
+        let detection = Detection {
+            xyxy: [1.0, 1.0, 20.0, 20.0],
+            confidence: 0.9,
+            class_id: 0,
+        };
+        let error = tracker.update(1, 640, 480, &[detection], &[], Some(&[0.0; 511]), &[]).unwrap_err();
+        assert_eq!(error, TrackerError::InvalidDescriptorLength { expected: 512, actual: 511 });
         assert_eq!(tracker.last_pts_ns(), None);
     }
 

@@ -146,6 +146,8 @@ add_library(dronegcs_yuv_preprocess SHARED yuv_preprocessor.cpp nv21_preprocesso
 add_dependencies(dronegcs_yuv_preprocess dronegcs_vulkan_shaders)
 target_include_directories(dronegcs_yuv_preprocess PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 set_source_files_properties(yolo_score_reducer.cpp PROPERTIES COMPILE_OPTIONS "-fno-fast-math")
+# This source relies on std::isfinite guards; fast-math may legally fold them away.
+set_source_files_properties(vulkan_yuv_preprocessor.cpp PROPERTIES COMPILE_OPTIONS "-fno-fast-math")
 # Keep SIMD arithmetic order explicit; avoid fast-math reassociation/FMA in the parity-sensitive YUV path.
 set_source_files_properties(yuv_preprocessor.cpp nv21_preprocessor.cpp PROPERTIES COMPILE_OPTIONS "-fno-fast-math;-ffp-contract=off")
 target_compile_features(dronegcs_yuv_preprocess PRIVATE cxx_std_20)

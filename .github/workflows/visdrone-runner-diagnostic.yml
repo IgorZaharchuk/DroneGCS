@@ -1,0 +1,258 @@
+name: VisDrone Runner capacity diagnostic
+
+on:
+  push:
+    branches:
+      - feature/testlab-production-parity
+    paths:
+      - .github/workflows/visdrone-runner-diagnostic.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: visdrone-runner-diagnostic
+  cancel-in-progress: true
+
+jobs:
+  diagnose:
+    name: Check archive sources and runner disk (no full downloads)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Inspect runner disk
+        id: disk
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Runner image:"
+          cat /etc/os-release | head -n 6
+          echo
+          df -h /
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import shutil
+          total, used, free = shutil.disk_usage("/")
+          gib = 1024 ** 3
+          print("## Runner disk")
+          print(f"- Total: {total / gib:.2f} GiB")
+          print(f"- Used: {used / gib:.2f} GiB")
+          print(f"- Free before probes: {free / gib:.2f} GiB")
+          PY
+
+      - name: Probe public archive endpoints (HTTP Range only)
+        shell: bash
+        env:
+          TRAIN_ID: 1NSNapZQHar22OYzQYuXCugA3QlMndzvw
+          VAL_ID: 1xuG7Z3IhVfGGKMe3Yj6RnrFHqo_d2a1B
+          HF_REVISION: 1468f1a
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os
+          import re
+          import struct
+          import urllib.error
+          import urllib.request
+          import urllib.parse
+
+          train_id = os.environ["TRAIN_ID"]
+          val_id = os.environ["VAL_ID"]
+          revision = os.environ["HF_REVISION"]
+          files = {
+              "train": "VisDrone2019-VID-train.zip",
+              "val": "VisDrone2019-VID-val.zip",
+          }
+          sources = {
+              "Official Google Drive": lambda file_id, name:
+                  f"https://drive.google.com/uc?export=download&id={file_id}",
+              "Pinned Hugging Face mirror": lambda file_id, name:
+                  f"https://huggingface.co/datasets/AndriiDemk/visDrone_copy/resolve/{revision}/{name}?download=true",
+          }
+          ids = {"train": train_id, "val": val_id}
+          gib = 1024 ** 3
+          known_sizes = {}
+          expanded_sizes = {}
+
+          def range_bytes(url, start, end):
+              request = urllib.request.Request(
+                  url,
+                  headers={
+                      "Range": f"bytes={start}-{end}",
+                      "Accept-Encoding": "identity",
+                      "User-Agent": "DroneGCS-VisDrone-Diagnostic/1.0",
+                  },
+              )
+              response = urllib.request.urlopen(request, timeout=45)
+              try:
+                  if response.status != 206:
+                      raise RuntimeError(f"server did not honor Range (HTTP {response.status})")
+                  data = response.read(end - start + 1)
+                  content_range = response.headers.get("Content-Range", "")
+                  if not content_range.startswith(f"bytes {start}-"):
+                      raise RuntimeError(f"unexpected Content-Range: {content_range}")
+                  if len(data) != end - start + 1:
+                      raise RuntimeError("short range response")
+                  return data
+              finally:
+                  response.close()
+
+          def inspect_zip_directory(url, file_size):
+              # Read only the ZIP tail and central directory; never fetch image/video payloads.
+              tail_start = max(0, file_size - 65557)
+              tail = range_bytes(url, tail_start, file_size - 1)
+              eocd = tail.rfind(b"PK\\x05\\x06")
+              if eocd < 0 or eocd + 22 > len(tail):
+                  raise RuntimeError("ZIP end-of-central-directory record not found")
+              fields = struct.unpack_from("<4s4H2IH", tail, eocd)
+              _, disk, cd_disk, entries_disk, entries_total, cd_size, cd_offset, comment_len = fields
+              if eocd + 22 + comment_len > len(tail):
+                  raise RuntimeError("truncated ZIP comment/EOCD")
+              if entries_total == 0xFFFF or cd_size == 0xFFFFFFFF or cd_offset == 0xFFFFFFFF:
+                  locator_pos = eocd - 20
+                  if locator_pos < 0 or tail[locator_pos:locator_pos + 4] != b"PK\\x06\\x07":
+                      raise RuntimeError("ZIP64 locator missing")
+                  _, zip64_disk, zip64_offset, total_disks = struct.unpack_from("<4sIQI", tail, locator_pos)
+                  record = range_bytes(url, zip64_offset, zip64_offset + 55)
+                  z = struct.unpack_from("<4sQ2H2I4Q", record, 0)
+                  if z[0] != b"PK\\x06\\x06":
+                      raise RuntimeError("invalid ZIP64 EOCD")
+                  entries_total, cd_size, cd_offset = z[7], z[8], z[9]
+              if cd_size > 64 * 1024 * 1024:
+                  raise RuntimeError(f"central directory too large for bounded probe: {cd_size} bytes")
+              if cd_offset + cd_size > file_size:
+                  raise RuntimeError("central directory range exceeds archive size")
+              directory = range_bytes(url, cd_offset, cd_offset + cd_size - 1)
+              position = 0
+              total_uncompressed = 0
+              largest_file = 0
+              entries = 0
+              while position < len(directory):
+                  if position + 46 > len(directory):
+                      raise RuntimeError("truncated central directory entry")
+                  entry = struct.unpack_from("<4s6H3I5H2I", directory, position)
+                  if entry[0] != b"PK\\x01\\x02":
+                      raise RuntimeError("invalid central directory signature")
+                  compressed, uncompressed = entry[8], entry[9]
+                  name_len, extra_len, comment_len = entry[10], entry[11], entry[12]
+                  extra_start = position + 46 + name_len
+                  extra_end = extra_start + extra_len
+                  next_position = extra_end + comment_len
+                  if next_position > len(directory):
+                      raise RuntimeError("central directory entry exceeds fetched range")
+                  if compressed == 0xFFFFFFFF or uncompressed == 0xFFFFFFFF:
+                      extra = directory[extra_start:extra_end]
+                      cursor = 0
+                      zip64_values = None
+                      while cursor + 4 <= len(extra):
+                          tag, length = struct.unpack_from("<HH", extra, cursor)
+                          payload = extra[cursor + 4:cursor + 4 + length]
+                          if tag == 0x0001:
+                              zip64_values = payload
+                              break
+                          cursor += 4 + length
+                      if zip64_values is None:
+                          raise RuntimeError("ZIP64 sizes missing from entry extra fields")
+                      cursor = 0
+                      if uncompressed == 0xFFFFFFFF:
+                          uncompressed = struct.unpack_from("<Q", zip64_values, cursor)[0]
+                          cursor += 8
+                      if compressed == 0xFFFFFFFF:
+                          compressed = struct.unpack_from("<Q", zip64_values, cursor)[0]
+                  total_uncompressed += uncompressed
+                  largest_file = max(largest_file, uncompressed)
+                  entries += 1
+                  position = next_position
+              if entries != entries_total:
+                  raise RuntimeError(f"central directory entry count mismatch: {entries} != {entries_total}")
+              return total_uncompressed, largest_file, entries
+
+          def probe(url):
+              request = urllib.request.Request(
+                  url,
+                  headers={
+                      "Range": "bytes=0-3",
+                      "Accept-Encoding": "identity",
+                      "User-Agent": "DroneGCS-VisDrone-Diagnostic/1.0",
+                  },
+                  method="GET",
+              )
+              try:
+                  response = urllib.request.urlopen(request, timeout=35)
+                  try:
+                      status = response.status
+                      headers = response.headers
+                      sample = response.read(4)
+                      content_range = headers.get("Content-Range", "")
+                      match = re.search(r"/(\d+)$", content_range)
+                      size = int(match.group(1)) if match else None
+                      if size is None and status == 200:
+                          length = headers.get("Content-Length")
+                          disposition = headers.get("Content-Disposition", "")
+                          content_type = headers.get_content_type()
+                          if length and ("attachment" in disposition.lower()
+                                         or content_type in ("application/zip", "application/octet-stream")):
+                              size = int(length)
+                      zip_signature = sample.startswith(b"PK")
+                      if status == 206 and zip_signature:
+                          state = "range OK; ZIP signature"
+                      elif status == 200 and zip_signature:
+                          state = "server ignored Range; ZIP signature"
+                      elif "text/html" in headers.get("Content-Type", "").lower():
+                          state = "HTML/interstitial (not a direct ZIP response)"
+                      else:
+                          state = f"HTTP {status}; ZIP not confirmed"
+                      return state, size, response.geturl(), content_type if 'content_type' in locals() else headers.get("Content-Type", "")
+                  finally:
+                      response.close()
+              except Exception as exc:
+                  return f"unavailable: {type(exc).__name__}: {exc}", None, url, ""
+
+          print("| Split | Source | Result | ZIP size | Expanded payload | Entries | Final host |")
+          print("|---|---|---|---:|---:|---:|---|")
+          for split, filename in files.items():
+              for source_name, make_url in sources.items():
+                  result, size, final_url, content_type = probe(make_url(ids[split], filename))
+                  if size is not None:
+                      known_sizes[(source_name, split)] = size
+                  expanded_text, entry_text = "unknown", "unknown"
+                  if source_name == "Pinned Hugging Face mirror" and size is not None and result.startswith("range OK"):
+                      try:
+                          expanded, largest, entries = inspect_zip_directory(final_url, size)
+                          expanded_sizes[(source_name, split)] = expanded
+                          expanded_text = f"{expanded / gib:.2f} GiB"
+                          entry_text = str(entries)
+                          print(f"- {split}: largest ZIP member = {largest / gib:.2f} GiB")
+                      except Exception as exc:
+                          expanded_text = f"probe failed: {type(exc).__name__}: {exc}"
+                  size_text = f"{size / gib:.2f} GiB" if size is not None else "unknown"
+                  host = urllib.parse.urlparse(final_url).netloc
+                  print(f"| {split} | {source_name} | {result.replace('|', '/')} | {size_text} | {expanded_text} | {entry_text} | {host} |")
+
+          print("\n## Interpretation")
+          print("- Each probe requests only bytes 0–3 and closes the response immediately; no archive is downloaded in full.")
+          print("- Expanded payload is summed from ZIP central-directory metadata using HTTP Range; image/video payload bytes are not downloaded.")
+          print("- Google Drive may return an HTML confirmation/quota page; that is not counted as a usable ZIP.")
+          for source_name in sources:
+              sizes = [known_sizes.get((source_name, split)) for split in files]
+              if all(value is not None for value in sizes):
+                  print(f"- {source_name}: combined compressed size = {sum(sizes) / gib:.2f} GiB.")
+          sizes = [expanded_sizes.get(("Pinned Hugging Face mirror", split)) for split in files]
+          if all(value is not None for value in sizes):
+              print(f"- Mirror combined expanded payload = {sum(sizes) / gib:.2f} GiB (before filesystem overhead and calibration/export workspace).")
+          print("- This diagnostic does not extract ZIPs or run calibration/export; compare expanded payload plus workspace with the measured free disk.")
+          PY
+
+      - name: Record disk after probes
+        if: always()
+        shell: bash
+        run: |
+          echo
+          df -h /
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import shutil
+          total, used, free = shutil.disk_usage("/")
+          gib = 1024 ** 3
+          print("\n## Disk after probes")
+          print(f"- Free: {free / gib:.2f} GiB")
+          PY
