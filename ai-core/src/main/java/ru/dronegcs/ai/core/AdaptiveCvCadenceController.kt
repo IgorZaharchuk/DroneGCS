@@ -63,6 +63,8 @@ class AdaptiveCvCadenceController(
         timestampNs: Long,
         trackIdsByClass: Map<Int, Set<Long>>,
         motionMagnitudePx: Float = 0f,
+        detectorExecuted: Boolean = true,
+        yoloCandidateClassIds: Set<Int> = emptySet(),
     ) {
         if (motionMagnitudePx.isFinite() && motionMagnitudePx >= motionBoostThresholdPx) {
             boostUntilNs = maxOf(boostUntilNs, timestampNs + motionBoostHoldNs)
@@ -71,6 +73,13 @@ class AdaptiveCvCadenceController(
             forceDetectorOnNextFrame = true
         }
         val activeTracks = trackIdsByClass.filterValues { it.isNotEmpty() }
+        if (detectorExecuted && yoloCandidateClassIds.any { it !in activeTracks }) {
+            // A detector candidate without a corresponding track is evidence that
+            // association is weak for that class; do not lower detector cadence.
+            stableSinceNs = 0L
+            stableTracking = false
+            forceDetectorOnNextFrame = true
+        }
         if (activeTracks.isEmpty()) {
             stableSinceNs = 0L
             lastTrackIdsByClass = emptyMap()
