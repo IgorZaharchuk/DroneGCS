@@ -678,7 +678,7 @@ class UvcCaptureFragment : CameraFragment() {
                 // Use the callback-arrival monotonic clock for cadence. The UVC
                 // library timestamp is diagnostic-only because its clock domain
                 // and zero/reset behaviour are not part of our contract.
-                if (cvCadence.shouldSubmitFrame(callbackStartedNanos)) {
+                if (processor.shouldAcceptFrame(callbackStartedNanos)) {
                     cvGateAcceptedCount.incrementAndGet()
                     val frame = aiRawFrameBufferPool.acquire(
                         data, actualBytes, width, height, callbackStartedNanos, callbackStartedNanos
