@@ -26,6 +26,8 @@ data class Detection(
 )
 
 data class InferenceResult(
+    /** False when this frame only advanced GMC/tracking without running YOLO. */
+    val detectorExecuted: Boolean = true,
     val frameTimestampNs: Long,
     val inferenceStartedNs: Long,
     val inferenceCompletedNs: Long,
