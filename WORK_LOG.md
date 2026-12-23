@@ -1605,3 +1605,15 @@
 - Последний проверенный PR snapshot: #15 open, Draft, merged=false; head совпадает с branch HEAD.
 - Android CI run #1307 (51183929704) для HEAD 9bca7a11e8d3f5acd95cc0cfc72fc12a95924821 находится в pending. Предыдущие промежуточные PR runs были cancelled из-за последовательных обновлений ветки; run #1301 был failure из-за временного YAML step name с colon, уже удалённого. Не выдавать ни один из этих runs за успешную проверку.
 - До завершения #1307 нет CI подтверждения текущего Android build/test. Реальный VisDrone archive/Colab export и Fold 7 HTP/quality checks всё ещё не выполнялись.
+
+
+## Дополнение 2026-12-23 — сверка W8A8 manifest contract и Colab notebook
+
+- Повторно проверены branch HEAD, PR #15 и актуальные файлы на ветке. Перед этим исправлением HEAD был `2668785a4d2855a116a929d74f640de862ef20dc`; PR #15 оставался open / Draft / unmerged.
+- Подтверждён Android CI run #1308 (`51183993868`) для HEAD `2668785a4d2855a116a929d74f640de862ef20dc`: conclusion **success**. Успешны Python syntax validation, `unittest discover -s testlab/scripts -p 'test_*.py'`, Rust tracker tests, AI/preprocessing/YOLO unit tests, сборки Production и Test Lab APK, native compile checks и проверки упаковки HTP/tracker. Это подтверждает CI на указанном HEAD, но не проверяет новую правку notebook ниже.
+- В Colab notebook обнаружено несоответствие: подготовка данных уже создавала 400 train + 400 val кадров с профилем `visdrone-vid-train-val-v1`, а финальная assertion cell всё ещё требовала старый `intersection-single-video-v1` и 300 held-out кадров. Такая проверка гарантированно останавливала бы notebook после экспорта.
+- Исправлена assertion cell: ожидаются VID train/val profile, ровно 400 + 400 кадров, непересекающиеся sequence IDs, согласованные sequence counts, источник calibration `visdrone_vid` и валидные SHA-256 обоих manifests; сохранены проверки tensor contract и model SHA-256.
+- Добавлен `testlab/scripts/test_visdrone_colab_notebook.py` с regression checks для JSON/cell structure и VID manifest contract. Workflow syntax step включает этот файл; общий unittest discovery автоматически запускает его.
+- Изменения notebook, regression test и workflow отправлены отдельными последовательными коммитами. На момент этой записи CI после этих новых изменений ещё не завершился; regression test не объявляется пройденным до нового CI run.
+- Реальные Google Drive ZIP архивы VisDrone-VID не скачивались и не распаковывались; Colab end-to-end, W8A8 export, paired evaluation, импорт и HTP execution на SM-F966B не выполнялись.
+- Перед добавлением этой записи branch HEAD: `8689fb6d4693e47620a248ccf53622392bb7d17d`. PR #15 остаётся open / Draft / unmerged; merge не выполнялся.
