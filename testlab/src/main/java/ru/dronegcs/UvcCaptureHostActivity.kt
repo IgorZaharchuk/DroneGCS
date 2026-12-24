@@ -605,6 +605,9 @@ class UvcCaptureFragment : CameraFragment() {
             }
             val callbackStartedNanos = SystemClock.elapsedRealtimeNanos()
             val receivedCount = frameCount.incrementAndGet()
+                val colorMetadata = VideoColorMetadata.fromUvcColorMatching(
+                    colorPrimaries, transferCharacteristics, matrixCoefficients
+                )
             if (timestampNs <= 0L) {
                 invalidSourceTimestampCount.incrementAndGet()
             } else {
@@ -615,9 +618,6 @@ class UvcCaptureFragment : CameraFragment() {
             }
             if (receivedCount == 1L) {
                 testStartedAtMs = SystemClock.elapsedRealtime()
-                val colorMetadata = VideoColorMetadata.fromUvcColorMatching(
-                    colorPrimaries, transferCharacteristics, matrixCoefficients
-                )
                 (activity as? UvcCaptureHostActivity)?.let {
                     AppFileLogger.log(it, "uvc_first_frame",
                         "size=${width}x${height}; transport_request=$requestedFormat; decoded_format=YUYV; " +
