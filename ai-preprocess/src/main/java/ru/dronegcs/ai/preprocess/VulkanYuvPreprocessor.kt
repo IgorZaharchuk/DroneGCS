@@ -37,7 +37,7 @@ object VulkanYuvPreprocessor {
         vBuffer: ByteBuffer, vPosition: Int, vLimit: Int, vRowStride: Int, vPixelStride: Int,
         width: Int, height: Int, rotationDegrees: Int = 0, colorStandard: Int = 0, fullRange: Boolean = false,
     ): String = if (NativeYuvPreprocessor.available &&
-        listOf(yBuffer, uBuffer, vBuffer).all { it.isDirect }) {
+        yBuffer.isDirect && uBuffer.isDirect && vBuffer.isDirect) {
         nativePresentYuv420Frame(
             yBuffer,yPosition,yLimit,yRowStride,yPixelStride,
             uBuffer,uPosition,uLimit,uRowStride,uPixelStride,
@@ -313,7 +313,7 @@ object VulkanYuvPreprocessor {
         vBuffer: ByteBuffer, vPosition: Int, vLimit: Int, vRowStride: Int, vPixelStride: Int,
         width: Int, height: Int, rotationDegrees: Int, outputSize: Int, output: FloatArray,
         padValue: Float = 114f / 255f,
-    ): String = if (listOf(yBuffer, uBuffer, vBuffer).all { it.isDirect }) {
+    ): String = if (yBuffer.isDirect && uBuffer.isDirect && vBuffer.isDirect) {
         nativeRunReducedCopyYuv420Htp(
             yBuffer,yPosition,yLimit,yRowStride,yPixelStride,
             uBuffer,uPosition,uLimit,uRowStride,uPixelStride,
