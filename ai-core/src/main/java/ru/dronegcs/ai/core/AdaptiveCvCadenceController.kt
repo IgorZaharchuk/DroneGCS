@@ -30,6 +30,7 @@ class AdaptiveCvCadenceController(
     private var lastDetectorDecision = "initial_forced"
     private var lastTrackingResetReason = "initial"
     private var continuityMissStreak = 0
+    private var lastUntrackedYoloCandidateClassCount = 0
 
     init {
         require(searchTrackerIntervalNs > 0L && stableTrackerIntervalNs >= searchTrackerIntervalNs)
@@ -99,14 +100,14 @@ class AdaptiveCvCadenceController(
             lastTrackingResetReason = "gmc_motion_boost"
         }
         val activeTracks = trackIdsByClass.filterValues { it.isNotEmpty() }
-        if (detectorExecuted && yoloCandidateClassIds.any { it !in activeTracks }) {
-            // A detector candidate without a corresponding track is evidence that
-            // association is weak for that class; do not lower detector cadence.
-            stableSinceNs = 0L
-            stableTracking = false
-            continuityMissStreak = 0
-            forceDetectorOnNextFrame = true
-            lastTrackingResetReason = "yolo_candidate_without_track"
+        // YOLO candidates are reported before Rust association. An unmatched
+        // candidate is not a lost track: it may be a duplicate, low-quality box,
+        // or a background object in a dense scene. Keep it as diagnostic data,
+        // but never force the next detector run from this signal alone.
+        lastUntrackedYoloCandidateClassCount = if (detectorExecuted) {
+            yoloCandidateClassIds.count { it !in activeTracks }
+        } else {
+            0
         }
         if (activeTracks.isEmpty()) {
             stableSinceNs = 0L
@@ -174,6 +175,7 @@ class AdaptiveCvCadenceController(
         lastDetectorDecision = "initial_forced"
         lastTrackingResetReason = "reset"
         continuityMissStreak = 0
+        lastUntrackedYoloCandidateClassCount = 0
     }
 
     @Synchronized
@@ -181,7 +183,7 @@ class AdaptiveCvCadenceController(
         val stableMode = stableTracking && timestampNs >= boostUntilNs
         val trackerInterval = if (stableMode) stableTrackerIntervalNs else searchTrackerIntervalNs
         val detectorInterval = if (stableMode) stableDetectorIntervalNs else searchDetectorIntervalNs
-        return "tracker_interval_ms=%.2f;detector_interval_ms=%.2f;stable=$stableTracking;forced_next_detector=$forceDetectorOnNextFrame;boost_remaining_ms=%.1f;detector_runs=$detectorRunCount;detector_skips=$detectorSkipCount;detector_forced=$forcedDetectorCount;detector_last_decision=$lastDetectorDecision;tracking_reset_reason=$lastTrackingResetReason;continuity_miss_streak=$continuityMissStreak".format(
+        return "tracker_interval_ms=%.2f;detector_interval_ms=%.2f;stable=$stableTracking;forced_next_detector=$forceDetectorOnNextFrame;boost_remaining_ms=%.1f;detector_runs=$detectorRunCount;detector_skips=$detectorSkipCount;detector_forced=$forcedDetectorCount;detector_last_decision=$lastDetectorDecision;tracking_reset_reason=$lastTrackingResetReason;continuity_miss_streak=$continuityMissStreak;untracked_yolo_candidate_classes=$lastUntrackedYoloCandidateClassCount".format(
             java.util.Locale.US,
             trackerInterval / 1_000_000.0,
             detectorInterval / 1_000_000.0,
