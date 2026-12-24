@@ -12,6 +12,20 @@ import java.util.concurrent.TimeUnit
  * source/preprocess worker and a separate serial inference worker. At most one
  * source frame and one prepared frame wait; newer frames replace stale work.
  */
+private class SequencedPreparedAiFrame(
+    private val delegate: PreparedAiFrame,
+    override val frameSequenceNumber: Long,
+) : PreparedAiFrame {
+    override val frameTimestampNs get() = delegate.frameTimestampNs
+    override val frameReceivedNs get() = delegate.frameReceivedNs
+    override val preprocessStartedNs get() = delegate.preprocessStartedNs
+    override val preprocessCompletedNs get() = delegate.preprocessCompletedNs
+    override val sourceWidth get() = delegate.sourceWidth
+    override val sourceHeight get() = delegate.sourceHeight
+    override val sourceRotationDegrees get() = delegate.sourceRotationDegrees
+    override fun close() = delegate.close()
+}
+
 class LatestFrameProcessor(
     private val detector: Detector,
     private val onResult: (InferenceResult) -> Unit,
@@ -172,7 +186,7 @@ class LatestFrameProcessor(
             } ?: return
 
             try {
-                val result = if (detector is CadencedDetector) {
+                val rawResult = if (detector is CadencedDetector) {
                     detector.detect(
                         frame,
                         runNeuralInference = shouldRunNeuralInference?.invoke(frame) ?: true,
@@ -180,6 +194,10 @@ class LatestFrameProcessor(
                 } else {
                     detector.detect(frame)
                 }
+                check(rawResult.frameTimestampNs == frame.timestampNs) {
+                    "Detector returned timestamp ${rawResult.frameTimestampNs} for frame ${frame.timestampNs}"
+                }
+                val result = rawResult.copy(frameSequenceNumber = frame.sequenceNumber)
                 processedFrames++
                 try {
                     onResult(result)
@@ -212,7 +230,7 @@ class LatestFrameProcessor(
 
             var prepared: PreparedAiFrame? = null
             try {
-                prepared = pipeline.preprocess(frame)
+                prepared = pipeline.preprocess(frame)?.let { SequencedPreparedAiFrame(it, frame.sequenceNumber) }
                 if (prepared == null) droppedFrames++
             } catch (error: Throwable) {
                 failedFrames++
@@ -266,7 +284,11 @@ class LatestFrameProcessor(
             } ?: return
 
             try {
-                val result = pipeline.detectPrepared(prepared)
+                val rawResult = pipeline.detectPrepared(prepared)
+                check(rawResult.frameTimestampNs == prepared.frameTimestampNs) {
+                    "Prepared detector returned timestamp ${rawResult.frameTimestampNs} for frame ${prepared.frameTimestampNs}"
+                }
+                val result = rawResult.copy(frameSequenceNumber = prepared.frameSequenceNumber)
                 processedFrames++
                 try {
                     onResult(result)
