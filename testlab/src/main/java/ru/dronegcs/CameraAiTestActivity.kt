@@ -31,8 +31,6 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
-import android.widget.VideoView
-import android.widget.MediaController
 import androidx.fragment.app.FragmentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.camera2.interop.Camera2CameraInfo
@@ -55,6 +53,7 @@ import ru.dronegcs.ai.core.SharedAiPipeline
 import ru.dronegcs.ai.core.PixelFormat
 import ru.dronegcs.ai.core.VideoFrame
 import ru.dronegcs.testlab.VirtualVideoSource
+import ru.dronegcs.testlab.VideoFileGlView
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.Locale
@@ -68,7 +67,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class CameraAiTestActivity : UvcCaptureHostActivity() {
     private lateinit var previewView: PreviewView
-    private lateinit var videoView: VideoView
+    private lateinit var videoFileView: VideoFileGlView
     private var selectedVideoUri: Uri? = null
     @Volatile private var fileSourceActive = false
     @Volatile private var detectorReady = false
@@ -145,7 +144,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             )
             scaleType = PreviewView.ScaleType.FILL_CENTER
         }
-        videoView = VideoView(this).apply {
+        videoFileView = VideoFileGlView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -240,7 +239,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         val root = FrameLayout(this).apply {
             if (selectedVideoUri != null) setBackgroundColor(Color.BLACK)
             addView(previewView)
-            addView(videoView)
+            addView(videoFileView)
             addView(FrameLayout(this@CameraAiTestActivity).apply { id = cameraContainerId; visibility = if (startWithUsb) View.VISIBLE else View.GONE })
             addView(detectionOverlay)
             addView(diagnosticsPanel)
@@ -284,7 +283,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         val videoUri = selectedVideoUri
         if (startWithUsb) {
             previewView.visibility = View.GONE
-            videoView.visibility = View.GONE
+            videoFileView.visibility = View.GONE
             detectionOverlay.visibility = View.GONE
             startUvcCapture()
         } else if (videoUri != null) {
@@ -304,7 +303,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private fun replaceCaptureSource(uri: Uri?, useUsb: Boolean = false) {
         fileSourceActive = false
         stopUvcCapture()
-        if (::videoView.isInitialized) videoView.stopPlayback()
+        if (::videoFileView.isInitialized) videoFileView.onPause()
         cameraProvider?.unbindAll()
         val processor = frameProcessor
         frameProcessor = null
@@ -527,16 +526,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     /** Start display and paced YUV decoding only after the persistent HTP/GPU session is ready. */
     private fun beginVideoPlayback(uri: Uri) {
         if (!fileSourceActive || !detectorReady || !videoPlaybackStarted.compareAndSet(false, true)) return
-        videoView.setMediaController(MediaController(this))
-        videoView.setOnPreparedListener { player ->
-            player.isLooping = false
-            videoView.start()
-        }
-        videoView.setOnCompletionListener {
-            fileSourceActive = false
-            AppFileLogger.log(this, "video_file_playback_complete", "source=${uri.lastPathSegment}")
-        }
-        videoView.setVideoURI(uri)
         AppFileLogger.log(this, "video_file_common_capture_start", "source=${uri.lastPathSegment}; display=CameraAiTestActivity; ai_processor=LatestFrameProcessor; cadence=adaptive")
         fileSourceExecutor.execute {
             try {
@@ -551,6 +540,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                             frameProcessor?.shouldAcceptFrame(timestampNs) ?: false
                         } ?: break
                         selected++
+                        videoFileView.setFrame(frame)
                         val ptsNs = frame.timestampNs
                         if (firstPtsNs < 0L) {
                             firstPtsNs = ptsNs
@@ -821,13 +811,12 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         if (selectedVideoUri != null) {
             // VideoView is backed by a SurfaceView. Re-measure it and the overlay
             // after Fold posture/orientation changes so both keep the same FIT_CENTER transform.
-            videoView.post {
-                videoView.requestLayout()
-                videoView.invalidate()
+            videoFileView.post {
+                videoFileView.requestRender()
                 detectionOverlay.requestLayout()
                 detectionOverlay.invalidate()
                 AppFileLogger.log(this, "video_file_display_rotation",
-                    "orientation=" + newConfig.orientation + "; viewport=" + videoView.width + "x" + videoView.height)
+                    "orientation=" + newConfig.orientation + "; viewport=" + videoFileView.width + "x" + videoFileView.height)
             }
             return
         }
@@ -887,6 +876,16 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
 
     private fun relativeCameraRotation(sensorOrientation: Int, displayRotationDegrees: Int): Int =
         ((sensorOrientation - displayRotationDegrees) % 360 + 360) % 360
+
+    override fun onResume() {
+        super.onResume()
+        if (::videoFileView.isInitialized) videoFileView.onResume()
+    }
+
+    override fun onPause() {
+        if (::videoFileView.isInitialized) videoFileView.onPause()
+        super.onPause()
+    }
 
     override fun onDestroy() {
         fileSourceActive = false
