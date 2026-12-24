@@ -3084,5 +3084,7 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - No Android build/CI result has yet validated this exact commit. No physical Fold 7 validation has been performed.
 - Restored the PR #20 diagnostics ownership pattern: UVC fragment no longer attaches its own diagnostics panel or constructs a separate AI pipeline. It publishes USB device/mode/frame timing/CPU/temperature metrics to the Activity-owned common panel.
 - USB, CameraX and MediaCodec now use the single Activity-owned SharedAiPipeline subscription to the shared frame router. UVC remains capture-only and publishes frames into that router; the Activity applies the same AI cadence and overlay path.
+- UVC OPENED/CLOSED/clear lifecycle callbacks now reset and recreate the Activity-owned pipeline around disconnect/reconnect and format retry. A source-switch guard prevents a pending reconnect callback from restarting USB AI after switching to camera/file.
+- The overlay is refreshed for every AI result, not throttled by the 500 ms diagnostics text refresh.
 - The UVC fragment root is transparent so its capture-only host does not obscure the Vulkan SurfaceView.
 - Remaining: validate the display rotation direction and overlay alignment on device for CameraX, file and UVC; verify USB source switching/reconnect with the shared Activity pipeline.
