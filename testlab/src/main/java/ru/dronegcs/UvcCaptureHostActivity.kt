@@ -63,6 +63,8 @@ private fun isUvcVideoDevice(device: UsbDevice): Boolean {
 open class UvcCaptureHostActivity : FragmentActivity() {
     internal open fun onUvcDiagnosticsSnapshot(report: String) = Unit
     internal open fun onUvcFrameCaptured() = Unit
+    internal open fun onUvcSourceStarted() = Unit
+    internal open fun onUvcSourceStopped() = Unit
 
     /** One frame fan-out shared by CameraX, MediaCodec and UVC source adapters. */
     internal val sharedVideoFrameRouter = VideoFrameRouter()
@@ -806,6 +808,7 @@ class UvcCaptureFragment : CameraFragment() {
         when (code) {
             ICameraStateCallBack.State.OPENED -> {
                 (activity as? UvcCaptureHostActivity)?.let { AppFileLogger.log(it, "uvc_camera_state", "state=OPENED; message=$msg; format=$requestedFormat") }
+                (activity as? UvcCaptureHostActivity)?.onUvcSourceStarted()
                 if (useRawUvcAi) {
                     (getCurrentCamera() as? CameraUVC)?.setRawFrameCallback(rawFrameCallback)
                 } else {
@@ -830,6 +833,7 @@ class UvcCaptureFragment : CameraFragment() {
             }
             ICameraStateCallBack.State.CLOSED -> {
                 (activity as? UvcCaptureHostActivity)?.let { AppFileLogger.log(it, "uvc_camera_state", "state=CLOSED; message=$msg") }
+                (activity as? UvcCaptureHostActivity)?.onUvcSourceStopped()
                 (getCurrentCamera() as? CameraUVC)?.setRawFrameCallback(null)
                 updateStatus("UVC camera closed")
             }
@@ -847,6 +851,7 @@ class UvcCaptureFragment : CameraFragment() {
 
     override fun clear() {
         (activity as? UvcCaptureHostActivity)?.let { AppFileLogger.log(it, "uvc_fragment_lifecycle", "state=cleared; captured_frames=${frameCount.get()}; ai_frames=${aiResultCount.get()}") }
+        (activity as? UvcCaptureHostActivity)?.onUvcSourceStopped()
         (getCurrentCamera() as? CameraUVC)?.setRawFrameCallback(null)
         super.clear()
     }
