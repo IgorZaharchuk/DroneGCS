@@ -1125,7 +1125,7 @@ Runtime* runtimeForInitialSurface(ANativeWindow** window) {
     gRuntime=r;
     return r;
 }
-bool flush(Runtime* r,Buffer& b,std::string* errorOut=nullptr) {
+bool flush(Runtime* r,Buffer& b,std::string* errorOut) {
     std::string& error=errorOut?*errorOut:r->error;
     if(b.coherent)return true;
     VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE}; range.memory=b.memory; range.offset=0; range.size=VK_WHOLE_SIZE;
