@@ -166,3 +166,86 @@ A slot has an explicit lifecycle (FREE → WRITING → SUBMITTED → GPU_COMPLET
 ## Acceptance criteria
 
 A change is accepted only if it improves end-to-end p50/p95 frame age or sustainable throughput under the same clip and device conditions, without reducing detection/tracking quality, losing frame order, introducing unbounded buffering, raising thermal throttling, or breaking source lifecycle. Lower isolated stage latency alone is not sufficient.
+
+
+# Extensible worker architecture for future DroneGCS subsystems
+
+The scheduler must be designed as a reusable execution platform for the current vision pipeline and future flight-adjacent subsystems. It must not be a YOLO-specific collection of executors. New workers and task graphs must be addable without changing the synchronization contract or coupling unrelated subsystems.
+
+## Architectural layers
+
+1. **Task runtime** — task identity, lifecycle, cancellation, deadlines, priority classes, dependency completion, error propagation, generation IDs and tracing.
+2. **Resource ownership** — bounded pools and leases for frame memory, Vulkan slots, HTP IO, segmentation masks, telemetry buffers and other scarce resources. A task may access a resource only while holding its lease.
+3. **Domain workers** — long-lived workers with explicit responsibilities and concurrency policies. A worker can host one or more task types, but must not own unrelated domain state.
+4. **Pipeline graphs** — typed inputs/outputs and declared dependencies. Graphs compose domain stages; they do not directly manipulate another worker's private state.
+5. **Safety/control boundary** — perception and planning produce proposals; only the validated control path may translate an approved proposal into MAVLink setpoints. AI workers never write directly to the flight controller.
+
+## Worker domains and future extension points
+
+| Domain | Initial/future responsibilities | Execution and ordering contract |
+|---|---|---|
+| Capture/source | CameraX, UVC, MediaCodec frame intake | Source-owned lifecycle; bounded handoff; capture must not wait for AI. |
+| CPU vision | Image metadata, decode/NMS, geometry and lightweight transforms | Small measured pool; frame-local work may run concurrently; immutable outputs. |
+| Vulkan/GPU | GMC, tensor preparation, P3 and future GPU image/feature operations | Explicit submission slots, fences and resource leases; temporal GMC state remains ordered. |
+| HTP inference | VisDrone detection and future segmentation/inference models | Separate model tasks/sessions by declared capability; one in-flight execution per session unless runtime concurrency is proven. |
+| Tracking | Multi-object association and selected-target state inputs | Serial state mutation per tracker; strict PTS ordering; selected target identity is explicit and sticky through loss/reacquisition policy. |
+| Segmentation | Semantic or instance segmentation, mask refinement | Independent bounded task stream and output type; must not monopolize the detector's HTP session or GPU slots. |
+| Obstacle perception/planning | Fuse detections, segmentation, depth/range and geometry; estimate collision risk and candidate avoidance path | Freshness/deadline-aware; outputs world/vehicle-frame estimates and trajectory proposals, not direct actuator commands. |
+| Target-follow guidance | Convert selected track state into a follow/guidance proposal | Separate from multi-object tracker; requires selected track ID, confidence/validity and freshness gates; never silently switches target. |
+| MAVLink I/O | RX parsing, TX command queue, heartbeat, ACK and link state | Dedicated I/O ownership; bounded priority queues; control/heartbeat traffic cannot wait behind telemetry parsing, logging or AI. |
+| Telemetry | Decode and publish vehicle/system telemetry | Separate from command TX; timestamped snapshots; latest-value coalescing for high-rate UI consumers. |
+| Diagnostics | Metrics, trace events, ZIP/log writing | Low priority and asynchronous; never blocks capture, inference, control or MAVLink I/O. |
+
+The worker registry should be capability-based rather than a hard-coded fixed worker count. A worker declares supported task kinds, resource requirements, maximum concurrency, ordering key, priority class and shutdown behavior. Adding segmentation or another perception module should register a new task provider and graph edges, not create ad-hoc threads or bypass resource ownership.
+
+## Scheduling classes and isolation
+
+Use distinct scheduling classes rather than one global FIFO:
+
+- **Control-critical:** MAVLink heartbeat and approved command transmission, with bounded execution and explicit priority. It must not share a blocking queue with AI or file I/O.
+- **Time-sensitive perception:** capture handoff, GMC, tracking, obstacle-state refresh. Apply deadlines and stale-result rejection.
+- **Best-effort inference:** detection and segmentation. Each has a bounded queue and independent cadence/admission policy; skip stale not-yet-started work when appropriate.
+- **Background:** telemetry presentation, diagnostics, archive writing and noncritical analysis.
+
+Priority is not permission to violate ownership or dependencies. A task runs only when its required inputs are ready and its resource leases are available. Avoid priority inversion by keeping locks short and never waiting for GPU fences, HTP completion, disk I/O or MAVLink ACK while holding a shared state mutex.
+
+## Typed contracts and lifecycle
+
+Every task carries:
+- immutable task ID, frame/measurement sequence and source generation;
+- source timestamp/PTS plus monotonic receive and completion timestamps;
+- task kind, priority/deadline and declared dependencies;
+- cancellation token and trace/correlation ID;
+- explicit owned input leases and immutable result publication.
+
+Use typed products rather than a generic unstructured payload: `FrameInput`, `GmcResult`, `DetectionOutput`, `SegmentationMask`, `P3Descriptors`, `TrackedResult`, `SelectedTargetState`, `ObstacleField`, `AvoidanceProposal`, `VehicleTelemetrySnapshot` and `MavlinkCommand`. Products must include coordinate frame, units, timestamp, validity/confidence and source generation wherever applicable. No consumer may infer these implicitly.
+
+Task lifecycle: `CREATED → QUEUED → RUNNING → COMPLETED | FAILED | CANCELLED | EXPIRED`. Resource leases have their own lifecycle and cannot be recycled until all asynchronous device work and host consumers release them. Reset/reconnect increments a generation so late completions from an old camera, model or MAVLink connection are rejected.
+
+## Synchronization and safety invariants
+
+- Each mutable domain state has one owner or one explicit serialization mechanism: GMC history, tracker state, selected-target state, MAVLink connection/parser state and command sequencing.
+- Cross-worker communication uses immutable result messages and bounded queues; do not share mutable collections or frame buffers without leases.
+- Frame/measurement ordering is explicit per stream. Independent streams (e.g. segmentation and detection) may complete out of order, but fusion must match by timestamp/generation and enforce maximum skew.
+- GPU fences establish device completion, not all CPU memory visibility requirements. Preserve flush/invalidate and host synchronization rules for mapped memory.
+- HTP session access is serialized per session unless its API/runtime guarantees concurrent execution with isolated IO.
+- Shutdown/restart is coordinated: stop admission, cancel queued work, drain or safely abandon in-flight work, release leases, then destroy sessions/devices/connections.
+- MAVLink command transmission is isolated from perception. A stale, invalid or expired avoidance/follow proposal is rejected. Loss of AI, telemetry or link must not disable the ArduPilot/RC safety loop.
+- The target-follow path may continue only for the explicitly selected track under its validity policy; loss/reacquisition must not silently bind to another object.
+- Obstacle avoidance remains advisory until a separately validated control/safety gate authorizes it. No AI worker directly controls motors or bypasses ArduPilot modes, pilot override or configured failsafes.
+
+## Extension and acceptance tests
+
+A new subsystem is admissible only when it supplies: task types and typed products; resource requirements; concurrency and ordering rules; queue bounds and overload behavior; deadlines/freshness policy; cancellation/reset/shutdown semantics; metrics; and deterministic tests.
+
+Add cross-domain tests for:
+- segmentation and detection competing for HTP/GPU resources without starvation or buffer reuse;
+- fusion rejecting excessive timestamp skew or stale generations;
+- selected target loss/reacquisition without ID switching;
+- obstacle proposal expiry and rejection when inputs are stale or invalid;
+- MAVLink heartbeat/command latency under sustained inference, segmentation and diagnostic ZIP load;
+- telemetry bursts not blocking command TX;
+- camera/UVC reconnect, MAVLink reconnect and model reset while tasks are in flight;
+- shutdown with GPU, HTP and I/O operations outstanding.
+
+Do not implement all future subsystems in this PR. This change establishes the extension contracts and safety boundaries; concrete segmentation, obstacle-avoidance and MAVLink feature implementations remain separate work items with their own validation.
