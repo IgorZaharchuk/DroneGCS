@@ -74,6 +74,7 @@ class SharedVideoFrame private constructor(
         override val height: Int get() = source.height
         override val pixelFormat: PixelFormat get() = source.pixelFormat
         override val timestampNs: Long get() = source.timestampNs
+        override val sequenceNumber: Long get() = source.sequenceNumber
         override val receivedAtNs: Long get() = source.receivedAtNs
         override val rotationDegrees: Int get() = source.rotationDegrees
         override val colorStandard: Int get() = source.colorStandard
