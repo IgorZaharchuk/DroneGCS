@@ -463,7 +463,14 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         )
         frameProcessor = pipeline
         aiFrameSubscription?.close()
-        aiFrameSubscription = videoFrameRouter.subscribe { pipeline.submitAccepted(it) }
+        aiFrameSubscription = videoFrameRouter.subscribe { frame ->
+            if (pipeline.shouldAcceptFrame(frame.timestampNs)) {
+                pipeline.submitAccepted(frame)
+            } else {
+                rejectedFrameCount.incrementAndGet()
+                frame.close()
+            }
+        }
     }
 
     private fun startVideoFile(uri: Uri) {
@@ -517,16 +524,11 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                             frame.close()
                             continue
                         }
-                        // Display is intentionally offline during the unified Vulkan migration.
-                        val processor = frameProcessor
+                        // Publish every decoded frame; each consumer applies its own bounded cadence.
+                        // Display will receive the full source cadence while AI samples in its subscriber.
                         captureFrameCount.incrementAndGet()
-                        if (processor?.shouldAcceptFrame(ptsNs) == true) {
-                            videoFrameRouter.publish(frame)
-                            submitted++
-                        } else {
-                            frame.close()
-                            aiCadenceSkipped++
-                        }
+                        videoFrameRouter.publish(frame)
+                        submitted++
                         if (selected % 120L == 0L) {
                             AppFileLogger.log(this, "video_file_common_capture_progress",
                                 "decoded=${source.decodedFrames}; cadence_skipped=${source.cadenceSkippedFrames}; selected=$selected; submitted=$submitted; ai_cadence_skipped=$aiCadenceSkipped; stale_dropped=$stale; " +
@@ -643,16 +645,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 analysis.setAnalyzer(cameraExecutor) { image ->
                     val captured = captureFrameCount.incrementAndGet()
                     val processor = frameProcessor
-                    if (processor == null) {
-                        image.close()
-                    } else {
-                        try {
-                            val timestampNs = image.imageInfo.timestamp
-                            if (!processor.shouldAcceptFrame(timestampNs)) {
-                                rejectedFrameCount.incrementAndGet()
-                                image.close()
-                                return@setAnalyzer
-                            }
+                    try {
                             val crop = image.cropRect
                             val planes = image.planes
                             val frame = CameraXVideoFrame(image)
@@ -671,7 +664,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                             if (captured % 120L == 0L) {
                                 val detail = "captured=$captured; acquired=${acquiredFrameCount.get()}; " +
                                     "submitted=$submitted; rejected=${rejectedFrameCount.get()}; " +
-                                    "processor_submitted=${processor.submittedFrames}; replaced=${processor.replacedFrames}; " +
+                                    "processor_submitted=${processor?.submittedFrames ?: 0}; replaced=${processor?.replacedFrames ?: 0}; " +
                                     "ai_results=$receivedFrames; stage=$detectorInitializationStage"
                                 AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_frame_flow", detail)
                                 runOnUiThread {
@@ -686,8 +679,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                             image.close()
                             aiFrameSubscription?.close()
                             aiFrameSubscription = null
-                            processor.close()
-                            frameProcessor = null
+                            processor?.close()
+                            if (frameProcessor === processor) frameProcessor = null
                             AppFileLogger.log(
                                 this@CameraAiTestActivity,
                                 "phone_camera_frame_acquire_failed",
@@ -699,7 +692,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                 statusView.text = "Camera YUV_420_888 frame acquisition failed: ${error.message}"
                             }
                         }
-                    }
                 }
 
                 lastUpdateMs = SystemClock.elapsedRealtime()
