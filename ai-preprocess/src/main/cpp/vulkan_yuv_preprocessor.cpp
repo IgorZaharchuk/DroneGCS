@@ -1700,14 +1700,14 @@ bool dispatchResources(Runtime* r,Buffer& input,Buffer& output,VkDescriptorSet d
     if(outputBytes>std::numeric_limits<uint32_t>::max() || inputBytes>std::numeric_limits<uint32_t>::max()) {error="Vulkan buffer size overflow";return false;}
     if(!ensureBuffer(r,&input,inputBytes,0,errorOut)||!ensureBuffer(r,&output,outputBytes,0,errorOut)) return false;
     VkResult vr=vkWaitForFences(r->device,1,&fence,VK_TRUE,UINT64_MAX);
-    if(vr!=VK_SUCCESS){error=vkError("vkWaitForFences(preprocess)",vr);return false;}
+    if(vr!=VK_SUCCESS){error=vkError("vkWaitForFences(preprocess)",vr);if(slot){std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);slot->state=PreprocessSlotState::FAILED;}return false;}
     updateDescriptors(r,descriptorSet,input,output);
     if(!flush(r,input,errorOut)) return false;
     vr=vkResetCommandBuffer(command,0);
-    if(vr!=VK_SUCCESS){error=vkError("vkResetCommandBuffer(preprocess)",vr);return false;}
+    if(vr!=VK_SUCCESS){error=vkError("vkResetCommandBuffer(preprocess)",vr);if(slot){std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);slot->state=PreprocessSlotState::FAILED;}return false;}
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}; begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vr=vkBeginCommandBuffer(command,&begin);
-    if(vr!=VK_SUCCESS){error=vkError("vkBeginCommandBuffer(preprocess)",vr);return false;}
+    if(vr!=VK_SUCCESS){error=vkError("vkBeginCommandBuffer(preprocess)",vr);if(slot){std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);slot->state=PreprocessSlotState::FAILED;}return false;}
     VkBufferMemoryBarrier inputBarrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
     inputBarrier.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT;
     inputBarrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
@@ -1732,7 +1732,7 @@ bool dispatchResources(Runtime* r,Buffer& input,Buffer& output,VkDescriptorSet d
     barrier.buffer=output.handle; barrier.offset=0; barrier.size=output.size;
     vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,1,&barrier,0,nullptr);
     vr=vkEndCommandBuffer(command);
-    if(vr!=VK_SUCCESS){error=vkError("vkEndCommandBuffer(preprocess)",vr);return false;}
+    if(vr!=VK_SUCCESS){error=vkError("vkEndCommandBuffer(preprocess)",vr);if(slot){std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);slot->state=PreprocessSlotState::FAILED;}return false;}
     vr=vkResetFences(r->device,1,&fence);
     if(vr!=VK_SUCCESS){
         error=vkError("vkResetFences(preprocess)",vr);
@@ -3144,7 +3144,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeRunPreparedReducedCop
     }
     const auto transferStart=std::chrono::steady_clock::now();
     auto inputLock=session.inputs[0].Lock(TensorBuffer::LockMode::kWrite);
-    if(!inputLock||!*inputLock){
+    if(!inputLock){
         std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);
         if(slot->token==static_cast<uint64_t>(token)&&slot->state==PreprocessSlotState::READING){slot->state=PreprocessSlotState::FREE;slot->token=0;slot->timestampNs=0;slot->sequenceNumber=0;}
         return env->NewStringUTF("FAIL | HTP input Lock(kWrite) failed");
@@ -3163,7 +3163,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeRunPreparedReducedCop
     if(!runResult)return env->NewStringUTF("FAIL | Qualcomm HTP inference failed");
     const auto readStart=std::chrono::steady_clock::now();
     auto outputLock=session.outputs[0].Lock(TensorBuffer::LockMode::kRead);
-    if(!outputLock||!*outputLock)return env->NewStringUTF("FAIL | HTP output Lock(kRead) failed");
+    if(!outputLock)return env->NewStringUTF("FAIL | HTP output Lock(kRead) failed");
     env->SetFloatArrayRegion(outputArray,0,static_cast<jsize>(session.outputElements),static_cast<const jfloat*>(*outputLock));
     auto outputUnlock=session.outputs[0].Unlock();
     if(!outputUnlock)return env->NewStringUTF("FAIL | HTP output Unlock failed");
