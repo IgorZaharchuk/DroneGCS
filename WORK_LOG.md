@@ -2588,3 +2588,26 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Android CI запускать вручную только после существенных изменений, затрагивающих компиляцию/ресурсы/нативный код, или перед контрольной точкой PR. Документационные и мелкие последовательные коммиты не требуют запуска.
 - Уже запущенные workflow не останавливаются этим изменением; новый trigger policy действует на последующие события.
 - `main` не изменён; изменения находятся в `feature/unified-vulkan-video`, PR #22 остаётся Draft.
+
+
+## 2026-12-24 — Подготовка независимой синхронизации Vulkan presentation/compute
+
+**Branch:** `feature/unified-vulkan-video`, PR #22 Draft; `main` unchanged.
+
+### Implemented
+- В production `Runtime` добавлены отдельные `presentationMutex` и `queueSubmitMutex`.
+- Surface/swapchain attach, recreate и detach теперь сериализуются через `presentationMutex`, отдельно от долгих compute/HTP операций.
+- Оба существующих места `vkQueueSubmit` для compute/GMC защищены коротким `queueSubmitMutex`, чтобы будущий presentation submit/present мог соблюдать Vulkan external host synchronization без захвата долгого `gMutex`.
+- Добавлен shared/exclusive runtime lifetime gate: будущая presentation frame entry point должна брать shared lock, а shutdown берёт exclusive lock до уничтожения runtime.
+- В `docs/unified-vulkan-video.md` зафиксирован контракт использования этих блокировок и ограничение однопоточной очереди.
+
+### Граница готовности
+- Это подготовка синхронизации, а не renderer: acquire, image views/framebuffers, render pass/pipeline, upload/conversion, отдельные presentation command buffers/semaphores/fences и `vkQueuePresentKHR` ещё не реализованы.
+- Существующие compute/GMC вызовы пока остаются под `gMutex` и используют прежние command buffer/fence. Будущий display submit не должен брать этот mutex.
+- При одном VkQueue GPU-команды всё равно будут исполняться последовательно; при двух очередях возможно независимое исполнение, но overlap ещё не проверен.
+
+### Validation
+- Implemented: изменения native synchronization и документация записаны в PR #22.
+- CI/build: не запускались; workflow остаются только с ручным запуском.
+- Physical Galaxy Z Fold 7 verification: не выполнялась и остаётся отложенной до миграции всех четырёх источников.
+- PR #22 Draft/unmerged; `main` unchanged.

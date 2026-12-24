@@ -191,3 +191,14 @@ The native production runtime now:
 - destroys/recreates swapchain and surface resources on surface changes and releases the retained native window on detach/shutdown.
 
 **Boundary:** this is a real production-device Surface + swapchain attachment, not yet frame presentation. There is no swapchain image view/framebuffer/render pass, acquire, GPU draw/convert, queue submit or `vkQueuePresentKHR` call yet. The activity logs `SWAPCHAIN_READY` only when attachment and swapchain creation succeed; it must not be interpreted as displayed video. The selected queue family is validated for the concrete surface; if it is not present-capable, attachment fails explicitly rather than silently creating another device.
+
+## Vulkan host synchronization foundation (2026-12-24)
+
+The production runtime now separates synchronization responsibilities in preparation for a non-blocking presentation entry point:
+
+- `presentationMutex` owns Surface/swapchain lifecycle and will also guard presentation command resources. Attach, resize/recreate and detach are serialized through this lock.
+- `queueSubmitMutex` protects the short host calls to `vkQueueSubmit` on the production queues. Both existing compute submission sites use it; the future presentation submit/present calls must use the same lock for Vulkan queue external synchronization.
+- `gRuntimeLifetimeMutex` is a shared/exclusive lifetime gate. A future frame-present call must hold a shared lock while using the runtime; shutdown takes the exclusive lock before destroying it.
+- Presentation must not acquire the long-held `gMutex` used by current synchronous compute/HTP entry points. It must use independent command pools/buffers, semaphores and fences. If only one VkQueue is available, GPU execution is necessarily ordered on that queue; the host must still avoid waiting for HTP/GMC work merely to submit a frame.
+
+This is synchronization groundwork only. There is still no swapchain image acquire, render pass/pipeline, frame upload/conversion, presentation command submission or `vkQueuePresentKHR` call. No video is displayed by this change.

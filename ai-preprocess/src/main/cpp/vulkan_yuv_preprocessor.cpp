@@ -26,6 +26,7 @@
 #include <cmath>
 #include <limits>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <vector>
 #include <new>
@@ -76,6 +77,12 @@ struct Runtime {
     VkDevice device=VK_NULL_HANDLE;
     VkQueue queue=VK_NULL_HANDLE; // queue 0: existing YUV/GMC compute work
     VkQueue presentationQueue=VK_NULL_HANDLE; // queue 1 when the family exposes it
+    // Presentation has independent command/swapchain ownership. These locks are deliberately
+    // narrower than gMutex so frame submission does not wait behind HTP/GMC host work.
+    std::mutex presentationMutex;
+    // Vulkan requires external host synchronization for each VkQueue. Keep submit/present
+    // calls short and serialized even when compute and presentation use separate queues.
+    std::mutex queueSubmitMutex;
     VkSurfaceKHR presentationSurface=VK_NULL_HANDLE;
     VkSwapchainKHR presentationSwapchain=VK_NULL_HANDLE;
     ANativeWindow* presentationWindow=nullptr;
@@ -192,6 +199,8 @@ struct Runtime {
     }
 };
 std::mutex gMutex;
+// Presentation entry points take a shared lock; shutdown takes the exclusive lock.
+std::shared_mutex gRuntimeLifetimeMutex;
 Runtime* gRuntime=nullptr;
 std::string vkError(const char* op,VkResult r) {
     return std::string(op)+" VkResult="+std::to_string(static_cast<int>(r));
@@ -1065,7 +1074,10 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     if(vr!=VK_SUCCESS){r->error=vkError("vkEndCommandBuffer(GMC)",vr);return false;}
     hostCommandEnded=std::chrono::steady_clock::now();
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO}; submit.commandBufferCount=1; submit.pCommandBuffers=&r->command;
-    vr=vkQueueSubmit(r->queue,1,&submit,r->fence);
+    {
+        std::lock_guard<std::mutex> queueLock(r->queueSubmitMutex);
+        vr=vkQueueSubmit(r->queue,1,&submit,r->fence);
+    }
     if(vr!=VK_SUCCESS){r->error=vkError("vkQueueSubmit(GMC)",vr);return false;}
     vr=vkWaitForFences(r->device,1,&r->fence,VK_TRUE,UINT64_MAX);
     if(vr!=VK_SUCCESS){r->error=vkError("vkWaitForFences(GMC compute)",vr);return false;}
@@ -1181,7 +1193,10 @@ bool dispatch(Runtime* r,const Params& p,uint32_t inputBytes,jfloatArray outputA
     vr=vkEndCommandBuffer(r->command);
     if(vr!=VK_SUCCESS){r->error=vkError("vkEndCommandBuffer",vr);return false;}
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO}; submit.commandBufferCount=1; submit.pCommandBuffers=&r->command;
-    vr=vkQueueSubmit(r->queue,1,&submit,r->fence);
+    {
+        std::lock_guard<std::mutex> queueLock(r->queueSubmitMutex);
+        vr=vkQueueSubmit(r->queue,1,&submit,r->fence);
+    }
     if(vr!=VK_SUCCESS){r->error=vkError("vkQueueSubmit",vr);return false;}
     vr=vkWaitForFences(r->device,1,&r->fence,VK_TRUE,UINT64_MAX);
     if(vr!=VK_SUCCESS){r->error=vkError("vkWaitForFences(compute)",vr);return false;}
@@ -2644,6 +2659,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAttachPresentationSur
         ANativeWindow_release(window);
         return env->NewStringUTF("FAIL | Production Vulkan runtime initialization failed");
     }
+    std::lock_guard<std::mutex> presentationLock(r->presentationMutex);
     if(r->presentationWindow==window && r->presentationSurface) {
         ANativeWindow_release(window);
         if(!createPresentationSwapchain(r,static_cast<uint32_t>(std::max(0,jint(width))),
@@ -2694,11 +2710,15 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAttachPresentationSur
 extern "C" JNIEXPORT void JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeDetachPresentationSurface(JNIEnv*,jobject) {
     std::lock_guard<std::mutex> lock(gMutex);
-    if(gRuntime) destroyPresentation(gRuntime);
+    if(gRuntime) {
+        std::lock_guard<std::mutex> presentationLock(gRuntime->presentationMutex);
+        destroyPresentation(gRuntime);
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeShutdown(JNIEnv*,jobject) {
+    std::unique_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
     std::lock_guard<std::mutex> lock(gMutex);
 #if DRONEGCS_HAS_LITERT_CPP
     gReducedCopySession.reset();
