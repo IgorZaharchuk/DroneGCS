@@ -2347,3 +2347,14 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - CI/build: not run in this environment.
 - Physical Galaxy Z Fold 7 verification: not performed.
 - PR #22 remains Draft/unmerged; `main` unchanged.
+
+
+## 2026-12-24 — Shared MediaCodec frame dispatch
+
+- Integrated `SharedVideoFrame` into the MediaCodec playback dispatch in `CameraAiTestActivity`: every decoded frame now creates independent display and AI leases; the owner reference is released immediately after dispatch.
+- The display lease is transferred to the renderer; the AI lease is transferred only when the existing adaptive cadence accepts the frame. Skipped AI frames no longer interfere with display ownership.
+- Updated the current renderer's frame replacement and clear operations to run on its render thread and close the previous lease only after earlier draw work on that thread has completed. This also fixes the previous-frame lease leak.
+- This is a safe shared-ownership integration on the existing temporary GLES renderer. It is not the final renderer; GLES removal remains blocked on a functioning Vulkan YUV presentation path.
+- CI/build: not run in this environment.
+- Physical Galaxy Z Fold 7 verification: not performed.
+- PR #22 remains Draft/unmerged; `main` unchanged.
