@@ -187,7 +187,8 @@ class VisDroneDetector(
     override fun preprocess(frame: VideoFrame): PreparedAiFrame = preprocess(frame, runNeuralInference = true)
 
     /**
-     * GMC and Vulkan tensor preparation run on LatestFrameProcessor's preprocessing executor.
+     * GMC and YOLO tensor preparation are submitted concurrently to dedicated workers.
+     * Each native stage owns independent Vulkan execution resources and waits only on its own fence.
      * A READY slot owns its output until detectPrepared consumes it or latest-frame replacement closes it.
      */
     override fun preprocess(frame: VideoFrame, runNeuralInference: Boolean): PreparedAiFrame {
