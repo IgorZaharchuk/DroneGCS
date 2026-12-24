@@ -2579,3 +2579,12 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Android CI/build для текущего набора изменений ожидает GitHub Actions; compile success не заявлять до завершения.
 - Galaxy Z Fold 7 физически не проверялся.
 - PR #22 Draft/unmerged; `main` unchanged.
+
+
+## 2026-12-24 — GitHub Actions переведены на ручной запуск
+
+- Удалены автоматические триггеры `push` и `pull_request` из `.github/workflows/android.yml`, `visdrone-model-inspection.yml` и `visdrone-runner-diagnostic.yml`.
+- Для этих workflows оставлен только `workflow_dispatch`. Коммиты и обновления PR больше не должны автоматически запускать Android build или вспомогательные VisDrone jobs.
+- Android CI запускать вручную только после существенных изменений, затрагивающих компиляцию/ресурсы/нативный код, или перед контрольной точкой PR. Документационные и мелкие последовательные коммиты не требуют запуска.
+- Уже запущенные workflow не останавливаются этим изменением; новый trigger policy действует на последующие события.
+- `main` не изменён; изменения находятся в `feature/unified-vulkan-video`, PR #22 остаётся Draft.
