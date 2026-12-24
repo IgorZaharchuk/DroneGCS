@@ -319,3 +319,8 @@ When the initial Vulkan runtime is created from the Android Surface attach, the 
 The attach report includes surfaceAwarePhysicalSelection=yes|no. This flag is true only when the Surface was present during physical-device selection. If another native operation has already initialized a headless runtime, a later Surface attach cannot safely migrate the existing device and its resources; it can only select a present-capable family on that already-selected GPU, and the flag remains no. The Test Lab's Surface-first runtime ordering remains to be verified on Android.
 
 This change is source-implemented only. No Android/NDK build, validation-layer run, CI, or Fold 7 physical validation has been performed.
+
+
+### Test Lab Surface-first source startup
+
+CameraAiTestActivity now defers phone-camera, USB/UVC and MediaCodec file-source startup until the Surface attach task has attempted native Vulkan initialization. The attach task is serialized on the camera executor, then releases the pending source-start callback on the UI thread. This prevents the file source's separate executor or early camera frames from creating a headless runtime before the initial Surface-aware physical-device selection. Capture still starts after a failed attach attempt so non-display diagnostics/AI can continue; that failure is logged and does not imply a working display path. Android lifecycle and device behavior remain unverified.
