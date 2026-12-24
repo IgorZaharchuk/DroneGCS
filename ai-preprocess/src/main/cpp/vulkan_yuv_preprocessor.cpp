@@ -73,8 +73,10 @@ struct Runtime {
     VkPhysicalDevice physical=VK_NULL_HANDLE;
     VkPhysicalDeviceMemoryProperties memory{};
     VkDevice device=VK_NULL_HANDLE;
-    VkQueue queue=VK_NULL_HANDLE;
+    VkQueue queue=VK_NULL_HANDLE; // queue 0: existing YUV/GMC compute work
+    VkQueue presentationQueue=VK_NULL_HANDLE; // queue 1 when the family exposes it
     uint32_t queueFamily=0;
+    uint32_t queueCount=1;
     uint32_t apiVersion=VK_API_VERSION_1_0;
     VkCommandPool commandPool=VK_NULL_HANDLE;
     VkCommandBuffer command=VK_NULL_HANDLE;
@@ -316,15 +318,19 @@ bool init(Runtime* r) {
             (q[i].queueFlags&VK_QUEUE_COMPUTE_BIT) &&
             (q[i].queueFlags&VK_QUEUE_GRAPHICS_BIT) &&
             hasDeviceExtension(d,VK_KHR_SWAPCHAIN_EXTENSION_NAME)){
-            r->physical=d; r->queueFamily=i; break;
+            r->physical=d; r->queueFamily=i;
+            r->queueCount=std::min(2u,q[i].queueCount);
+            break;
         }
         if(r->physical) break;
     }
     if(!r->physical){r->error="No Vulkan queue supporting COMPUTE+GRAPHICS with VK_KHR_swapchain";return false;}
     vkGetPhysicalDeviceMemoryProperties(r->physical,&r->memory);
-    float priority=1.0f;
+    float priorities[2]={1.0f,1.0f};
     VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
-    qi.queueFamilyIndex=r->queueFamily; qi.queueCount=1; qi.pQueuePriorities=&priority;
+    qi.queueFamilyIndex=r->queueFamily;
+    qi.queueCount=r->queueCount;
+    qi.pQueuePriorities=priorities;
     VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     di.queueCreateInfoCount=1;
     di.pQueueCreateInfos=&qi;
@@ -334,6 +340,11 @@ bool init(Runtime* r) {
     vr=vkCreateDevice(r->physical,&di,nullptr,&r->device);
     if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDevice",vr);return false;}
     vkGetDeviceQueue(r->device,r->queueFamily,0,&r->queue);
+    // Reserve an independent queue for presentation when the selected family
+    // exposes one. A single-queue device remains supported, but cannot provide
+    // queue-level overlap between compute and presentation.
+    r->presentationQueue=r->queue;
+    if(r->queueCount>1) vkGetDeviceQueue(r->device,r->queueFamily,1,&r->presentationQueue);
     VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pi.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT; pi.queueFamilyIndex=r->queueFamily;
     vr=vkCreateCommandPool(r->device,&pi,nullptr,&r->commandPool);
