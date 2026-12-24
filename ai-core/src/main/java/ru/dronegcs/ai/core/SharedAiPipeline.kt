@@ -21,12 +21,12 @@ class SharedAiPipeline(
         onResult = { result ->
             cadence.onTrackingResult(
                 timestampNs = result.frameTimestampNs,
-                trackIdsByClass = result.detections.groupBy { it.classId }.mapValues { (_, items) ->
+                trackIdsByClass = result.detections.groupBy { it.canonicalClassId ?: it.classId }.mapValues { (_, items) ->
                     items.mapNotNull { it.trackId }.toSet()
                 },
                 motionMagnitudePx = result.gmcMotionMagnitudePx,
                 detectorExecuted = result.detectorExecuted,
-                yoloCandidateClassIds = result.yoloCandidates.map { it.classId }.toSet(),
+                yoloCandidateClassIds = result.yoloCandidates.map { it.canonicalClassId ?: it.classId }.toSet(),
             )
             val cadenceDetails = cadence.diagnosticsSnapshot(result.frameTimestampNs)
             onResult(result.copy(diagnostics = result.diagnostics + "; " + cadenceDetails))
