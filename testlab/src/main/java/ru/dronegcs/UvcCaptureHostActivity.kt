@@ -735,7 +735,7 @@ class UvcCaptureFragment : CameraFragment() {
 
     override fun getRootView(inflater: LayoutInflater, container: ViewGroup?): View {
         val context = requireContext()
-        val root = FrameLayout(context).apply { setBackgroundColor(Color.BLACK) }
+        val root = FrameLayout(context).apply { setBackgroundColor(Color.TRANSPARENT) }
         statusText = TextView(context).apply {
             setTextColor(Color.WHITE)
             textSize = 14f
