@@ -64,6 +64,7 @@ private fun isUvcVideoDevice(device: UsbDevice): Boolean {
 
 open class UvcCaptureHostActivity : FragmentActivity() {
     internal open fun onUvcDiagnosticsSnapshot(report: String) = Unit
+    internal open fun onUvcFrameCaptured() = Unit
 
     /** One frame fan-out shared by CameraX, MediaCodec and UVC source adapters. */
     internal val sharedVideoFrameRouter = VideoFrameRouter()
@@ -604,6 +605,7 @@ class UvcCaptureFragment : CameraFragment() {
             }
             val callbackStartedNanos = SystemClock.elapsedRealtimeNanos()
             val receivedCount = frameCount.incrementAndGet()
+            (activity as? UvcCaptureHostActivity)?.onUvcFrameCaptured()
             val colorMetadata = uvcColorMetadataCache.resolve(
                 colorPrimaries, transferCharacteristics, matrixCoefficients
             )
