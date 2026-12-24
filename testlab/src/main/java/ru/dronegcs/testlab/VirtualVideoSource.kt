@@ -16,7 +16,8 @@ import android.provider.OpenableColumns
 
 /**
  * User-selected content-URI video source. MediaCodec decodes the selected file
- * and delivers only cadence-selected frames into the shared VideoFrame contract.
+ * and delivers each decoded YUV frame into the shared VideoFrame contract. The caller
+ * can display every frame while applying the AI cadence gate independently.
  */
 internal class VirtualVideoSource(
     private val context: Context,
