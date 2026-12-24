@@ -87,6 +87,8 @@ class VisDroneDetector(
             initialized = true
             onInitializationStage(report)
         } catch (error: Throwable) {
+            gmcExecutor.shutdown()
+            yoloPreprocessExecutor.shutdown()
             VulkanYuvPreprocessor.shutdown()
             throw error
         }
