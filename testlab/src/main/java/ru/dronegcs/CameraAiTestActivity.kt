@@ -179,13 +179,13 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Request sync validation before SurfaceView callbacks can lazily create VkInstance.
-        val validationRequest = VulkanYuvPreprocessor.requestSynchronizationValidation()
-        AppFileLogger.log(this,"vulkan_sync_validation_request",validationRequest,
-            if(validationRequest.startsWith("REQUESTED |")) "INFO" else "WARN")
         selectedVideoUri = intent.data
         val startWithUsb = intent.getBooleanExtra(UvcCaptureHostActivity.EXTRA_SOURCE_USB, false)
         AppFileLogger.beginTrackHistorySession(this)
+        // Request before SurfaceView callbacks can lazily create VkInstance; keep the request in this session archive.
+        val validationRequest = VulkanYuvPreprocessor.requestSynchronizationValidation()
+        AppFileLogger.log(this,"vulkan_sync_validation_request",validationRequest,
+            if(validationRequest.startsWith("REQUESTED |") || validationRequest.contains("ACTIVE_SYNC")) "INFO" else "WARN")
         AppFileLogger.log(this, "capture_ai_lifecycle", "state=created; source=${if (selectedVideoUri == null) "phone_camera" else "video_file"}; model=VisDrone-10-class")
 
         // One Vulkan SurfaceView receives the newest shared source frame; AI keeps its independent cadence.
