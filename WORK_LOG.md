@@ -2479,3 +2479,16 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - CI/build: не подтверждены для этого commit.
 - Physical Galaxy Z Fold 7 verification: не выполнялась.
 - PR #22 остаётся Draft/unmerged; `main` не изменён.
+
+
+## 2026-12-24 — Взаимоисключающие этапы детекции и сопровождения в одном кадре
+
+- Зафиксирован контракт VisDrone frame transaction: GMC выполняется первым; на кадре детекции затем последовательно выполняются HTP/YOLO и decode; только после готовности результатов вызывается tracker.update. На промежуточном кадре HTP/YOLO полностью пропускается, GMC и tracker продолжают сопровождение.
+- Детектор и трекер не запускаются параллельно над одним кадром. Разные кадры могут поступать независимо, но общий detector scratch state, GMC history и tracker state остаются сериализованными. Это не вводит отдельные потоки для детектора и трекера.
+- Добавлен unit test, удерживающий обработку первого кадра и проверяющий, что второй frame transaction не входит в CV обработку до освобождения первого; максимальная одновременная активность должна быть 1.
+
+### Validation
+- Implemented: явный последовательный порядок в VisDroneDetector; unit test добавлен.
+- CI/build: не подтверждены.
+- Physical Galaxy Z Fold 7 verification: не выполнялась.
+- PR #22 остаётся Draft/unmerged; `main` не изменён.
