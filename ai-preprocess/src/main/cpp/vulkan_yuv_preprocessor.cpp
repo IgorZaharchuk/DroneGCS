@@ -3512,7 +3512,30 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcStatus(JNIEnv* env
     return env->NewStringUTF(status.c_str());
 }
 
-extern "C" JNIEXPORT jstring JNICALL\nJava_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeRequestSynchronizationValidation(JNIEnv* env,jobject) {\n    std::lock_guard<std::mutex> lock(gMutex);\n    if(gRuntime)return env->NewStringUTF(("ALREADY_INITIALIZED | "+gRuntime->validationStatus).c_str());\n    gValidationRequested=true;\n    return env->NewStringUTF("REQUESTED | VK_LAYER_KHRONOS_validation synchronization validation will be enabled if the Android loader exposes the layer and extensions");\n}\n\nextern "C" JNIEXPORT jstring JNICALL\nJava_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeValidationReport(JNIEnv* env,jobject) {\n    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);\n    Runtime* r=nullptr;bool requested=false;\n    { std::lock_guard<std::mutex> lock(gMutex);r=gRuntime;requested=gValidationRequested; }\n    if(!r)return env->NewStringUTF(requested?"REQUESTED_PENDING | Vulkan runtime not created yet":"DISABLED | synchronization validation was not requested");\n    std::string report="status="+r->validationStatus+";errors="+std::to_string(r->validationErrorCount.load(std::memory_order_relaxed))+\n        ";warnings="+std::to_string(r->validationWarningCount.load(std::memory_order_relaxed));\n    {\n        std::lock_guard<std::mutex> lock(r->validationMutex);\n        for(const auto& message:r->validationMessages)report+=";message="+message;\n    }\n    return env->NewStringUTF(report.c_str());\n}\nextern "C" JNIEXPORT jstring JNICALL
+extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeRequestSynchronizationValidation(JNIEnv* env,jobject) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    if(gRuntime)return env->NewStringUTF(("ALREADY_INITIALIZED | "+gRuntime->validationStatus).c_str());
+    gValidationRequested=true;
+    return env->NewStringUTF("REQUESTED | VK_LAYER_KHRONOS_validation synchronization validation will be enabled if the Android loader exposes the layer and extensions");
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeValidationReport(JNIEnv* env,jobject) {
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;bool requested=false;
+    { std::lock_guard<std::mutex> lock(gMutex);r=gRuntime;requested=gValidationRequested; }
+    if(!r)return env->NewStringUTF(requested?"REQUESTED_PENDING | Vulkan runtime not created yet":"DISABLED | synchronization validation was not requested");
+    std::string report="status="+r->validationStatus+";errors="+std::to_string(r->validationErrorCount.load(std::memory_order_relaxed))+
+        ";warnings="+std::to_string(r->validationWarningCount.load(std::memory_order_relaxed));
+    {
+        std::lock_guard<std::mutex> lock(r->validationMutex);
+        for(const auto& message:r->validationMessages)report+=";message="+message;
+    }
+    return env->NewStringUTF(report.c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInfo(JNIEnv* env,jobject) {
     std::lock_guard<std::mutex> lock(gMutex);Runtime* r=runtime();
     std::string s;
