@@ -2644,6 +2644,23 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAttachPresentationSur
         ANativeWindow_release(window);
         return env->NewStringUTF("FAIL | Production Vulkan runtime initialization failed");
     }
+    if(r->presentationWindow==window && r->presentationSurface) {
+        ANativeWindow_release(window);
+        if(!createPresentationSwapchain(r,static_cast<uint32_t>(std::max(0,jint(width))),
+                                          static_cast<uint32_t>(std::max(0,jint(height))))) {
+            const std::string report="FAIL | "+r->error;
+            return env->NewStringUTF(report.c_str());
+        }
+        const std::string report="SWAPCHAIN_READY | extent="+
+            std::to_string(r->presentationExtent.width)+"x"+
+            std::to_string(r->presentationExtent.height)+" | images="+
+            std::to_string(r->presentationImages.size())+" | format="+
+            std::to_string(static_cast<int>(r->presentationFormat))+
+            " | queueFamily="+std::to_string(r->queueFamily)+
+            " | queueCount="+std::to_string(r->queueCount)+
+            " | sameProductionVkDevice=yes | surfaceReused=yes | framePresentation=not-yet-implemented";
+        return env->NewStringUTF(report.c_str());
+    }
     destroyPresentation(r);
     r->presentationWindow=window;
     VkAndroidSurfaceCreateInfoKHR surfaceInfo{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
