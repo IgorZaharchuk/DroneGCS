@@ -2258,12 +2258,17 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeRunReducedCopyNv21Htp
     }
     std::string report;
 #if DRONEGCS_HAS_LITERT_CPP
-    std::lock_guard<std::mutex> lock(gMutex);
+    const auto mutexWaitStarted = std::chrono::steady_clock::now();
+    std::unique_lock<std::mutex> lock(gMutex);
+    const auto mutexAcquired = std::chrono::steady_clock::now();
     Runtime* r = runtime();
     if (!r) report = "FAIL | Vulkan runtime unavailable";
     else report = runReducedCopyNv21Htp(
         r, env, input + inputOffset, static_cast<size_t>(inputLimit - inputOffset),
         width, height, rowStride, rotation, inputSize, pad, outputArray);
+    const auto mutexReleased = std::chrono::steady_clock::now();
+    report += "; nativeMutexWaitMs=" + std::to_string(std::chrono::duration<double, std::milli>(mutexAcquired - mutexWaitStarted).count()) +
+        "; nativeMutexHoldMs=" + std::to_string(std::chrono::duration<double, std::milli>(mutexReleased - mutexAcquired).count());
 #else
     report = "UNSUPPORTED | LiteRT C++ SDK was not staged for this build";
 #endif
@@ -2282,11 +2287,16 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeRunReducedCopyYuyvHtp
         return env->NewStringUTF("FAIL | YUYV input must be a valid direct ByteBuffer range");
     std::string report;
 #if DRONEGCS_HAS_LITERT_CPP
-    std::lock_guard<std::mutex> lock(gMutex);
+    const auto mutexWaitStarted = std::chrono::steady_clock::now();
+    std::unique_lock<std::mutex> lock(gMutex);
+    const auto mutexAcquired = std::chrono::steady_clock::now();
     Runtime* r=runtime();
     if(!r)report="FAIL | Vulkan runtime unavailable";
     else report=runReducedCopyYuyvHtp(r,env,input+inputOffset,
         static_cast<size_t>(inputLimit-inputOffset),width,height,rowStride,rotation,inputSize,pad,outputArray);
+    const auto mutexReleased = std::chrono::steady_clock::now();
+    report += "; nativeMutexWaitMs=" + std::to_string(std::chrono::duration<double, std::milli>(mutexAcquired - mutexWaitStarted).count()) +
+        "; nativeMutexHoldMs=" + std::to_string(std::chrono::duration<double, std::milli>(mutexReleased - mutexAcquired).count());
 #else
     report="UNSUPPORTED | LiteRT C++ SDK was not staged for this build";
 #endif
@@ -2319,10 +2329,15 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeRunReducedCopyYuv420H
     }
     std::string report;
 #if DRONEGCS_HAS_LITERT_CPP
-    std::lock_guard<std::mutex> lock(gMutex);
+    const auto mutexWaitStarted = std::chrono::steady_clock::now();
+    std::unique_lock<std::mutex> lock(gMutex);
+    const auto mutexAcquired = std::chrono::steady_clock::now();
     Runtime* r = runtime();
     if (!r) report = "FAIL | Vulkan runtime unavailable";
     else report = runReducedCopyYuv420Htp(r, env, frame, inputSize, pad, outputArray);
+    const auto mutexReleased = std::chrono::steady_clock::now();
+    report += "; nativeMutexWaitMs=" + std::to_string(std::chrono::duration<double, std::milli>(mutexAcquired - mutexWaitStarted).count()) +
+        "; nativeMutexHoldMs=" + std::to_string(std::chrono::duration<double, std::milli>(mutexReleased - mutexAcquired).count());
 #else
     report = "UNSUPPORTED | LiteRT C++ SDK was not staged for this build";
 #endif
@@ -2459,17 +2474,25 @@ jfloatArray flow) {
     const jlong capacity=env->GetDirectBufferCapacity(input);
     const uint64_t required=uint64_t(height-1)*uint64_t(rowStride)+uint64_t(width);
     if(!source||capacity<0||limit>capacity||required>uint64_t(limit-offset)||required>UINT32_MAX)return -1;
-    std::lock_guard<std::mutex> lock(gMutex);
+    const auto mutexWaitStarted = std::chrono::steady_clock::now();
+    std::unique_lock<std::mutex> lock(gMutex);
+    const auto mutexAcquired = std::chrono::steady_clock::now();
     Runtime* r=runtime();
     if(!r)return -1;
     int selectedCount=0;
-    if(!runGmcCornerPipeline(r,source+offset,static_cast<size_t>(limit-offset),
-        width,height,rowStride,1,env,&selectedCount,flow)) {
+    const bool gmcOk = runGmcCornerPipeline(r,source+offset,static_cast<size_t>(limit-offset),
+        width,height,rowStride,1,env,&selectedCount,flow);
+    const auto mutexReleased = std::chrono::steady_clock::now();
+    const double mutexWaitMs = std::chrono::duration<double, std::milli>(mutexAcquired - mutexWaitStarted).count();
+    const double mutexHoldMs = std::chrono::duration<double, std::milli>(mutexReleased - mutexAcquired).count();
+    if(!gmcOk) {
         r->gmcPreviousSlot=-1; r->gmcPointCounts[0]=r->gmcPointCounts[1]=0;
         r->gmcLevelCounts[0]=r->gmcLevelCounts[1]=0;
         r->lastGmcGpuTimings="gpuTimestamp=failed";
-        return -1;
     }
+    r->lastGmcGpuTimings += ";nativeMutexWaitMs=" + std::to_string(mutexWaitMs) +
+        ";nativeMutexHoldMs=" + std::to_string(mutexHoldMs);
+    if(!gmcOk)return -1;
     return selectedCount;
 }
 
@@ -2483,17 +2506,25 @@ jfloatArray flow) {
     const jlong capacity=env->GetDirectBufferCapacity(input);
     const uint64_t required=uint64_t(height-1)*uint64_t(rowStride)+uint64_t(width-1)*2u+1u;
     if(!source||capacity<0||limit>capacity||required>uint64_t(limit-offset)||required>UINT32_MAX)return -1;
-    std::lock_guard<std::mutex> lock(gMutex);
+    const auto mutexWaitStarted = std::chrono::steady_clock::now();
+    std::unique_lock<std::mutex> lock(gMutex);
+    const auto mutexAcquired = std::chrono::steady_clock::now();
     Runtime* r=runtime();
     if(!r)return -1;
     int selectedCount=0;
-    if(!runGmcCornerPipeline(r,source+offset,static_cast<size_t>(limit-offset),
-        width,height,rowStride,2,env,&selectedCount,flow)) {
+    const bool gmcOk = runGmcCornerPipeline(r,source+offset,static_cast<size_t>(limit-offset),
+        width,height,rowStride,2,env,&selectedCount,flow);
+    const auto mutexReleased = std::chrono::steady_clock::now();
+    const double mutexWaitMs = std::chrono::duration<double, std::milli>(mutexAcquired - mutexWaitStarted).count();
+    const double mutexHoldMs = std::chrono::duration<double, std::milli>(mutexReleased - mutexAcquired).count();
+    if(!gmcOk) {
         r->gmcPreviousSlot=-1; r->gmcPointCounts[0]=r->gmcPointCounts[1]=0;
         r->gmcLevelCounts[0]=r->gmcLevelCounts[1]=0;
         r->lastGmcGpuTimings="gpuTimestamp=failed";
-        return -1;
     }
+    r->lastGmcGpuTimings += ";nativeMutexWaitMs=" + std::to_string(mutexWaitMs) +
+        ";nativeMutexHoldMs=" + std::to_string(mutexHoldMs);
+    if(!gmcOk)return -1;
     return selectedCount;
 }
 
