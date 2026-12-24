@@ -810,25 +810,52 @@ bool init(Runtime* r) {
     ii.ppEnabledExtensionNames=instanceExtensions;
     VkResult vr=vkCreateInstance(&ii,nullptr,&r->instance);
     if(vr!=VK_SUCCESS){r->error=vkError("vkCreateInstance",vr);return false;}
+    // When the Android window is supplied on first initialization, create the
+    // VkSurfaceKHR before selecting a physical device. Present support is a
+    // property of the device + queue family + surface tuple, not of a GPU alone.
+    if(r->presentationWindow) {
+        VkAndroidSurfaceCreateInfoKHR surfaceInfo{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
+        surfaceInfo.window=r->presentationWindow;
+        vr=vkCreateAndroidSurfaceKHR(r->instance,&surfaceInfo,nullptr,&r->presentationSurface);
+        if(vr!=VK_SUCCESS){r->error=vkError("vkCreateAndroidSurfaceKHR(initial selection)",vr);return false;}
+    }
     uint32_t count=0; vr=vkEnumeratePhysicalDevices(r->instance,&count,nullptr);
     if(vr!=VK_SUCCESS||!count){r->error="No Vulkan physical device";return false;}
     std::vector<VkPhysicalDevice> devices(count); vkEnumeratePhysicalDevices(r->instance,&count,devices.data());
     for(auto d:devices){
+        if(!hasDeviceExtension(d,VK_KHR_SWAPCHAIN_EXTENSION_NAME)) continue;
         uint32_t qc=0; vkGetPhysicalDeviceQueueFamilyProperties(d,&qc,nullptr);
         std::vector<VkQueueFamilyProperties> q(qc); vkGetPhysicalDeviceQueueFamilyProperties(d,&qc,q.data());
-        // One queue family must support both compute and graphics so the
-        // YUV/GMC work and presentation can share this VkDevice and queue.
+        bool hasSurfacePresentGraphics=false;
+        if(r->presentationSurface) {
+            for(uint32_t i=0;i<qc;i++) {
+                if(!q[i].queueCount || !(q[i].queueFlags&VK_QUEUE_GRAPHICS_BIT)) continue;
+                VkBool32 supported=VK_FALSE;
+                if(vkGetPhysicalDeviceSurfaceSupportKHR(d,i,r->presentationSurface,&supported)==VK_SUCCESS && supported) {
+                    hasSurfacePresentGraphics=true;
+                    break;
+                }
+            }
+            if(!hasSurfacePresentGraphics) continue;
+        }
+        // Keep compute/GMC on a COMPUTE+GRAPHICS family. If a Surface is
+        // already available, only consider devices with at least one graphics
+        // family that can actually present to that exact Android Surface.
         for(uint32_t i=0;i<qc;i++) if(q[i].queueCount &&
             (q[i].queueFlags&VK_QUEUE_COMPUTE_BIT) &&
-            (q[i].queueFlags&VK_QUEUE_GRAPHICS_BIT) &&
-            hasDeviceExtension(d,VK_KHR_SWAPCHAIN_EXTENSION_NAME)){
+            (q[i].queueFlags&VK_QUEUE_GRAPHICS_BIT)){
             r->physical=d; r->queueFamily=i;
             r->queueCount=std::min(2u,q[i].queueCount);
             break;
         }
         if(r->physical) break;
     }
-    if(!r->physical){r->error="No Vulkan queue supporting COMPUTE+GRAPHICS with VK_KHR_swapchain";return false;}
+    if(!r->physical){
+        r->error=r->presentationSurface
+            ? "No Vulkan physical device has COMPUTE+GRAPHICS and a Surface-present-capable GRAPHICS family with VK_KHR_swapchain"
+            : "No Vulkan queue supporting COMPUTE+GRAPHICS with VK_KHR_swapchain";
+        return false;
+    }
     vkGetPhysicalDeviceMemoryProperties(r->physical,&r->memory);
     uint32_t familyCount=0;
     vkGetPhysicalDeviceQueueFamilyProperties(r->physical,&familyCount,nullptr);
@@ -1058,6 +1085,15 @@ Runtime* runtime() {
     Runtime* r=new Runtime();
     if(!init(r)){delete r;return nullptr;}
     gRuntime=r; return r;
+}
+Runtime* runtimeForInitialSurface(ANativeWindow** window) {
+    if(gRuntime || !window || !*window) return gRuntime;
+    Runtime* r=new Runtime();
+    r->presentationWindow=*window;
+    *window=nullptr; // Runtime owns the ANativeWindow reference from this point.
+    if(!init(r)){delete r;return nullptr;}
+    gRuntime=r;
+    return r;
 }
 bool flush(Runtime* r,Buffer& b) {
     if(b.coherent)return true;
@@ -3036,10 +3072,10 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAttachPresentationSur
     ANativeWindow* window=ANativeWindow_fromSurface(env,surface);
     if(!window) return env->NewStringUTF("FAIL | ANativeWindow_fromSurface returned null");
     std::lock_guard<std::mutex> lock(gMutex);
-    Runtime* r=runtime();
+    Runtime* r=runtimeForInitialSurface(&window);
     if(!r) {
-        ANativeWindow_release(window);
-        return env->NewStringUTF("FAIL | Production Vulkan runtime initialization failed");
+        if(window) ANativeWindow_release(window);
+        return env->NewStringUTF("FAIL | Surface-aware production Vulkan runtime initialization failed");
     }
     std::lock_guard<std::mutex> presentationLock(r->presentationMutex);
     if(r->presentationWindow==window && r->presentationSurface) {
@@ -3056,8 +3092,10 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAttachPresentationSur
             std::to_string(r->presentationExtent.height)+" | images="+
             std::to_string(r->presentationImages.size())+" | format="+
             std::to_string(static_cast<int>(r->presentationFormat))+
-            " | queueFamily="+std::to_string(r->queueFamily)+
+            " | computeQueueFamily="+std::to_string(r->queueFamily)+
+            " | presentationQueueFamily="+std::to_string(r->presentationQueueFamily)+
             " | queueCount="+std::to_string(r->queueCount)+
+            " | surfaceAwarePhysicalSelection="+(r->presentationSurface?"yes":"no")+
             " | sameProductionVkDevice=yes | surfaceReused=yes | framePresentation=video-draw-path-ready";
         return env->NewStringUTF(report.c_str());
     }
@@ -3087,8 +3125,10 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAttachPresentationSur
         std::to_string(r->presentationExtent.height)+" | images="+
         std::to_string(r->presentationImages.size())+" | format="+
         std::to_string(static_cast<int>(r->presentationFormat))+
-        " | queueFamily="+std::to_string(r->queueFamily)+
+        " | computeQueueFamily="+std::to_string(r->queueFamily)+
+        " | presentationQueueFamily="+std::to_string(r->presentationQueueFamily)+
         " | queueCount="+std::to_string(r->queueCount)+
+        " | surfaceAwarePhysicalSelection="+(r->presentationSurface?"yes":"no")+
         " | sameProductionVkDevice=yes | framePresentation=video-draw-path-ready";
     return env->NewStringUTF(report.c_str());
 }
