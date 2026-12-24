@@ -24,6 +24,7 @@ layout(push_constant) uniform DisplayParams {
     int packedYuyv;
     int colorStandard; // 0 = BT.601, 1 = BT.709
     int fullRange;     // 0 = limited range, 1 = full range
+    int rotationDegrees; // clockwise rotation needed to display upright
 } p;
 
 float byteAt(int index) {
@@ -32,9 +33,13 @@ float byteAt(int index) {
 }
 
 void main() {
+    vec2 sourceUv = inUv;
+    if (p.rotationDegrees == 90) sourceUv = vec2(inUv.y, 1.0 - inUv.x);
+    else if (p.rotationDegrees == 180) sourceUv = vec2(1.0 - inUv.x, 1.0 - inUv.y);
+    else if (p.rotationDegrees == 270) sourceUv = vec2(1.0 - inUv.y, inUv.x);
     ivec2 pixel = ivec2(
-        clamp(int(inUv.x * float(p.width)), 0, p.width - 1),
-        clamp(int(inUv.y * float(p.height)), 0, p.height - 1)
+        clamp(int(sourceUv.x * float(p.width)), 0, p.width - 1),
+        clamp(int(sourceUv.y * float(p.height)), 0, p.height - 1)
     );
 
     float y;
