@@ -45,6 +45,7 @@ jobs:
         run: >-
           python -m py_compile
           scripts/patch_uvc_lame_warnings.py
+          scripts/patch_uvc_color_metadata.py
           scripts/patch_uvc_android_api.py
           scripts/patch_litert_opencl_cmake.py
           testlab/scripts/audit_segmentation_dataset.py
@@ -197,7 +198,7 @@ jobs:
             uvc/libausbc
             uvc/libuvc
             uvc/libnative
-          key: ausbc-3.6.0-09df386a-v3-${{ hashFiles('scripts/prepare_uvc.sh', 'scripts/patch_uvc_probe.py', 'scripts/patch_uvc_raw_callback.py', 'scripts/patch_uvc_lame_warnings.py', 'scripts/patch_uvc_android_api.py') }}
+          key: ausbc-3.6.0-09df386a-v3-${{ hashFiles('scripts/prepare_uvc.sh', 'scripts/patch_uvc_probe.py', 'scripts/patch_uvc_raw_callback.py', 'scripts/patch_uvc_color_metadata.py', 'scripts/patch_uvc_lame_warnings.py', 'scripts/patch_uvc_android_api.py') }}
 
       - name: Prepare customized AUSBC modules
         shell: bash
