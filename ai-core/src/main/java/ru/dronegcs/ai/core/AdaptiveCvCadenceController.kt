@@ -14,6 +14,8 @@ class AdaptiveCvCadenceController(
     private val stableAfterNs: Long = 2_000_000_000L,
     private val motionBoostThresholdPx: Float = 8f,
     private val motionBoostHoldNs: Long = 1_000_000_000L,
+    /** Number of consecutive result updates allowed to miss a prior class/ID set. */
+    private val continuityMissGraceResults: Int = 1,
 ) {
     private var lastSubmittedNs = Long.MIN_VALUE
     private var lastDetectionNs = 0L
@@ -27,11 +29,13 @@ class AdaptiveCvCadenceController(
     private var forcedDetectorCount = 0L
     private var lastDetectorDecision = "initial_forced"
     private var lastTrackingResetReason = "initial"
+    private var continuityMissStreak = 0
 
     init {
         require(searchTrackerIntervalNs > 0L && stableTrackerIntervalNs >= searchTrackerIntervalNs)
         require(searchDetectorIntervalNs > 0L && stableDetectorIntervalNs >= searchDetectorIntervalNs)
         require(stableAfterNs > 0L && motionBoostThresholdPx > 0f && motionBoostHoldNs > 0L)
+        require(continuityMissGraceResults >= 0)
     }
 
     @Synchronized
@@ -90,6 +94,7 @@ class AdaptiveCvCadenceController(
             boostUntilNs = maxOf(boostUntilNs, timestampNs + motionBoostHoldNs)
             stableSinceNs = 0L
             stableTracking = false
+            continuityMissStreak = 0
             forceDetectorOnNextFrame = true
             lastTrackingResetReason = "gmc_motion_boost"
         }
@@ -99,6 +104,7 @@ class AdaptiveCvCadenceController(
             // association is weak for that class; do not lower detector cadence.
             stableSinceNs = 0L
             stableTracking = false
+            continuityMissStreak = 0
             forceDetectorOnNextFrame = true
             lastTrackingResetReason = "yolo_candidate_without_track"
         }
@@ -106,6 +112,7 @@ class AdaptiveCvCadenceController(
             stableSinceNs = 0L
             lastTrackIdsByClass = emptyMap()
             stableTracking = false
+            continuityMissStreak = 0
             forceDetectorOnNextFrame = true
             lastTrackingResetReason = "no_active_tracks"
             return
@@ -113,20 +120,34 @@ class AdaptiveCvCadenceController(
         if (timestampNs < boostUntilNs) {
             stableSinceNs = 0L
             stableTracking = false
+            continuityMissStreak = 0
             lastTrackIdsByClass = activeTracks
             return
         }
-        // Every class that was previously represented must retain at least one
-        // identity. A stable car track must not hide a lost people track.
-        val continuous = lastTrackIdsByClass.isNotEmpty() &&
+        // A single missing class/ID update can be caused by occlusion or a
+        // short tracker hand-off. Keep the previous identity snapshot during
+        // this grace result; only persistent loss triggers detector reacquisition.
+        val hasPreviousTracks = lastTrackIdsByClass.isNotEmpty()
+        val continuous = hasPreviousTracks &&
             lastTrackIdsByClass.all { (classId, previousIds) ->
                 val currentIds = activeTracks[classId].orEmpty()
                 currentIds.isNotEmpty() && previousIds.intersect(currentIds).isNotEmpty()
             }
-        if (!continuous && lastTrackIdsByClass.isNotEmpty()) {
+        if (hasPreviousTracks && !continuous) {
+            continuityMissStreak++
+            if (continuityMissStreak <= continuityMissGraceResults) {
+                lastTrackingResetReason = "continuity_miss_grace"
+                return
+            }
             forceDetectorOnNextFrame = true
             lastTrackingResetReason = "track_id_or_class_continuity_lost"
+            stableSinceNs = timestampNs
+            stableTracking = false
+            continuityMissStreak = 0
+            lastTrackIdsByClass = activeTracks
+            return
         }
+        continuityMissStreak = 0
         if (!continuous || stableSinceNs == 0L || timestampNs <= stableSinceNs) {
             stableSinceNs = timestampNs
             stableTracking = false
@@ -152,6 +173,7 @@ class AdaptiveCvCadenceController(
         forcedDetectorCount = 0L
         lastDetectorDecision = "initial_forced"
         lastTrackingResetReason = "reset"
+        continuityMissStreak = 0
     }
 
     @Synchronized
@@ -159,7 +181,7 @@ class AdaptiveCvCadenceController(
         val stableMode = stableTracking && timestampNs >= boostUntilNs
         val trackerInterval = if (stableMode) stableTrackerIntervalNs else searchTrackerIntervalNs
         val detectorInterval = if (stableMode) stableDetectorIntervalNs else searchDetectorIntervalNs
-        return "tracker_interval_ms=%.2f;detector_interval_ms=%.2f;stable=$stableTracking;forced_next_detector=$forceDetectorOnNextFrame;boost_remaining_ms=%.1f;detector_runs=$detectorRunCount;detector_skips=$detectorSkipCount;detector_forced=$forcedDetectorCount;detector_last_decision=$lastDetectorDecision;tracking_reset_reason=$lastTrackingResetReason".format(
+        return "tracker_interval_ms=%.2f;detector_interval_ms=%.2f;stable=$stableTracking;forced_next_detector=$forceDetectorOnNextFrame;boost_remaining_ms=%.1f;detector_runs=$detectorRunCount;detector_skips=$detectorSkipCount;detector_forced=$forcedDetectorCount;detector_last_decision=$lastDetectorDecision;tracking_reset_reason=$lastTrackingResetReason;continuity_miss_streak=$continuityMissStreak".format(
             java.util.Locale.US,
             trackerInterval / 1_000_000.0,
             detectorInterval / 1_000_000.0,
