@@ -1682,8 +1682,9 @@ jint width,height,rotation;float pad;
 
 bool runVulkanYuyvToTensor(Runtime* r,const uint8_t* input,size_t inputBytes,
     int width,int height,int rowStride,int rotation,int inputSize,float pad) {
+    if(!r)return false;
     r->preprocessError.clear();
-    if(!r||!input||(inputSize!=960&&inputSize!=1024&&inputSize!=1280)||width<=0||height<=0||(width&1)||
+    if(!input||(inputSize!=960&&inputSize!=1024&&inputSize!=1280)||width<=0||height<=0||(width&1)||
        width>INT32_MAX/2||rowStride<width*2||
        (rotation!=0&&rotation!=90&&rotation!=180&&rotation!=270)||
        !std::isfinite(pad)||pad<0.f||pad>1.f) {
@@ -1706,6 +1707,7 @@ bool runVulkanYuyvToTensor(Runtime* r,const uint8_t* input,size_t inputBytes,
 }
 
 bool runVulkanYuv420ToTensor(Runtime* r,const Yuv420Input& f,int inputSize) {
+    if(!r)return false;
     r->preprocessError.clear();
     if(!f.y||!f.u||!f.v||(inputSize!=960&&inputSize!=1024&&inputSize!=1280)||f.width<=0||f.height<=0||
        (f.rotation!=0&&f.rotation!=90&&f.rotation!=180&&f.rotation!=270)){r->preprocessError="Invalid Vulkan YUV420 input";return false;}
