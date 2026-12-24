@@ -246,3 +246,10 @@ Two GLSL shader sources are now part of the native build:
 - `vulkan_video.frag` reads byte-packed source data from a storage buffer. It supports YUV_420_888 with independent Y/U/V row and pixel strides, and packed YUYV with Y0-U-Y1-V byte ordering. It also has explicit BT.601/BT.709 and limited/full-range controls.
 
 CMake compiles both shaders for Vulkan 1.0 and embeds their SPIR-V into generated headers. This is only shader/build plumbing: the production runtime does not yet create the graphics pipeline, upload source frames, bind the shader, draw, or subscribe to the shared frame router. The swapchain path remains clear-only. Source color metadata must be carried before adapters can select matrix/range reliably.
+
+
+## Production video graphics pipeline foundation (2026-12-24)
+
+The production Vulkan runtime now instantiates the generated video vertex and fragment SPIR-V modules on its existing `VkDevice`. It creates a fragment-stage storage-buffer descriptor layout/set, a 64-byte push-constant layout matching the GLSL `DisplayParams`, and a fullscreen-triangle graphics pipeline compatible with the production swapchain render pass. Viewport and scissor are dynamic, and the pipeline requires no vertex buffer. Pipeline teardown is ordered before render-pass destruction during swapchain recreation.
+
+This is pipeline creation only. The present command buffer still performs the clear pass; source bytes are not uploaded or sampled, and there is no video draw call or display subscriber. The bound storage buffer is currently a minimal initialized placeholder, not a frame staging allocation. Do not report video display as implemented.
