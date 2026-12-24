@@ -329,7 +329,7 @@ bool createPresentationGraphicsPipeline(Runtime* r) {
         setInfo.pSetLayouts=&r->presentationDescriptorLayout;
         vr=vkAllocateDescriptorSets(r->device,&setInfo,&r->presentationDescriptorSet);
         if(vr!=VK_SUCCESS){r->error=vkError("vkAllocateDescriptorSets(video)",vr);return false;}
-        if(!ensureBuffer(r,&r->presentationSource,4))return false;
+        if(!ensureBuffer(r,&r->presentationSource,4,0))return false;
         std::memset(r->presentationSource.mapped,0,4);
         if(!flush(r,r->presentationSource))return false;
         VkDescriptorBufferInfo bufferInfo{r->presentationSource.handle,0,r->presentationSource.size};
