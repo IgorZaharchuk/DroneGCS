@@ -21,6 +21,7 @@ import android.graphics.Typeface
 import android.view.Gravity
 import android.view.Surface
 import android.view.SurfaceHolder
+import android.view.Surface
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
@@ -86,12 +87,20 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private val displayFailedFrames = java.util.concurrent.atomic.AtomicLong(0L)
     private var aiFrameSubscription: AutoCloseable? = null
     private var videoSurfaceView: SurfaceView? = null
+    @Volatile private var activePresentationSurface: Surface? = null
+    @Volatile private var activePresentationWidth = 0
+    @Volatile private var activePresentationHeight = 0
     private val videoSurfaceCallback = object : SurfaceHolder.Callback {
-        override fun surfaceCreated(holder: SurfaceHolder) = Unit
+        override fun surfaceCreated(holder: SurfaceHolder) {
+            activePresentationSurface = holder.surface
+        }
 
         override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
             if (width <= 0 || height <= 0) return
             val surface = holder.surface
+            activePresentationSurface = surface
+            activePresentationWidth = width
+            activePresentationHeight = height
             cameraExecutor.execute {
                 val report = runCatching {
                     VulkanYuvPreprocessor.attachPresentationSurface(surface, width, height)
@@ -102,6 +111,9 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         }
 
         override fun surfaceDestroyed(holder: SurfaceHolder) {
+            activePresentationSurface = null
+            activePresentationWidth = 0
+            activePresentationHeight = 0
             cameraExecutor.execute {
                 runCatching { VulkanYuvPreprocessor.detachPresentationSurface() }
                 AppFileLogger.log(this@CameraAiTestActivity, "vulkan_surface_detach", "surfaceDestroyed")
@@ -314,6 +326,18 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         }
     }
 
+
+    /** Reattaches the current Surface after an out-of-date swapchain report. */
+    private fun restorePresentationSurface(): String {
+        val surface = activePresentationSurface
+            ?: return "NOT_READY | No active Android presentation Surface"
+        val width = activePresentationWidth
+        val height = activePresentationHeight
+        if (!surface.isValid || width <= 0 || height <= 0) {
+            return "NOT_READY | Android presentation Surface is not valid"
+        }
+        return VulkanYuvPreprocessor.attachPresentationSurface(surface, width, height)
+    }
 
     /** Receives a display lease forwarded by the UVC fragment's source router. */
     internal fun offerExternalDisplayFrame(frame: VideoFrame) = offerDisplayFrame(frame)
