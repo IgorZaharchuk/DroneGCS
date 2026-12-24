@@ -4,7 +4,18 @@
 
 DroneGCS will use one Vulkan backend for video presentation and GPU preprocessing across file playback, CameraX and UVC. Input acquisition remains source-specific; a shared backend does not require forcing all sources through the same CPU format or capture API.
 
-This document defines the target, not a claim that the backend is implemented.
+Current implementation status (2026-12-25): the source adapters, shared frame fan-out, bounded display handoff and production Vulkan upload/draw/present path described below are implemented in this branch. This is a source-level implementation status, not a claim of physical-device correctness.
+
+### Current implementation snapshot
+- CameraX YUV_420_888, MediaCodec file YUV_420_888, UVC YUYV and UVC MJPEG (native libuvc decode to YUYV) publish into one `VideoFrameRouter` owned by the common `UvcCaptureHostActivity`. Display and AI receive independent reference-counted leases from this same fan-out point.
+- Display uses one latest-frame slot and one presentation executor. Stale pending display leases are closed; AI cadence remains subscriber-local. No per-source renderer or GLES/PreviewView fallback is retained.
+- The production Vulkan runtime attaches the Android Surface to its existing device, selects a present-capable graphics queue, creates the swapchain, uploads source bytes into a bounded persistently mapped storage buffer, records host-write to fragment-read synchronization, converts YUV/YUYV in the fragment shader, draws a fullscreen triangle and presents. Rotation, aspect-fit, BT.601/BT.709 and limited/full range are represented in the frame parameters.
+- Surface loss, out-of-date and suboptimal swapchain conditions have explicit rebuild paths. These paths are source-reviewed; their real driver behavior and lifecycle races remain unverified.
+- UVC color matching primaries/transfer/matrix are read from the negotiated VS_COLORFORMAT descriptor. The descriptor does not carry quantization range, so limited range remains an explicit assumption. Unsupported/HDR transfer metadata is rejected.
+- This is not zero-copy: CameraX/MediaCodec YUV planes and UVC packed YUYV are copied once into the Vulkan mapped upload buffer. No AHardwareBuffer import or cross-API native-buffer synchronization is claimed.
+- Android CI #1589 passed before the latest shared-router correction. CI #1590 is validating that correction now. Galaxy Z Fold 7 physical video validation has not been performed.
+
+The remaining acceptance gate is a successful CI #1590, followed by physical validation of each source, Surface lifecycle/recovery, image orientation/color, frame pacing and resource release on the target device.
 
 ## Input adapters
 
