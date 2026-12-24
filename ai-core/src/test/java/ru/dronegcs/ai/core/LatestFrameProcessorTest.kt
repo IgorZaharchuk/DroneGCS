@@ -297,6 +297,49 @@ class LatestFrameProcessorTest {
     }
 
     @Test
+    fun dropsSourceFramesBeforeGmcWhenAPreparedFrameIsWaitingForInference() {
+        val preprocessCalls = Collections.synchronizedList(mutableListOf<Long>())
+        val inferenceCalls = Collections.synchronizedList(mutableListOf<Long>())
+        val firstInferenceStarted = CountDownLatch(1)
+        val secondPreprocessReturning = CountDownLatch(1)
+        val releaseFirstInference = CountDownLatch(1)
+        val results = CountDownLatch(2)
+        val detector = object : PipelinedDetector {
+            override val backendName = "temporal-pipeline-test"
+            override fun initialize() = Unit
+            override fun preprocess(frame: VideoFrame): PreparedAiFrame {
+                preprocessCalls += frame.timestampNs
+                if (frame.timestampNs == 2L) secondPreprocessReturning.countDown()
+                return FakePreparedFrame(frame.timestampNs)
+            }
+            override fun detectPrepared(frame: PreparedAiFrame): InferenceResult {
+                inferenceCalls += frame.frameTimestampNs
+                if (frame.frameTimestampNs == 1L) {
+                    firstInferenceStarted.countDown()
+                    check(releaseFirstInference.await(2, TimeUnit.SECONDS))
+                }
+                results.countDown()
+                return InferenceResult(frame.frameTimestampNs, 1L, 2L, emptyList())
+            }
+            override fun close() = Unit
+        }
+        val processor = LatestFrameProcessor(detector, onResult = {})
+        processor.submit(FakeFrame(1L))
+        assertTrue(firstInferenceStarted.await(2, TimeUnit.SECONDS))
+        processor.submit(FakeFrame(2L))
+        assertTrue(secondPreprocessReturning.await(2, TimeUnit.SECONDS))
+        val skipped = FakeFrame(3L)
+        processor.submit(skipped)
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+        while (!skipped.closed && System.nanoTime() < deadline) Thread.yield()
+        assertTrue(skipped.closed)
+        assertEquals(listOf(1L, 2L), preprocessCalls.toList())
+        releaseFirstInference.countDown()
+        assertTrue(results.await(2, TimeUnit.SECONDS))
+        processor.close()
+        assertEquals(listOf(1L, 2L), inferenceCalls.toList())
+    }
+    @Test
     fun appliesNeuralInferenceGateToPipelinedDetectors() {
         val flags = Collections.synchronizedList(mutableListOf<Boolean>())
         val completed = CountDownLatch(2)
