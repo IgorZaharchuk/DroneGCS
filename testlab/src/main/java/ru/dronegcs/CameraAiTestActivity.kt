@@ -565,6 +565,21 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     receivedFrames,
                     result,
                 )
+                val detections = result.detections
+                val overlayDetections = if (detections.isNotEmpty()) detections
+                    else if (result.detectorExecuted) result.yoloCandidates else emptyList()
+                runOnUiThread {
+                    detectionOverlay.setDetections(
+                        detections = overlayDetections,
+                        sourceWidth = result.sourceWidth,
+                        sourceHeight = result.sourceHeight,
+                        rotationDegrees = result.sourceRotationDegrees,
+                    )
+                    AppFileLogger.log(this@CameraAiTestActivity, "cv_overlay_applied",
+                        "seq=$receivedFrames;pts_ns=${result.frameTimestampNs};boxes=${overlayDetections.size};" +
+                            "tracks=${detections.size};rotation=${result.sourceRotationDegrees};" +
+                            "frame=${result.sourceWidth}x${result.sourceHeight}")
+                }
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastUpdateMs >= 500) {
                     val fps = (receivedFrames - lastCount) * 1000.0 /
@@ -627,21 +642,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     val processorStats = frameProcessor
                     val dropped = processorStats?.replacedFrames ?: 0L
                     val submitted = processorStats?.submittedFrames ?: 0L
-                    val detections = result.detections
-                    val overlayDetections = if (detections.isNotEmpty()) detections
-                        else if (result.detectorExecuted) result.yoloCandidates else emptyList()
-                    runOnUiThread {
-                        detectionOverlay.setDetections(
-                            detections = overlayDetections,
-                            sourceWidth = result.sourceWidth,
-                            sourceHeight = result.sourceHeight,
-                            rotationDegrees = result.sourceRotationDegrees,
-                        )
-                        AppFileLogger.log(this@CameraAiTestActivity, "cv_overlay_applied",
-                            "seq=$receivedFrames;pts_ns=${result.frameTimestampNs};boxes=${overlayDetections.size};" +
-                                "tracks=${detections.size};rotation=${result.sourceRotationDegrees};" +
-                                "frame=${result.sourceWidth}x${result.sourceHeight}")
-                    }
                     val candidateTrace = result.yoloCandidates.joinToString("|") { d ->
                         "${d.classId},${d.confidence},${d.box.left},${d.box.top},${d.box.right},${d.box.bottom}"
                     }
