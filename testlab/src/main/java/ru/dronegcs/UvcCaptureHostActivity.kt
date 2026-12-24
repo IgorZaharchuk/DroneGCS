@@ -543,6 +543,7 @@ class UvcCaptureFragment : CameraFragment() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val frameCount = AtomicLong(0)
     private val aiRawFrameBufferPool = UvcYuyvBufferPool()
+    private val unsupportedRawFormatCount = AtomicLong(0L)
     private val lastUiUpdate = AtomicLong(0)
     private val fallbackStarted = AtomicBoolean(false)
     @Volatile private var lastFrameSize = 0
@@ -584,7 +585,19 @@ class UvcCaptureFragment : CameraFragment() {
             timestampNs: Long,
             actualBytes: Int,
         ) {
-            if (!useRawUvcAi || format != IRawFrameCallback.FORMAT_YUYV || width <= 0 || height <= 0) return
+            if (!useRawUvcAi || width <= 0 || height <= 0) return
+            if (format != IRawFrameCallback.FORMAT_YUYV) {
+                val unsupported = unsupportedRawFormatCount.incrementAndGet()
+                if (unsupported == 1L) {
+                    (activity as? UvcCaptureHostActivity)?.let {
+                        AppFileLogger.log(it, "uvc_raw_format_not_implemented",
+                            "format=$format; requested=$requestedFormat; supported=YUYV; mjpeg_decode=NOT_IMPLEMENTED",
+                            "WARN")
+                    }
+                    updateStatus("UVC raw format $format is not connected to the common frame path; MJPEG decode NOT_IMPLEMENTED")
+                }
+                return
+            }
             val callbackStartedNanos = SystemClock.elapsedRealtimeNanos()
             val receivedCount = frameCount.incrementAndGet()
             if (timestampNs <= 0L) {
