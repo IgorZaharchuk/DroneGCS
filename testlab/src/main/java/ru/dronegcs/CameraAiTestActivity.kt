@@ -420,6 +420,20 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         captureFrameCount.incrementAndGet()
     }
 
+    internal override fun onUvcSourceStopped() {
+        if (!usbSourceActive || isFinishing || isDestroyed) return
+        val previous = frameProcessor
+        frameProcessor = null
+        detectionOverlay.setDetections(emptyList(), 0, 0, 0)
+        if (previous != null) {
+            previous.closeAsync {
+                runOnUiThread {
+                    if (usbSourceActive && !isFinishing && !isDestroyed) createAiProcessor()
+                }
+            }
+        }
+    }
+
     internal override fun submitUvcFrame(frame: VideoFrame, arrivalTimeNs: Long): Boolean {
         val processor = frameProcessor
         if (processor == null) {
@@ -1031,6 +1045,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
 
     override fun onDestroy() {
         fileSourceActive = false
+        usbSourceActive = false
+        stopUvcCapture()
         if (::videoView.isInitialized) videoView.stopPlayback()
         fileSourceExecutor.shutdownNow()
         AppFileLogger.log(this, "capture_ai_lifecycle", "state=destroyed; source=$captureSourceId; captured_frames=${captureFrameCount.get()}; ai_frames=$receivedFrames")
