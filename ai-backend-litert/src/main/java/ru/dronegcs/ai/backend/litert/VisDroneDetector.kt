@@ -22,7 +22,7 @@ import java.security.MessageDigest
  *
  * The active frame path stays packed YUYV or CameraX YUV420 -> Vulkan CHW FP32
  * -> persistent FastRPC HTP -> YOLO decode/NMS -> sampled spatial P3 -> Rust tracker.
- * No Bitmap, NV21 conversion, CPU inference, or COCO fallback is used.
+ * No Bitmap conversion, CPU inference, or COCO fallback is used.
  */
 class VisDroneDetector(
     private val modelPath: String,
@@ -240,9 +240,6 @@ class VisDroneDetector(
                 }
             }
 
-            PixelFormat.NV21 -> error(
-                "NV21 is not part of the active VisDrone Test Lab path; use packed YUYV or YUV_420_888",
-            )
         }
         var motionMagnitudeSum = 0.0
         var motionMagnitudeCount = 0

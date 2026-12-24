@@ -62,12 +62,11 @@ struct Buffer {
 struct Params {
     int32_t width,height,yStride,yPixel,uStride,uPixel,vStride,vPixel;
     int32_t yOffset,uOffset,vOffset,targetWidth,targetHeight;
-    int32_t resizedWidth,resizedHeight,left,top,rotation,nv21;
-    int32_t nv21Stride,nv21Offset;
+    int32_t resizedWidth,resizedHeight,left,top,rotation,packedYuyv;
+    int32_t packedStride,packedOffset;
     float pad;
-    int32_t outputNv21;
 };
-static_assert(sizeof(Params)==92, "Vulkan push constant layout mismatch");
+static_assert(sizeof(Params)==88, "Vulkan push constant layout mismatch");
 
 struct Runtime {
     VkInstance instance=VK_NULL_HANDLE;
@@ -955,16 +954,12 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
 
 bool dispatch(Runtime* r,const Params& p,uint32_t inputBytes,jfloatArray outputArray,JNIEnv* env) {
     const uint64_t pixels=uint64_t(p.targetWidth)*p.targetHeight;
-    const uint64_t outputBytes=p.outputNv21 ? pixels*3/2 : pixels*3*sizeof(float);
+    const uint64_t outputBytes=pixels*3*sizeof(float);
     if(inputBytes==0) { r->error="Empty Vulkan input"; return false; }
     if(outputBytes>std::numeric_limits<uint32_t>::max() || inputBytes>std::numeric_limits<uint32_t>::max()) {r->error="Vulkan buffer size overflow";return false;}
     if(!ensureBuffer(r,&r->input,inputBytes)||!ensureBuffer(r,&r->output,outputBytes)) return false;
     VkResult vr=vkWaitForFences(r->device,1,&r->fence,VK_TRUE,UINT64_MAX);
     if(vr!=VK_SUCCESS){r->error=vkError("vkWaitForFences",vr);return false;}
-    if(p.outputNv21) {
-        std::memset(r->output.mapped, 0, static_cast<size_t>(outputBytes));
-        if(!flush(r,r->output)) return false;
-    }
     updateDescriptors(r);
     if(!flush(r,r->input)) return false;
     vr=vkResetFences(r->device,1,&r->fence);
@@ -1043,7 +1038,7 @@ bool runVulkanYuyvToTensor(Runtime* r,const uint8_t* input,size_t inputBytes,
     Params p{};
     p.width=width;p.height=height;p.yStride=rowStride;p.yPixel=2;
     p.targetWidth=inputSize;p.targetHeight=inputSize;p.rotation=rotation;
-    p.nv21=2;p.nv21Stride=rowStride;p.nv21Offset=0;p.pad=pad;
+    p.packedYuyv=1;p.packedStride=rowStride;p.packedOffset=0;p.pad=pad;
     letterbox(&p);
     if(!ensureBuffer(r,&r->input,static_cast<size_t>(required)))return false;
     std::memcpy(r->input.mapped,input,static_cast<size_t>(required));
@@ -1844,88 +1839,6 @@ std::string initializeReducedCopyHtpSession(
         "; outputElements=" + std::to_string(gReducedCopySession->outputElements);
 }
 
-std::string runReducedCopyNv21Htp(
-    Runtime* r, JNIEnv* env, const uint8_t* nv21, size_t nv21Bytes,
-    int width, int height, int rowStride, int rotation, int inputSize,
-    float pad, jfloatArray outputArray) {
-    if (!r || !gReducedCopySession || !nv21 || !outputArray) {
-        return "FAIL | Reduced-copy runtime/session/input/output unavailable";
-    }
-    auto& session = *gReducedCopySession;
-    if (session.inputSize != inputSize || env->GetArrayLength(outputArray) !=
-        static_cast<jsize>(session.outputElements)) {
-        return "FAIL | Reduced-copy input profile or output tensor shape mismatch";
-    }
-    if (width <= 0 || height <= 0 || (width & 1) || (height & 1) ||
-        rowStride < width || (rotation != 0 && rotation != 90 && rotation != 180 && rotation != 270) ||
-        !std::isfinite(pad) || pad < 0.f || pad > 1.f) {
-        return "FAIL | Invalid NV21 dimensions, stride, rotation or pad";
-    }
-    const uint64_t required = uint64_t(height) * rowStride +
-        uint64_t(height / 2) * rowStride;
-    if (required > nv21Bytes || required > UINT32_MAX) {
-        return "FAIL | NV21 buffer is shorter than its declared dimensions/stride";
-    }
-
-    Params params{};
-    params.width = width;
-    params.height = height;
-    params.yStride = rowStride;
-    params.yPixel = 1;
-    params.targetWidth = inputSize;
-    params.targetHeight = inputSize;
-    params.rotation = rotation;
-    params.nv21 = 1;
-    params.nv21Stride = rowStride;
-    params.nv21Offset = 0;
-    params.pad = pad;
-    letterbox(&params);
-
-    const auto preprocessStart = std::chrono::steady_clock::now();
-    if (!ensureBuffer(r, &r->input, required)) {
-        return "FAIL | Vulkan NV21 input allocation failed: " + r->error;
-    }
-    std::memcpy(r->input.mapped, nv21, required);
-    if (!dispatch(r, params, static_cast<uint32_t>(required), nullptr, nullptr)) {
-        return "FAIL | Vulkan NV21 preprocessing failed: " + r->error;
-    }
-    const double preprocessMs = std::chrono::duration<double, std::milli>(
-        std::chrono::steady_clock::now() - preprocessStart).count();
-
-    const auto transferStart = std::chrono::steady_clock::now();
-    auto inputLock = session.inputs[0].Lock(TensorBuffer::LockMode::kWrite);
-    if (!inputLock || !*inputLock) return "FAIL | HTP input Lock(kWrite) failed";
-    std::memcpy(*inputLock, r->output.mapped, session.inputElements * sizeof(float));
-    auto inputUnlock = session.inputs[0].Unlock();
-    if (!inputUnlock) return "FAIL | HTP input Unlock failed after reduced-copy transfer";
-    const double inputTransferMs = std::chrono::duration<double, std::milli>(
-        std::chrono::steady_clock::now() - transferStart).count();
-
-    const auto runStart = std::chrono::steady_clock::now();
-    auto runResult = session.model->Run(session.inputs, session.outputs);
-    const double runMs = std::chrono::duration<double, std::milli>(
-        std::chrono::steady_clock::now() - runStart).count();
-    if (!runResult) return "FAIL | Qualcomm HTP inference failed";
-
-    const auto readStart = std::chrono::steady_clock::now();
-    auto outputLock = session.outputs[0].Lock(TensorBuffer::LockMode::kRead);
-    if (!outputLock || !*outputLock) return "FAIL | HTP output Lock(kRead) failed";
-    env->SetFloatArrayRegion(outputArray, 0, static_cast<jsize>(session.outputElements),
-        static_cast<const jfloat*>(*outputLock));
-    auto outputUnlock = session.outputs[0].Unlock();
-    if (!outputUnlock) return "FAIL | HTP output Unlock failed";
-    if (env->ExceptionCheck()) return "FAIL | JNI failed to copy HTP output tensor";
-    const double readMs = std::chrono::duration<double, std::milli>(
-        std::chrono::steady_clock::now() - readStart).count();
-
-    return "PASS | path=NV21->VulkanCHWFP32->oneMemcpy->HTP->YOLOTensor; inputType=" +
-        session.inputType + "; persistentSession=yes; nonCpuFullyAccelerated=yes; copiesToHtpInput=1; " +
-        "Stages ms: prep=" + std::to_string(preprocessMs) +
-        " write=" + std::to_string(inputTransferMs) +
-        " run=" + std::to_string(runMs) +
-        " read=" + std::to_string(readMs);
-}
-
 std::string runReducedCopyYuyvHtp(
     Runtime* r, JNIEnv* env, const uint8_t* input, size_t inputBytes,
     int width,int height,int rowStride,int rotation,int inputSize,
@@ -2246,32 +2159,6 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInitFastRpcReducedCop
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeRunReducedCopyNv21Htp(
-    JNIEnv* env, jobject, jobject inputBuffer, jint inputOffset, jint inputLimit,
-    jint rowStride, jint width, jint height, jint rotation, jint inputSize,
-    jfloat pad, jfloatArray outputArray) {
-    if (!inputBuffer || !outputArray) return env->NewStringUTF("FAIL | Missing direct NV21 buffer or output tensor");
-    auto* input = static_cast<const uint8_t*>(env->GetDirectBufferAddress(inputBuffer));
-    const jlong capacity = env->GetDirectBufferCapacity(inputBuffer);
-    if (!input || inputOffset < 0 || inputLimit < inputOffset || inputLimit > capacity) {
-        return env->NewStringUTF("FAIL | NV21 input must be a valid direct ByteBuffer range");
-    }
-    std::string report;
-#if DRONEGCS_HAS_LITERT_CPP
-    std::lock_guard<std::mutex> lock(gMutex);
-    Runtime* r = runtime();
-    if (!r) report = "FAIL | Vulkan runtime unavailable";
-    else report = runReducedCopyNv21Htp(
-        r, env, input + inputOffset, static_cast<size_t>(inputLimit - inputOffset),
-        width, height, rowStride, rotation, inputSize, pad, outputArray);
-#else
-    report = "UNSUPPORTED | LiteRT C++ SDK was not staged for this build";
-#endif
-    return env->NewStringUTF(report.c_str());
-}
-
-
-extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeRunReducedCopyYuyvHtp(
     JNIEnv* env,jobject,jobject inputBuffer,jint inputOffset,jint inputLimit,
     jint rowStride,jint width,jint height,jint rotation,jint inputSize,jfloat pad,jfloatArray outputArray) {
@@ -2342,45 +2229,6 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSampleP3Features(
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeConvertYuv420ToNv21(
-JNIEnv* env,jobject,jobject yb,jint yp,jint yl,jint yrs,jint yps,
-jobject ub,jint up,jint ul,jint urs,jint ups,jobject vb,jint vp,jint vl,jint vrs,jint vps,
-jint w,jint h,jobject output) {
-    if(!yb||!ub||!vb||!output||w<=0||h<=0||(w&1)||(h&1)) return JNI_FALSE;
-    auto* y=static_cast<const uint8_t*>(env->GetDirectBufferAddress(yb));
-    auto* u=static_cast<const uint8_t*>(env->GetDirectBufferAddress(ub));
-    auto* v=static_cast<const uint8_t*>(env->GetDirectBufferAddress(vb));
-    auto* out=static_cast<uint8_t*>(env->GetDirectBufferAddress(output));
-    const jlong yc=env->GetDirectBufferCapacity(yb),uc=env->GetDirectBufferCapacity(ub),
-        vc=env->GetDirectBufferCapacity(vb),oc=env->GetDirectBufferCapacity(output);
-    auto fits=[](jint pos,jint lim,jlong cap,jint width,jint height,jint rs,jint ps){
-        if(pos<0||lim<pos||lim>cap||width<=0||height<=0||rs<=0||ps<=0)return false;
-        jlong extent=jlong(width-1)*ps+1;
-        return extent<=rs && jlong(pos)+jlong(height-1)*rs+extent<=lim;
-    };
-    const int cw=(w+1)/2,ch=(h+1)/2;
-    const uint64_t outputBytes=uint64_t(w)*h*3/2;
-    if(!y||!u||!v||!out||outputBytes>static_cast<uint64_t>(oc)||
-       !fits(yp,yl,yc,w,h,yrs,yps)||!fits(up,ul,uc,cw,ch,urs,ups)||
-       !fits(vp,vl,vc,cw,ch,vrs,vps)) return JNI_FALSE;
-    const uint64_t ys=uint64_t(yl-yp),us=uint64_t(ul-up),vs=uint64_t(vl-vp),total=ys+us+vs;
-    if(total==0||total>UINT32_MAX||ys+us>INT32_MAX)return JNI_FALSE;
-    std::lock_guard<std::mutex> lock(gMutex);
-    Runtime* r=runtime();
-    if(!r)return JNI_FALSE;
-    Params p{};
-    p.width=w;p.height=h;p.yStride=yrs;p.yPixel=yps;p.uStride=urs;p.uPixel=ups;
-    p.vStride=vrs;p.vPixel=vps;p.yOffset=0;p.uOffset=static_cast<int32_t>(ys);
-    p.vOffset=static_cast<int32_t>(ys+us);p.targetWidth=w;p.targetHeight=h;p.outputNv21=1;
-    if(!ensureBuffer(r,&r->input,total))return JNI_FALSE;
-    auto* dst=static_cast<uint8_t*>(r->input.mapped);
-    std::memcpy(dst,y+yp,ys);std::memcpy(dst+p.uOffset,u+up,us);std::memcpy(dst+p.vOffset,v+vp,vs);
-    if(!dispatch(r,p,static_cast<uint32_t>(total),nullptr,nullptr))return JNI_FALSE;
-    std::memcpy(out,r->output.mapped,static_cast<size_t>(outputBytes));
-    return JNI_TRUE;
-}
-
-extern "C" JNIEXPORT jboolean JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeProcessYuv420(
 JNIEnv* env,jobject,jobject yb,jint yp,jint yl,jint yrs,jint yps,
 jobject ub,jint up,jint ul,jint urs,jint ups,jobject vb,jint vp,jint vl,jint vrs,jint vps,
@@ -2408,45 +2256,6 @@ jint w,jint h,jint rotation,jfloatArray output,jint tw,jint th,jfloat pad) {
     uint8_t* dst=static_cast<uint8_t*>(r->input.mapped);
     std::memcpy(dst,y+yp,yl-yp);std::memcpy(dst+p.uOffset,u+up,ul-up);std::memcpy(dst+p.vOffset,v+vp,vl-vp);
     if(!dispatch(r,p,uint32_t(total),output,env))return JNI_FALSE;
-    return JNI_TRUE;
-}
-extern "C" JNIEXPORT jboolean JNICALL
-Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeProcessNv21(
-JNIEnv* env,jobject,jbyteArray input,jint offset,jint limit,jint stride,jint w,jint h,jint rotation,
-jfloatArray output,jint tw,jint th,jfloat pad) {
-    if(!input||!output||w<=0||h<=0||(w&1)||(h&1)||stride<w||tw<=0||th<=0||
-       (rotation!=0&&rotation!=90&&rotation!=180&&rotation!=270)||!std::isfinite(pad)||pad<0||pad>1)return JNI_FALSE;
-    jlong required=jlong(offset)+jlong(h)*stride+jlong(h/2-1)*stride+w;
-    jlong cap=env->GetArrayLength(input);
-    if(offset<0||limit<offset||limit>cap||required>limit||env->GetArrayLength(output)!=int64_t(tw)*th*3)return JNI_FALSE;
-    uint32_t bytes=limit-offset;
-    std::lock_guard<std::mutex> lock(gMutex);Runtime* r=runtime();if(!r)return JNI_FALSE;
-    Params p{};p.width=w;p.height=h;p.yStride=stride;p.yPixel=1;p.targetWidth=tw;p.targetHeight=th;
-    p.rotation=rotation;p.nv21=1;p.nv21Stride=stride;p.nv21Offset=0;p.pad=pad;letterbox(&p);
-    if(!ensureBuffer(r,&r->input,bytes))return JNI_FALSE;
-    env->GetByteArrayRegion(input,offset,bytes,reinterpret_cast<jbyte*>(r->input.mapped));
-    if(env->ExceptionCheck())return JNI_FALSE;
-    if(!dispatch(r,p,bytes,output,env))return JNI_FALSE;
-    return JNI_TRUE;
-}
-extern "C" JNIEXPORT jboolean JNICALL
-Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeProcessNv21Direct(
-JNIEnv* env,jobject,jobject input,jint offset,jint limit,jint stride,jint w,jint h,jint rotation,
-jfloatArray output,jint tw,jint th,jfloat pad) {
-    if(!input||!output||w<=0||h<=0||(w&1)||(h&1)||stride<w||tw<=0||th<=0||
-       (rotation!=0&&rotation!=90&&rotation!=180&&rotation!=270)||!std::isfinite(pad)||pad<0||pad>1)return JNI_FALSE;
-    auto* source=static_cast<uint8_t*>(env->GetDirectBufferAddress(input));
-    const jlong capacity=env->GetDirectBufferCapacity(input);
-    const jlong required=jlong(offset)+jlong(h)*stride+jlong(h/2-1)*stride+w;
-    if(!source||capacity<0||offset<0||limit<offset||limit>capacity||required>limit||
-       env->GetArrayLength(output)!=int64_t(tw)*th*3)return JNI_FALSE;
-    const uint32_t bytes=static_cast<uint32_t>(limit-offset);
-    std::lock_guard<std::mutex> lock(gMutex);Runtime* r=runtime();if(!r)return JNI_FALSE;
-    Params p{};p.width=w;p.height=h;p.yStride=stride;p.yPixel=1;p.targetWidth=tw;p.targetHeight=th;
-    p.rotation=rotation;p.nv21=1;p.nv21Stride=stride;p.nv21Offset=0;p.pad=pad;letterbox(&p);
-    if(!ensureBuffer(r,&r->input,bytes))return JNI_FALSE;
-    std::memcpy(r->input.mapped,source+offset,bytes);
-    if(!dispatch(r,p,bytes,output,env))return JNI_FALSE;
     return JNI_TRUE;
 }
 extern "C" JNIEXPORT jint JNICALL

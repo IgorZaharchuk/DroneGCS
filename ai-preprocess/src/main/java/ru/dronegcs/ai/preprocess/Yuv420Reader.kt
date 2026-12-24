@@ -9,7 +9,7 @@ import kotlin.math.roundToInt
 /**
  * Stride-aware YUV420 reader.
  *
- * Supports Android YUV_420_888 (three planes) and NV21 (one Y+VU plane).
+ * Supports Android YUV_420_888 (three planes) and packed UVC YUYV (one plane).
  * No Bitmap or packed intermediate image is created.
  */
 enum class YuvColorMatrix {
@@ -116,17 +116,6 @@ class Yuv420Reader(
         val u: Int
         val v: Int
         when (frame.pixelFormat) {
-            PixelFormat.NV21 -> {
-                val plane = frame.planes[0]
-                yy = sample(plane, x, y)
-                val chromaX = x and -2
-                val chromaY = y / 2
-                val chromaBase = plane.buffer.position() +
-                    frame.height * plane.rowStride +
-                    chromaY * plane.rowStride + chromaX
-                v = absoluteUnsigned(plane, chromaBase)
-                u = absoluteUnsigned(plane, chromaBase + 1)
-            }
             PixelFormat.YUV_420_888 -> {
                 yy = sample(frame.planes[0], x, y)
                 u = sample(frame.planes[1], x / 2, y / 2)
@@ -209,17 +198,7 @@ class Yuv420Reader(
         require(frame.planes.size == expected) {
             "${frame.pixelFormat} requires $expected plane(s), got ${frame.planes.size}"
         }
-        if (frame.pixelFormat == PixelFormat.NV21) {
-            require(frame.width % 2 == 0 && frame.height % 2 == 0) {
-                "NV21 requires even frame dimensions"
-            }
-            require(frame.planes[0].pixelStride == 1) {
-                "NV21 luma/chroma plane must have pixelStride=1"
-            }
-            require(frame.planes[0].rowStride >= frame.width) {
-                "NV21 rowStride must be at least the frame width"
-            }
-        } else if (frame.pixelFormat == PixelFormat.YUYV) {
+        if (frame.pixelFormat == PixelFormat.YUYV) {
             require(frame.width % 2 == 0) { "YUYV requires an even frame width" }
             require(frame.planes[0].pixelStride == 2) {
                 "YUYV pixelStride must be 2"
@@ -227,10 +206,6 @@ class Yuv420Reader(
             require(frame.width <= Int.MAX_VALUE / 2 &&
                 frame.planes[0].rowStride >= frame.width * 2) {
                 "YUYV rowStride must be at least width * 2"
-            }
-        } else {
-            require(frame.planes[0].rowStride >= frame.width) {
-                "Y plane rowStride must be at least the frame width"
             }
         }
     }

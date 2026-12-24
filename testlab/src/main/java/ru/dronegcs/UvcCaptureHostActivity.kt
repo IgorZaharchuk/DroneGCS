@@ -547,7 +547,6 @@ class UvcCaptureFragment : CameraFragment() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val frameCount = AtomicLong(0)
-    private val aiFrameBufferPool = UvcNv21BufferPool()
     private val aiRawFrameBufferPool = UvcYuyvBufferPool()
     private val lastUiUpdate = AtomicLong(0)
     private val fallbackStarted = AtomicBoolean(false)
@@ -744,8 +743,6 @@ class UvcCaptureFragment : CameraFragment() {
                 lastFileLogAtMs = logNow
                 (activity as? UvcCaptureHostActivity)?.let { AppFileLogger.log(it, "uvc_capture_metrics", "frames=$receivedCount; size=${width}x${height}; format=${format.name}; bytes=${data.size}; long_gaps=$longFrameGaps; worst_interval_ms=%.1f; callback_overhead_ms=%.2f".format(Locale.US, worstFrameIntervalMs, worstCallbackOverheadMs)) }
             }
-
-            // Packed NV21 is deliberately not an AI input. USB AI uses only the raw YUYV GPU path.
 
             val frameNowNanos = SystemClock.elapsedRealtimeNanos()
             synchronized(frameTimingLock) {
@@ -1451,73 +1448,6 @@ private class UvcDetectionOverlayView(context: Context) : View(context) {
     }
 }
 
-/** Bounded direct-buffer pool for the AUSBC ByteArray callback. */
-private class UvcNv21BufferPool(
-    private val maxBuffers: Int = 3,
-) {
-    private val lock = Any()
-    private val available = ArrayDeque<ByteBuffer>()
-    private var allocated = 0
-
-    fun acquire(data: ByteArray, width: Int, height: Int, timestampNs: Long): VideoFrame? {
-        require(width > 0 && height > 0 && width % 2 == 0 && height % 2 == 0)
-        require(data.size == width * height * 3 / 2) {
-            "Invalid packed NV21 frame: ${data.size} bytes for ${width}x${height}"
-        }
-        val buffer = synchronized(lock) {
-            val reusable = available.firstOrNull { it.capacity() >= data.size }
-            when {
-                reusable != null -> {
-                    available.remove(reusable)
-                    reusable
-                }
-                allocated < maxBuffers -> {
-                    allocated++
-                    ByteBuffer.allocateDirect(data.size)
-                }
-                available.isNotEmpty() -> {
-                    // Replace a free undersized buffer after a UVC resolution change.
-                    available.removeFirst()
-                    ByteBuffer.allocateDirect(data.size)
-                }
-                else -> null
-            }
-        } ?: return null
-
-        buffer.clear()
-        buffer.limit(data.size)
-        buffer.put(data)
-        buffer.flip()
-        return UvcNv21VideoFrame(buffer, width, height, timestampNs) { release(buffer) }
-    }
-
-    private fun release(buffer: ByteBuffer) {
-        synchronized(lock) {
-            buffer.clear()
-            if (available.size < maxBuffers) available.addLast(buffer)
-        }
-    }
-}
-
-/** Direct NV21 frame retained until the inference worker finishes with it. */
-private class UvcNv21VideoFrame(
-    private val buffer: ByteBuffer,
-    override val width: Int,
-    override val height: Int,
-    override val timestampNs: Long,
-    private val releaseBuffer: (ByteBuffer) -> Unit,
-) : VideoFrame {
-    private val released = AtomicBoolean(false)
-    override val pixelFormat: PixelFormat = PixelFormat.NV21
-    override val receivedAtNs: Long = timestampNs
-    override val planes: List<FramePlane> = listOf(
-        FramePlane(buffer, rowStride = width, pixelStride = 1)
-    )
-
-    override fun close() {
-        if (released.compareAndSet(false, true)) releaseBuffer(buffer)
-    }
-}
 /** Bounded direct-buffer pool for raw packed YUYV callback frames. */
 private class UvcYuyvBufferPool(
     private val maxBuffers: Int = 3,

@@ -238,8 +238,12 @@ class LatestFrameProcessorTest {
     ) : VideoFrame {
         override val width = 2
         override val height = 2
-        override val pixelFormat = PixelFormat.NV21
-        override val planes = listOf(FramePlane(ByteBuffer.allocate(6), 2, 1))
+        override val pixelFormat = PixelFormat.YUV_420_888
+        override val planes = listOf(
+            FramePlane(ByteBuffer.allocate(4), 2, 1),
+            FramePlane(ByteBuffer.allocate(1), 1, 1),
+            FramePlane(ByteBuffer.allocate(1), 1, 1),
+        )
         @Volatile var closed = false
             private set
         override fun close() {

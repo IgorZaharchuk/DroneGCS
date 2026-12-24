@@ -3,7 +3,7 @@ package ru.dronegcs.ai.preprocess
 import java.nio.ByteBuffer
 
 /**
- * Vulkan compute preprocessing for Camera2 YUV_420_888 and UVC NV21.
+ * Vulkan compute preprocessing for CameraX/MediaCodec YUV_420_888 and packed UVC YUYV.
  * Input upload, dispatch, synchronization and CHW tensor readback are included
  * in each call. Native buffers, descriptor sets and pipeline are persistent.
  */
@@ -36,29 +36,6 @@ object VulkanYuvPreprocessor {
     val available: Boolean
         get() = deviceInfo().startsWith("READY | ")
 
-    /**
-     * Converts a YUV_420_888 frame to tightly packed NV21 using the persistent Vulkan compute path.
-     * Plane positions/limits and row/pixel strides are honored; output must be a direct buffer.
-     */
-    fun convertYuv420ToNv21(
-        yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
-        uBuffer: ByteBuffer, uPosition: Int, uLimit: Int, uRowStride: Int, uPixelStride: Int,
-        vBuffer: ByteBuffer, vPosition: Int, vLimit: Int, vRowStride: Int, vPixelStride: Int,
-        width: Int, height: Int, output: ByteBuffer,
-    ): Boolean = NativeYuvPreprocessor.available && nativeConvertYuv420ToNv21(
-        yBuffer, yPosition, yLimit, yRowStride, yPixelStride,
-        uBuffer, uPosition, uLimit, uRowStride, uPixelStride,
-        vBuffer, vPosition, vLimit, vRowStride, vPixelStride,
-        width, height, output,
-    )
-
-    private external fun nativeConvertYuv420ToNv21(
-        yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
-        uBuffer: ByteBuffer, uPosition: Int, uLimit: Int, uRowStride: Int, uPixelStride: Int,
-        vBuffer: ByteBuffer, vPosition: Int, vLimit: Int, vRowStride: Int, vPixelStride: Int,
-        width: Int, height: Int, output: ByteBuffer,
-    ): Boolean
-
     fun processYuv420(
         yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
         uBuffer: ByteBuffer, uPosition: Int, uLimit: Int, uRowStride: Int, uPixelStride: Int,
@@ -70,25 +47,6 @@ object VulkanYuvPreprocessor {
         uBuffer,uPosition,uLimit,uRowStride,uPixelStride,
         vBuffer,vPosition,vLimit,vRowStride,vPixelStride,
         width,height,rotationDegrees,output,targetWidth,targetHeight,padValue,
-    )
-
-    fun processNv21(
-        input: ByteArray, inputOffset: Int, inputLimit: Int, rowStride: Int,
-        width: Int, height: Int, rotationDegrees: Int,
-        output: FloatArray, targetWidth: Int, targetHeight: Int, padValue: Float,
-    ): Boolean = nativeProcessNv21(
-        input,inputOffset,inputLimit,rowStride,width,height,rotationDegrees,
-        output,targetWidth,targetHeight,padValue,
-    )
-
-    /** Direct-buffer NV21 path; avoids staging through a heap ByteArray. */
-    fun processNv21Direct(
-        input: ByteBuffer, inputOffset: Int, inputLimit: Int, rowStride: Int,
-        width: Int, height: Int, rotationDegrees: Int,
-        output: FloatArray, targetWidth: Int, targetHeight: Int, padValue: Float,
-    ): Boolean = input.isDirect && nativeProcessNv21Direct(
-        input,inputOffset,inputLimit,rowStride,width,height,rotationDegrees,
-        output,targetWidth,targetHeight,padValue,
     )
 
     fun resetGmcHistory() { if (NativeYuvPreprocessor.available) nativeResetGmcHistory() }
@@ -167,12 +125,6 @@ object VulkanYuvPreprocessor {
         input: ByteBuffer, offset: Int, limit: Int, rowStride: Int,
         width: Int, height: Int, flowOutput: FloatArray,
     ): Int
-
-    private external fun nativeProcessNv21Direct(
-        input: ByteBuffer, inputOffset: Int, inputLimit: Int, rowStride: Int,
-        width: Int, height: Int, rotationDegrees: Int,
-        output: FloatArray, targetWidth: Int, targetHeight: Int, padValue: Float,
-    ): Boolean
 
     @Synchronized
     fun shutdown() = nativeShutdown()
@@ -276,26 +228,6 @@ object VulkanYuvPreprocessor {
     fun sampleP3Features(points: FloatArray, features: FloatArray): String =
         nativeSampleP3Features(points, features)
 
-    /**
-     * NV21 direct buffer -> Vulkan CHW FP32 -> one memcpy into persistent HTP shared input
-     * -> HTP inference -> output tensor. The returned string contains native stage timings.
-     */
-    fun runReducedCopyNv21Htp(
-        input: ByteBuffer,
-        inputOffset: Int,
-        inputLimit: Int,
-        rowStride: Int,
-        width: Int,
-        height: Int,
-        rotationDegrees: Int,
-        outputSize: Int,
-        output: FloatArray,
-        padValue: Float = 114f / 255f,
-    ): String = nativeRunReducedCopyNv21Htp(
-        input, inputOffset, inputLimit, rowStride, width, height,
-        rotationDegrees, outputSize, padValue, output,
-    )
-
     /** Packed UVC YUYV -> Vulkan CHW FP32 -> one FastRPC HTP input copy. */
     fun runReducedCopyYuyvHtp(
         input: ByteBuffer, inputOffset: Int, inputLimit: Int, rowStride: Int,
@@ -337,12 +269,6 @@ object VulkanYuvPreprocessor {
 
     private external fun nativeSampleP3Features(
         points: FloatArray, features: FloatArray,
-    ): String
-
-    private external fun nativeRunReducedCopyNv21Htp(
-        input: ByteBuffer, inputOffset: Int, inputLimit: Int, rowStride: Int,
-        width: Int, height: Int, rotationDegrees: Int, inputSize: Int,
-        padValue: Float, output: FloatArray,
     ): String
 
     private external fun nativeRunReducedCopyYuyvHtp(
@@ -393,11 +319,6 @@ object VulkanYuvPreprocessor {
         yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
         uBuffer: ByteBuffer, uPosition: Int, uLimit: Int, uRowStride: Int, uPixelStride: Int,
         vBuffer: ByteBuffer, vPosition: Int, vLimit: Int, vRowStride: Int, vPixelStride: Int,
-        width: Int, height: Int, rotationDegrees: Int,
-        output: FloatArray, targetWidth: Int, targetHeight: Int, padValue: Float,
-    ): Boolean
-    private external fun nativeProcessNv21(
-        input: ByteArray, inputOffset: Int, inputLimit: Int, rowStride: Int,
         width: Int, height: Int, rotationDegrees: Int,
         output: FloatArray, targetWidth: Int, targetHeight: Int, padValue: Float,
     ): Boolean
