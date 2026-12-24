@@ -2141,3 +2141,20 @@ Validation:
 - Implemented: committed to PR #18 feature branch; `main` unchanged, PR #18 remains Draft/unmerged.
 - CI passed: pending a new Actions run for the latest head.
 - Physical-device verified: no; repeat the same intersection video test on Fold 7 and compare `detector_forced`, `detector_skips`, and actual detector FPS.
+
+
+## 2026-12-24 — Center video-file playback and remove legacy NV21 AI path
+
+**Implemented on `fix/video-centering-remove-nv21-ai` (not merged)**
+- Centered the file VideoView in its FrameLayout using Gravity.CENTER and set a black background. Android's aspect-preserving VideoView measurement can now leave symmetric FIT_CENTER letterboxing rather than pinning the reduced SurfaceView at the top-left.
+- Removed the unused UVC NV21 buffer pool and VideoFrame wrapper; UVC AI remains on the direct packed YUYV path.
+- Removed NV21 from the AI PixelFormat contract and from the VisDrone detector dispatch.
+- Removed the unused scalar/NEON NV21 translation unit, its CMake inclusion, and the Kotlin/JNI NV21 preprocessing and reduced-copy HTP APIs.
+- Removed the NV21 shader read branch and YUV420-to-NV21 output/repack path. The Vulkan shader retains YUYV packed input and three-plane YUV420 input.
+- Replaced obsolete COCO/YOLO26n/NV21 architecture documentation with the current VisDrone/YUYV/YUV420/128-point GMC contract.
+
+**Validation**
+- Implemented: source changes are on `fix/video-centering-remove-nv21-ai`; final audit pending.
+- CI passed: pending; no build result is claimed.
+- Physical-device verified: no; video centering and USB/camera/video input paths still require Fold 7 validation.
+- main unchanged; no PR merged.

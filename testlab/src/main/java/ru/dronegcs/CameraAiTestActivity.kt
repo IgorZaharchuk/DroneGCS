@@ -149,7 +149,9 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER,
             )
+            setBackgroundColor(Color.BLACK)
             visibility = if (selectedVideoUri == null) View.GONE else View.VISIBLE
         }
         statusView = TextView(this).apply {
@@ -236,6 +238,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             setOnClickListener { setDiagnosticsCollapsed(false) }
         }
         val root = FrameLayout(this).apply {
+            if (selectedVideoUri != null) setBackgroundColor(Color.BLACK)
             addView(previewView)
             addView(videoView)
             addView(FrameLayout(this@CameraAiTestActivity).apply { id = cameraContainerId; visibility = if (startWithUsb) View.VISIBLE else View.GONE })
