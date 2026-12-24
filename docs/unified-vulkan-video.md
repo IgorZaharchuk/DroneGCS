@@ -216,3 +216,16 @@ The production Vulkan runtime now creates presentation-only resources on the sam
 The JNI `presentClearFrame()` entry point exercises `vkAcquireNextImageKHR` → render-pass clear → `vkQueueSubmit` → `vkQueuePresentKHR`. It is deliberately non-blocking: acquire uses a zero timeout and a zero-timeout fence poll; if the prior submission is still in flight or no image is immediately available, it returns `DROPPED` instead of waiting. Per-image command buffers/render-finished semaphores are reused only after that image is reacquired.
 
 This is a plumbing qualification path, not video rendering. The clear pass only proves swapchain command submission/presentation; no camera/UVC/file frame is uploaded or sampled yet. The presentation entry point holds the runtime lifetime shared lock and presentation mutex, but does not take the long-held compute `gMutex`. Queue submit/present host calls use the shared short queue lock. The initial implementation allows one presentation submission in flight; later frame pacing can add a small bounded slot ring without adding worker threads.
+
+
+## Shared-frame to Vulkan display: implementation contract
+
+The existing `VideoFrameRouter` already fans out reference-counted frame leases. The frame contract carries source dimensions, format, monotonic timestamp, rotation and direct plane buffers with byte row/pixel strides. YUV_420_888 has three independently-strided planes; packed UVC YUYV has one plane. The current activity has an AI subscriber but no display subscriber.
+
+The next display implementation must subscribe to this same router and use a bounded latest-frame slot. Replacing a pending frame must close its old lease immediately; source callbacks must never wait for GPU completion. The native upload path must either complete all reads from the source planes before the lease is released or retain an explicit ownership handoff until a GPU completion fence signals. It must not retain Java ByteBuffer addresses after releasing the lease.
+
+The presentation render pass currently only clears swapchain images. Actual video requires GPU sampling/conversion: independent Y/U/V plane handling for YUV_420_888 (including rowStride and pixelStride), and packed Y0-U-Y1-V unpacking for YUYV. Use bounded staging/upload resources on the existing production Vulkan device; no CPU RGB/Bitmap conversion and no second preview pipeline. The swapchain path remains non-blocking, and the display subscriber may drop intermediate frames.
+
+UVC MJPEG is not a direct input to this YUV upload path. It must first be decoded into the common VideoFrame contract, then use the same display and AI subscribers. Until that adapter exists, do not claim MJPEG migration.
+
+This section is an implementation contract only. It does not claim that upload, conversion shaders, display subscription, or on-device presentation have been implemented.
