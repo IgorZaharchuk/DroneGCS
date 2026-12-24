@@ -1,5 +1,6 @@
 package ru.dronegcs.ai.preprocess
 
+import android.view.Surface
 import java.nio.ByteBuffer
 
 /**
@@ -9,6 +10,24 @@ import java.nio.ByteBuffer
  */
 object VulkanYuvPreprocessor {
     fun deviceInfo(): String = if (NativeYuvPreprocessor.available) nativeInfo() else "Native preprocessing library unavailable"
+
+    /**
+     * Attach the current Android Surface to the production Vulkan device.
+     * This creates/refreshes its swapchain but does not yet submit video frames.
+     */
+    fun attachPresentationSurface(surface: Surface, width: Int, height: Int): String =
+        if (NativeYuvPreprocessor.available) {
+            nativeAttachPresentationSurface(surface, width, height)
+        } else {
+            "UNAVAILABLE | Native Vulkan runtime unavailable"
+        }
+
+    fun detachPresentationSurface() {
+        if (NativeYuvPreprocessor.available) nativeDetachPresentationSurface()
+    }
+
+    private external fun nativeAttachPresentationSurface(surface: Surface, width: Int, height: Int): String
+    private external fun nativeDetachPresentationSurface()
 
     fun managedTensorBufferInferenceInfo(
         modelPath: String,
