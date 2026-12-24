@@ -84,6 +84,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private var diagnosticsCollapsed = false
     private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var frameProcessor: SharedAiPipeline? = null
+    @Volatile private var uvcPipelineClosePending = false
+    @Volatile private var uvcRestartPending = false
     private val displayFrameSlot = LatestVideoFrameSlot()
     private val presentationExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val presentationDrainScheduled = AtomicBoolean(false)
@@ -392,6 +394,38 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     /** Uses source-provided rotation metadata; never infer orientation from aspect ratio. */
     /** Receives a display lease forwarded by the UVC fragment's source router. */
     internal override fun onUvcFrameCaptured() { captureFrameCount.incrementAndGet() }
+    internal override fun onUvcSourceStarted() {
+        if (cameraTimestampSource != "UVC_CALLBACK" || frameProcessor != null) return
+        if (uvcPipelineClosePending) {
+            uvcRestartPending = true
+        } else {
+            createAiProcessor()
+        }
+    }
+
+    internal override fun onUvcSourceStopped() {
+        if (cameraTimestampSource != "UVC_CALLBACK") return
+        val processor = frameProcessor ?: return
+        frameProcessor = null
+        aiFrameSubscription?.close()
+        aiFrameSubscription = null
+        detectorReady = false
+        uvcRestartPending = false
+        detectionOverlay.setDetections(emptyList(), 0, 0, 0)
+        uvcPipelineClosePending = true
+        processor.closeAsync {
+            runOnUiThread {
+                uvcPipelineClosePending = false
+                if (uvcRestartPending && cameraTimestampSource == "UVC_CALLBACK" &&
+                    !isFinishing && !isDestroyed
+                ) {
+                    uvcRestartPending = false
+                    createAiProcessor()
+                }
+            }
+        }
+    }
+
 
     internal override fun onUvcDiagnosticsSnapshot(report: String) {
         runOnUiThread { if (::sourceStatusView.isInitialized) sourceStatusView.text = report }
