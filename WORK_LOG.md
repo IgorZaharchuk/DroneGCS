@@ -2241,3 +2241,19 @@ Audit Vulkan instance/device extensions, queue families, surface creation, swapc
 ### Next step
 - Run Android build/CI on this branch, fix compile/integration issues, then add a small Vulkan clear/present loop and lifecycle/resize handling before adapting video frames. Do not remove GLES until Vulkan presentation is device-verified and measured.
 
+
+
+## 2026-12-24 — Fix stale native compile audit on unified Vulkan branch
+
+**Branch:** `feature/unified-vulkan-video` (PR #22, Draft; `main` unchanged).
+
+- CI run #1543 successfully built the Production and Test Lab Release APKs, then failed in the post-build native compile-command audit.
+- The audit still required `nv21_preprocessor.cpp`, although the active native target intentionally no longer includes that translation unit. This stale assertion contradicted the NV21 removal recorded above.
+- Updated the audit's required translation units to include the new `vulkan_video_presentation_probe.cpp` and removed the obsolete NV21 requirement. Added an explicit guard that fails if the removed NV21 translation unit reappears in the active compile database.
+- Kept the existing Release optimization, dependency optimization and `-fno-fast-math` checks intact.
+
+### Validation
+- Implemented: workflow audit updated on this branch.
+- CI passed: pending a new Actions run; run #1543 remains failed because it tested the previous workflow revision.
+- APK compilation: Production and Test Lab Release APK build steps passed in run #1543, but the complete workflow did not pass.
+- Physical Galaxy Z Fold 7 verification: not performed.
