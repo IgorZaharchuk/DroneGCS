@@ -3466,7 +3466,8 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePresentYuv420Frame(
     jobject vBuffer,jint vPosition,jint vLimit,jint vStride,jint vPixel,
     jint width,jint height,jint rotationDegrees,jint colorStandard,jint fullRange) {
     std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
-    Runtime* r=gRuntime;
+    Runtime* r=nullptr;
+    { std::lock_guard<std::mutex> runtimeLock(gMutex); r=gRuntime; }
     if(!r) return env->NewStringUTF("NOT_READY | Vulkan runtime is not initialized");
     std::lock_guard<std::mutex> presentationLock(r->presentationMutex);
     if(width<=0 || height<=0 || width>8192 || height>8192)
@@ -3489,7 +3490,8 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePresentYuyvFrame(
     JNIEnv* env,jobject,jobject input,jint position,jint limit,jint rowStride,
     jint width,jint height,jint rotationDegrees,jint colorStandard,jint fullRange) {
     std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
-    Runtime* r=gRuntime;
+    Runtime* r=nullptr;
+    { std::lock_guard<std::mutex> runtimeLock(gMutex); r=gRuntime; }
     if(!r) return env->NewStringUTF("NOT_READY | Vulkan runtime is not initialized");
     std::lock_guard<std::mutex> presentationLock(r->presentationMutex);
     if(!input || position<0 || limit<position || width<=0 || width>8192 || (width&1) || height<=0 || height>8192 ||
@@ -3509,7 +3511,8 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePresentYuyvFrame(
 extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePresentClearFrame(JNIEnv* env,jobject) {
     std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
-    Runtime* r=gRuntime;
+    Runtime* r=nullptr;
+    { std::lock_guard<std::mutex> runtimeLock(gMutex); r=gRuntime; }
     if(!r) return env->NewStringUTF("NOT_READY | Vulkan runtime is not initialized");
     std::lock_guard<std::mutex> presentationLock(r->presentationMutex);
     if(!r->presentationSwapchain || r->presentationFrames.empty() ||
