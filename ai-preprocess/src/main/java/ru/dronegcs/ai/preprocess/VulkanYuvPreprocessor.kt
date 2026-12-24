@@ -49,10 +49,10 @@ object VulkanYuvPreprocessor {
     /** Uploads packed Y0-U-Y1-V bytes and draws the frame through the same Vulkan path. */
     fun presentYuyvFrame(
         input: ByteBuffer, position: Int, limit: Int, rowStride: Int,
-        width: Int, height: Int, colorStandard: Int = 0, fullRange: Boolean = false,
+        width: Int, height: Int, rotationDegrees: Int = 0, colorStandard: Int = 0, fullRange: Boolean = false,
     ): String = if (NativeYuvPreprocessor.available && input.isDirect) {
         nativePresentYuyvFrame(
-            input,position,limit,rowStride,width,height,colorStandard,if (fullRange) 1 else 0,
+            input,position,limit,rowStride,width,height,rotationDegrees,colorStandard,if (fullRange) 1 else 0,
         )
     } else "UNAVAILABLE | Vulkan runtime or direct YUYV buffer unavailable"
 
@@ -65,7 +65,7 @@ object VulkanYuvPreprocessor {
 
     private external fun nativePresentYuyvFrame(
         input: ByteBuffer, position: Int, limit: Int, rowStride: Int,
-        width: Int, height: Int, colorStandard: Int, fullRange: Int,
+        width: Int, height: Int, rotationDegrees: Int, colorStandard: Int, fullRange: Int,
     ): String
 
     /** Exercises the production acquire -> clear-render -> submit -> present path. */
