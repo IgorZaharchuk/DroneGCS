@@ -88,16 +88,16 @@ Compare equivalent resolution, format, scene, thermal state and workload. A nego
 
 This work changes video transport and scheduling only. It must not bypass ArduPilot's safety loop or introduce autonomous motor control. RC remains the pilot's primary control path; Guided authorization remains a separate explicit gate.
 
-## Existing-code audit (2026-12-24)
+## Historical prerequisite audit (2026-12-24; superseded by later implementation)
 
-The production native Vulkan runtime has since been prepared for presentation, but it is not yet a renderer:
+The following describes the state at the beginning of the migration, not the current branch snapshot:
 
 - It enables `VK_KHR_surface` and `VK_KHR_android_surface` on its Vulkan instance and enables `VK_KHR_swapchain` on the same production device.
 - Physical-device selection requires a queue family with both COMPUTE and GRAPHICS capabilities and the swapchain extension. The runtime requests up to two queues from that family when available: queue 0 is temporal GMC, queue 1 is independent YOLO preprocessing. Presentation uses queue 0 and does not consume the YOLO queue. A one-queue device explicitly falls back to the shared queue.
-- The production runtime still does not receive an Android Surface, query present support for that Surface, create a swapchain, acquire images, submit presentation work or call `vkQueuePresentKHR`.
+- At audit time, the production runtime did not yet receive an Android Surface or present frames. The Surface attach, present-support selection, swapchain, draw/submit/present path were implemented later; live output remains a device-validation item.
 - `VulkanPresentationProbe` still creates a separate instance/device and a qualification swapchain. It does not acquire, render or present frames and must not be treated as the production renderer.
 - The YUV preprocessor still uses its existing source-plane upload/compute path. No CameraX or MediaCodec AHardwareBuffer import into a Vulkan image has been implemented.
-- The GLES file renderer and CameraX PreviewView have been removed from the current branch; display is intentionally unavailable while the Vulkan path is being completed.
+- The GLES file renderer and CameraX PreviewView were removed. The Vulkan presentation path is now implemented in source, but actual live output and lifecycle correctness remain unverified on the target device.
 
 Consequences for implementation:
 
