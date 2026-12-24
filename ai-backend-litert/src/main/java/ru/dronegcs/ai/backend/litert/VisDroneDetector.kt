@@ -133,6 +133,12 @@ class VisDroneDetector(
         return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
 
+    /**
+     * One frame is one serial CV transaction: GMC first; optional YOLO/HTP and
+     * decode next; tracker.update only after detector output is ready. On tracker-only
+     * frames the YOLO stage is skipped entirely. Keep this method serialized because
+     * detector scratch buffers, GMC history and tracker state are shared.
+     */
     @Synchronized
     override fun detect(frame: VideoFrame, runNeuralInference: Boolean): InferenceResult {
         check(initialized && !closed) { "VisDrone detector is not initialized" }
