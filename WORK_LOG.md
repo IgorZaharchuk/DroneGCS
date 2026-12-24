@@ -2337,3 +2337,13 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - CI passed: not run (documentation-only update).
 - Physical Galaxy Z Fold 7 verified: no.
 - PR #22 remains Draft/unmerged; `main` unchanged.
+
+
+## 2026-12-24 — Shared frame lifetime primitive
+
+- Implemented `ai-core/SharedVideoFrame.kt`: a reference-counted owner that issues independent `VideoFrame` leases to consumers. Closing the creator prevents further acquisitions; the underlying source frame is closed exactly once after the creator and all issued leases release.
+- Added `SharedVideoFrameTest.kt` covering display/AI lifetime overlap, idempotent close, owner shutdown and rejection of late consumers.
+- This is the ownership primitive only. Existing MediaCodec, CameraX, UVC and renderer call sites are not yet migrated; no claim of an end-to-end shared Vulkan path is made.
+- CI/build: not run in this environment.
+- Physical Galaxy Z Fold 7 verification: not performed.
+- PR #22 remains Draft/unmerged; `main` unchanged.
