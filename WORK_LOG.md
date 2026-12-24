@@ -2435,3 +2435,23 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - CI: run #1566 remains failed for the previous commit; a fresh run for this fix is required. No successful APK build is claimed yet.
 - Physical Galaxy Z Fold 7 verification: not performed; remains deferred until all video sources use the unified Vulkan path.
 - PR #22 remains Draft/unmerged; `main` unchanged.
+
+
+## 2026-12-24 — Синхронизация рамки с текущим видеокадром
+
+**Branch:** `feature/unified-vulkan-video`, PR #22 Draft; `main` unchanged.
+
+### Принятое поведение
+- YOLO выдаёт новые детекции с адаптивной частотой; его результат всегда привязан к capture timestamp и идентификатору исходного кадра.
+- GMC и существующий Rust tracker сопровождают цель между детекциями; частота сопровождения не привязана к частоте отображения и не должна блокировать presentation.
+- Перед отрисовкой рамка должна быть приведена к timestamp отображаемого кадра: использовать актуальное состояние трекера/промежуточные tracking updates и ограниченную по времени motion prediction, а не безусловно рисовать координаты из последнего завершившегося YOLO кадра.
+- Vulkan presentation композитит рамку с текущим видеокадром. При превышении допустимого возраста результата, потере трека или низкой уверенности stale overlay скрывается; рамка не должна зависать на старой позиции.
+- Результаты AI с более старым timestamp не могут перезаписывать более новое состояние цели. Координаты и transform должны учитывать crop, rotation и отображаемую геометрию.
+- Метрики должны отдельно фиксировать capture→AI-result age и capture→presentation latency, а также возраст overlay в момент показа.
+
+### Статус
+- Принято пользователем как целевое поведение архитектуры.
+- Реализация timestamp-aware tracker state, prediction и Vulkan overlay ещё не заявляется; требуется аудит текущего tracker output/API перед изменениями кода.
+- CI: не запускался для этой записи.
+- Физическая проверка Galaxy Z Fold 7: не выполнялась; по согласованному условию отложена до готовности всех четырёх источников на Vulkan.
+- PR #22 остаётся Draft/unmerged; `main` не изменён.
