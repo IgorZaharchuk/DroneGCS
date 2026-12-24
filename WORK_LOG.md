@@ -2305,3 +2305,22 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - CI passed: not applicable to this documentation-only entry unless a workflow is run.
 - Physical Galaxy Z Fold 7 verified: no new verification is claimed.
 - `main` unchanged; PR #22 remains Draft and unmerged.
+
+## 2026-12-24 — End-to-end unified video, Vulkan and AI frame graph
+
+**Branch:** `feature/unified-vulkan-video` (PR #22 Draft; `main` unchanged).
+
+- Confirmed target architecture: source-specific adapters for MediaCodec video files, CameraX, UVC YUYV and UVC MJPEG feed one normalized, ownership-safe frame contract and bounded frame pool.
+- Vulkan is the common GPU backend for source import/upload, YUV conversion, crop/rotation/scaling, AI preprocessing and on-screen presentation. A shared/fused GPU pass may feed display and AI from one source read when measurements justify it; otherwise use separate GPU passes without CPU Bitmap/RGB intermediates.
+- Preserve the existing YOLO26 VisDrone W8A8 → FastRPC → HTP contract, adaptive detector scheduling, GMC 128 and Rust tracker. Detection and tracking remain independent of display cadence; tap-to-follow builds on the existing tracker rather than adding a second tracker.
+- Reserve functional interfaces for segmentation and obstacle assessment. They remain explicitly `NOT_IMPLEMENTED` / disabled until implemented; obstacle assessment is advisory and does not directly command motors.
+- Preserve MAVLink as the existing flight transport boundary; navigation, mission management and flight guidance integrate through typed interfaces and ArduPilot safety gates, not a parallel MAVLink stack.
+- Keep a small number of bounded execution domains; functional modules do not each receive a dedicated thread. Reuse diagnostics and the existing ZIP logger.
+- Final target removes GLES as a renderer/fallback during the working Vulkan cutover. No separate Vulkan test UI is planned; real video sources and existing diagnostics are the validation path.
+
+**Status distinction**
+- Implemented in this commit: architecture documentation and roadmap clarification only.
+- Runtime implementation: Vulkan presentation and full source-adapter integration are still pending; this entry does not claim YOLO/tracker changes or a completed unified runtime.
+- CI passed: not run for this documentation update.
+- Physical Galaxy Z Fold 7 verification: not performed for this architecture update.
+- PR #22 remains Draft/unmerged; `main` unchanged.
