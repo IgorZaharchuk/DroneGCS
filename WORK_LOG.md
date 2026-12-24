@@ -2192,3 +2192,22 @@ Validation:
 **Not verified**
 - No native compile result for the updated head yet.
 - No physical Fold 7 log has confirmed the new timing fields.
+
+
+### 2026-12-24 — Expanded scope to whole-SoC task graph
+
+**Implemented**
+- Expanded `docs/vulkan-async-gmc-pipeline.md` from GMC/HTP overlap to a whole-SoC scheduling design covering CPU, Adreno Vulkan and Qualcomm HTP.
+- Added a stage inventory for MediaCodec/source ownership, GMC, YUV→CHW, FastRPC/YOLO, CPU decode/NMS, GPU P3 sampling, ordered Rust tracker, result mapping, UI and telemetry.
+- Confirmed the active VisDrone runtime is still serial: `VisDroneDetector` implements `CadencedDetector`, not `PipelinedDetector`; its synchronized `detect()` performs GMC → Vulkan preprocessing/HTP → CPU decode → GPU P3 → Rust tracker. The existing generic two-stage `PipelinedDetector` path is not active for VisDrone.
+- Specified typed frame-owned stage products, bounded stage-specific pools, slot ownership lifecycle, PTS ordering, safe replacement boundaries and acceptance criteria.
+- Identified target overlap: GMC(N+1) with HTP(N), CPU decode(N) with GPU preparation(N+1), followed by frame-local P3 and ordered tracker handoff.
+- No runtime scheduling behavior changed in this documentation update.
+
+**CI passed**
+- No new CI result for the updated work branch has been observed yet. Earlier PR #18 CI validates only the merged baseline.
+
+**Not verified**
+- Whole-SoC concurrency is not implemented yet.
+- No native compile result for current work-branch head.
+- No physical Galaxy Z Fold 7 test.
