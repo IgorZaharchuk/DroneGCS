@@ -100,7 +100,7 @@ data class VideoColorMetadata(
             }
             val standard = when (matrix) {
                 1 -> BT709
-                5, 6 -> BT601
+                6 -> BT601
                 2 -> null
                 else -> UNSUPPORTED
             }
@@ -115,7 +115,7 @@ data class VideoColorMetadata(
             val primariesSupported = if (standard == BT709) {
                 primaries == 1
             } else {
-                primaries == 5 || primaries == 6
+                primaries == 6
             }
             val transferSupported = if (standard == BT709) transfer == 1 else transfer == 6
             val primariesMismatch = primaries != 2 && !primariesSupported
