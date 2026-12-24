@@ -133,17 +133,17 @@ def patch_preview_cpp(s):
     s = once(s, old_signature, signature, "raw callback extended signature")
 
     call = (
-        "\t\tenv->CallVoidMethod(callback, method, buffer, format,\n"
-        "\t\t\tstatic_cast<jint>(frame->width), static_cast<jint>(frame->height),\n"
-        "\t\t\ttimestampNs, static_cast<jint>(frame->actual_bytes));\n"
+        "        env->CallVoidMethod(callback, method, buffer, format,\n"
+        "            static_cast<jint>(frame->width), static_cast<jint>(frame->height),\n"
+        "            timestampNs, static_cast<jint>(frame->actual_bytes));\n"
     )
     call_new = (
-        "\t\tenv->CallVoidMethod(callback, method, buffer, format,\n"
-        "\t\t\tstatic_cast<jint>(frame->width), static_cast<jint>(frame->height),\n"
-        "\t\t\ttimestampNs, static_cast<jint>(frame->actual_bytes),\n"
-        "\t\t\tstatic_cast<jint>(mNegotiatedColorPrimaries),\n"
-        "\t\t\tstatic_cast<jint>(mNegotiatedTransferCharacteristics),\n"
-        "\t\t\tstatic_cast<jint>(mNegotiatedMatrixCoefficients));\n"
+        "        env->CallVoidMethod(callback, method, buffer, format,\n"
+        "            static_cast<jint>(frame->width), static_cast<jint>(frame->height),\n"
+        "            timestampNs, static_cast<jint>(frame->actual_bytes),\n"
+        "            static_cast<jint>(mNegotiatedColorPrimaries),\n"
+        "            static_cast<jint>(mNegotiatedTransferCharacteristics),\n"
+        "            static_cast<jint>(mNegotiatedMatrixCoefficients));\n"
     )
     return once(s, call, call_new, "raw callback color metadata arguments")
 
