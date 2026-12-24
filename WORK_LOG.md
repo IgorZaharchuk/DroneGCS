@@ -2799,7 +2799,7 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Extended the raw decoded-YUYV JNI callback with the three raw UVC color-matching values; `-1` means the descriptor was absent.
 - Test Lab maps recognized BT.709 and SMPTE 170M/BT.601 matrix/primaries/transfer combinations into the shared frame color contract. Unspecified fields remain visible in provenance. Conflicting or unsupported values (including PQ transfer) are marked `UNSUPPORTED`, which the SDR Vulkan path rejects.
 - The UVC color-matching descriptor contains no full/limited quantization-range field. The current UVC adapter therefore retains `fullRange=false` only as a clearly labeled limited-range assumption; raw descriptor values and the assumption are logged on first frame and in periodic capture diagnostics.
-- Added pure mapper tests for BT.709, BT.601/SMPTE 170M, PQ rejection, inconsistent metadata, and absent descriptors.
+- Added pure mapper tests for BT.709, BT.601/SMPTE 170M, PQ rejection, inconsistent metadata, and absent descriptors. Descriptor mapping is cached for the active UVC stream, avoiding per-frame mapping allocations.
 
 ### Validation status
 - Static source checks passed for build-script integration, descriptor parsing, selected-format lookup, extended JNI signature, Kotlin propagation, diagnostic provenance, and bounded frame-pool handoff.
