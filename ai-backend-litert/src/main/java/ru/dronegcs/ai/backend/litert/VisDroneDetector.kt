@@ -289,8 +289,14 @@ class VisDroneDetector(
             val count = runGmc(frame, gmcFlow)
             GmcTaskResult(count, (SystemClock.elapsedRealtimeNanos() - startedNs) / 1_000_000.0)
         }
+        var yoloSubmissionFailure: Throwable? = null
         val yoloFuture: Future<Long?>? = if (runNeuralInference) {
-            yoloPreprocessExecutor.submit<Long?> { prepareYoloTensor(frame, crop) }
+            try {
+                yoloPreprocessExecutor.submit<Long?> { prepareYoloTensor(frame, crop) }
+            } catch (error: Throwable) {
+                yoloSubmissionFailure = error
+                null
+            }
         } else null
 
         var gmcResult: GmcTaskResult? = null
@@ -302,7 +308,9 @@ class VisDroneDetector(
         }
 
         var slotToken: Long? = null
-        var prepareFailure: String? = null
+        var prepareFailure: String? = yoloSubmissionFailure?.let {
+            it.message ?: it.javaClass.simpleName
+        }
         if (yoloFuture != null) {
             try {
                 slotToken = yoloFuture.get()
