@@ -489,9 +489,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 }
                 AppFileLogger.log(this@CameraAiTestActivity, "${captureSourceId}_ai_init_stage", "stage=$stage")
                 runOnUiThread {
-                    statusView.text = "COMMON AI PIPELINE · $captureSourceId\n$stage…\n" +
-                        "$cameraModeDiagnostics\n" +
-                        "Captured: ${captureFrameCount.get()} | acquired: ${acquiredFrameCount.get()} | " +
+                    statusView.text = "COMMON AI PIPELINE\n$stage…\n" +
+                        "AI results: $receivedFrames | submitted: ${submittedFrameCount.get()} | " +
                         "submitted: ${submittedFrameCount.get()} | rejected: ${rejectedFrameCount.get()} | AI results: $receivedFrames"
                 }
             },
@@ -505,6 +504,11 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     result,
                 )
                 val now = SystemClock.elapsedRealtime()
+                if (lastUpdateMs == 0L) {
+                    lastUpdateMs = now
+                    lastCount = receivedFrames
+                    lastCaptureCount = captureFrameCount.get()
+                }
                 if (now - lastUpdateMs >= 500) {
                     val fps = (receivedFrames - lastCount) * 1000.0 /
                         (now - lastUpdateMs).coerceAtLeast(1)
@@ -610,33 +614,20 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                         "${it.label} ${(it.confidence * 100).toInt()}%"
                     }.ifEmpty { "none" }
                     runOnUiThread {
-                        if (captureSourceId != "usb_uvc") {
+                        if (captureSourceId == "phone_camera") {
                             sourceStatusView.text = cameraModeDiagnostics + "\n" + camera2SensorDiagnostics
                         }
                         statusView.text =
-                            "COMMON AI PIPELINE · $captureSourceId\n" +
-                            "Capture: %.1f FPS | AI: %.1f FPS\n".format(captureFps, fps) +
+                            "COMMON AI PIPELINE\n" +
+                            "AI: %.1f FPS | frame age: %.1f ms\n".format(fps, frameAgeMs) +
                             "AI submitted: $submitted | replaced: $dropped\n" +
-                            "Frame age: %.1f ms\n".format(frameAgeMs) +
-                            (if (cameraTimestampSource == "VIDEO_PTS") "Video queue: %.1f ms | decode→result: %.1f ms\n".format(queueWaitMs, frameAgeMs) else "") +
-                            "Age split ms: sensor→analyzer=%s | analyzer→prep=%s | prep=%s\n".format(
-                                cameraToAnalyzerMs.formatOrNA(),
-                                analyzerToPreprocessMs.formatOrNA(),
-                                preprocessMs.formatOrNA(),
-                            ) +
-                            "Pipeline ms: prep→inference=%s | inference=%s\n".format(
-                                preprocessToInferenceMs.formatOrNA(),
-                                aiWorkMs.formatOrNA(),
-                            ) +
-                            "Camera timestamp source: $cameraTimestampSource\n" +
-                            "Frame: ${result.sourceWidth}×${result.sourceHeight} | rotation=${result.sourceRotationDegrees}°\n" +
-                            "$cameraModeDiagnostics\n" +
-                            "VisDrone / HTP: %.1f ms\n".format(inferenceMs) +
+                            "Inference: %.1f ms\n".format(aiWorkMs) +
                             "Tracks: ${detections.size} | YOLO boxes: ${result.yoloCandidates.size}\n$previewText\n" +
-                            (result.diagnostics ?: "No backend diagnostics") + "\n" +
-                            camera2SensorDiagnostics + "\n" +
-                            "Pipeline submitted=${frameProcessor?.submittedFrames ?: 0} replaced=${frameProcessor?.replacedFrames ?: 0} " +
-                            "processed=${frameProcessor?.processedFrames ?: 0} failed=${frameProcessor?.failedFrames ?: 0}\n" +
+                            (result.diagnostics ?: "Backend diagnostics: waiting for first result") + "\n" +
+                            "Pipeline: submitted=${frameProcessor?.submittedFrames ?: "initializing"} " +
+                            "replaced=${frameProcessor?.replacedFrames ?: "initializing"} " +
+                            "processed=${frameProcessor?.processedFrames ?: "initializing"} " +
+                            "failed=${frameProcessor?.failedFrames ?: "initializing"}\n" +
                             deviceDiagnostics.snapshot()
                     }
                 }
@@ -659,7 +650,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         cameraModeDiagnostics = "Video file source · MediaCodec YUV_420_888"
         camera2SensorDiagnostics = "Camera2 sensor metadata: not applicable to file source"
         sourceStatusView.text = "VIDEO FILE SOURCE\nName: ${uri.lastPathSegment ?: "selected video"}\n" +
-            cameraModeDiagnostics + "\n" + camera2SensorDiagnostics + "\nPTS: waiting for first decoded frame"
+            "Decoder: MediaCodec YUV_420_888\nPTS: waiting for first decoded frame | playback: waiting"
         statusView.text = "COMMON AI PIPELINE · video_file\nInitializing VisDrone / Vulkan / HTP before playback…"
         createAiProcessor()
         if (detectorReady) beginVideoPlayback(uri)
@@ -725,7 +716,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                 if (fileSourceActive) {
                                     sourceStatusView.text =
                                         "VIDEO FILE SOURCE\nName: ${uri.lastPathSegment ?: "selected video"}\n" +
-                                        "$cameraModeDiagnostics\n" +
                                         "Decoder: MediaCodec YUV_420_888\n" +
                                         "PTS: ${ptsNs / 1_000_000L} ms | Playback: ${videoView.currentPosition}/${videoView.duration} ms\n" +
                                         "Decoded: ${source.decodedFrames} | selected: $selected | submitted: $submitted | stale dropped: $stale\n" +
