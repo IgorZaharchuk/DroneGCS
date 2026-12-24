@@ -35,14 +35,14 @@ object VulkanYuvPreprocessor {
         yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
         uBuffer: ByteBuffer, uPosition: Int, uLimit: Int, uRowStride: Int, uPixelStride: Int,
         vBuffer: ByteBuffer, vPosition: Int, vLimit: Int, vRowStride: Int, vPixelStride: Int,
-        width: Int, height: Int, colorStandard: Int = 0, fullRange: Boolean = false,
+        width: Int, height: Int, rotationDegrees: Int = 0, colorStandard: Int = 0, fullRange: Boolean = false,
     ): String = if (NativeYuvPreprocessor.available &&
         listOf(yBuffer, uBuffer, vBuffer).all { it.isDirect }) {
         nativePresentYuv420Frame(
             yBuffer,yPosition,yLimit,yRowStride,yPixelStride,
             uBuffer,uPosition,uLimit,uRowStride,uPixelStride,
             vBuffer,vPosition,vLimit,vRowStride,vPixelStride,
-            width,height,colorStandard,if (fullRange) 1 else 0,
+            width,height,rotationDegrees,colorStandard,if (fullRange) 1 else 0,
         )
     } else "UNAVAILABLE | Vulkan runtime or direct YUV420 buffers unavailable"
 
@@ -60,7 +60,7 @@ object VulkanYuvPreprocessor {
         yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
         uBuffer: ByteBuffer, uPosition: Int, uLimit: Int, uRowStride: Int, uPixelStride: Int,
         vBuffer: ByteBuffer, vPosition: Int, vLimit: Int, vRowStride: Int, vPixelStride: Int,
-        width: Int, height: Int, colorStandard: Int, fullRange: Int,
+        width: Int, height: Int, rotationDegrees: Int, colorStandard: Int, fullRange: Int,
     ): String
 
     private external fun nativePresentYuyvFrame(
