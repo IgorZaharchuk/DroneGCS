@@ -4,6 +4,7 @@ import android.os.Process
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.ArrayDeque
 
 /**
  * Bounded latest-frame consumer.
@@ -40,6 +41,7 @@ class LatestFrameProcessor(
     private val shouldRunNeuralInference: ((VideoFrame) -> Boolean)? = null,
 ) : AutoCloseable {
     private val lock = Any()
+    private val pipelineMetrics = RollingPipelineMetrics()
     private val pipelinedDetector = detector as? PipelinedDetector
     private var pendingFrame: VideoFrame? = null
     private var pendingPrepared: PreparedAiFrame? = null
@@ -186,6 +188,7 @@ class LatestFrameProcessor(
             } ?: return
 
             try {
+                val inferenceStageStartedNs = System.nanoTime()
                 val rawResult = if (detector is CadencedDetector) {
                     detector.detect(
                         frame,
@@ -194,13 +197,16 @@ class LatestFrameProcessor(
                 } else {
                     detector.detect(frame)
                 }
-                check(rawResult.frameTimestampNs == frame.timestampNs) {
+                val inferenceStageCompletedNs = System.nanoTime()
+                pipelineMetrics.recordInference(inferenceStageStartedNs,inferenceStageCompletedNs,rawResult)
+                val measuredResult = rawResult.copy(diagnostics = rawResult.diagnostics + "; " + pipelineMetrics.snapshot())
+                check(measuredResult.frameTimestampNs == frame.timestampNs) {
                     "Detector returned timestamp ${rawResult.frameTimestampNs} for frame ${frame.timestampNs}"
                 }
-                check(rawResult.frameSequenceNumber == 0L || rawResult.frameSequenceNumber == frame.sequenceNumber) {
-                    "Detector returned sequence ${rawResult.frameSequenceNumber} for frame ${frame.sequenceNumber}"
+                check(measuredResult.frameSequenceNumber == 0L || measuredResult.frameSequenceNumber == frame.sequenceNumber) {
+                    "Detector returned sequence ${measuredResult.frameSequenceNumber} for frame ${frame.sequenceNumber}"
                 }
-                val result = rawResult.copy(frameSequenceNumber = frame.sequenceNumber)
+                val result = measuredResult.copy(frameSequenceNumber = frame.sequenceNumber)
                 processedFrames++
                 try {
                     onResult(result)
@@ -212,6 +218,7 @@ class LatestFrameProcessor(
                 onErrorSafely(error)
                 if (stopOnError) closeAsync()
             } finally {
+                pipelineMetrics.recordPreprocess(preprocessStageStartedNs,System.nanoTime())
                 try {
                     frame.close()
                 } catch (closeError: Throwable) {
@@ -246,6 +253,7 @@ class LatestFrameProcessor(
             val frame = selection.first ?: return
 
             var prepared: PreparedAiFrame? = null
+            val preprocessStageStartedNs = System.nanoTime()
             try {
                 val runNeuralInference = shouldRunNeuralInference?.invoke(frame) ?: true
                 prepared = pipeline.preprocess(frame, runNeuralInference)
@@ -302,14 +310,18 @@ class LatestFrameProcessor(
             } ?: return
 
             try {
+                val inferenceStageStartedNs = System.nanoTime()
                 val rawResult = pipeline.detectPrepared(prepared)
-                check(rawResult.frameTimestampNs == prepared.frameTimestampNs) {
+                val inferenceStageCompletedNs = System.nanoTime()
+                pipelineMetrics.recordInference(inferenceStageStartedNs,inferenceStageCompletedNs,rawResult)
+                val measuredResult = rawResult.copy(diagnostics = rawResult.diagnostics + "; " + pipelineMetrics.snapshot())
+                check(measuredResult.frameTimestampNs == prepared.frameTimestampNs) {
                     "Prepared detector returned timestamp ${rawResult.frameTimestampNs} for frame ${prepared.frameTimestampNs}"
                 }
-                check(rawResult.frameSequenceNumber == 0L || rawResult.frameSequenceNumber == prepared.frameSequenceNumber) {
-                    "Prepared detector returned sequence ${rawResult.frameSequenceNumber} for frame ${prepared.frameSequenceNumber}"
+                check(measuredResult.frameSequenceNumber == 0L || measuredResult.frameSequenceNumber == prepared.frameSequenceNumber) {
+                    "Prepared detector returned sequence ${measuredResult.frameSequenceNumber} for frame ${prepared.frameSequenceNumber}"
                 }
-                val result = rawResult.copy(frameSequenceNumber = prepared.frameSequenceNumber)
+                val result = measuredResult.copy(frameSequenceNumber = prepared.frameSequenceNumber)
                 processedFrames++
                 try {
                     onResult(result)
@@ -469,5 +481,60 @@ class LatestFrameProcessor(
                 }
             }
         }, "dronegcs-ai-pipeline-close").apply { isDaemon = true }.start()
+    }
+}
+
+private class RollingPipelineMetrics(
+    private val windowNs: Long = TimeUnit.SECONDS.toNanos(5),
+    private val maxAgeSamples: Int = 256,
+) {
+    private data class Interval(val startNs: Long,val endNs: Long)
+    private val lock = Any()
+    private val preprocessIntervals = ArrayDeque<Interval>()
+    private val inferenceIntervals = ArrayDeque<Interval>()
+    private val completionTimes = ArrayDeque<Long>()
+    private val frameAgesMs = ArrayDeque<Double>()
+
+    fun recordPreprocess(startNs: Long,endNs: Long) = synchronized(lock) {
+        if(endNs>=startNs) preprocessIntervals.addLast(Interval(startNs,endNs))
+    }
+
+    fun recordInference(startNs: Long,endNs: Long,result: InferenceResult) = synchronized(lock) {
+        if(endNs>=startNs) inferenceIntervals.addLast(Interval(startNs,endNs))
+        completionTimes.addLast(System.nanoTime())
+        if(result.frameReceivedNs>0L&&result.inferenceCompletedNs>=result.frameReceivedNs) {
+            frameAgesMs.addLast((result.inferenceCompletedNs-result.frameReceivedNs)/1_000_000.0)
+            while(frameAgesMs.size>maxAgeSamples) frameAgesMs.removeFirst()
+        }
+    }
+
+    fun snapshot(): String = synchronized(lock) {
+        val now=System.nanoTime()
+        val cutoff=now-windowNs
+        while(preprocessIntervals.isNotEmpty()&&preprocessIntervals.first().endNs<cutoff) preprocessIntervals.removeFirst()
+        while(inferenceIntervals.isNotEmpty()&&inferenceIntervals.first().endNs<cutoff) inferenceIntervals.removeFirst()
+        while(completionTimes.isNotEmpty()&&completionTimes.first()<cutoff) completionTimes.removeFirst()
+        val firstSample=minOf(
+            preprocessIntervals.firstOrNull()?.startNs ?: now,
+            inferenceIntervals.firstOrNull()?.startNs ?: now,
+            completionTimes.firstOrNull() ?: now,
+        )
+        val windowStart=maxOf(cutoff,firstSample)
+        val elapsedNs=(now-windowStart).coerceAtLeast(1L)
+        fun busyNs(intervals: ArrayDeque<Interval>): Long = intervals.sumOf {
+            (minOf(now,it.endNs)-maxOf(windowStart,it.startNs)).coerceAtLeast(0L)
+        }
+        val preprocessPct=(busyNs(preprocessIntervals).toDouble()/elapsedNs*100.0).coerceIn(0.0,100.0)
+        val inferencePct=(busyNs(inferenceIntervals).toDouble()/elapsedNs*100.0).coerceIn(0.0,100.0)
+        val throughput=if(completionTimes.size>=2) {
+            (completionTimes.size-1)*1_000_000_000.0/(completionTimes.last()-completionTimes.first()).coerceAtLeast(1L)
+        } else 0.0
+        val p95=if(frameAgesMs.isEmpty()) Double.NaN else {
+            val sorted=frameAgesMs.sorted()
+            sorted[(kotlin.math.ceil(sorted.size*0.95).toInt()-1).coerceIn(0,sorted.lastIndex)]
+        }
+        "pipelineThroughputFps=%.2f;p95FrameAgeMs=%.2f;preprocessOccupancyPct=%.1f;inferenceOccupancyPct=%.1f".format(
+            throughput,p95,preprocessPct,inferencePct,
+        )
     }
 }
