@@ -3029,3 +3029,11 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - A follow-up source audit found the `ensureBuffer` forward declaration still described the old four-argument overload after adding the optional error channel. Aligned declaration and definition so early presentation calls and later per-path diagnostic calls resolve to the same five-parameter function.
 - Android CI #51679375526 was cancelled while queued. #51679484214 is running on the command-pool rename but predates the `ensureBuffer` declaration fix. #51679571850 is queued from the current source containing both corrections and the GMC/HTP lock split.
 - Android workflow restored to `workflow_dispatch` only after each manual trigger. No automatic push trigger remains.
+
+
+### Final lock/lifetime audit after concurrency split
+- All three presentation JNI entry points now read `gRuntime` under a brief `gMutex` lookup while retaining their shared Runtime lifetime lock. This prevents a race with first-time Runtime creation from the HTP path.
+- Added explicit null guards before resetting per-path preprocessing diagnostics in both YUYV and YUV420 conversion entry points.
+- Verified in source: every compute/presentation `vkQueueSubmit` and `vkQueuePresentKHR` is protected by `queueSubmitMutex`; device-idle presentation teardown/recreation holds that mutex; GMC command recording has no references to the preprocessing command buffer/fence; GMC and preprocessing error strings are separate; HTP releases `preprocessMutex` before synchronous HTP `Run()`.
+- Important limitation: these changes remove native lock/resource serialization between GMC and HTP, but do not add a dedicated GMC worker or change Kotlin scheduling. Actual overlap requires independent caller threads and has not been measured. The next implementation step remains two preallocated preprocessing slots so frame N+1 can preprocess while frame N is in HTP inference.
+- The current Android CI runs were triggered before the latest null-guard and presentation Runtime-lookup fixes. A fresh run is required for the exact latest source.
