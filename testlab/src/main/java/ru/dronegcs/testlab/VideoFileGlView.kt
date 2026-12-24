@@ -12,7 +12,7 @@ import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
 /**
- * Displays the exact decoded YUV_420_888 frame that is submitted to AI.
+ * Displays every decoded YUV_420_888 frame; selected frames are also submitted to AI.
  *
  * The view performs only GPU sampling/YUV-to-display conversion. It does not
  * decode the file, create a Bitmap, or repack pixels on the CPU.
