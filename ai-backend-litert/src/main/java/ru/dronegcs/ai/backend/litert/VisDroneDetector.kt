@@ -181,6 +181,7 @@ class VisDroneDetector(
         val gmcFlow = FloatArray(400 * 5)
         val gmcStartedNs = SystemClock.elapsedRealtimeNanos()
         var slotToken: Long? = null
+        var prepareFailure: String? = null
         var inputProbe = "inputFormat=${frame.pixelFormat}"
         val gmcValidCount = when (frame.pixelFormat) {
             PixelFormat.YUYV -> {
@@ -202,7 +203,7 @@ class VisDroneDetector(
                 inputProbe = "inputFormat=YUYV;direct=${plane.buffer.isDirect};position=${plane.buffer.position()};limit=${plane.buffer.limit()};rowStride=${plane.rowStride};crop=${crop.left},${crop.top},${crop.width},${crop.height};rotation=${frame.rotationDegrees};ptsNs=${frame.timestampNs};receivedNs=${frame.receivedAtNs}"
                 if (runNeuralInference) {
                     val inputOffset = plane.buffer.position() + crop.yuyvByteOffset(plane.rowStride)
-                    slotToken = VulkanYuvPreprocessor.prepareReducedCopyYuyvHtp(
+                    slotToken = runCatching { VulkanYuvPreprocessor.prepareReducedCopyYuyvHtp(
                         input = plane.buffer,
                         inputOffset = inputOffset,
                         inputLimit = plane.buffer.limit(),
@@ -213,7 +214,7 @@ class VisDroneDetector(
                         inputSize = VisDroneYolo26Profile.INPUT_SIZE,
                         timestampNs = frame.timestampNs,
                         sequenceNumber = frame.sequenceNumber,
-                    )
+                    ) }.onFailure { prepareFailure = it.message ?: it.javaClass.simpleName }.getOrNull()
                 }
                 count
             }
@@ -239,7 +240,7 @@ class VisDroneDetector(
                 check(count >= 0) { "GPU YUV420 GMC failed" }
                 inputProbe = "yuvInput=direct:${y.buffer.isDirect},${u.buffer.isDirect},${v.buffer.isDirect};positions=${y.buffer.position()},${u.buffer.position()},${v.buffer.position()};limits=${y.buffer.limit()},${u.buffer.limit()},${v.buffer.limit()};strides=${y.rowStride}/${y.pixelStride},${u.rowStride}/${u.pixelStride},${v.rowStride}/${v.pixelStride};crop=${crop.left},${crop.top},${crop.width},${crop.height};rotation=${frame.rotationDegrees};ptsNs=${frame.timestampNs};receivedNs=${frame.receivedAtNs}"
                 if (runNeuralInference) {
-                    slotToken = VulkanYuvPreprocessor.prepareReducedCopyYuv420Htp(
+                    slotToken = runCatching { VulkanYuvPreprocessor.prepareReducedCopyYuv420Htp(
                         yBuffer = y.buffer,
                         yPosition = y.buffer.position() + crop.yPlaneByteOffset(y.rowStride, y.pixelStride),
                         yLimit = y.buffer.limit(),
@@ -261,7 +262,7 @@ class VisDroneDetector(
                         inputSize = VisDroneYolo26Profile.INPUT_SIZE,
                         timestampNs = frame.timestampNs,
                         sequenceNumber = frame.sequenceNumber,
-                    )
+                    ) }.onFailure { prepareFailure = it.message ?: it.javaClass.simpleName }.getOrNull()
                 }
                 count
             }
@@ -270,6 +271,7 @@ class VisDroneDetector(
         val gmcTiming = VulkanYuvPreprocessor.gmcTimingInfo()
         val prepareReport = when {
             !runNeuralInference -> "SKIPPED | detector cadence"
+            prepareFailure != null -> "FAIL | Vulkan preprocessing: $prepareFailure"
             slotToken == null -> "SKIPPED | no free Vulkan preprocessing slot"
             else -> "READY | preparedSlotToken=$slotToken"
         }
@@ -302,17 +304,19 @@ class VisDroneDetector(
         val output = detectionOutput
         var htpWallMs = 0.0
         var htpReport = prepared.prepareReport
-        val detectorExecuted = prepared.slotToken != null
+        var detectorExecuted = false
         if (prepared.slotToken != null) {
             val htpStartedNs = SystemClock.elapsedRealtimeNanos()
-            htpReport = VulkanYuvPreprocessor.runPreparedReducedCopyHtp(
-                token = prepared.slotToken,
-                timestampNs = prepared.frameTimestampNs,
-                sequenceNumber = prepared.frameSequenceNumber,
-                output = output,
-            )
+            htpReport = runCatching {
+                VulkanYuvPreprocessor.runPreparedReducedCopyHtp(
+                    token = prepared.slotToken,
+                    timestampNs = prepared.frameTimestampNs,
+                    sequenceNumber = prepared.frameSequenceNumber,
+                    output = output,
+                )
+            }.getOrElse { "FAIL | HTP inference: ${it.message ?: it.javaClass.simpleName}" }
             htpWallMs = (SystemClock.elapsedRealtimeNanos() - htpStartedNs) / 1_000_000.0
-            check(htpReport.startsWith("PASS | ")) { "VisDrone prepared HTP inference failed: $htpReport" }
+            detectorExecuted = htpReport.startsWith("PASS | ")
         }
         val gmcFlow = prepared.gmcFlowRows
         var motionMagnitudeSum = 0.0
@@ -342,26 +346,32 @@ class VisDroneDetector(
             (motionMagnitudeSum / motionMagnitudeCount).toFloat()
         } else 0f
         val decodeStartedNs = SystemClock.elapsedRealtimeNanos()
+        var decodeReport = "SKIPPED"
         val decoded = if (detectorExecuted) {
-            if (detectionCoordinatesNormalized) VisDroneYolo26Profile.restoreNormalizedDetectionCoordinates(output)
-            val outputTensor = YoloOutputTensor(
-                shape = intArrayOf(1,VisDroneYolo26Profile.DETECTION_ATTRIBUTES,VisDroneYolo26Profile.DETECTION_CANDIDATES),
-                values = output,
-            )
-            VisDroneYolo26Profile.validateDetectionOutput(outputTensor)
-            decoder.decodeProfiled(output = outputTensor,transform = VisDroneYolo26Profile.cropTransform())
+            runCatching {
+                if (detectionCoordinatesNormalized) VisDroneYolo26Profile.restoreNormalizedDetectionCoordinates(output)
+                val outputTensor = YoloOutputTensor(
+                    shape = intArrayOf(1,VisDroneYolo26Profile.DETECTION_ATTRIBUTES,VisDroneYolo26Profile.DETECTION_CANDIDATES),
+                    values = output,
+                )
+                VisDroneYolo26Profile.validateDetectionOutput(outputTensor)
+                decoder.decodeProfiled(output = outputTensor,transform = VisDroneYolo26Profile.cropTransform())
+            }.onSuccess { decodeReport = "PASS" }
+                .onFailure { decodeReport = "FAIL | decode: ${it.message ?: it.javaClass.simpleName}" }
+                .getOrNull()
         } else null
         val decodeWallMs = (SystemClock.elapsedRealtimeNanos() - decodeStartedNs) / 1_000_000.0
         val p3StartedNs = SystemClock.elapsedRealtimeNanos()
         val detectorCandidates = decoded?.trackerCandidates.orEmpty()
         val p3Points = VisDroneYolo26Profile.p3SamplePoints(detectorCandidates)
+        var p3Report = "SKIPPED"
         val p3Descriptors = if (detectorCandidates.isEmpty()) {
             FloatArray(0)
         } else {
-            FloatArray(detectorCandidates.size * VisDroneYolo26Profile.DESCRIPTOR_VALUES_PER_DETECTION).also { features ->
-                val sampleReport = VulkanYuvPreprocessor.sampleP3Features(p3Points,features)
-                check(sampleReport.startsWith("PASS | ")) { "VisDrone P3 sampling failed: $sampleReport" }
-            }
+            val features = FloatArray(detectorCandidates.size * VisDroneYolo26Profile.DESCRIPTOR_VALUES_PER_DETECTION)
+            p3Report = runCatching { VulkanYuvPreprocessor.sampleP3Features(p3Points,features) }
+                .getOrElse { "FAIL | P3 sampling: ${it.message ?: it.javaClass.simpleName}" }
+            if (p3Report.startsWith("PASS | ")) features else FloatArray(0)
         }
         val p3WallMs = (SystemClock.elapsedRealtimeNanos() - p3StartedNs) / 1_000_000.0
         val trackerCandidates = detectorCandidates.map {
@@ -421,7 +431,7 @@ class VisDroneDetector(
                 pipelineWallMs,preprocessWallMs,inferenceWallMs,captureToResultMs,preprocessQueueWaitMs,inferenceQueueWaitMs,
                 prepared.gmcWallMs,htpWallMs,decodeWallMs,p3WallMs,trackerWallMs,resultMappingWallMs,
             ))
-            append(htpReport)
+            append(htpReport).append(";decode=$decodeReport;p3=$p3Report")
             append(";detectorRequested=${prepared.detectorRequested};detectorExecuted=$detectorExecuted;decoderCandidates=${decoded?.candidatesScanned ?: 0}")
             append(";aboveFloor=${decoded?.candidatesAboveThreshold ?: 0};trackerCandidates=${decoded?.trackerCandidates?.size ?: 0};recoveryCandidates=${decoded?.recoveryCandidates?.size ?: 0}")
             append(";p3Channels=${VisDroneYolo26Profile.P3_CHANNELS};p3Descriptors=${p3Descriptors.size}")
