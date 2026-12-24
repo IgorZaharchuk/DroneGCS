@@ -296,6 +296,40 @@ class LatestFrameProcessorTest {
         processor.close()
     }
 
+    @Test
+    fun appliesNeuralInferenceGateToPipelinedDetectors() {
+        val flags = Collections.synchronizedList(mutableListOf<Boolean>())
+        val completed = CountDownLatch(2)
+        val detector = object : PipelinedDetector {
+            override val backendName = "cadenced-pipeline-test"
+            override fun initialize() = Unit
+            override fun preprocess(frame: VideoFrame): PreparedAiFrame =
+                FakePreparedFrame(frame.timestampNs)
+            override fun preprocess(frame: VideoFrame, runNeuralInference: Boolean): PreparedAiFrame {
+                flags += runNeuralInference
+                return FakePreparedFrame(frame.timestampNs)
+            }
+            override fun detectPrepared(frame: PreparedAiFrame) = InferenceResult(
+                frameTimestampNs = frame.frameTimestampNs,
+                inferenceStartedNs = 1L,
+                inferenceCompletedNs = 2L,
+                detections = emptyList(),
+            )
+            override fun close() = Unit
+        }
+        val processor = LatestFrameProcessor(
+            detector = detector,
+            onResult = { completed.countDown() },
+            shouldRunNeuralInference = { it.timestampNs % 2L == 0L },
+        )
+
+        processor.submit(FakeFrame(1L))
+        processor.submit(FakeFrame(2L))
+
+        assertTrue(completed.await(2, TimeUnit.SECONDS))
+        processor.close()
+        assertEquals(listOf(false, true), flags.toList())
+    }
     private class FakePreparedFrame(
         override val frameTimestampNs: Long,
     ) : PreparedAiFrame {
