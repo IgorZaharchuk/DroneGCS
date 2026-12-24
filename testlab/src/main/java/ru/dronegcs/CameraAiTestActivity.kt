@@ -422,7 +422,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                         AppFileLogger.log(this@CameraAiTestActivity, "capture_ai_metrics", metrics)
                     }
                     runOnUiThread {
-                        statusView.text =                    runOnUiThread {
                         statusView.text =
                             "${if (selectedVideoUri == null) "Phone camera AI test" else "Video file AI test"}\n" +
                             "Capture: %.1f FPS | AI: %.1f FPS\n".format(captureFps, fps) +
