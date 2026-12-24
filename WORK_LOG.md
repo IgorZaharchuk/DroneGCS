@@ -3022,3 +3022,10 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Not implemented: the preprocessing path still has one input/output buffer pair and one descriptor set, protected by `preprocessMutex`. `gHtpMutex` serializes the single LiteRT session. Therefore preprocessing of frame N+1 does not yet overlap HTP inference for frame N; two preallocated preprocessing slots and the FREE/FILLING/READY/IN_FLIGHT/READING state machine remain the next step.
 - No extra Vulkan queue, RunAsync, GMC double-buffering, or algorithm changes were introduced. GMC remains a single serialized temporal context and its result is copied to the JNI caller before reuse.
 - Synchronization validation layers remain disabled/not implemented. The new native changes are awaiting a fresh Android CI run; no physical Fold 7 test has been performed.
+
+
+### Build feedback and correction
+- Android CI run #51678527647 failed in native compilation because the GMC command-pool create-info variable reused the name `gmcPoolInfo` already assigned to `VkDescriptorPoolCreateInfo`. Renamed the command-pool variable to `gmcCommandPoolInfo` and verified the descriptor-pool and command-pool calls now receive distinct Vulkan create-info types.
+- A follow-up source audit found the `ensureBuffer` forward declaration still described the old four-argument overload after adding the optional error channel. Aligned declaration and definition so early presentation calls and later per-path diagnostic calls resolve to the same five-parameter function.
+- Android CI #51679375526 was cancelled while queued. #51679484214 is running on the command-pool rename but predates the `ensureBuffer` declaration fix. #51679571850 is queued from the current source containing both corrections and the GMC/HTP lock split.
+- Android workflow restored to `workflow_dispatch` only after each manual trigger. No automatic push trigger remains.
