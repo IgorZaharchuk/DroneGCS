@@ -2497,6 +2497,7 @@ std::string runReducedCopyYuyvHtp(
     auto& session=*gReducedCopySession;
     if(session.inputSize!=inputSize||env->GetArrayLength(outputArray)!=static_cast<jsize>(session.outputElements))
         return "FAIL | Reduced-copy input profile or output tensor shape mismatch";
+    std::unique_lock<std::mutex> preprocessLock(r->preprocessMutex);
     const auto preprocessStart=std::chrono::steady_clock::now();
     if(!runVulkanYuyvToTensor(r,input,inputBytes,width,height,rowStride,rotation,inputSize,pad))
         return "FAIL | Vulkan packed YUYV preprocessing failed: "+r->error;
@@ -2508,6 +2509,7 @@ std::string runReducedCopyYuyvHtp(
     std::memcpy(*inputLock,r->output.mapped,session.inputElements*sizeof(float));
     auto inputUnlock=session.inputs[0].Unlock();
     if(!inputUnlock)return "FAIL | HTP input Unlock failed after reduced-copy transfer";
+    preprocessLock.unlock();
     const double inputTransferMs=std::chrono::duration<double,std::milli>(
         std::chrono::steady_clock::now()-transferStart).count();
     const auto runStart=std::chrono::steady_clock::now();
@@ -2545,6 +2547,7 @@ std::string runReducedCopyYuv420Htp(
     if (!std::isfinite(pad) || pad < 0.f || pad > 1.f) {
         return "FAIL | Invalid YUV420 letterbox pad";
     }
+    std::unique_lock<std::mutex> preprocessLock(r->preprocessMutex);
     const auto preprocessStart = std::chrono::steady_clock::now();
     if (!runVulkanYuv420ToTensor(r, frame, inputSize)) {
         return "FAIL | Vulkan YUV420 preprocessing failed: " + r->error;
@@ -2593,6 +2596,7 @@ std::string runReducedCopyYuv420Htp(
     std::memcpy(*inputLock, r->output.mapped, session.inputElements * sizeof(float));
     auto inputUnlock = session.inputs[0].Unlock();
     if (!inputUnlock) return "FAIL | HTP input Unlock failed after reduced-copy transfer";
+    preprocessLock.unlock();
     const double inputTransferMs = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - transferStart).count();
 
