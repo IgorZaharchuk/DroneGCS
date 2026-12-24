@@ -300,6 +300,7 @@ class LatestFrameProcessorTest {
     fun appliesNeuralInferenceGateToPipelinedDetectors() {
         val flags = Collections.synchronizedList(mutableListOf<Boolean>())
         val completed = CountDownLatch(2)
+        val firstResult = CountDownLatch(1)
         val detector = object : PipelinedDetector {
             override val backendName = "cadenced-pipeline-test"
             override fun initialize() = Unit
@@ -319,11 +320,15 @@ class LatestFrameProcessorTest {
         }
         val processor = LatestFrameProcessor(
             detector = detector,
-            onResult = { completed.countDown() },
+            onResult = { result ->
+                if (result.frameTimestampNs == 1L) firstResult.countDown()
+                completed.countDown()
+            },
             shouldRunNeuralInference = { it.timestampNs % 2L == 0L },
         )
 
         processor.submit(FakeFrame(1L))
+        assertTrue(firstResult.await(2, TimeUnit.SECONDS))
         processor.submit(FakeFrame(2L))
 
         assertTrue(completed.await(2, TimeUnit.SECONDS))
