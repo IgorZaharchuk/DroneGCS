@@ -24,6 +24,7 @@ class VideoFrameRouter : AutoCloseable {
 
     private val lock = Any()
     private val nextId = AtomicLong(1L)
+    private val nextFrameSequence = AtomicLong(1L)
     private val subscribers = LinkedHashMap<Long, Subscriber>()
     private var closed = false
 
@@ -61,7 +62,7 @@ class VideoFrameRouter : AutoCloseable {
             return DispatchResult(0, 0, 0)
         }
 
-        val shared = SharedVideoFrame.wrap(frame)
+        val shared = SharedVideoFrame.wrap(SequencedFrame(frame, nextFrameSequence.getAndIncrement()))
         var delivered = 0
         var failed = 0
         try {
@@ -94,6 +95,23 @@ class VideoFrameRouter : AutoCloseable {
             closed = true
             subscribers.clear()
         }
+    }
+
+    private class SequencedFrame(
+        private val source: VideoFrame,
+        override val sequenceNumber: Long,
+    ) : VideoFrame {
+        override val width get() = source.width
+        override val height get() = source.height
+        override val pixelFormat get() = source.pixelFormat
+        override val timestampNs get() = source.timestampNs
+        override val receivedAtNs get() = source.receivedAtNs
+        override val rotationDegrees get() = source.rotationDegrees
+        override val colorStandard get() = source.colorStandard
+        override val fullRange get() = source.fullRange
+        override val colorMetadataSource get() = source.colorMetadataSource
+        override val planes get() = source.planes
+        override fun close() = source.close()
     }
 
     private class Subscription(
