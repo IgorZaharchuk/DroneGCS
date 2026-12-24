@@ -273,3 +273,12 @@ The production Vulkan presentation runtime now has a source-frame path in additi
 
 ### Validation boundary
 Static source checks confirm the intended JNI/Kotlin names and argument order, matching 68-byte C++/GLSL push constants, shader rotation support, draw/barrier commands, descriptor update on buffer replacement, fence-before-write ordering, and source-router fan-out. These checks do not prove C++/Kotlin compilation, GLSL compiler success, Vulkan validation-layer correctness or runtime presentation. Android build, CI, unit tests and Fold 7 validation remain outstanding. The SWAPCHAIN_READY status still means only swapchain attachment; live video output is not yet device-verified.
+
+
+## UVC MJPEG and Vulkan surface recovery (2026-12-25)
+
+UVC MJPEG transport does not require a separate Kotlin or MediaCodec decoder in this project. The pinned AUSBC/libuvc native preview loop decodes MJPEG with `uvc_mjpeg2yuyv` before `do_capture_callback`; the raw callback is patched at that post-decode point. The callback therefore emits packed YUYV for both MJPEG and YUYV USB transport modes, and both share the same UVC frame pool, router and Vulkan upload path. Test Lab diagnostics distinguish transport request from decoded pixel format.
+
+The Vulkan runtime now retains the requested Surface extent and can recreate an Android `VkSurfaceKHR` from its retained `ANativeWindow` after `VK_ERROR_SURFACE_LOST_KHR`, then revalidate present support and rebuild the swapchain and per-image resources on the existing device/queue family. Acquire-side `VK_SUBOPTIMAL_KHR` also triggers swapchain recreation. Test Lab retains the active Surface/dimensions and reattaches it after `RECREATE_REQUIRED`, covering out-of-date/suboptimal invalidation. The Kotlin reference is cleared immediately on Surface destruction.
+
+These recovery paths are source-implemented only. Device/driver behavior, lifecycle races and repeated resize/surface-loss recovery still require Android build and physical-device validation. No fallback queue/device is silently selected.
