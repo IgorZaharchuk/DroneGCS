@@ -3060,3 +3060,10 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Static source checks confirm JNI declarations match Kotlin APIs, two independent slot resources exist, slot PTS/sequence is verified, and the slot is released before synchronous HTP Run().
 - Vulkan synchronization validation is requested by Test Lab but is only ACTIVE if the Android Vulkan loader exposes VK_LAYER_KHRONOS_validation plus the required extensions. Device availability has not been confirmed.
 - Galaxy Z Fold 7 physical verification has not been performed. No overlap, throughput, p95 or validation-layer result is claimed as device-measured.
+
+
+### Follow-up lock and validation audit
+- Moved the legacy native YUV processing entry point off gMutex for its full GPU dispatch: it now holds the Runtime lifetime shared lock, performs a short Runtime lookup under gMutex, then serializes shared legacy buffers/command state with preprocessMutex.
+- GMC timing/status queries and all six GMC configuration setters now acquire the Runtime pointer under gMutex and release the global lock before waiting on gmcMutex. Runtime lifetime remains protected while those operations run.
+- Test Lab now starts its archive session before logging the synchronization-validation request, so the request/status is captured in the same diagnostic ZIP. If a Runtime already exists, the request is retained for the next Runtime creation.
+- Android CI #51682611343: Rust tracker tests and AI Core/preprocess/YOLO unit tests passed; APK build failed on two C++ integration errors in the new slot/validation JNI code (literal escaped line breaks in the JNI block and one extra YUV420 slot-call argument). Both source errors have been corrected on the feature branch. This run does not validate the corrected HEAD; a fresh Android CI run is required.
