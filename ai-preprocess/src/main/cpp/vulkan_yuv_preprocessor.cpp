@@ -63,6 +63,19 @@ struct Buffer {
     void* mapped = nullptr;
     bool coherent = false;
 };
+enum class PreprocessSlotState : uint8_t { FREE, FILLING, READY, IN_FLIGHT, READING };
+struct PreprocessSlot {
+    VkCommandPool commandPool=VK_NULL_HANDLE;
+    VkCommandBuffer command=VK_NULL_HANDLE;
+    VkFence fence=VK_NULL_HANDLE;
+    VkDescriptorSet descriptorSet=VK_NULL_HANDLE;
+    Buffer input,output;
+    PreprocessSlotState state=PreprocessSlotState::FREE;
+    uint64_t token=0;
+    int64_t timestampNs=0;
+    int64_t sequenceNumber=0;
+    std::string error;
+};
 struct Params {
     int32_t width,height,yStride,yPixel,uStride,uPixel,vStride,vPixel;
     int32_t yOffset,uOffset,vOffset,targetWidth,targetHeight;
@@ -96,7 +109,10 @@ struct Runtime {
     // narrower than gMutex so frame submission does not wait behind HTP/GMC host work.
     std::mutex presentationMutex;
     std::mutex preprocessMutex;
+    std::mutex preprocessSlotsMutex;
     std::mutex gmcMutex;
+    PreprocessSlot preprocessSlots[2];
+    uint64_t nextPreparedToken=1;
     // Vulkan requires external host synchronization for each VkQueue. Keep submit/present
     // calls short and serialized even when compute and presentation use separate queues.
     std::mutex queueSubmitMutex;
@@ -228,6 +244,11 @@ struct Runtime {
                 if(b.handle) vkDestroyBuffer(device,b.handle,nullptr);
                 if(b.memory) vkFreeMemory(device,b.memory,nullptr);
             };
+            for(auto& slot:preprocessSlots) {
+                release(slot.input); release(slot.output);
+                if(slot.fence) vkDestroyFence(device,slot.fence,nullptr);
+                if(slot.commandPool) vkDestroyCommandPool(device,slot.commandPool,nullptr);
+            }
             release(input); release(output); release(presentationSource);
             release(gmcLuma); release(gmcHalf); release(gmcScores); release(gmcMaximum); release(gmcCandidates); release(gmcCandidateCount);
             release(gmcPyramid[0]); release(gmcPyramid[1]); release(gmcGradients[0]); release(gmcGradients[1]);
