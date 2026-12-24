@@ -2141,3 +2141,22 @@ Validation:
 - Implemented: committed to PR #18 feature branch; `main` unchanged, PR #18 remains Draft/unmerged.
 - CI passed: pending a new Actions run for the latest head.
 - Physical-device verified: no; repeat the same intersection video test on Fold 7 and compare `detector_forced`, `detector_skips`, and actual detector FPS.
+
+
+## 2026-12-24 — Vulkan asynchronous GMC pipeline investigation
+
+**Implemented**
+- Merged PR #18 into `main` via squash commit `0376782dfde7953177b0547f5849eba43a6fbae3`. The exact PR head `d2702d22625f73c9109a59b64fc27585d4a6745e` passed Android CI run #1481, including AI core/preprocess/YOLO tests, Production and Test Lab Release APK builds, native compile checks, HTP packaging and tracker parity checks.
+- Created branch `feature/vulkan-async-gmc-pipeline` from the merged main snapshot.
+- Added `docs/vulkan-async-gmc-pipeline.md` with a source-level audit and staged design for safe asynchronous GMC/HTP overlap.
+- Source audit found one Runtime queue, command buffer and fence; blocking `vkWaitForFences(..., UINT64_MAX)` in GMC; shared scratch buffers; a global native mutex shared by GMC and reduced-copy HTP JNI entry points; and a serial `VisDroneDetector.detect` path. The current detector implements `CadencedDetector`, not `PipelinedDetector`, so the generic two-executor path in `LatestFrameProcessor` is not active for VisDrone.
+- Confirmed GMC history is temporal: each frame's LK reads the prior frame's selected points/pyramid, and host state advances only after completion/readback. A naive triple-buffer patch would race shared scratch/history resources.
+
+**CI passed**
+- PR #18 head CI run #1481: success. This is validation of the merged baseline, not of the new async work branch.
+
+**Not yet implemented / not yet validated**
+- No Vulkan runtime or detector behavior changed in this investigation commit.
+- Async slot ownership, non-blocking fence handling, mutex/resource separation and HTP/GMC overlap remain to be implemented.
+- No CI run for this new branch yet.
+- No physical Galaxy Z Fold 7 validation.
