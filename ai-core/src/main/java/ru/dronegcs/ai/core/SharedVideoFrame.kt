@@ -76,6 +76,9 @@ class SharedVideoFrame private constructor(
         override val timestampNs: Long get() = source.timestampNs
         override val receivedAtNs: Long get() = source.receivedAtNs
         override val rotationDegrees: Int get() = source.rotationDegrees
+        override val colorStandard: Int get() = source.colorStandard
+        override val fullRange: Boolean get() = source.fullRange
+        override val colorMetadataSource: String get() = source.colorMetadataSource
         override val planes: List<FramePlane> get() = source.planes
 
         override fun close() {
