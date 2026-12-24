@@ -887,13 +887,60 @@ bool init(Runtime* r) {
         r->error="Android Vulkan surface extensions unavailable";
         return false;
     }
-    const char* instanceExtensions[]={VK_KHR_SURFACE_EXTENSION_NAME,VK_KHR_ANDROID_SURFACE_EXTENSION_NAME};
+    const char* baseInstanceExtensions[]={VK_KHR_SURFACE_EXTENSION_NAME,VK_KHR_ANDROID_SURFACE_EXTENSION_NAME};
+    std::vector<const char*> enabledInstanceExtensions{baseInstanceExtensions[0],baseInstanceExtensions[1]};
+    std::vector<const char*> enabledInstanceLayers;
+    VkValidationFeatureEnableEXT syncValidationFeature=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT;
+    VkValidationFeaturesEXT validationFeatures{VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT};
+    validationFeatures.enabledValidationFeatureCount=1;
+    validationFeatures.pEnabledValidationFeatures=&syncValidationFeature;
+    VkDebugUtilsMessengerCreateInfoEXT debugMessengerInfo{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
+    debugMessengerInfo.messageSeverity=VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT|VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+    debugMessengerInfo.messageType=VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT|VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT|VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
+    debugMessengerInfo.pfnUserCallback=onVulkanValidationMessage;
+    debugMessengerInfo.pUserData=r;
+    bool enableSyncValidation=false;
+    if(gValidationRequested) {
+        const bool layerAvailable=hasInstanceLayer("VK_LAYER_KHRONOS_validation");
+        const bool debugUtilsAvailable=hasInstanceExtension(VK_EXT_DEBUG_UTILS_EXTENSION_NAME)||
+            (layerAvailable&&hasLayerExtension("VK_LAYER_KHRONOS_validation",VK_EXT_DEBUG_UTILS_EXTENSION_NAME));
+        const bool validationFeaturesAvailable=hasInstanceExtension(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME)||
+            (layerAvailable&&hasLayerExtension("VK_LAYER_KHRONOS_validation",VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME));
+        if(!layerAvailable) r->validationStatus="REQUESTED_UNAVAILABLE | VK_LAYER_KHRONOS_validation not installed";
+        else if(!debugUtilsAvailable) r->validationStatus="REQUESTED_UNAVAILABLE | VK_EXT_debug_utils not exposed";
+        else if(!validationFeaturesAvailable) r->validationStatus="REQUESTED_UNAVAILABLE | VK_EXT_validation_features not exposed";
+        else {
+            enableSyncValidation=true;
+            enabledInstanceLayers.push_back("VK_LAYER_KHRONOS_validation");
+            enabledInstanceExtensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+            enabledInstanceExtensions.push_back(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
+            validationFeatures.pNext=&debugMessengerInfo;
+            r->validationStatus="REQUESTED | synchronization validation enabled at instance creation";
+        }
+    }
     VkInstanceCreateInfo ii{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ii.pApplicationInfo=&app;
-    ii.enabledExtensionCount=2;
-    ii.ppEnabledExtensionNames=instanceExtensions;
+    ii.enabledExtensionCount=static_cast<uint32_t>(enabledInstanceExtensions.size());
+    ii.ppEnabledExtensionNames=enabledInstanceExtensions.data();
+    ii.enabledLayerCount=static_cast<uint32_t>(enabledInstanceLayers.size());
+    ii.ppEnabledLayerNames=enabledInstanceLayers.empty()?nullptr:enabledInstanceLayers.data();
+    ii.pNext=enableSyncValidation?&validationFeatures:nullptr;
     VkResult vr=vkCreateInstance(&ii,nullptr,&r->instance);
+    if(vr!=VK_SUCCESS&&enableSyncValidation) {
+        r->validationStatus="REQUESTED_CREATE_FAILED | validation instance creation failed; retrying without layer: "+vkError("vkCreateInstance(validation)",vr);
+        ii.pNext=nullptr;ii.enabledLayerCount=0;ii.ppEnabledLayerNames=nullptr;
+        ii.enabledExtensionCount=2;ii.ppEnabledExtensionNames=baseInstanceExtensions;
+        vr=vkCreateInstance(&ii,nullptr,&r->instance);
+        enableSyncValidation=false;
+    }
     if(vr!=VK_SUCCESS){r->error=vkError("vkCreateInstance",vr);return false;}
+    if(enableSyncValidation) {
+        auto createMessenger=reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(
+            vkGetInstanceProcAddr(r->instance,"vkCreateDebugUtilsMessengerEXT"));
+        if(createMessenger&&createMessenger(r->instance,&debugMessengerInfo,nullptr,&r->validationMessenger)==VK_SUCCESS)
+            r->validationStatus="ACTIVE_SYNC | VK_LAYER_KHRONOS_validation + synchronization validation";
+        else r->validationStatus="ACTIVE_SYNC | validation layer active; debug messenger unavailable";
+    }
     // When the Android window is supplied on first initialization, create the
     // VkSurfaceKHR before selecting a physical device. Present support is a
     // property of the device + queue family + surface tuple, not of a GPU alone.
