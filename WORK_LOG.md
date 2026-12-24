@@ -2154,3 +2154,17 @@ Validation:
 - CI passed: not yet checked for this branch commit.
 - Physical-device verified: no.
 - Remaining in this workstream: consolidate source-specific and common diagnostics into one panel, and route USB frames/results through the Activity-owned shared AI pipeline.
+
+
+## 2026-12-24 — shared capture pipeline and unified diagnostics follow-up
+
+Additional implementation:
+- USB permission, disconnect, and format-retry states are forwarded into the shared panel's USB source section; the existing Retry action remains available.
+- The common diagnostics content is scrollable so common and source-specific details remain on the same screen without covering the entire preview.
+- Source labels in AI lifecycle/result logging now distinguish `usb_uvc`, `phone_camera`, and `video_file`.
+- USB capture FPS is counted at the Activity bridge, and the common pipeline's cadence gate remains the only gate before submission.
+
+Validation:
+- Implemented: yes, source changes committed.
+- CI passed: pending.
+- Physical-device verified: no.
