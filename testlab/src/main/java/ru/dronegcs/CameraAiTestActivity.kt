@@ -512,6 +512,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     }
 
     private fun replaceCaptureSource(uri: Uri?, useUsb: Boolean = false) {
+        cameraTimestampSource = "SOURCE_SWITCHING"
+        uvcRestartPending = false
         fileSourceActive = false
         stopUvcCapture()
         cameraProvider?.unbindAll()
