@@ -3053,8 +3053,7 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
            vStride<=0 || vPixel<=0 ||
            uint64_t(width-1)*uint64_t(yPixel)+1u>uint64_t(yStride) ||
            uint64_t(chromaWidth-1)*uint64_t(uPixel)+1u>uint64_t(uStride) ||
-           uint64_t(chromaWidth-1)*uint64_t(vPixel)+1u>uint64_t(vStride) ||
-           uint64Bytes_t(0)) {
+           uint64_t(chromaWidth-1)*uint64_t(vPixel)+1u>uint64_t(vStride)) {
             return "FAIL | Invalid YUV420 plane layout";
         }
         const uint64_t requiredY=uint64_t(height-1)*uint64_t(yStride)+uint64_t(width-1)*uint64_t(yPixel)+1u;
@@ -3073,8 +3072,7 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
         vOffset=(uOffset+uint64_t(uBytes)+3u)&~uint64_t(3u);
         totalBytes=vOffset+uint64_t(vBytes);
     }
-    if(totalBytes==0 || totalBytes>kMaxVideoUploadBytes ||
-       totalBytes>r->physical /* placeholder */) {
+    if(totalBytes==0 || totalBytes>kMaxVideoUploadBytes) {
         return "FAIL | Video upload exceeds the bounded staging capacity";
     }
     VkPhysicalDeviceProperties properties{};
