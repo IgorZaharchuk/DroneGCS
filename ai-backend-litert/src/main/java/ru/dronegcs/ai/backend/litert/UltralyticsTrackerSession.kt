@@ -31,6 +31,7 @@ class UltralyticsTrackerSession(
 ) : Closeable {
     private val sourceClassHistory = TrackClassHistory()
     private var lastPtsNs: Long? = null
+    private var lastSequenceNumber: Long? = null
     private var handle: Long = UltralyticsTrackerNative.nativeCreate(confidenceThreshold).also {
         check(it != 0L) { "Native Ultralytics tracker creation failed" }
     }
@@ -38,6 +39,7 @@ class UltralyticsTrackerSession(
     @Synchronized
     fun update(
         ptsNs: Long,
+        sequenceNumber: Long = 0L,
         frameWidth: Int,
         frameHeight: Int,
         detections: List<Detection>,
@@ -49,6 +51,12 @@ class UltralyticsTrackerSession(
     ): List<NativeTrackedDetection> {
         check(handle != 0L) { "Tracker session is closed" }
         require(frameWidth > 0 && frameHeight > 0)
+        require(sequenceNumber >= 0L) { "Frame sequence number must be non-negative" }
+        if (sequenceNumber > 0L && lastSequenceNumber != null) {
+            check(sequenceNumber > lastSequenceNumber!!) {
+                "Tracker received non-increasing frame sequence: $sequenceNumber after $lastSequenceNumber"
+            }
+        }
         if (lastPtsNs != null && ptsNs <= lastPtsNs!!) {
             // The native tracker starts a new epoch on non-increasing source PTS.
             sourceClassHistory.clear()
@@ -92,6 +100,7 @@ class UltralyticsTrackerSession(
         )
         check(count >= 0) { "Native Ultralytics tracker update failed" }
         lastPtsNs = ptsNs
+        if (sequenceNumber > 0L) lastSequenceNumber = sequenceNumber
         return List(count) { index ->
             val base = index * 7
             val detectionIndex = outputRows[base].toInt()
@@ -154,6 +163,7 @@ class UltralyticsTrackerSession(
         UltralyticsTrackerNative.nativeReset(handle)
         sourceClassHistory.clear()
         lastPtsNs = null
+        lastSequenceNumber = null
     }
 
     @Synchronized
