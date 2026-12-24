@@ -2118,3 +2118,12 @@ Validation:
 - CI passed: pending a new Actions run for the resulting head.
 - Physical-device verified: no; repeat the intersection clip on Fold 7 and compare forced YOLO rate.
 - `main` unchanged; PR #18 remains Draft and unmerged.
+
+## 2026-12-24 — CI #1476 test correction
+
+- CI #1476 reached Kotlin compilation and ran 25 AI-core unit tests; one assertion failed in `replacementOfAllTrackIdsRestartsStabilityWindow`.
+- Root cause was the test timeline, not production logic: it expected stable tracking at 3.0 s even though the previous stable window began at 1.0 s and the configured 2.0 s threshold had not yet elapsed at 2.9 s. The first ID replacement at 3.0 s therefore correctly entered grace while tracking was still unstable.
+- Corrected the test to establish stable tracking at 3.0 s first, then replace the ID at 3.1 s (one-result grace), verify persistent replacement resets stability at 3.2 s, and verify stability is regained after the full 2.0 s window at 5.2 s.
+- Implemented: test correction committed as `df1a628` on `feature/testlab-video-file-source`.
+- CI passed: pending a new Actions run for the corrected head.
+- Physical-device verified: no. `main` unchanged; PR #18 remains Draft and unmerged.
