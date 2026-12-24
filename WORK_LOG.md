@@ -3069,8 +3069,17 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Android CI #51682611343: Rust tracker tests and AI Core/preprocess/YOLO unit tests passed; APK build failed on two C++ integration errors in the new slot/validation JNI code (literal escaped line breaks in the JNI block and one extra YUV420 slot-call argument). Both source errors have been corrected on the feature branch. This run does not validate the corrected HEAD; a fresh Android CI run is required.
 
 
-## 2026-12-25 — UVC display orientation and single diagnostics panel
-- Fixed the missing UVC presentation rotation: packed YUYV frames have no source orientation metadata, so the display path now compares source aspect orientation with the active Android Surface and applies a 90-degree presentation rotation when they differ. CameraX/MediaCodec keep their explicit per-frame rotation metadata.
-- Rotation is applied only in the Vulkan presentation call. Source width/height, AI preprocessing, detection coordinates and tracker geometry remain unchanged.
-- Fixed the duplicate USB diagnostics UI: when CameraAiTestActivity is launched in USB mode, its generic AI diagnostics panel is hidden; the UvcCaptureFragment's single USB capture diagnostics panel remains available. Non-USB camera/file mode retains the generic AI diagnostics panel.
-- Validation: source-level change only at this commit; Android CI and physical Fold 7 display/orientation validation are pending.
+## 2026-12-25 — UVC orientation heuristic audit (superseded)
+- The earlier UVC-only aspect-ratio heuristic was not a valid orientation source and did not solve the all-source orientation issue. It has been removed from the current branch.
+- Orientation must come from source metadata: CameraX ImageProxy rotation, MediaCodec track KEY_ROTATION, or an explicit UVC source orientation setting when one is available. Surface/source aspect-ratio comparison is not used to guess a rotation.
+- The previous USB-only diagnostics-panel workaround did not restore the PR #20 shared diagnostics architecture. The UVC fragment's legacy panel is still a known regression and remains to be consolidated.
+
+## 2026-12-25 — Shared Vulkan detection overlay and source rotation contract
+### Implemented
+- Restored an Activity-owned detection overlay above the shared Vulkan SurfaceView. It consumes tracked detections (or YOLO candidates when no tracks are available) from the existing shared AI result and logs cv_overlay_applied with frame geometry and box counts.
+- Overlay coordinates are transformed for the source rotation and mapped using aspect-fit geometry to match the Vulkan presentation viewport. Detector, GMC and tracker coordinates remain in native source space.
+- Removed the UVC-only aspect-ratio rotation guess. The common Vulkan display path now passes each VideoFrame.rotationDegrees unchanged for both YUV420 and YUYV. MediaCodec already supplies track KEY_ROTATION; CameraX supplies ImageProxy.imageInfo.rotationDegrees. UVC remains 0° unless a real source orientation value is provided; it is not guessed from screen dimensions.
+### Validation status
+- Source changes committed to feature/unified-vulkan-video; PR #22 remains Draft and unmerged, main untouched.
+- No Android build/CI result has yet validated this exact commit. No physical Fold 7 validation has been performed.
+- Remaining: restore PR #20's unified diagnostics fully (remove fragment-owned USB panel and surface its USB telemetry in the Activity-owned panel); validate the display rotation direction and overlay alignment on device for CameraX, file and UVC.
