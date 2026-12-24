@@ -3361,6 +3361,12 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePresentClearFrame(JNI
         invalidatePresentationSwapchain(r);
         return env->NewStringUTF("RECREATE_REQUIRED | Swapchain is out of date");
     }
+    if(vr==VK_ERROR_SURFACE_LOST_KHR) {
+        if(recreatePresentationSurface(r))
+            return env->NewStringUTF("RECREATE_REQUIRED | Android Surface was lost and has been recreated");
+        const std::string report="FAIL | Android Surface was lost; "+r->error;
+        return env->NewStringUTF(report.c_str());
+    }
     if(vr!=VK_SUCCESS && vr!=VK_SUBOPTIMAL_KHR) {
         const std::string report="FAIL | "+vkError("vkAcquireNextImageKHR",vr);
         invalidatePresentationSwapchain(r);
@@ -3438,6 +3444,12 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePresentClearFrame(JNI
     if(vr==VK_ERROR_OUT_OF_DATE_KHR || vr==VK_SUBOPTIMAL_KHR) {
         invalidatePresentationSwapchain(r);
         return env->NewStringUTF("RECREATE_REQUIRED | Swapchain needs recreation");
+    }
+    if(vr==VK_ERROR_SURFACE_LOST_KHR) {
+        if(recreatePresentationSurface(r))
+            return env->NewStringUTF("RECREATE_REQUIRED | Android Surface was lost and has been recreated");
+        const std::string report="FAIL | Android Surface was lost; "+r->error;
+        return env->NewStringUTF(report.c_str());
     }
     if(vr!=VK_SUCCESS) {
         const std::string report="FAIL | "+vkError("vkQueuePresentKHR",vr);
