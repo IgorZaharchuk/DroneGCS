@@ -13,9 +13,9 @@ Current implementation status (2026-12-25): the source adapters, shared frame fa
 - Surface loss, out-of-date and suboptimal swapchain conditions have explicit rebuild paths. These paths are source-reviewed; their real driver behavior and lifecycle races remain unverified.
 - UVC color matching primaries/transfer/matrix are read from the negotiated VS_COLORFORMAT descriptor. The descriptor does not carry quantization range, so limited range remains an explicit assumption. Unsupported/HDR transfer metadata is rejected.
 - This is not zero-copy: CameraX/MediaCodec YUV planes and UVC packed YUYV are copied once into the Vulkan mapped upload buffer. No AHardwareBuffer import or cross-API native-buffer synchronization is claimed.
-- Android CI #1589 passed before the latest shared-router correction. CI #1590 is validating that correction now. Galaxy Z Fold 7 physical video validation has not been performed.
+- Android CI #1603 is validating the concurrent GMC/YOLO worker and queue changes; AI core, preprocessing and YOLO unit tests have passed, while the Production/Test Lab APK build is still running. CI #1604 is queued for the exact latest source head. Galaxy Z Fold 7 physical video/GPU-overlap validation has not been performed.
 
-The remaining acceptance gate is a successful CI #1590, followed by physical validation of each source, Surface lifecycle/recovery, image orientation/color, frame pacing and resource release on the target device.
+The remaining acceptance gate is a successful exact-head CI #1604, followed by physical validation of each source, Surface lifecycle/recovery, image orientation/color, frame pacing, measured GMC/YOLO GPU overlap and resource release on the target device.
 
 ## Input adapters
 
