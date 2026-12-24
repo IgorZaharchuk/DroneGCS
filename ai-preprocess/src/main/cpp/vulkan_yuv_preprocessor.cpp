@@ -310,6 +310,22 @@ bool hasInstanceExtension(const char* name) {
     for(const auto& extension:extensions)if(std::strcmp(extension.extensionName,name)==0)return true;
     return false;
 }
+bool hasInstanceLayer(const char* name) {
+    uint32_t count=0;
+    if(vkEnumerateInstanceLayerProperties(&count,nullptr)!=VK_SUCCESS)return false;
+    std::vector<VkLayerProperties> layers(count);
+    if(vkEnumerateInstanceLayerProperties(&count,layers.data())!=VK_SUCCESS)return false;
+    for(const auto& layer:layers)if(std::strcmp(layer.layerName,name)==0)return true;
+    return false;
+}
+bool hasLayerExtension(const char* layerName,const char* extensionName) {
+    uint32_t count=0;
+    if(vkEnumerateInstanceExtensionProperties(layerName,&count,nullptr)!=VK_SUCCESS)return false;
+    std::vector<VkExtensionProperties> extensions(count);
+    if(vkEnumerateInstanceExtensionProperties(layerName,&count,extensions.data())!=VK_SUCCESS)return false;
+    for(const auto& extension:extensions)if(std::strcmp(extension.extensionName,extensionName)==0)return true;
+    return false;
+}
 bool hasDeviceExtension(VkPhysicalDevice physical,const char* name) {
     uint32_t count=0;
     if(vkEnumerateDeviceExtensionProperties(physical,nullptr,&count,nullptr)!=VK_SUCCESS)return false;
