@@ -2611,3 +2611,28 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - CI/build: не запускались; workflow остаются только с ручным запуском.
 - Physical Galaxy Z Fold 7 verification: не выполнялась и остаётся отложенной до миграции всех четырёх источников.
 - PR #22 Draft/unmerged; `main` unchanged.
+
+
+## 2026-12-24 — Реализован Vulkan acquire / submit / present plumbing
+
+**Branch:** `feature/unified-vulkan-video`, PR #22 Draft; `main` unchanged.
+
+### Implemented
+- Для каждого swapchain image создаются image view, framebuffer и отдельный command buffer.
+- Добавлен presentation render pass, который переводит изображение в `PRESENT_SRC_KHR`.
+- Добавлены acquire semaphore, render-finished semaphore на каждый swapchain image и отдельный presentation fence.
+- Добавлен JNI/Kotlin API `presentClearFrame()`: `vkAcquireNextImageKHR` → clear render pass → `vkQueueSubmit` → `vkQueuePresentKHR` на том же production Vulkan device.
+- Surface/swapchain recreate и detach освобождают presentation resources после ожидания device idle.
+- Presentation не захватывает долгий compute `gMutex`; использует runtime lifetime shared lock, presentation mutex и короткий queue host-sync lock.
+- Вызов не ждёт GPU: fence проверяется с timeout 0, acquire также с timeout 0; при занятости возвращается `DROPPED`. На первом этапе допускается одна presentation submission in-flight.
+
+### Граница готовности
+- Это clear-frame plumbing, а не вывод видео: нет загрузки YUV/YUYV, нет sampling/convert shader, нет display subscriber для `SharedVideoFrame`.
+- `presentClearFrame()` пока является квалификационным API; реальный источник кадров ещё не подключён и экран не заявляется как работающий видеовывод.
+- Обработка `OUT_OF_DATE` инвалидирует swapchain и требует повторного attach/recreate. Полноценная обработка `SURFACE_LOST`, rotation и lifecycle recovery остаётся отдельной задачей.
+
+### Validation
+- Implemented: native command resources, acquire/submit/present entry point, Kotlin API, docs и WORK_LOG обновлены в PR #22.
+- CI/build: не запускались; workflow ручные.
+- Physical Galaxy Z Fold 7 verification: не выполнялась.
+- PR #22 Draft/unmerged; `main` unchanged.

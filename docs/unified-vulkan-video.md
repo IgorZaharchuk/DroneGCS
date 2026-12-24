@@ -202,3 +202,17 @@ The production runtime now separates synchronization responsibilities in prepara
 - Presentation must not acquire the long-held `gMutex` used by current synchronous compute/HTP entry points. It must use independent command pools/buffers, semaphores and fences. If only one VkQueue is available, GPU execution is necessarily ordered on that queue; the host must still avoid waiting for HTP/GMC work merely to submit a frame.
 
 This is synchronization groundwork only. There is still no swapchain image acquire, render pass/pipeline, frame upload/conversion, presentation command submission or `vkQueuePresentKHR` call. No video is displayed by this change.
+
+
+## Vulkan acquire / clear-submit / present path
+
+The production Vulkan runtime now creates presentation-only resources on the same device as YUV/GMC compute:
+
+- one presentation command pool and one primary command buffer per swapchain image;
+- image views and framebuffers for the swapchain images;
+- a minimal clear render pass ending in `VK_IMAGE_LAYOUT_PRESENT_SRC_KHR`;
+- one acquire semaphore and one submit fence, plus one render-finished semaphore per swapchain image.
+
+The JNI `presentClearFrame()` entry point exercises `vkAcquireNextImageKHR` → render-pass clear → `vkQueueSubmit` → `vkQueuePresentKHR`. It is deliberately non-blocking: acquire uses a zero timeout and a zero-timeout fence poll; if the prior submission is still in flight or no image is immediately available, it returns `DROPPED` instead of waiting. Per-image command buffers/render-finished semaphores are reused only after that image is reacquired.
+
+This is a plumbing qualification path, not video rendering. The clear pass only proves swapchain command submission/presentation; no camera/UVC/file frame is uploaded or sampled yet. The presentation entry point holds the runtime lifetime shared lock and presentation mutex, but does not take the long-held compute `gMutex`. Queue submit/present host calls use the shared short queue lock. The initial implementation allows one presentation submission in flight; later frame pacing can add a small bounded slot ring without adding worker threads.

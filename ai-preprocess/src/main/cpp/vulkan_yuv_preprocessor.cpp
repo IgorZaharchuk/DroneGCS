@@ -70,6 +70,14 @@ struct Params {
 };
 static_assert(sizeof(Params)==88, "Vulkan push constant layout mismatch");
 
+struct PresentationImageResources {
+    VkImageView view=VK_NULL_HANDLE;
+    VkFramebuffer framebuffer=VK_NULL_HANDLE;
+    VkCommandBuffer command=VK_NULL_HANDLE;
+    VkSemaphore renderFinished=VK_NULL_HANDLE;
+};
+struct Runtime;
+void destroyPresentationFrameResources(Runtime* r);
 struct Runtime {
     VkInstance instance=VK_NULL_HANDLE;
     VkPhysicalDevice physical=VK_NULL_HANDLE;
@@ -89,6 +97,11 @@ struct Runtime {
     std::vector<VkImage> presentationImages;
     VkFormat presentationFormat=VK_FORMAT_UNDEFINED;
     VkExtent2D presentationExtent{};
+    VkRenderPass presentationRenderPass=VK_NULL_HANDLE;
+    VkCommandPool presentationCommandPool=VK_NULL_HANDLE;
+    VkSemaphore presentationImageAvailable=VK_NULL_HANDLE;
+    VkFence presentationFence=VK_NULL_HANDLE;
+    std::vector<PresentationImageResources> presentationFrames;
     uint32_t queueFamily=0;
     uint32_t queueCount=1;
     uint32_t apiVersion=VK_API_VERSION_1_0;
@@ -132,6 +145,7 @@ struct Runtime {
     ~Runtime() {
         if(device) {
             vkDeviceWaitIdle(device);
+            destroyPresentationFrameResources(this);
             if(presentationSwapchain) vkDestroySwapchainKHR(device,presentationSwapchain,nullptr);
             if(gmcHalfPipeline) vkDestroyPipeline(device,gmcHalfPipeline,nullptr);
             if(gmcCornerPipeline) vkDestroyPipeline(device,gmcCornerPipeline,nullptr);
@@ -225,8 +239,175 @@ bool hasDeviceExtension(VkPhysicalDevice physical,const char* name) {
     return false;
 }
 
+void destroyPresentationFrameResources(Runtime* r) {
+    if(!r || !r->device) return;
+    for(auto& frame:r->presentationFrames) {
+        if(frame.framebuffer) vkDestroyFramebuffer(r->device,frame.framebuffer,nullptr);
+        if(frame.view) vkDestroyImageView(r->device,frame.view,nullptr);
+        if(frame.renderFinished) vkDestroySemaphore(r->device,frame.renderFinished,nullptr);
+    }
+    if(r->presentationCommandPool) {
+        std::vector<VkCommandBuffer> commands;
+        for(const auto& frame:r->presentationFrames) if(frame.command) commands.push_back(frame.command);
+        if(!commands.empty()) vkFreeCommandBuffers(r->device,r->presentationCommandPool,
+            static_cast<uint32_t>(commands.size()),commands.data());
+        vkDestroyCommandPool(r->device,r->presentationCommandPool,nullptr);
+        r->presentationCommandPool=VK_NULL_HANDLE;
+    }
+    if(r->presentationImageAvailable) {
+        vkDestroySemaphore(r->device,r->presentationImageAvailable,nullptr);
+        r->presentationImageAvailable=VK_NULL_HANDLE;
+    }
+    if(r->presentationFence) {
+        vkDestroyFence(r->device,r->presentationFence,nullptr);
+        r->presentationFence=VK_NULL_HANDLE;
+    }
+    if(r->presentationRenderPass) {
+        vkDestroyRenderPass(r->device,r->presentationRenderPass,nullptr);
+        r->presentationRenderPass=VK_NULL_HANDLE;
+    }
+    r->presentationFrames.clear();
+}
+
+bool createPresentationFrameResources(Runtime* r) {
+    if(!r || !r->device || r->presentationImages.empty() ||
+       r->presentationFormat==VK_FORMAT_UNDEFINED ||
+       r->presentationExtent.width==0 || r->presentationExtent.height==0) {
+        if(r) r->error="Cannot create presentation resources without a valid swapchain";
+        return false;
+    }
+    destroyPresentationFrameResources(r);
+    VkCommandPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+    poolInfo.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    poolInfo.queueFamilyIndex=r->queueFamily;
+    VkResult vr=vkCreateCommandPool(r->device,&poolInfo,nullptr,&r->presentationCommandPool);
+    if(vr!=VK_SUCCESS) { r->error=vkError("vkCreateCommandPool(presentation)",vr); return false; }
+
+    VkAttachmentDescription attachment{};
+    attachment.format=r->presentationFormat;
+    attachment.samples=VK_SAMPLE_COUNT_1_BIT;
+    attachment.loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;
+    attachment.storeOp=VK_ATTACHMENT_STORE_OP_STORE;
+    attachment.stencilLoadOp=VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    attachment.stencilStoreOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    attachment.initialLayout=VK_IMAGE_LAYOUT_UNDEFINED;
+    attachment.finalLayout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    VkAttachmentReference colorReference{};
+    colorReference.attachment=0;
+    colorReference.layout=VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    VkSubpassDescription subpass{};
+    subpass.pipelineBindPoint=VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subpass.colorAttachmentCount=1;
+    subpass.pColorAttachments=&colorReference;
+    VkSubpassDependency dependency{};
+    dependency.srcSubpass=VK_SUBPASS_EXTERNAL;
+    dependency.dstSubpass=0;
+    dependency.srcStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dependency.dstStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dependency.dstAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    VkRenderPassCreateInfo renderPassInfo{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+    renderPassInfo.attachmentCount=1;
+    renderPassInfo.pAttachments=&attachment;
+    renderPassInfo.subpassCount=1;
+    renderPassInfo.pSubpasses=&subpass;
+    renderPassInfo.dependencyCount=1;
+    renderPassInfo.pDependencies=&dependency;
+    vr=vkCreateRenderPass(r->device,&renderPassInfo,nullptr,&r->presentationRenderPass);
+    if(vr!=VK_SUCCESS) {
+        r->error=vkError("vkCreateRenderPass(presentation)",vr);
+        destroyPresentationFrameResources(r);
+        return false;
+    }
+
+    VkSemaphoreCreateInfo semaphoreInfo{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    vr=vkCreateSemaphore(r->device,&semaphoreInfo,nullptr,&r->presentationImageAvailable);
+    if(vr!=VK_SUCCESS) {
+        r->error=vkError("vkCreateSemaphore(presentation acquire)",vr);
+        destroyPresentationFrameResources(r);
+        return false;
+    }
+    VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    fenceInfo.flags=VK_FENCE_CREATE_SIGNALED_BIT;
+    vr=vkCreateFence(r->device,&fenceInfo,nullptr,&r->presentationFence);
+    if(vr!=VK_SUCCESS) {
+        r->error=vkError("vkCreateFence(presentation)",vr);
+        destroyPresentationFrameResources(r);
+        return false;
+    }
+
+    const uint32_t imageCount=static_cast<uint32_t>(r->presentationImages.size());
+    std::vector<VkCommandBuffer> commands(imageCount,VK_NULL_HANDLE);
+    VkCommandBufferAllocateInfo commandInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    commandInfo.commandPool=r->presentationCommandPool;
+    commandInfo.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    commandInfo.commandBufferCount=imageCount;
+    vr=vkAllocateCommandBuffers(r->device,&commandInfo,commands.data());
+    if(vr!=VK_SUCCESS) {
+        r->error=vkError("vkAllocateCommandBuffers(presentation)",vr);
+        destroyPresentationFrameResources(r);
+        return false;
+    }
+    r->presentationFrames.resize(imageCount);
+    for(uint32_t i=0;i<imageCount;i++) {
+        auto& frame=r->presentationFrames[i];
+        frame.command=commands[i];
+        VkImageViewCreateInfo viewInfo{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        viewInfo.image=r->presentationImages[i];
+        viewInfo.viewType=VK_IMAGE_VIEW_TYPE_2D;
+        viewInfo.format=r->presentationFormat;
+        viewInfo.components={VK_COMPONENT_SWIZZLE_IDENTITY,VK_COMPONENT_SWIZZLE_IDENTITY,
+                             VK_COMPONENT_SWIZZLE_IDENTITY,VK_COMPONENT_SWIZZLE_IDENTITY};
+        viewInfo.subresourceRange.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;
+        viewInfo.subresourceRange.baseMipLevel=0;
+        viewInfo.subresourceRange.levelCount=1;
+        viewInfo.subresourceRange.baseArrayLayer=0;
+        viewInfo.subresourceRange.layerCount=1;
+        vr=vkCreateImageView(r->device,&viewInfo,nullptr,&frame.view);
+        if(vr!=VK_SUCCESS) {
+            r->error=vkError("vkCreateImageView(presentation)",vr);
+            destroyPresentationFrameResources(r);
+            return false;
+        }
+        VkFramebufferCreateInfo framebufferInfo{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+        framebufferInfo.renderPass=r->presentationRenderPass;
+        framebufferInfo.attachmentCount=1;
+        framebufferInfo.pAttachments=&frame.view;
+        framebufferInfo.width=r->presentationExtent.width;
+        framebufferInfo.height=r->presentationExtent.height;
+        framebufferInfo.layers=1;
+        vr=vkCreateFramebuffer(r->device,&framebufferInfo,nullptr,&frame.framebuffer);
+        if(vr!=VK_SUCCESS) {
+            r->error=vkError("vkCreateFramebuffer(presentation)",vr);
+            destroyPresentationFrameResources(r);
+            return false;
+        }
+        vr=vkCreateSemaphore(r->device,&semaphoreInfo,nullptr,&frame.renderFinished);
+        if(vr!=VK_SUCCESS) {
+            r->error=vkError("vkCreateSemaphore(presentation render-finished)",vr);
+            destroyPresentationFrameResources(r);
+            return false;
+        }
+    }
+    r->error.clear();
+    return true;
+}
+
+void invalidatePresentationSwapchain(Runtime* r) {
+    if(!r || !r->device) return;
+    vkDeviceWaitIdle(r->device);
+    destroyPresentationFrameResources(r);
+    if(r->presentationSwapchain) {
+        vkDestroySwapchainKHR(r->device,r->presentationSwapchain,nullptr);
+        r->presentationSwapchain=VK_NULL_HANDLE;
+    }
+    r->presentationImages.clear();
+    r->presentationFormat=VK_FORMAT_UNDEFINED;
+    r->presentationExtent={};
+}
+
 void destroyPresentation(Runtime* r) {
     if(r->device) vkDeviceWaitIdle(r->device);
+    destroyPresentationFrameResources(r);
     if(r->presentationSwapchain && r->device) {
         vkDestroySwapchainKHR(r->device,r->presentationSwapchain,nullptr);
         r->presentationSwapchain=VK_NULL_HANDLE;
@@ -346,11 +527,19 @@ bool createPresentationSwapchain(Runtime* r,uint32_t requestedWidth,uint32_t req
         r->error=vkError("vkGetSwapchainImagesKHR(list)",vr);
         return false;
     }
+    if(r->device) vkDeviceWaitIdle(r->device);
+    destroyPresentationFrameResources(r);
     if(r->presentationSwapchain) vkDestroySwapchainKHR(r->device,r->presentationSwapchain,nullptr);
     r->presentationSwapchain=replacement;
     r->presentationImages=std::move(images);
     r->presentationFormat=selected.format;
     r->presentationExtent=extent;
+    if(!createPresentationFrameResources(r)) {
+        const std::string failure=r->error;
+        invalidatePresentationSwapchain(r);
+        r->error=failure;
+        return false;
+    }
     r->error.clear();
     return true;
 }
@@ -2674,7 +2863,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAttachPresentationSur
             std::to_string(static_cast<int>(r->presentationFormat))+
             " | queueFamily="+std::to_string(r->queueFamily)+
             " | queueCount="+std::to_string(r->queueCount)+
-            " | sameProductionVkDevice=yes | surfaceReused=yes | framePresentation=not-yet-implemented";
+            " | sameProductionVkDevice=yes | surfaceReused=yes | framePresentation=acquire-submit-present-ready";
         return env->NewStringUTF(report.c_str());
     }
     destroyPresentation(r);
@@ -2703,8 +2892,119 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAttachPresentationSur
         std::to_string(static_cast<int>(r->presentationFormat))+
         " | queueFamily="+std::to_string(r->queueFamily)+
         " | queueCount="+std::to_string(r->queueCount)+
-        " | sameProductionVkDevice=yes | framePresentation=not-yet-implemented";
+        " | sameProductionVkDevice=yes | framePresentation=acquire-submit-present-ready";
     return env->NewStringUTF(report.c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePresentClearFrame(JNIEnv* env,jobject) {
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=gRuntime;
+    if(!r) return env->NewStringUTF("NOT_READY | Vulkan runtime is not initialized");
+    std::lock_guard<std::mutex> presentationLock(r->presentationMutex);
+    if(!r->presentationSwapchain || r->presentationFrames.empty() ||
+       !r->presentationImageAvailable || !r->presentationFence) {
+        return env->NewStringUTF("NOT_READY | Presentation swapchain/resources are not ready");
+    }
+    VkResult vr=vkWaitForFences(r->device,1,&r->presentationFence,VK_TRUE,0);
+    if(vr==VK_TIMEOUT) return env->NewStringUTF("DROPPED | Previous presentation submission is still in flight");
+    if(vr!=VK_SUCCESS) {
+        const std::string report="FAIL | "+vkError("vkWaitForFences(presentation)",vr);
+        invalidatePresentationSwapchain(r);
+        return env->NewStringUTF(report.c_str());
+    }
+    uint32_t imageIndex=0;
+    vr=vkAcquireNextImageKHR(r->device,r->presentationSwapchain,0,
+        r->presentationImageAvailable,VK_NULL_HANDLE,&imageIndex);
+    if(vr==VK_NOT_READY || vr==VK_TIMEOUT) return env->NewStringUTF("DROPPED | No swapchain image immediately available");
+    if(vr==VK_ERROR_OUT_OF_DATE_KHR) {
+        invalidatePresentationSwapchain(r);
+        return env->NewStringUTF("RECREATE_REQUIRED | Swapchain is out of date");
+    }
+    if(vr!=VK_SUCCESS && vr!=VK_SUBOPTIMAL_KHR) {
+        const std::string report="FAIL | "+vkError("vkAcquireNextImageKHR",vr);
+        invalidatePresentationSwapchain(r);
+        return env->NewStringUTF(report.c_str());
+    }
+    if(imageIndex>=r->presentationFrames.size()) {
+        invalidatePresentationSwapchain(r);
+        return env->NewStringUTF("FAIL | Acquired swapchain image index is out of range");
+    }
+    auto& frame=r->presentationFrames[imageIndex];
+    VkCommandBufferBeginInfo beginInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    beginInfo.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vr=vkResetCommandBuffer(frame.command,0);
+    if(vr==VK_SUCCESS) vr=vkBeginCommandBuffer(frame.command,&beginInfo);
+    if(vr!=VK_SUCCESS) {
+        const std::string report="FAIL | "+vkError("begin presentation command buffer",vr);
+        invalidatePresentationSwapchain(r);
+        return env->NewStringUTF(report.c_str());
+    }
+    VkClearValue clear{};
+    clear.color.float32[0]=0.015f;
+    clear.color.float32[1]=0.02f;
+    clear.color.float32[2]=0.03f;
+    clear.color.float32[3]=1.0f;
+    VkRenderPassBeginInfo renderInfo{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+    renderInfo.renderPass=r->presentationRenderPass;
+    renderInfo.framebuffer=frame.framebuffer;
+    renderInfo.renderArea.offset={0,0};
+    renderInfo.renderArea.extent=r->presentationExtent;
+    renderInfo.clearValueCount=1;
+    renderInfo.pClearValues=&clear;
+    vkCmdBeginRenderPass(frame.command,&renderInfo,VK_SUBPASS_CONTENTS_INLINE);
+    vkCmdEndRenderPass(frame.command);
+    vr=vkEndCommandBuffer(frame.command);
+    if(vr!=VK_SUCCESS) {
+        const std::string report="FAIL | "+vkError("vkEndCommandBuffer(presentation)",vr);
+        invalidatePresentationSwapchain(r);
+        return env->NewStringUTF(report.c_str());
+    }
+    VkPipelineStageFlags waitStage=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    submit.waitSemaphoreCount=1;
+    submit.pWaitSemaphores=&r->presentationImageAvailable;
+    submit.pWaitDstStageMask=&waitStage;
+    submit.commandBufferCount=1;
+    submit.pCommandBuffers=&frame.command;
+    submit.signalSemaphoreCount=1;
+    submit.pSignalSemaphores=&frame.renderFinished;
+    VkQueue presentQueue=r->presentationQueue?r->presentationQueue:r->queue;
+    vr=vkResetFences(r->device,1,&r->presentationFence);
+    if(vr!=VK_SUCCESS) {
+        const std::string report="FAIL | "+vkError("vkResetFences(presentation)",vr);
+        invalidatePresentationSwapchain(r);
+        return env->NewStringUTF(report.c_str());
+    }
+    {
+        std::lock_guard<std::mutex> queueLock(r->queueSubmitMutex);
+        vr=vkQueueSubmit(presentQueue,1,&submit,r->presentationFence);
+    }
+    if(vr!=VK_SUCCESS) {
+        const std::string report="FAIL | "+vkError("vkQueueSubmit(presentation)",vr);
+        invalidatePresentationSwapchain(r);
+        return env->NewStringUTF(report.c_str());
+    }
+    VkPresentInfoKHR presentInfo{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+    presentInfo.waitSemaphoreCount=1;
+    presentInfo.pWaitSemaphores=&frame.renderFinished;
+    presentInfo.swapchainCount=1;
+    presentInfo.pSwapchains=&r->presentationSwapchain;
+    presentInfo.pImageIndices=&imageIndex;
+    {
+        std::lock_guard<std::mutex> queueLock(r->queueSubmitMutex);
+        vr=vkQueuePresentKHR(presentQueue,&presentInfo);
+    }
+    if(vr==VK_ERROR_OUT_OF_DATE_KHR || vr==VK_SUBOPTIMAL_KHR) {
+        invalidatePresentationSwapchain(r);
+        return env->NewStringUTF("RECREATE_REQUIRED | Swapchain needs recreation");
+    }
+    if(vr!=VK_SUCCESS) {
+        const std::string report="FAIL | "+vkError("vkQueuePresentKHR",vr);
+        invalidatePresentationSwapchain(r);
+        return env->NewStringUTF(report.c_str());
+    }
+    return env->NewStringUTF("PRESENTED | clear frame submitted to production Vulkan swapchain");
 }
 
 extern "C" JNIEXPORT void JNICALL

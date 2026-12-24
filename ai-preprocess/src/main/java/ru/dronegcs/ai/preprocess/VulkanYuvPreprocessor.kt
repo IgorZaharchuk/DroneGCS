@@ -26,8 +26,14 @@ object VulkanYuvPreprocessor {
         if (NativeYuvPreprocessor.available) nativeDetachPresentationSurface()
     }
 
+    /** Exercises the production acquire -> clear-render -> submit -> present path. */
+    fun presentClearFrame(): String =
+        if (NativeYuvPreprocessor.available) nativePresentClearFrame()
+        else "UNAVAILABLE | Native Vulkan runtime unavailable"
+
     private external fun nativeAttachPresentationSurface(surface: Surface, width: Int, height: Int): String
     private external fun nativeDetachPresentationSurface()
+    private external fun nativePresentClearFrame(): String
 
     fun managedTensorBufferInferenceInfo(
         modelPath: String,
