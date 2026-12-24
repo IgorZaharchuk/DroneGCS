@@ -2881,3 +2881,21 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - This removes the old assumption that the COMPUTE+GRAPHICS family itself must support presentation, and allows a distinct graphics/present family on the already-selected physical device.
 - It does not yet retry a different physical device if the selected device has no present-capable graphics family. Doing that correctly requires Surface-aware physical-device selection before logical-device creation (or deferred runtime/device initialization); it is not safe to swap physical devices after compute/GMC resources have been created.
 - Queue-family selection and resource wiring were verified by source inspection only. No Android/NDK build, Vulkan validation-layer run, CI, or Fold 7 test was performed.
+
+
+## 2026-12-25 — Select the Vulkan physical device against the initial Android Surface
+
+### Implemented
+- Added a Surface-aware first-initialization path to the native Vulkan runtime. When nativeAttachPresentationSurface is the first call that creates the runtime, it transfers the acquired ANativeWindow reference into Runtime, creates VkSurfaceKHR immediately after VkInstance, and only then enumerates/selects physical devices.
+- Physical-device candidates must provide the existing COMPUTE+GRAPHICS family for YUV/GMC and at least one GRAPHICS queue family for which vkGetPhysicalDeviceSurfaceSupportKHR reports present support for that exact Surface. Devices without both capabilities are skipped before vkCreateDevice.
+- Logical-device creation still requests the compute family and every graphics family. The later swapchain attach chooses the first present-capable candidate, preferring the compute family, and binds presentation resources to that family. Compute/GMC remain on the original compute family.
+- Added physicalDeviceSelectedWithSurface and report field surfaceAwarePhysicalSelection=yes|no; this records whether the Surface existed during physical-device selection, not merely whether a Surface is attached afterward.
+
+### Important lifecycle boundary
+- This path is Surface-aware only if the initial Surface attach creates the Vulkan runtime. If another native call has already created a headless runtime, the later attach can still use a present-capable queue on that selected device, but it cannot retroactively select a different physical device; diagnostics correctly report surfaceAwarePhysicalSelection=no. Recreating a live device after AI/GMC resources exist is intentionally not attempted.
+- The Test Lab currently queues Surface attach on its camera executor and starts the source after setContentView; runtime call ordering still needs Android lifecycle/device validation to confirm Surface attach wins the first-runtime race on target devices. No GLES fallback was added.
+
+### Validation boundary
+- Static source checks confirm Surface creation precedes physical-device enumeration in the initial-Surface path, device candidates are filtered by present support on that Surface, and the status field distinguishes true surface-aware selection from late attachment.
+- Android/NDK build, Vulkan validation layers, unit tests, GitHub Actions and Galaxy Z Fold 7 physical validation were not run. No compile, CI or live-video pass is claimed.
+- Changes remain on feature/unified-vulkan-video / Draft PR #22; main is unchanged.
