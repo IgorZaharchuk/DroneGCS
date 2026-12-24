@@ -296,6 +296,8 @@ open class UvcCaptureHostActivity : FragmentActivity() {
         showPermissionState("USB capture device disconnected. UVC stream stopped; camera resources released.")
     }
 
+    internal open fun onUvcFrameCaptured() {}
+
     internal open fun submitUvcFrame(frame: VideoFrame, arrivalTimeNs: Long): Boolean {
         frame.close()
         return false
@@ -672,6 +674,7 @@ class UvcCaptureFragment : CameraFragment() {
         ) {
             if (data == null) return
             val callbackStartedNanos = SystemClock.elapsedRealtimeNanos()
+            (activity as? UvcCaptureHostActivity)?.onUvcFrameCaptured()
 
             val receivedCount = frameCount.incrementAndGet()
             if (receivedCount == 1L) {
