@@ -42,6 +42,9 @@ class LatestVideoFrameSlot : AutoCloseable {
         return result.first
     }
 
+    /** True when a latest frame is waiting for the consumer. */
+    val hasPending: Boolean get() = synchronized(lock) { pending != null && !closed }
+
     /** Transfers the current pending lease to the caller, or returns null. */
     fun takeLatest(): VideoFrame? = synchronized(lock) {
         if (closed) return@synchronized null
