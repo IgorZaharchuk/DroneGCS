@@ -183,6 +183,9 @@ std::string qualify(ANativeWindow* window) {
     if (result != VK_SUCCESS) return vkError("vkGetPhysicalDeviceSurfaceFormatsKHR", result);
 
     VkSurfaceFormatKHR selectedFormat = formats.front();
+    if (selectedFormat.format == VK_FORMAT_UNDEFINED) {
+        selectedFormat.format = VK_FORMAT_R8G8B8A8_UNORM;
+    }
     for (const auto& format : formats) {
         if (format.format == VK_FORMAT_R8G8B8A8_UNORM ||
             format.format == VK_FORMAT_B8G8R8A8_UNORM) {
@@ -201,6 +204,9 @@ std::string qualify(ANativeWindow* window) {
     result = vkGetPhysicalDeviceSurfacePresentModesKHR(selectedDevice, probe.surface, &presentModeCount, presentModes.data());
     if (result != VK_SUCCESS) return vkError("vkGetPhysicalDeviceSurfacePresentModesKHR", result);
 
+    const bool fifoSupported = std::find(
+        presentModes.begin(), presentModes.end(), VK_PRESENT_MODE_FIFO_KHR) != presentModes.end();
+    if (!fifoSupported) return "UNSUPPORTED | FIFO present mode is unavailable";
     VkPresentModeKHR presentMode = VK_PRESENT_MODE_FIFO_KHR;
     VkExtent2D extent = capabilities.currentExtent;
     if (extent.width == UINT32_MAX || extent.height == UINT32_MAX) {
