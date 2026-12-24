@@ -3007,3 +3007,18 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - GMC's single result buffer and temporal state are safe only while GMC calls remain serialized and the result is copied to the frame context before return.
 - Descriptor sets are already distinct between preprocessing and GMC, and GMC has a separate set for each pipeline stage; there is no shared descriptor set between those two paths. Per-slot preprocessing descriptor sets are still required for two frames in flight.
 - Synchronization validation is not enabled yet. No gMutex relaxation, GPU/NPU overlap claim, CI pass, or physical-device validation is made by this commit.
+
+
+### Follow-up — separate GMC and HTP execution locks
+- Added a Runtime-owned `gmcMutex` for the single temporal GMC context. Both GMC frame entry points now acquire a shared Runtime lifetime lock, initialize Runtime/GMC briefly under `gMutex`, then execute under `gmcMutex` without holding `gMutex`. GMC reset, tuning setters, status and timing reads are serialized with the same context.
+- Added a dedicated GMC diagnostic string. GMC initialization, buffer allocation/flush/invalidate, command recording, submit and fence errors no longer write the preprocessing/presentation Runtime error string.
+- Added a Runtime-owned `preprocessMutex` for the existing single preprocessing input/output pair, descriptor set, command buffer and fence. Both reduced-copy paths hold it only through Vulkan preprocessing, CHW readback/probe and the one FastRPC input copy; they release it before synchronous `CompiledModel::Run()`.
+- Added `gHtpMutex` to protect the single LiteRT reduced-copy session and its input/output buffers. HTP JNI calls hold a shared Runtime lifetime lock, acquire the HTP session lock, briefly look up Runtime under `gMutex`, and do not hold `gMutex` during inference. Shutdown takes the exclusive lifetime lock and therefore waits for in-flight HTP/GMC operations before destroying Runtime/session state.
+- The direct YUV420 and AHWB qualification paths also serialize access to the shared preprocessing buffers. Preprocessing diagnostics now have their own error string.
+- Presentation swapchain invalidation, detach, recreation and device-idle waits now hold `queueSubmitMutex` across the wait/resource teardown so they cannot race concurrent compute queue submissions.
+
+### Current concurrency boundary
+- Implemented: GMC GPU work can now be submitted while the synchronous HTP `Run()` is in progress. The two paths have separate command pools/buffers/fences, descriptor sets, data buffers and error channels; they share the compute VkQueue and serialize host submit calls with `queueSubmitMutex`.
+- Not implemented: the preprocessing path still has one input/output buffer pair and one descriptor set, protected by `preprocessMutex`. `gHtpMutex` serializes the single LiteRT session. Therefore preprocessing of frame N+1 does not yet overlap HTP inference for frame N; two preallocated preprocessing slots and the FREE/FILLING/READY/IN_FLIGHT/READING state machine remain the next step.
+- No extra Vulkan queue, RunAsync, GMC double-buffering, or algorithm changes were introduced. GMC remains a single serialized temporal context and its result is copied to the JNI caller before reuse.
+- Synchronization validation layers remain disabled/not implemented. The new native changes are awaiting a fresh Android CI run; no physical Fold 7 test has been performed.
