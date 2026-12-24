@@ -101,6 +101,7 @@ struct Runtime {
     VkSurfaceKHR presentationSurface=VK_NULL_HANDLE;
     VkSwapchainKHR presentationSwapchain=VK_NULL_HANDLE;
     ANativeWindow* presentationWindow=nullptr;
+    bool physicalDeviceSelectedWithSurface=false;
     uint32_t presentationRequestedWidth=0,presentationRequestedHeight=0;
     std::vector<VkImage> presentationImages;
     VkFormat presentationFormat=VK_FORMAT_UNDEFINED;
@@ -796,8 +797,9 @@ bool init(Runtime* r) {
     app.pApplicationName="DroneGCS Vulkan YUV";
     app.apiVersion=std::min(loaderApiVersion,VK_API_VERSION_1_1);
     r->apiVersion=app.apiVersion;
-    // The production runtime owns the Android presentation-capable instance.
-    // Surface/swapchain attachment is performed later against this same instance/device.
+    // The runtime owns the Android-capable instance. When first initialization is
+    // entered from nativeAttachPresentationSurface, its window is retained and a
+    // VkSurfaceKHR is created before physical-device selection.
     if(!hasInstanceExtension(VK_KHR_SURFACE_EXTENSION_NAME) ||
        !hasInstanceExtension(VK_KHR_ANDROID_SURFACE_EXTENSION_NAME)) {
         r->error="Android Vulkan surface extensions unavailable";
@@ -818,6 +820,7 @@ bool init(Runtime* r) {
         surfaceInfo.window=r->presentationWindow;
         vr=vkCreateAndroidSurfaceKHR(r->instance,&surfaceInfo,nullptr,&r->presentationSurface);
         if(vr!=VK_SUCCESS){r->error=vkError("vkCreateAndroidSurfaceKHR(initial selection)",vr);return false;}
+        r->physicalDeviceSelectedWithSurface=true;
     }
     uint32_t count=0; vr=vkEnumeratePhysicalDevices(r->instance,&count,nullptr);
     if(vr!=VK_SUCCESS||!count){r->error="No Vulkan physical device";return false;}
@@ -3096,7 +3099,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAttachPresentationSur
             " | computeQueueFamily="+std::to_string(r->queueFamily)+
             " | presentationQueueFamily="+std::to_string(r->presentationQueueFamily)+
             " | queueCount="+std::to_string(r->queueCount)+
-            " | surfaceAwarePhysicalSelection="+(r->presentationSurface?"yes":"no")+
+            " | surfaceAwarePhysicalSelection="+(r->physicalDeviceSelectedWithSurface?"yes":"no")+
             " | sameProductionVkDevice=yes | surfaceReused=yes | framePresentation=video-draw-path-ready";
         return env->NewStringUTF(report.c_str());
     }
@@ -3129,7 +3132,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAttachPresentationSur
         " | computeQueueFamily="+std::to_string(r->queueFamily)+
         " | presentationQueueFamily="+std::to_string(r->presentationQueueFamily)+
         " | queueCount="+std::to_string(r->queueCount)+
-        " | surfaceAwarePhysicalSelection="+(r->presentationSurface?"yes":"no")+
+        " | surfaceAwarePhysicalSelection="+(r->physicalDeviceSelectedWithSurface?"yes":"no")+
         " | sameProductionVkDevice=yes | framePresentation=video-draw-path-ready";
     return env->NewStringUTF(report.c_str());
 }
