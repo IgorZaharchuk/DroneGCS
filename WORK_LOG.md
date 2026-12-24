@@ -2991,3 +2991,19 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Android CI run #51677682247 was triggered on the first sequence-invariant commit. Its Rust/AI unit-test steps completed successfully; Production/Test Lab APK build remains in progress. This run predates the subsequent Kotlin/JNI/Rust tracker-sequence extension and does not validate those later changes.
 - A second Android CI run #51678177461 was queued from the commit containing the tracker/JNI/Rust sequence extension. It is pending behind the earlier run.
 - The workflow file has been restored and verified as workflow_dispatch-only. No automatic push trigger remains.
+
+
+## 2026-12-25 — Separate GMC Vulkan execution state
+
+### Implemented
+- Added a dedicated GMC VkCommandPool, primary VkCommandBuffer and initially-signaled VkFence to Runtime. GMC initialization creates this execution state independently of the preprocessing command pool/buffer/fence.
+- Rewired every command recording, reset, submit and fence wait inside runGmcCornerPipeline to use the GMC-owned command buffer/fence. The preprocessing dispatch path continues to use Runtime.commandPool/command/fence.
+- Runtime teardown destroys the GMC fence and command pool before VkDevice destruction. GMC buffers, descriptor sets, query pool and temporal pyramid/point state remain a single serialized GMC context; flow output is copied to the caller's JNI array after the GMC fence before the context is reused.
+- Both execution paths still submit to the existing compute VkQueue; queueSubmitMutex remains the only host lock around vkQueueSubmit. No additional Vulkan queue was created.
+
+### Not yet implemented / safety boundary
+- The outer JNI entry points still hold gMutex for the complete operation. This change therefore separates Vulkan command-pool/command-buffer/fence ownership but does not yet enable concurrent GMC and HTP execution.
+- Preprocessing still has one input/output buffer pair and one descriptor set. A two-slot pipeline must allocate per-slot input/output buffers, command resources and descriptor sets before overlapping preprocessing submissions.
+- GMC's single result buffer and temporal state are safe only while GMC calls remain serialized and the result is copied to the frame context before return.
+- Descriptor sets are already distinct between preprocessing and GMC, and GMC has a separate set for each pipeline stage; there is no shared descriptor set between those two paths. Per-slot preprocessing descriptor sets are still required for two frames in flight.
+- Synchronization validation is not enabled yet. No gMutex relaxation, GPU/NPU overlap claim, CI pass, or physical-device validation is made by this commit.
