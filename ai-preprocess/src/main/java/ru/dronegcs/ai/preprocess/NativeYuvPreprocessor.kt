@@ -22,4 +22,6 @@ object NativeYuvPreprocessor {
         useNeon: Boolean,
     ): Boolean
 
+    /** Reports whether the three-plane YUV native implementation has its NEON kernel. */
+    external fun neonAvailable(): Boolean
 }
