@@ -2211,3 +2211,18 @@ Corrections committed to the same PR branch:
 - Added atomic counters and timestamp state to the UVC capture fragment; this is diagnostics-only and does not alter frame admission or inference cadence.
 
 The next CI run must confirm the fix; no successful build is claimed yet.
+
+
+## 2026-12-24 — restore strict source-specific diagnostics separation (PR #20)
+
+Implemented on `feature/unified-capture-diagnostics`:
+- The common AI panel no longer displays source-only capture FPS, sensor/analyzer timing, video PTS/decode timing, Camera2 metadata, or source mode labels. Those belong to the active source section.
+- USB raw YUYV callback now increments the Activity capture counter used by common FPS sampling; the old preview-data callback is not the active Test Lab raw-AI path.
+- CameraX capture mode and Camera2 sensor metadata remain in the CameraX section only. Video decoder/PTS/playback data remain in the video-file section only. USB UVC transport, frame cadence, callback, and USB device data remain in the USB section only.
+- Common AI FPS sampling now primes its counter/time baseline on the first result, avoiding a misleading first sample calculated over the Activity uptime.
+- Uninitialized pipeline counters are no longer rendered as real zero values; they show `initializing` until a processor exists.
+
+Validation:
+- Implemented: committed to PR #20 branch; source-level changes only.
+- CI/build: pending a new GitHub Actions run; no build pass claimed.
+- Physical-device verification: not performed; Fold 7 USB, CameraX, and video source checks remain required.
