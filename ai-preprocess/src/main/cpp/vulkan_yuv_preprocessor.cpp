@@ -773,7 +773,7 @@ bool createGmcComputeStage(
     VkShaderModuleCreateInfo si{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     si.codeSize=codeBytes; si.pCode=code;
     VkResult vr=vkCreateShaderModule(r->device,&si,nullptr,shader);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateShaderModule(GMC)",vr);return false;}
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkCreateShaderModule(GMC)",vr);return false;}
     VkDescriptorSetLayoutBinding bindings[8]{};
     for(uint32_t i=0;i<bindingCount;i++){
         bindings[i].binding=i; bindings[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -782,18 +782,18 @@ bool createGmcComputeStage(
     VkDescriptorSetLayoutCreateInfo dli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     dli.bindingCount=bindingCount; dli.pBindings=bindings;
     vr=vkCreateDescriptorSetLayout(r->device,&dli,nullptr,descriptorLayout);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDescriptorSetLayout(GMC)",vr);return false;}
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkCreateDescriptorSetLayout(GMC)",vr);return false;}
     VkPushConstantRange range{}; range.stageFlags=VK_SHADER_STAGE_COMPUTE_BIT; range.offset=0; range.size=pushBytes;
     VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pli.setLayoutCount=1; pli.pSetLayouts=descriptorLayout; pli.pushConstantRangeCount=1; pli.pPushConstantRanges=&range;
     vr=vkCreatePipelineLayout(r->device,&pli,nullptr,pipelineLayout);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkCreatePipelineLayout(GMC)",vr);return false;}
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkCreatePipelineLayout(GMC)",vr);return false;}
     VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
     stage.stage=VK_SHADER_STAGE_COMPUTE_BIT; stage.module=*shader; stage.pName="main";
     VkComputePipelineCreateInfo cpi{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     cpi.stage=stage; cpi.layout=*pipelineLayout;
     vr=vkCreateComputePipelines(r->device,VK_NULL_HANDLE,1,&cpi,nullptr,pipeline);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateComputePipelines(GMC)",vr);return false;}
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkCreateComputePipelines(GMC)",vr);return false;}
     return true;
 }
 bool init(Runtime* r) {
@@ -983,7 +983,7 @@ bool initGmc(Runtime* r) {
        properties.limits.maxComputeWorkGroupInvocations<256 ||
        properties.limits.maxComputeWorkGroupSize[0]<256 ||
        properties.limits.maxComputeWorkGroupSize[1]<16) {
-        r->error="Vulkan device limits do not support the Test Lab GMC LK pipeline";
+        r->gmcError="Vulkan device limits do not support the Test Lab GMC LK pipeline";
         return false;
     }
     uint32_t queueCount=0;
@@ -1022,13 +1022,13 @@ bool initGmc(Runtime* r) {
         VkShaderModuleCreateInfo si{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         si.codeSize=codeSize; si.pCode=code;
         VkResult result=vkCreateShaderModule(r->device,&si,nullptr,module);
-        if(result!=VK_SUCCESS){r->error=vkError(std::string("vkCreateShaderModule(")+label+")",result);return false;}
+        if(result!=VK_SUCCESS){r->gmcError=vkError(std::string("vkCreateShaderModule(")+label+")",result);return false;}
         VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
         stage.stage=VK_SHADER_STAGE_COMPUTE_BIT; stage.module=*module; stage.pName="main";
         VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         ci.stage=stage; ci.layout=r->gmcLkPipelineLayout;
         result=vkCreateComputePipelines(r->device,VK_NULL_HANDLE,1,&ci,nullptr,pipeline);
-        if(result!=VK_SUCCESS){r->error=vkError(std::string("vkCreateComputePipelines(")+label+")",result);return false;}
+        if(result!=VK_SUCCESS){r->gmcError=vkError(std::string("vkCreateComputePipelines(")+label+")",result);return false;}
         return true;
     };
     if(!createLkVariant(dronegcs::vulkan::VulkanGmcLk32Spirv,sizeof(dronegcs::vulkan::VulkanGmcLk32Spirv),
@@ -1040,7 +1040,7 @@ bool initGmc(Runtime* r) {
     localSortShaderInfo.codeSize=sizeof(dronegcs::vulkan::VulkanGmcCandidateSortLocalSpirv);
     localSortShaderInfo.pCode=dronegcs::vulkan::VulkanGmcCandidateSortLocalSpirv;
     vr=vkCreateShaderModule(r->device,&localSortShaderInfo,nullptr,&r->gmcSortLocalShader);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateShaderModule(GMC local sort)",vr);return false;}
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkCreateShaderModule(GMC local sort)",vr);return false;}
     VkPipelineShaderStageCreateInfo localSortStage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
     localSortStage.stage=VK_SHADER_STAGE_COMPUTE_BIT;
     localSortStage.module=r->gmcSortLocalShader;
@@ -1049,14 +1049,14 @@ bool initGmc(Runtime* r) {
     localSortPipelineInfo.stage=localSortStage;
     localSortPipelineInfo.layout=r->gmcSortPipelineLayout;
     vr=vkCreateComputePipelines(r->device,VK_NULL_HANDLE,1,&localSortPipelineInfo,nullptr,&r->gmcSortLocalPipeline);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateComputePipelines(GMC local sort)",vr);return false;}
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkCreateComputePipelines(GMC local sort)",vr);return false;}
 
     if(r->gmcSubgroupArithmetic) {
         VkShaderModuleCreateInfo subgroupShaderInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         subgroupShaderInfo.codeSize=sizeof(dronegcs::vulkan::VulkanGmcLkSubgroupSpirv);
         subgroupShaderInfo.pCode=dronegcs::vulkan::VulkanGmcLkSubgroupSpirv;
         vr=vkCreateShaderModule(r->device,&subgroupShaderInfo,nullptr,&r->gmcLkSubgroupShader);
-        if(vr!=VK_SUCCESS){r->error=vkError("vkCreateShaderModule(GMC LK subgroup)",vr);return false;}
+        if(vr!=VK_SUCCESS){r->gmcError=vkError("vkCreateShaderModule(GMC LK subgroup)",vr);return false;}
         VkPipelineShaderStageCreateInfo subgroupStage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
         subgroupStage.stage=VK_SHADER_STAGE_COMPUTE_BIT;
         subgroupStage.module=r->gmcLkSubgroupShader;
@@ -1065,25 +1065,25 @@ bool initGmc(Runtime* r) {
         subgroupPipelineInfo.stage=subgroupStage;
         subgroupPipelineInfo.layout=r->gmcLkPipelineLayout;
         vr=vkCreateComputePipelines(r->device,VK_NULL_HANDLE,1,&subgroupPipelineInfo,nullptr,&r->gmcLkSubgroupPipeline);
-        if(vr!=VK_SUCCESS){r->error=vkError("vkCreateComputePipelines(GMC LK subgroup)",vr);return false;}
+        if(vr!=VK_SUCCESS){r->gmcError=vkError("vkCreateComputePipelines(GMC LK subgroup)",vr);return false;}
     }
 
     VkDescriptorPoolSize gmcPoolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,22};
     VkDescriptorPoolCreateInfo gmcPoolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     gmcPoolInfo.maxSets=8; gmcPoolInfo.poolSizeCount=1; gmcPoolInfo.pPoolSizes=&gmcPoolSize;
     vr=vkCreateDescriptorPool(r->device,&gmcPoolInfo,nullptr,&r->gmcDescriptorPool);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDescriptorPool(GMC)",vr);return false;}
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkCreateDescriptorPool(GMC)",vr);return false;}
     VkDescriptorSetLayout gmcLayouts[8]={r->gmcHalfDescriptorLayout,r->gmcCornerDescriptorLayout,r->gmcCompactDescriptorLayout,r->gmcSortDescriptorLayout,r->gmcSelectDescriptorLayout,r->gmcPyrdownDescriptorLayout,r->gmcScharrDescriptorLayout,r->gmcLkDescriptorLayout};
     VkDescriptorSet gmcSets[8]{};
     VkDescriptorSetAllocateInfo gmcSetInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     gmcSetInfo.descriptorPool=r->gmcDescriptorPool; gmcSetInfo.descriptorSetCount=8; gmcSetInfo.pSetLayouts=gmcLayouts;
     vr=vkAllocateDescriptorSets(r->device,&gmcSetInfo,gmcSets);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkAllocateDescriptorSets(GMC)",vr);return false;}
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkAllocateDescriptorSets(GMC)",vr);return false;}
     if(r->gmcTimestampValidBits>0 && r->gmcTimestampPeriodNs>0.0){
         VkQueryPoolCreateInfo queryInfo{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
         queryInfo.queryType=VK_QUERY_TYPE_TIMESTAMP; queryInfo.queryCount=9;
         vr=vkCreateQueryPool(r->device,&queryInfo,nullptr,&r->gmcTimestampPool);
-        if(vr!=VK_SUCCESS){r->error=vkError("vkCreateQueryPool(GMC timestamps)",vr);return false;}
+        if(vr!=VK_SUCCESS){r->gmcError=vkError("vkCreateQueryPool(GMC timestamps)",vr);return false;}
     }
     r->gmcHalfDescriptorSet=gmcSets[0]; r->gmcCornerDescriptorSet=gmcSets[1]; r->gmcCompactDescriptorSet=gmcSets[2];
     r->gmcSortDescriptorSet=gmcSets[3]; r->gmcSelectDescriptorSet=gmcSets[4];
@@ -1094,17 +1094,17 @@ bool initGmc(Runtime* r) {
     gmcPoolInfo.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     gmcPoolInfo.queueFamilyIndex=r->queueFamily;
     vr=vkCreateCommandPool(r->device,&gmcPoolInfo,nullptr,&r->gmcCommandPool);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateCommandPool(GMC)",vr);return false;}
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkCreateCommandPool(GMC)",vr);return false;}
     VkCommandBufferAllocateInfo gmcCommandInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     gmcCommandInfo.commandPool=r->gmcCommandPool;
     gmcCommandInfo.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     gmcCommandInfo.commandBufferCount=1;
     vr=vkAllocateCommandBuffers(r->device,&gmcCommandInfo,&r->gmcCommand);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkAllocateCommandBuffers(GMC)",vr);return false;}
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkAllocateCommandBuffers(GMC)",vr);return false;}
     VkFenceCreateInfo gmcFenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     gmcFenceInfo.flags=VK_FENCE_CREATE_SIGNALED_BIT;
     vr=vkCreateFence(r->device,&gmcFenceInfo,nullptr,&r->gmcFence);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateFence(GMC)",vr);return false;}
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkCreateFence(GMC)",vr);return false;}
     r->gmcInitialized=true;    return true;
 }
 Runtime* runtime() {
