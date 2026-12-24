@@ -237,16 +237,17 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             visibility = View.GONE
             setOnClickListener { setDiagnosticsCollapsed(false) }
         }
-        videoSurfaceView = SurfaceView(this).also { view ->
+        val surfaceView = SurfaceView(this).also { view ->
             view.holder.addCallback(videoSurfaceCallback)
             view.layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             )
         }
+        videoSurfaceView = surfaceView
         val root = FrameLayout(this).apply {
             if (selectedVideoUri != null) setBackgroundColor(Color.BLACK)
-            addView(videoSurfaceView, FrameLayout.LayoutParams(
+            addView(surfaceView, FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             ))
