@@ -2,14 +2,6 @@ name: Android CI
 
 on:
   workflow_dispatch:
-  push:
-    branches: [feature/unified-vulkan-video]
-    paths:
-      - "ai-preprocess/src/main/cpp/vulkan_yuv_preprocessor.cpp"
-      - "ai-core/**"
-      - "ai-backend-litert/**"
-      - "testlab/tracker-rust/**"
-      - ".github/workflows/android.yml"
 
 permissions:
   contents: read
