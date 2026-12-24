@@ -219,7 +219,6 @@ class LatestFrameProcessor(
                 onErrorSafely(error)
                 if (stopOnError) closeAsync()
             } finally {
-                pipelineMetrics.recordPreprocess(preprocessStageStartedNs,System.nanoTime())
                 try {
                     frame.close()
                 } catch (closeError: Throwable) {
@@ -264,6 +263,7 @@ class LatestFrameProcessor(
                 failedFrames++
                 onErrorSafely(error)
             } finally {
+                pipelineMetrics.recordPreprocess(preprocessStageStartedNs,System.nanoTime())
                 try {
                     frame.close()
                 } catch (closeError: Throwable) {
