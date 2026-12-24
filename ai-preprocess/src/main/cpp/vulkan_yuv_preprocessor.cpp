@@ -187,6 +187,22 @@ std::string vkError(const char* op,VkResult r) {
 std::string vkError(const std::string& op,VkResult r) {
     return op+" VkResult="+std::to_string(static_cast<int>(r));
 }
+bool hasInstanceExtension(const char* name) {
+    uint32_t count=0;
+    if(vkEnumerateInstanceExtensionProperties(nullptr,&count,nullptr)!=VK_SUCCESS)return false;
+    std::vector<VkExtensionProperties> extensions(count);
+    if(vkEnumerateInstanceExtensionProperties(nullptr,&count,extensions.data())!=VK_SUCCESS)return false;
+    for(const auto& extension:extensions)if(std::strcmp(extension.extensionName,name)==0)return true;
+    return false;
+}
+bool hasDeviceExtension(VkPhysicalDevice physical,const char* name) {
+    uint32_t count=0;
+    if(vkEnumerateDeviceExtensionProperties(physical,nullptr,&count,nullptr)!=VK_SUCCESS)return false;
+    std::vector<VkExtensionProperties> extensions(count);
+    if(vkEnumerateDeviceExtensionProperties(physical,nullptr,&count,extensions.data())!=VK_SUCCESS)return false;
+    for(const auto& extension:extensions)if(std::strcmp(extension.extensionName,name)==0)return true;
+    return false;
+}
 bool createBuffer(Runtime* r,Buffer* b,VkDeviceSize size,VkBufferUsageFlags extraUsage=0) {
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.size=size; bi.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|extraUsage; bi.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
@@ -274,8 +290,18 @@ bool init(Runtime* r) {
     app.pApplicationName="DroneGCS Vulkan YUV";
     app.apiVersion=std::min(loaderApiVersion,VK_API_VERSION_1_1);
     r->apiVersion=app.apiVersion;
+    // The production runtime owns the Android presentation-capable instance.
+    // Surface/swapchain attachment is performed later against this same instance/device.
+    if(!hasInstanceExtension(VK_KHR_SURFACE_EXTENSION_NAME) ||
+       !hasInstanceExtension(VK_KHR_ANDROID_SURFACE_EXTENSION_NAME)) {
+        r->error="Android Vulkan surface extensions unavailable";
+        return false;
+    }
+    const char* instanceExtensions[]={VK_KHR_SURFACE_EXTENSION_NAME,VK_KHR_ANDROID_SURFACE_EXTENSION_NAME};
     VkInstanceCreateInfo ii{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ii.pApplicationInfo=&app;
+    ii.enabledExtensionCount=2;
+    ii.ppEnabledExtensionNames=instanceExtensions;
     VkResult vr=vkCreateInstance(&ii,nullptr,&r->instance);
     if(vr!=VK_SUCCESS){r->error=vkError("vkCreateInstance",vr);return false;}
     uint32_t count=0; vr=vkEnumeratePhysicalDevices(r->instance,&count,nullptr);
@@ -284,12 +310,17 @@ bool init(Runtime* r) {
     for(auto d:devices){
         uint32_t qc=0; vkGetPhysicalDeviceQueueFamilyProperties(d,&qc,nullptr);
         std::vector<VkQueueFamilyProperties> q(qc); vkGetPhysicalDeviceQueueFamilyProperties(d,&qc,q.data());
-        for(uint32_t i=0;i<qc;i++) if(q[i].queueCount && (q[i].queueFlags&VK_QUEUE_COMPUTE_BIT)){
+        // One queue family must support both compute and graphics so the
+        // YUV/GMC work and presentation can share this VkDevice and queue.
+        for(uint32_t i=0;i<qc;i++) if(q[i].queueCount &&
+            (q[i].queueFlags&VK_QUEUE_COMPUTE_BIT) &&
+            (q[i].queueFlags&VK_QUEUE_GRAPHICS_BIT) &&
+            hasDeviceExtension(d,VK_KHR_SWAPCHAIN_EXTENSION_NAME)){
             r->physical=d; r->queueFamily=i; break;
         }
         if(r->physical) break;
     }
-    if(!r->physical){r->error="No Vulkan compute queue";return false;}
+    if(!r->physical){r->error="No Vulkan queue supporting COMPUTE+GRAPHICS with VK_KHR_swapchain";return false;}
     vkGetPhysicalDeviceMemoryProperties(r->physical,&r->memory);
     float priority=1.0f;
     VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
@@ -297,6 +328,9 @@ bool init(Runtime* r) {
     VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     di.queueCreateInfoCount=1;
     di.pQueueCreateInfos=&qi;
+    const char* deviceExtensions[]={VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    di.enabledExtensionCount=1;
+    di.ppEnabledExtensionNames=deviceExtensions;
     vr=vkCreateDevice(r->physical,&di,nullptr,&r->device);
     if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDevice",vr);return false;}
     vkGetDeviceQueue(r->device,r->queueFamily,0,&r->queue);
