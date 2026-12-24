@@ -47,6 +47,7 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import ru.dronegcs.ai.backend.litert.VisDroneDetector
 import ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor
+import ru.dronegcs.ai.core.Detection
 import ru.dronegcs.ai.core.AdaptiveCvCadenceController
 import ru.dronegcs.ai.core.FramePlane
 import ru.dronegcs.ai.core.LatestVideoFrameSlot
