@@ -336,6 +336,10 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 permissionRequest.launch(Manifest.permission.CAMERA)
             }
         }
+        // USB has its own detailed UVC diagnostics panel inside UvcCaptureFragment.
+        // Do not stack the generic AI diagnostics panel over it.
+        if (startWithUsb) diagnosticsPanel.visibility = View.GONE
+
         setContentView(root)
 
         displayFrameSubscription = sharedVideoFrameRouter.subscribe { frame -> offerDisplayFrame(frame) }
@@ -352,6 +356,23 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             return "NOT_READY | Android presentation Surface is not valid"
         }
         return VulkanYuvPreprocessor.attachPresentationSurface(surface, width, height)
+    }
+
+    /**
+     * UVC capture descriptors do not carry orientation metadata. When the source
+     * aspect orientation differs from the active display, rotate the presentation
+     * by a quarter turn; keep source geometry untouched for AI/tracker coordinates.
+     * CameraX and MediaCodec retain their explicit per-frame rotation metadata.
+     */
+    private fun resolvePresentationRotation(frame: VideoFrame): Int {
+        val sourceRotation = ((frame.rotationDegrees % 360) + 360) % 360
+        if (frame.pixelFormat != PixelFormat.YUYV || sourceRotation != 0) return sourceRotation
+        val surfaceWidth = activePresentationWidth
+        val surfaceHeight = activePresentationHeight
+        if (surfaceWidth <= 0 || surfaceHeight <= 0 || frame.width <= 0 || frame.height <= 0) return 0
+        val sourceLandscape = frame.width > frame.height
+        val displayLandscape = surfaceWidth > surfaceHeight
+        return if (sourceLandscape != displayLandscape) 90 else 0
     }
 
     /** Receives a display lease forwarded by the UVC fragment's source router. */
@@ -379,7 +400,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                         y.buffer,y.buffer.position(),y.buffer.limit(),y.rowStride,y.pixelStride,
                                         u.buffer,u.buffer.position(),u.buffer.limit(),u.rowStride,u.pixelStride,
                                         v.buffer,v.buffer.position(),v.buffer.limit(),v.rowStride,v.pixelStride,
-                                        frame.width,frame.height,frame.rotationDegrees,
+                                        frame.width,frame.height,resolvePresentationRotation(frame),
                                         frame.colorStandard,frame.fullRange,
                                     )
                                 } else "FAIL | YUV420 frame must contain three planes"
@@ -387,7 +408,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                     val packed = planes[0]
                                     VulkanYuvPreprocessor.presentYuyvFrame(
                                         packed.buffer,packed.buffer.position(),packed.buffer.limit(),packed.rowStride,
-                                        frame.width,frame.height,frame.rotationDegrees,
+                                        frame.width,frame.height,resolvePresentationRotation(frame),
                                         frame.colorStandard,frame.fullRange,
                                     )
                                 } else "FAIL | YUYV frame must contain one packed plane"
