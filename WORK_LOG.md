@@ -2746,3 +2746,22 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - These are source-level checks only. Android/NDK build, GLSL compilation, unit tests and GitHub Actions were not run; no compile or CI pass is claimed.
 - Galaxy Z Fold 7 has not been physically tested. No live video output is claimed until build and device validation.
 - PR #22 remains Draft/unmerged on feature/unified-vulkan-video; main is unchanged.
+
+
+## 2026-12-25 — UVC MJPEG common-frame confirmation and Vulkan surface recovery
+
+### UVC MJPEG / YUYV
+- Inspected the pinned AndroidUSBCamera/libuvc source used by `scripts/prepare_uvc.sh`. In MJPEG transport mode, the native preview loop calls `uvc_mjpeg2yuyv(frame_mjpeg, frame)` before enqueueing the decoded frame to the capture callback. YUYV transport already enters that callback as YUYV.
+- The raw callback patch dispatches from `do_capture_callback`, after that decode step. Thus both MJPEG and YUYV USB transport modes deliver packed YUYV to the existing bounded UVC frame pool, router and Vulkan upload API. No second decoder or display pipeline is required.
+- Corrected the UVC callback/interface comments and Test Lab diagnostics. Logs now distinguish requested transport format from decoded YUYV pixel format; removed the incorrect `MJPEG NOT_IMPLEMENTED` status.
+
+### Vulkan surface and swapchain recovery
+- Runtime now retains the requested Surface dimensions alongside the ANativeWindow.
+- Added same-device/same-queue-family Android Surface recreation for `VK_ERROR_SURFACE_LOST_KHR` from both video and clear-frame acquire/present paths. Recovery destroys stale frame/swapchain resources, recreates `VkSurfaceKHR` from the retained ANativeWindow, rechecks present support and rebuilds the FIFO swapchain/resources.
+- `VK_SUBOPTIMAL_KHR` returned by acquire is now treated as a swapchain-recreation request, even if queue present subsequently succeeds.
+- Test Lab retains the active Surface and its dimensions. When presentation returns `RECREATE_REQUIRED` (including out-of-date/suboptimal), the presentation drain reattaches the same active Surface and logs the recovery result. Surface destruction clears the retained Kotlin reference before native detach is queued.
+
+### Validation boundary
+- Source inspection confirms the pinned MJPEG-to-YUYV decode order and the raw callback's post-decode insertion point.
+- Static checks cover surface-lost branches, requested extent retention, acquire-suboptimal handling, and Kotlin reattach handling. No Android/NDK build, GLSL compile, CI, unit tests or Fold 7 physical validation were run.
+- Surface recreation is implemented but remains unverified on an Android device. Queue-family/device reselection after a present-support failure is not implemented; recovery explicitly rechecks the existing queue family and reports failure if it cannot present.
