@@ -233,7 +233,9 @@ class LatestFrameProcessor(
 
             var prepared: PreparedAiFrame? = null
             try {
-                prepared = pipeline.preprocess(frame)?.let { SequencedPreparedAiFrame(it, frame.sequenceNumber) }
+                val runNeuralInference = shouldRunNeuralInference?.invoke(frame) ?: true
+                prepared = pipeline.preprocess(frame, runNeuralInference)
+                    ?.let { SequencedPreparedAiFrame(it, frame.sequenceNumber) }
                 if (prepared == null) droppedFrames++
             } catch (error: Throwable) {
                 failedFrames++
