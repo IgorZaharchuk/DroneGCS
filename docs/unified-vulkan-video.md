@@ -253,3 +253,23 @@ CMake compiles both shaders for Vulkan 1.0 and embeds their SPIR-V into generate
 The production Vulkan runtime now instantiates the generated video vertex and fragment SPIR-V modules on its existing `VkDevice`. It creates a fragment-stage storage-buffer descriptor layout/set, a 64-byte push-constant layout matching the GLSL `DisplayParams`, and a fullscreen-triangle graphics pipeline compatible with the production swapchain render pass. Viewport and scissor are dynamic, and the pipeline requires no vertex buffer. Pipeline teardown is ordered before render-pass destruction during swapchain recreation.
 
 This is pipeline creation only. The present command buffer still performs the clear pass; source bytes are not uploaded or sampled, and there is no video draw call or display subscriber. The bound storage buffer is currently a minimal initialized placeholder, not a frame staging allocation. Do not report video display as implemented.
+
+
+## Production Vulkan source-frame upload and display draw (2026-12-24)
+
+The production Vulkan presentation runtime now has a source-frame path in addition to the earlier clear-only qualification entry point.
+
+- JNI accepts direct YUV_420_888 planes (separate Y/U/V buffers and independent byte row/pixel strides) or packed YUYV (Y0-U-Y1-V). Position and limit are explicit because JNI direct-buffer addresses refer to the buffer base. Native validation checks directness, capacity, bounds, dimensions and row layout.
+- The source bytes are copied synchronously into one bounded, persistently mapped storage buffer on the production VkDevice. The aggregate input cap is 16 MiB and is checked against the device's maxStorageBufferRange. Y/U/V plane starts are four-byte aligned for the shader's uint-word byte extraction.
+- The presentation fence is polled before the mapped buffer can be overwritten or reallocated. A busy prior submission causes a drop. When storage buffer allocation changes, the descriptor binding is updated before draw. The source VideoFrame lease can be released after the JNI call returns because native source reads are complete.
+- The command buffer records a HOST_WRITE to FRAGMENT_SHADER_READ buffer barrier, begins the swapchain render pass, binds the graphics pipeline and descriptor set, pushes the 68-byte frame parameters, sets an aspect-fit viewport and draws a fullscreen triangle. The shader handles YUV420 independent strides, YUYV unpacking, rotation 0/90/180/270, BT.601/BT.709 and limited/full range. The API currently defaults to BT.601 limited range because source color metadata is not yet propagated.
+- A one-entry latest-frame slot is now subscribed to CameraX/MediaCodec frames. It replaces stale pending leases and drains through one presentation execution domain. UVC's fragment router forwards a display lease into the same renderer. No display worker is created per source or per feature.
+
+### Source migration status
+- CameraX YUV_420_888: display subscriber connected.
+- MediaCodec file YUV_420_888: display subscriber connected.
+- UVC raw YUYV: display subscriber connected.
+- UVC MJPEG: decode-to-common-frame adapter is still NOT_IMPLEMENTED; it is not connected to this upload path.
+
+### Validation boundary
+Static source checks confirm the intended JNI/Kotlin names and argument order, matching 68-byte C++/GLSL push constants, shader rotation support, draw/barrier commands, descriptor update on buffer replacement, fence-before-write ordering, and source-router fan-out. These checks do not prove C++/Kotlin compilation, GLSL compiler success, Vulkan validation-layer correctness or runtime presentation. Android build, CI, unit tests and Fold 7 validation remain outstanding. The SWAPCHAIN_READY status still means only swapchain attachment; live video output is not yet device-verified.
