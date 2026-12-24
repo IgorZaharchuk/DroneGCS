@@ -3512,7 +3512,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcStatus(JNIEnv* env
     return env->NewStringUTF(status.c_str());
 }
 
-extern "C" JNIEXPORT jstring JNICALL
+extern "C" JNIEXPORT jstring JNICALL\nJava_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeRequestSynchronizationValidation(JNIEnv* env,jobject) {\n    std::lock_guard<std::mutex> lock(gMutex);\n    if(gRuntime)return env->NewStringUTF(("ALREADY_INITIALIZED | "+gRuntime->validationStatus).c_str());\n    gValidationRequested=true;\n    return env->NewStringUTF("REQUESTED | VK_LAYER_KHRONOS_validation synchronization validation will be enabled if the Android loader exposes the layer and extensions");\n}\n\nextern "C" JNIEXPORT jstring JNICALL\nJava_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeValidationReport(JNIEnv* env,jobject) {\n    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);\n    Runtime* r=nullptr;bool requested=false;\n    { std::lock_guard<std::mutex> lock(gMutex);r=gRuntime;requested=gValidationRequested; }\n    if(!r)return env->NewStringUTF(requested?"REQUESTED_PENDING | Vulkan runtime not created yet":"DISABLED | synchronization validation was not requested");\n    std::string report="status="+r->validationStatus+";errors="+std::to_string(r->validationErrorCount.load(std::memory_order_relaxed))+\n        ";warnings="+std::to_string(r->validationWarningCount.load(std::memory_order_relaxed));\n    {\n        std::lock_guard<std::mutex> lock(r->validationMutex);\n        for(const auto& message:r->validationMessages)report+=";message="+message;\n    }\n    return env->NewStringUTF(report.c_str());\n}\nextern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInfo(JNIEnv* env,jobject) {
     std::lock_guard<std::mutex> lock(gMutex);Runtime* r=runtime();
     std::string s;
@@ -3539,7 +3539,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInfo(JNIEnv* env,jobj
         }
         s=std::string("READY | ")+p.deviceName+" | Vulkan YUV compute | persistent mapped buffers | CHW FP32 readback | VK_ANDROID_external_memory_android_hardware_buffer="+(ahwbInterop?"yes":"no")+
             " | VK_EXT_external_memory_dma_buf="+(dmaBufInterop?"yes":"no")+
-            " | VK_KHR_external_memory_fd="+(externalMemoryFd?"yes":"no");
+            " | VK_KHR_external_memory_fd="+(externalMemoryFd?"yes":"no")+\n            " | validation="+r->validationStatus+" | validationErrors="+std::to_string(r->validationErrorCount.load(std::memory_order_relaxed))+\n            " | validationWarnings="+std::to_string(r->validationWarningCount.load(std::memory_order_relaxed));
     }
     return env->NewStringUTF(s.c_str());
 }
