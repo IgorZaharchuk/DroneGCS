@@ -3545,7 +3545,10 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcStatus(JNIEnv* env
 extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeRequestSynchronizationValidation(JNIEnv* env,jobject) {
     std::lock_guard<std::mutex> lock(gMutex);
-    if(gRuntime)return env->NewStringUTF(("ALREADY_INITIALIZED | "+gRuntime->validationStatus).c_str());
+    if(gRuntime) {
+        gValidationRequested=true;
+        return env->NewStringUTF(("ALREADY_INITIALIZED | current="+gRuntime->validationStatus+"; synchronization validation requested for next runtime").c_str());
+    }
     gValidationRequested=true;
     return env->NewStringUTF("REQUESTED | VK_LAYER_KHRONOS_validation synchronization validation will be enabled if the Android loader exposes the layer and extensions");
 }
