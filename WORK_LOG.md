@@ -2985,3 +2985,9 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - The production Vulkan instance creation currently enables only VK_KHR_surface and VK_KHR_android_surface. It does not enumerate/enable VK_LAYER_KHRONOS_validation, VK_EXT_debug_utils, or synchronization validation features.
 - Therefore synchronization validation is not currently active in Test Lab. Enabling it requires confirming the Android validation-layer package is available and adding a Test Lab-only opt-in before vkCreateInstance; do not assume the layer exists on the Fold 7 system image.
 - No Vulkan command pool, descriptor set, fence, or gMutex ownership changes have been made yet.
+
+
+### CI execution for sequence work
+- Android CI run #51677682247 was triggered on the first sequence-invariant commit. Its Rust/AI unit-test steps completed successfully; Production/Test Lab APK build remains in progress. This run predates the subsequent Kotlin/JNI/Rust tracker-sequence extension and does not validate those later changes.
+- A second Android CI run #51678177461 was queued from the commit containing the tracker/JNI/Rust sequence extension. It is pending behind the earlier run.
+- The workflow file has been restored and verified as workflow_dispatch-only. No automatic push trigger remains.
