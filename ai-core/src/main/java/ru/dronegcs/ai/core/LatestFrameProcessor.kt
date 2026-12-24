@@ -498,10 +498,12 @@ private class RollingPipelineMetrics(
 
     fun recordPreprocess(startNs: Long,endNs: Long) = synchronized(lock) {
         if(endNs>=startNs) preprocessIntervals.addLast(Interval(startNs,endNs))
+        while(preprocessIntervals.size>512) preprocessIntervals.removeFirst()
     }
 
     fun recordInference(startNs: Long,endNs: Long,result: InferenceResult) = synchronized(lock) {
         if(endNs>=startNs) inferenceIntervals.addLast(Interval(startNs,endNs))
+        while(inferenceIntervals.size>512) inferenceIntervals.removeFirst()
         completionTimes.addLast(System.nanoTime())
         if(result.frameReceivedNs>0L&&result.inferenceCompletedNs>=result.frameReceivedNs) {
             frameAgesMs.addLast((result.inferenceCompletedNs-result.frameReceivedNs)/1_000_000.0)
