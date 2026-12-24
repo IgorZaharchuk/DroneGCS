@@ -376,10 +376,10 @@ class VisDroneDetector(
         val decodedCandidates = decoded?.trackerCandidates.orEmpty()
         val p3Points = VisDroneYolo26Profile.p3SamplePoints(decodedCandidates)
         var p3Report = "SKIPPED"
-        val p3Descriptors = if (detectorCandidates.isEmpty()) {
+        val p3Descriptors = if (decodedCandidates.isEmpty()) {
             FloatArray(0)
         } else {
-            val features = FloatArray(detectorCandidates.size * VisDroneYolo26Profile.DESCRIPTOR_VALUES_PER_DETECTION)
+            val features = FloatArray(decodedCandidates.size * VisDroneYolo26Profile.DESCRIPTOR_VALUES_PER_DETECTION)
             p3Report = runCatching { VulkanYuvPreprocessor.sampleP3Features(p3Points,features) }
                 .getOrElse { "FAIL | P3 sampling: ${it.message ?: it.javaClass.simpleName}" }
             if (p3Report.startsWith("PASS | ")) features else FloatArray(0)
@@ -394,8 +394,8 @@ class VisDroneDetector(
         }
         val yoloCandidates = trackerCandidates + recoveryCandidates
         val trackerStartedNs = SystemClock.elapsedRealtimeNanos()
-        if (prepared.resetTrackerBeforeUpdate) synchronized(trackerLock) { requireNotNull(tracker).reset() }
         val tracked = synchronized(trackerLock) {
+            if (prepared.resetTrackerBeforeUpdate) requireNotNull(tracker).reset()
             requireNotNull(tracker).update(
                 ptsNs = prepared.frameTimestampNs,
                 sequenceNumber = prepared.frameSequenceNumber,
