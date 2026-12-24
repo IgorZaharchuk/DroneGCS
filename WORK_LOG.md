@@ -2814,3 +2814,9 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Corrected escaped patch-template strings and retained idempotent application. The prepare order remains raw callback patch first, color metadata patch second.
 - Static review confirms the public declaration follows the stream-control type declaration, and the native callback continues to pass all three descriptor values through the extended JNI signature.
 - This is a source-level correction, not a successful native build. The generated patch has not yet been executed against a clean checkout and compiled; CI and physical device validation remain outstanding.
+
+## 2026-12-25 — Tighten UVC colorimetry acceptance
+
+- Rechecked the UVC colorimetry code points instead of treating every BT.601-adjacent matrix as interchangeable. The mapper now accepts BT.709 (1/1/1) and SMPTE 170M (6/6/6), plus explicitly partial unspecified fields; BT.470-6 System B,G (5/5/5) is rejected rather than silently mapped to BT.601.
+- Added a unit test for that rejection. Unit tests remain unexecuted because this connected GitHub session cannot run the repository's Android/Gradle toolchain.
+- Confirmed upstream format descriptors are allocated with `calloc(1, sizeof(*format))`, so the new descriptor-present flag is zero for formats without a color descriptor.
