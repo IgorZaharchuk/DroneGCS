@@ -2701,3 +2701,24 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Source/CMake edits committed; no local Android/NDK build or shader compiler run was available through the current GitHub connector.
 - CI was not dispatched; Fold 7 was not tested.
 - PR #22 remains Draft/unmerged; `main` unchanged.
+
+
+## 2026-12-24 — Production Vulkan video graphics pipeline foundation
+
+### Implemented
+- Connected the generated vertex/fragment SPIR-V headers to `vulkan_yuv_preprocessor.cpp`; the native target already depends on the shader-generation target.
+- Added the 64-byte fragment push-constant contract matching the shader's 16 integer fields.
+- Created the video graphics descriptor-set layout (fragment-stage storage buffer), descriptor pool/set, shader modules, pipeline layout and graphics pipeline on the existing production `VkDevice` and the existing presentation render pass.
+- Configured a vertex-buffer-free triangle-list pipeline with dynamic viewport/scissor, no culling and a single-sample color attachment.
+- Added presentation pipeline teardown before render-pass destruction so swapchain recreation does not leave a pipeline referencing a destroyed render pass.
+- Allocated a minimal initialized storage-buffer binding so descriptor/pipeline creation is valid before frame upload is introduced.
+
+### Not yet implemented
+- The presentation command buffer still records only the clear render pass; no `vkCmdBindPipeline`, descriptor bind, push constants or `vkCmdDraw` for source frames has been wired into the present path.
+- No JNI source-frame upload API or bounded per-frame staging capacity exists yet. The initial 4-byte buffer is only a valid descriptor binding, not a frame buffer.
+- No display subscriber is connected; no source video is shown.
+
+### Validation
+- Source edits committed to `feature/unified-vulkan-video`; no local NDK/CMake/GLSL compiler run was available through the GitHub connector.
+- Android CI was not dispatched; Fold 7 was not tested.
+- PR #22 remains Draft/unmerged; `main` unchanged.
