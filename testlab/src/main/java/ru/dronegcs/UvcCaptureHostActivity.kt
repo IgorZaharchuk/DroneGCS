@@ -498,6 +498,9 @@ class UvcCaptureFragment : CameraFragment() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val frameCount = AtomicLong(0)
+    private val invalidSourceTimestampCount = AtomicLong(0)
+    private val nonMonotonicSourceTimestampCount = AtomicLong(0)
+    private val lastSourceTimestampNs = AtomicLong(Long.MIN_VALUE)
     private val aiRawFrameBufferPool = UvcYuyvBufferPool()
     private val lastUiUpdate = AtomicLong(0)
     private val fallbackStarted = AtomicBoolean(false)
