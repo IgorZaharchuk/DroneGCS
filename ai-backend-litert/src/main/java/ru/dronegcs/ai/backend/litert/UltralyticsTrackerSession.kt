@@ -39,7 +39,6 @@ class UltralyticsTrackerSession(
     @Synchronized
     fun update(
         ptsNs: Long,
-        sequenceNumber: Long = 0L,
         frameWidth: Int,
         frameHeight: Int,
         detections: List<Detection>,
@@ -48,6 +47,7 @@ class UltralyticsTrackerSession(
         gmcFlowRows: FloatArray,
         /** Maps each source class ID to its canonical association group without mutating detections. */
         classGroupIds: List<Int>? = null,
+        sequenceNumber: Long = 0L,
     ): List<NativeTrackedDetection> {
         check(handle != 0L) { "Tracker session is closed" }
         require(frameWidth > 0 && frameHeight > 0)
