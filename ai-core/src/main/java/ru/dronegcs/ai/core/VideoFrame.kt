@@ -15,6 +15,8 @@ interface VideoFrame : AutoCloseable {
     val pixelFormat: PixelFormat
     /** Monotonic capture timestamp in nanoseconds. */
     val timestampNs: Long
+    /** Monotonic sequence assigned by the shared router; 0 means not routed. */
+    val sequenceNumber: Long get() = 0L
     /** elapsedRealtimeNanos when the source delivered this frame to its analyzer; 0 when unavailable. */
     val receivedAtNs: Long get() = 0L
     /** Clockwise rotation needed to display the source frame upright. */
