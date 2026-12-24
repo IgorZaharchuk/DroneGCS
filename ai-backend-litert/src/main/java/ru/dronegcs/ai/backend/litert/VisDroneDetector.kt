@@ -149,6 +149,7 @@ class VisDroneDetector(
         val gmcValidCount: Int,
         val gmcWallMs: Double,
         val gmcTiming: String,
+        val resetTrackerBeforeUpdate: Boolean,
         val slotToken: Long?,
         val detectorRequested: Boolean,
         val prepareReport: String,
@@ -182,8 +183,10 @@ class VisDroneDetector(
         val gmcStartedNs = SystemClock.elapsedRealtimeNanos()
         var slotToken: Long? = null
         var prepareFailure: String? = null
+        var gmcFailure: String? = null
+        var resetTrackerBeforeUpdate = false
         var inputProbe = "inputFormat=${frame.pixelFormat}"
-        val gmcValidCount = when (frame.pixelFormat) {
+        val gmcValidCount = try { when (frame.pixelFormat) {
             PixelFormat.YUYV -> {
                 val plane = frame.planes.singleOrNull()
                     ?: error("Packed YUYV frame must contain exactly one plane")
@@ -266,10 +269,17 @@ class VisDroneDetector(
                 }
                 count
             }
+        } } catch (error: Throwable) {
+            VulkanYuvPreprocessor.resetGmcHistory()
+            resetTrackerBeforeUpdate = true
+            gmcFailure = error.message ?: error.javaClass.simpleName
+            gmcFlow.fill(0f)
+            0
         }
         val gmcWallMs = (SystemClock.elapsedRealtimeNanos() - gmcStartedNs) / 1_000_000.0
         val gmcTiming = VulkanYuvPreprocessor.gmcTimingInfo()
         val prepareReport = when {
+            gmcFailure != null -> "FAIL | GMC reset: $gmcFailure"
             !runNeuralInference -> "SKIPPED | detector cadence"
             prepareFailure != null -> "FAIL | Vulkan preprocessing: $prepareFailure"
             slotToken == null -> "SKIPPED | no free Vulkan preprocessing slot"
@@ -290,6 +300,7 @@ class VisDroneDetector(
             gmcValidCount = gmcValidCount,
             gmcWallMs = gmcWallMs,
             gmcTiming = gmcTiming,
+            resetTrackerBeforeUpdate = resetTrackerBeforeUpdate,
             slotToken = slotToken,
             detectorRequested = runNeuralInference,
             prepareReport = prepareReport,
@@ -383,6 +394,7 @@ class VisDroneDetector(
         }
         val yoloCandidates = trackerCandidates + recoveryCandidates
         val trackerStartedNs = SystemClock.elapsedRealtimeNanos()
+        if (prepared.resetTrackerBeforeUpdate) synchronized(trackerLock) { requireNotNull(tracker).reset() }
         val tracked = synchronized(trackerLock) {
             requireNotNull(tracker).update(
                 ptsNs = prepared.frameTimestampNs,
