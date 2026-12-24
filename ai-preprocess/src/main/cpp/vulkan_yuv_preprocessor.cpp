@@ -149,7 +149,7 @@ struct Runtime {
     VkDescriptorPool descriptorPool=VK_NULL_HANDLE;
     VkDescriptorSet descriptorSet=VK_NULL_HANDLE;
     Buffer input,output;
-    // GMC resources share this Runtime's device, queue, command buffer and fence.
+    // GMC owns one serialized execution context (separate pool/command/fence); its small result is copied per frame.
     VkShaderModule gmcLk32Shader=VK_NULL_HANDLE,gmcLk128Shader=VK_NULL_HANDLE;
     VkShaderModule gmcHalfShader=VK_NULL_HANDLE,gmcCornerShader=VK_NULL_HANDLE,gmcCompactShader=VK_NULL_HANDLE,gmcSortShader=VK_NULL_HANDLE,gmcSortLocalShader=VK_NULL_HANDLE,gmcSelectShader=VK_NULL_HANDLE,gmcPyrdownShader=VK_NULL_HANDLE,gmcScharrShader=VK_NULL_HANDLE,gmcLkShader=VK_NULL_HANDLE,gmcLkSubgroupShader=VK_NULL_HANDLE;
     VkDescriptorSetLayout gmcHalfDescriptorLayout=VK_NULL_HANDLE,gmcCornerDescriptorLayout=VK_NULL_HANDLE,gmcCompactDescriptorLayout=VK_NULL_HANDLE,gmcSortDescriptorLayout=VK_NULL_HANDLE,gmcSelectDescriptorLayout=VK_NULL_HANDLE,gmcPyrdownDescriptorLayout=VK_NULL_HANDLE,gmcScharrDescriptorLayout=VK_NULL_HANDLE,gmcLkDescriptorLayout=VK_NULL_HANDLE;
