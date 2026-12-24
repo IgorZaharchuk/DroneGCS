@@ -85,6 +85,56 @@ data class VideoColorMetadata(
             )
         }
 
+        /**
+         * UVC VS_COLORFORMAT values from the selected streaming format.
+         * The descriptor has no YCbCr quantization-range field, so limited range
+         * remains an explicit assumption even when colorimetry is present.
+         */
+        fun fromUvcColorMatching(
+            primaries: Int,
+            transfer: Int,
+            matrix: Int,
+        ): VideoColorMetadata {
+            if (primaries < 0 || transfer < 0 || matrix < 0) {
+                return fallback("uvc_color_matching_descriptor_unavailable_bt601_limited_assumption")
+            }
+            val standard = when (matrix) {
+                1 -> BT709
+                5, 6 -> BT601
+                2 -> null
+                else -> UNSUPPORTED
+            }
+            if (standard == null) {
+                return if (matrix == 2) {
+                    fallback("uvc_color_matching_matrix_unspecified_bt601_limited_assumption")
+                } else {
+                    VideoColorMetadata(UNSUPPORTED, false,
+                        "uvc_color_matching_unsupported_matrix_" + matrix + "_range_assumed_limited")
+                }
+            }
+            val expectedPrimaries = if (standard == BT709) setOf(1) else setOf(5, 6)
+            val expectedTransfer = if (standard == BT709) setOf(1) else setOf(6)
+            val primariesMismatch = primaries != 2 && primaries !in expectedPrimaries
+            val transferUnsupported = transfer != 2 && transfer !in expectedTransfer
+            if (primariesMismatch || transferUnsupported) {
+                return VideoColorMetadata(
+                    UNSUPPORTED,
+                    false,
+                    "uvc_color_matching_inconsistent_or_unsupported_primaries_" + primaries +
+                        "_transfer_" + transfer + "_matrix_" + matrix + "_range_assumed_limited",
+                )
+            }
+            val unspecified = primaries == 2 || transfer == 2
+            return VideoColorMetadata(
+                standard,
+                false,
+                "uvc_color_matching_descriptor_primaries_" + primaries +
+                    "_transfer_" + transfer + "_matrix_" + matrix +
+                    (if (unspecified) "_partial" else "") +
+                    "_range_assumed_limited",
+            )
+        }
+
         fun fallback(source: String): VideoColorMetadata =
             VideoColorMetadata(BT601, false, source)
     }
