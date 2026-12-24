@@ -9,7 +9,7 @@ import kotlin.math.roundToInt
 /**
  * Stride-aware YUV420 reader.
  *
- * Supports Android YUV_420_888 (three planes) and NV21 (one Y+VU plane).
+ * Supports Android YUV_420_888 (three planes) and packed UVC YUYV (one plane).
  * No Bitmap or packed intermediate image is created.
  */
 enum class YuvColorMatrix {
@@ -227,10 +227,6 @@ class Yuv420Reader(
             require(frame.width <= Int.MAX_VALUE / 2 &&
                 frame.planes[0].rowStride >= frame.width * 2) {
                 "YUYV rowStride must be at least width * 2"
-            }
-        } else {
-            require(frame.planes[0].rowStride >= frame.width) {
-                "Y plane rowStride must be at least the frame width"
             }
         }
     }
