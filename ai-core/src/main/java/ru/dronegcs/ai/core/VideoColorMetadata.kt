@@ -112,10 +112,14 @@ data class VideoColorMetadata(
                         "uvc_color_matching_unsupported_matrix_" + matrix + "_range_assumed_limited")
                 }
             }
-            val expectedPrimaries = if (standard == BT709) setOf(1) else setOf(5, 6)
-            val expectedTransfer = if (standard == BT709) setOf(1) else setOf(6)
-            val primariesMismatch = primaries != 2 && primaries !in expectedPrimaries
-            val transferUnsupported = transfer != 2 && transfer !in expectedTransfer
+            val primariesSupported = if (standard == BT709) {
+                primaries == 1
+            } else {
+                primaries == 5 || primaries == 6
+            }
+            val transferSupported = if (standard == BT709) transfer == 1 else transfer == 6
+            val primariesMismatch = primaries != 2 && !primariesSupported
+            val transferUnsupported = transfer != 2 && !transferSupported
             if (primariesMismatch || transferUnsupported) {
                 return VideoColorMetadata(
                     UNSUPPORTED,
