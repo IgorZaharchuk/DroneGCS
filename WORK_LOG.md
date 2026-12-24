@@ -2820,3 +2820,10 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Rechecked the UVC colorimetry code points instead of treating every BT.601-adjacent matrix as interchangeable. The mapper now accepts BT.709 (1/1/1) and SMPTE 170M (6/6/6), plus explicitly partial unspecified fields; BT.470-6 System B,G (5/5/5) is rejected rather than silently mapped to BT.601.
 - Added a unit test for that rejection. Unit tests remain unexecuted because this connected GitHub session cannot run the repository's Android/Gradle toolchain.
 - Confirmed upstream format descriptors are allocated with `calloc(1, sizeof(*format))`, so the new descriptor-present flag is zero for formats without a color descriptor.
+
+## 2026-12-25 — UVC clean-source patch anchor audit
+
+- Compared the patch templates against the pinned AUSBC/libuvc source at `09df386a46e6aef22e4a020105246b2c9805ed05`. Confirmed the raw callback constructor/capture anchors, UVC color parser switch, format descriptor field anchor, callback signature transition, and single selected-format negotiation anchor.
+- Found and fixed a real generator mismatch: the color metadata patch expected tab-indented callback code, while the preceding raw-callback patch emits space-indented code. The color patch now matches the exact emitted callback body, so the ordered preparation pipeline no longer stops at that anchor.
+- Fixed `patch_uvc_raw_callback.py` idempotency: it now recognizes the complete inserted block before counting the original anchor, preventing duplicate members/methods if the patch is re-applied to an already patched source tree.
+- The current validation is a remote source-anchor audit only. A clean checkout could not be cloned into this execution environment (DNS/network resolution for github.com is unavailable), and the GitHub connection does not expose a workflow-dispatch action. Therefore the patch scripts have not been executed against a clean filesystem and no NDK/Gradle compilation is claimed.
