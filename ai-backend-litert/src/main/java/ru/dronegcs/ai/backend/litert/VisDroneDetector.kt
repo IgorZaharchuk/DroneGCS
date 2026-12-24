@@ -362,8 +362,8 @@ class VisDroneDetector(
         } else null
         val decodeWallMs = (SystemClock.elapsedRealtimeNanos() - decodeStartedNs) / 1_000_000.0
         val p3StartedNs = SystemClock.elapsedRealtimeNanos()
-        val detectorCandidates = decoded?.trackerCandidates.orEmpty()
-        val p3Points = VisDroneYolo26Profile.p3SamplePoints(detectorCandidates)
+        val decodedCandidates = decoded?.trackerCandidates.orEmpty()
+        val p3Points = VisDroneYolo26Profile.p3SamplePoints(decodedCandidates)
         var p3Report = "SKIPPED"
         val p3Descriptors = if (detectorCandidates.isEmpty()) {
             FloatArray(0)
@@ -374,6 +374,7 @@ class VisDroneDetector(
             if (p3Report.startsWith("PASS | ")) features else FloatArray(0)
         }
         val p3WallMs = (SystemClock.elapsedRealtimeNanos() - p3StartedNs) / 1_000_000.0
+        val detectorCandidates = if (decodedCandidates.isEmpty() || p3Report.startsWith("PASS | ")) decodedCandidates else emptyList()
         val trackerCandidates = detectorCandidates.map {
             it.copy(box = prepared.crop.toSource(it.box,prepared.sourceRotationDegrees))
         }
