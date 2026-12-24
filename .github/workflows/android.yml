@@ -10,9 +10,6 @@ concurrency:
   group: android-ci-${{ github.ref }}
   cancel-in-progress: false
 
-  group: android-ci-${{ github.ref }}
-  cancel-in-progress: false
-
 jobs:
   build:
     name: Build Production and Test Lab release APKs
