@@ -12,9 +12,9 @@ def edit(rel, transform):
         path.write_text(updated)
 
 def once(source, old, new, label):
-    count = source.count(old)
-    if count == 0 and new in source:
+    if new in source:
         return source
+    count = source.count(old)
     if count != 1:
         raise SystemExit(f"{label}: expected one anchor, found {count}")
     return source.replace(old, new)
