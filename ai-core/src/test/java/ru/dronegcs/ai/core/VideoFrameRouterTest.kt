@@ -24,6 +24,8 @@ class VideoFrameRouterTest {
         assertEquals(0, source.closeCount.get())
         assertEquals(1920, first!!.width)
         assertEquals(1080, second!!.height)
+        assertEquals(1L, first!!.sequenceNumber)
+        assertEquals(1L, second!!.sequenceNumber)
 
         first!!.close()
         assertEquals(0, source.closeCount.get())
