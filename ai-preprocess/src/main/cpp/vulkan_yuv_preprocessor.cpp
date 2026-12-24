@@ -517,6 +517,7 @@ bool createPresentationFrameResources(Runtime* r) {
 
 void invalidatePresentationSwapchain(Runtime* r) {
     if(!r || !r->device) return;
+    std::lock_guard<std::mutex> queueLock(r->queueSubmitMutex);
     vkDeviceWaitIdle(r->device);
     destroyPresentationFrameResources(r);
     if(r->presentationSwapchain) {
@@ -529,6 +530,7 @@ void invalidatePresentationSwapchain(Runtime* r) {
 }
 
 void destroyPresentation(Runtime* r) {
+    std::lock_guard<std::mutex> queueLock(r->queueSubmitMutex);
     if(r->device) vkDeviceWaitIdle(r->device);
     destroyPresentationFrameResources(r);
     if(r->presentationSwapchain && r->device) {
@@ -665,6 +667,7 @@ bool createPresentationSwapchain(Runtime* r,uint32_t requestedWidth,uint32_t req
         r->error=vkError("vkGetSwapchainImagesKHR(list)",vr);
         return false;
     }
+    std::unique_lock<std::mutex> queueLock(r->queueSubmitMutex);
     if(r->device) vkDeviceWaitIdle(r->device);
     destroyPresentationFrameResources(r);
     if(r->presentationSwapchain) vkDestroySwapchainKHR(r->device,r->presentationSwapchain,nullptr);
@@ -674,6 +677,7 @@ bool createPresentationSwapchain(Runtime* r,uint32_t requestedWidth,uint32_t req
     r->presentationExtent=extent;
     if(!createPresentationFrameResources(r)) {
         const std::string failure=r->error;
+        queueLock.unlock();
         invalidatePresentationSwapchain(r);
         r->error=failure;
         return false;
@@ -687,8 +691,10 @@ bool recreatePresentationSurface(Runtime* r) {
         if(r) r->error="Cannot recreate Android Surface without the retained window and Vulkan device";
         return false;
     }
-    vkDeviceWaitIdle(r->device);
-    destroyPresentationFrameResources(r);
+    {
+        std::lock_guard<std::mutex> queueLock(r->queueSubmitMutex);
+        vkDeviceWaitIdle(r->device);
+        destroyPresentationFrameResources(r);
     if(r->presentationSwapchain) {
         vkDestroySwapchainKHR(r->device,r->presentationSwapchain,nullptr);
         r->presentationSwapchain=VK_NULL_HANDLE;
@@ -699,6 +705,7 @@ bool recreatePresentationSurface(Runtime* r) {
     if(r->presentationSurface) {
         vkDestroySurfaceKHR(r->instance,r->presentationSurface,nullptr);
         r->presentationSurface=VK_NULL_HANDLE;
+    }
     }
     VkAndroidSurfaceCreateInfoKHR surfaceInfo{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
     surfaceInfo.window=r->presentationWindow;
