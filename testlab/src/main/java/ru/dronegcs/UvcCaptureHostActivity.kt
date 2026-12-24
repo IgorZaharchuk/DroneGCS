@@ -487,6 +487,7 @@ class UvcCaptureFragment : CameraFragment() {
     private var latestAiReport = "USB AI: waiting for frames…"
     @Volatile private var aiFrameProcessor: SharedAiPipeline? = null
     private val videoFrameRouter = VideoFrameRouter()
+    private var displayFrameSubscription: AutoCloseable? = null
     private var aiFrameSubscription: AutoCloseable? = null
     @Volatile private var aiModelGeneration = 0
     private var aiClosePending = false
@@ -861,6 +862,11 @@ class UvcCaptureFragment : CameraFragment() {
         }
         root.addView(showDiagnosticsButton, showParams)
 
+        displayFrameSubscription?.close()
+        displayFrameSubscription = videoFrameRouter.subscribe { frame ->
+            val host = activity as? CameraAiTestActivity
+            if (host != null) host.offerExternalDisplayFrame(frame) else frame.close()
+        }
         return root
     }
 
@@ -950,6 +956,8 @@ class UvcCaptureFragment : CameraFragment() {
         (activity as? UvcCaptureHostActivity)?.let { AppFileLogger.log(it, "uvc_fragment_lifecycle", "state=cleared; captured_frames=${frameCount.get()}; ai_frames=${aiResultCount.get()}") }
         (getCurrentCamera() as? CameraUVC)?.setRawFrameCallback(null)
         stopUsbAiProcessor()
+        displayFrameSubscription?.close()
+        displayFrameSubscription = null
         videoFrameRouter.close()
         super.clear()
     }
