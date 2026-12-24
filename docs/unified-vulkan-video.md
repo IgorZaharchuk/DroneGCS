@@ -94,3 +94,44 @@ Consequences for implementation:
 4. Keep current compute preprocessing stable while the Vulkan presentation proof is developed.
 5. Treat the advertised AHardwareBuffer extension as capability discovery only, not proof of import support.
 
+## End-to-end unified frame pipeline (agreed target, 2026-12-24)
+
+The target is one end-to-end frame path, not separate display and AI capture pipelines:
+
+`Source adapter → FrameEnvelope / bounded frame pool → Vulkan import or upload → shared GPU transforms → display + AI branches`.
+
+### Source adapters
+
+- **Video file:** one MediaCodec decode; decoded frame is shared by presentation and AI.
+- **CameraX:** adapt YUV_420_888 and, where proven, AHardwareBuffer/Image output.
+- **USB/UVC YUYV:** preserve packed 4:2:2 input and upload/consume directly in Vulkan; do not route through NV21 or CPU RGB.
+- **USB/UVC MJPEG:** preserve MJPEG negotiation and decode support; use a hardware decoder only when the exact codec path is available and measured to be beneficial. Otherwise use a bounded supported decoder path.
+
+Adapters normalize metadata and ownership, not necessarily pixel storage. Each frame carries source identity, sequence/timestamps, dimensions, pixel format, plane offsets/strides, crop, rotation, color range/standard and a releasable buffer handle. Avoid copying merely to make all sources look identical.
+
+### Vulkan frame graph
+
+1. Import a compatible HardwareBuffer or upload source planes through a bounded staging pool.
+2. Perform required YUV conversion, crop, rotation and scaling on GPU.
+3. Produce the presentation image and the model input tensor from the same source frame. Prefer a fused/shared-read pass when it is correct and faster; retain separate GPU passes if fusion costs more synchronization or memory traffic.
+4. Composite overlays and present through the Android Vulkan swapchain.
+5. Send the AI tensor through the established single-copy FastRPC boundary to Qualcomm HTP.
+
+Vulkan is the GPU path for both AI preprocessing and on-screen rendering. Do not introduce a CPU Bitmap/RGB intermediate. Zero-copy is a per-adapter capability claim and requires verified import, synchronization, lifetime and device measurements.
+
+### AI and tracking chain
+
+- **YOLO26 / VisDrone W8A8:** preserve the current model contract, preprocessing geometry, HTP backend and output decoding. Detector scheduling is independent of display; initial target remains 5–10 Hz with latest-frame replacement.
+- **GMC + Rust tracker:** consume timestamped frame/feature data independently of detector cadence; initial target remains 15–20 Hz. Keep the existing 128-point GMC configuration unless a separately measured change is approved.
+- **Target following:** build on the existing tracker identity and tap-to-select contract; define loss/reacquisition and output geometry without creating a duplicate tracker.
+- **Segmentation:** reserve a typed module interface and capability/state contract; implementation initially reports `NOT_IMPLEMENTED`.
+- **Obstacle assessment:** reserve interfaces for obstacle regions/free-space/risk and confidence; initially advisory/disabled, not flight control.
+- Preserve source VisDrone subclass/history metadata alongside canonical tracker grouping.
+
+### Bounded execution, not one thread per feature
+
+Use a small number of execution domains and bounded queues. Capture must never wait for AI; presentation must consume the newest suitable frame; detector replaces stale pending work; tracker advances between detector runs. Segmentation and obstacle assessment are scheduled workloads within the perception execution domain unless profiling proves a separate executor is necessary. MAVLink I/O remains isolated from image processing; telemetry/logging reuse existing diagnostics and ZIP infrastructure.
+
+### Cutover requirement
+
+The final video path has one Vulkan presentation and preprocessing backend for file, CameraX and UVC. GLES is not a fallback or parallel renderer in the target. Replace it only as part of the working Vulkan cutover so the application does not lose live video. No separate Vulkan test screen is required; the user will validate with real video sources and the existing diagnostics. This target does not claim that the renderer/adapters are already implemented.
