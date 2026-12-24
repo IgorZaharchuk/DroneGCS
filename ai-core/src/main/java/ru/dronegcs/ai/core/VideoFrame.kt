@@ -19,6 +19,12 @@ interface VideoFrame : AutoCloseable {
     val receivedAtNs: Long get() = 0L
     /** Clockwise rotation needed to display the source frame upright. */
     val rotationDegrees: Int get() = 0
+    /** 0 = BT.601, 1 = BT.709; unknown sources retain the documented BT.601 fallback. */
+    val colorStandard: Int get() = 0
+    /** True for full-range YCbCr; false for limited range. */
+    val fullRange: Boolean get() = false
+    /** Origin of color metadata or the explicit fallback assumption. */
+    val colorMetadataSource: String get() = "fallback_bt601_limited"
     val planes: List<FramePlane>
 
     override fun close()
