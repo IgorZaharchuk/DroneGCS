@@ -633,25 +633,16 @@ class UvcCaptureFragment : CameraFragment() {
             }
 
             // Native preview memory is valid only until this callback returns.
-            // Copy synchronously into a bounded, Kotlin-owned direct-buffer pool.
-            aiFrameProcessor?.let { processor ->
-                // Use the callback-arrival monotonic clock for cadence. The UVC
-                // library timestamp is diagnostic-only because its clock domain
-                // and zero/reset behaviour are not part of our contract.
-                if (processor.shouldAcceptFrame(callbackStartedNanos)) {
-                    cvGateAcceptedCount.incrementAndGet()
-                    val frame = aiRawFrameBufferPool.acquire(
-                        data, actualBytes, width, height, callbackStartedNanos, callbackStartedNanos
-                    )
-                    if (frame == null) {
-                        cvBufferAcquireFailedCount.incrementAndGet()
-                    } else {
-                        cvSubmittedCount.incrementAndGet()
-                        videoFrameRouter.publish(frame)
-                    }
-                } else {
-                    cvGateRejectedCount.incrementAndGet()
-                }
+            // Copy every captured frame into the bounded, Kotlin-owned pool before returning.
+            // AI cadence is applied by its router subscriber, not by the source callback.
+            val frame = aiRawFrameBufferPool.acquire(
+                data, actualBytes, width, height, callbackStartedNanos, callbackStartedNanos
+            )
+            if (frame == null) {
+                cvBufferAcquireFailedCount.incrementAndGet()
+            } else {
+                cvSubmittedCount.incrementAndGet()
+                videoFrameRouter.publish(frame)
             }
 
             val frameNowNanos = SystemClock.elapsedRealtimeNanos()
@@ -1168,7 +1159,15 @@ class UvcCaptureFragment : CameraFragment() {
         )
         aiFrameProcessor = pipeline
         aiFrameSubscription?.close()
-        aiFrameSubscription = videoFrameRouter.subscribe { pipeline.submitAccepted(it) }
+        aiFrameSubscription = videoFrameRouter.subscribe { frame ->
+            if (pipeline.shouldAcceptFrame(frame.timestampNs)) {
+                cvGateAcceptedCount.incrementAndGet()
+                pipeline.submitAccepted(frame)
+            } else {
+                cvGateRejectedCount.incrementAndGet()
+                frame.close()
+            }
+        }
     }
 
     private fun copyDiagnosticsReport() {
