@@ -3,7 +3,6 @@ package ru.dronegcs.testlab
 import android.content.Context
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
-import android.os.SystemClock
 import ru.dronegcs.ai.core.PixelFormat
 import ru.dronegcs.ai.core.VideoFrame
 import java.nio.ByteBuffer
@@ -20,9 +19,6 @@ import javax.microedition.khronos.opengles.GL10
  */
 internal class VideoFileGlView(context: Context) : GLSurfaceView(context) {
     private val videoRenderer = Renderer()
-    @Volatile private var sourceWidth = 0
-    @Volatile private var sourceHeight = 0
-    @Volatile private var sourceRotation = 0
 
     init {
         setEGLContextClientVersion(2)
@@ -36,9 +32,6 @@ internal class VideoFileGlView(context: Context) : GLSurfaceView(context) {
             "Video renderer requires YUV_420_888, got ${frame.pixelFormat}"
         }
         require(frame.planes.size == 3) { "Video renderer requires three YUV planes" }
-        sourceWidth = frame.width
-        sourceHeight = frame.height
-        sourceRotation = ((frame.rotationDegrees % 360) + 360) % 360
         videoRenderer.setFrame(frame)
         requestRender()
     }
