@@ -26,22 +26,20 @@ class LatestVideoFrameSlot : AutoCloseable {
 
     /** Takes ownership of [frame], even when the slot is already closed. */
     fun offer(frame: VideoFrame): Boolean {
-        val replaced: VideoFrame?
-        val accepted = synchronized(lock) {
+        val result = synchronized(lock) {
             if (closed) {
                 rejectedFrames.incrementAndGet()
-                replaced = null
-                false
+                false to null
             } else {
-                replaced = pending
+                val previous = pending
                 pending = frame
                 offeredFrames.incrementAndGet()
-                if (replaced != null) replacedFrames.incrementAndGet()
-                true
+                if (previous != null) replacedFrames.incrementAndGet()
+                true to previous
             }
         }
-        if (!accepted) frame.close() else replaced?.close()
-        return accepted
+        if (!result.first) frame.close() else result.second?.close()
+        return result.first
     }
 
     /** Transfers the current pending lease to the caller, or returns null. */
