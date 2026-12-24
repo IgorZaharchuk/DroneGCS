@@ -2168,3 +2168,22 @@ Validation:
 - Implemented: yes, source changes committed.
 - CI passed: pending.
 - Physical-device verified: no.
+
+## 2026-12-24 — unified Test Lab capture screen and Activity-owned AI pipeline
+
+Implemented on `feature/unified-capture-diagnostics`:
+- USB UVC fragment is now a source adapter: it owns USB permission/capture lifecycle, bounded YUYV buffer copies, and USB-specific capture telemetry only.
+- Removed the fragment-owned `VisDroneDetector`, `SharedAiPipeline`, cadence controller, detection overlay, and diagnostics panel.
+- Raw YUYV frames are submitted to `CameraAiTestActivity`'s single `SharedAiPipeline`; that same pipeline instance is used by CameraX and video-file sources on the active screen.
+- The Activity-owned cadence gate is the only AI admission gate for all three sources. Rejected USB frames are closed immediately; accepted frames are transferred to the shared processor.
+- The Activity's single detection overlay now renders USB, CameraX, and video results. USB uses stretch-to-preview mapping because the UVC preview is configured to fill the complete preview bounds with aspect-ratio adjustment disabled.
+- The single diagnostics panel now has common AI/runtime metrics plus a source section. USB reports device VID/PID, transport/negotiated mode, resolution, capture FPS, frame intervals/gaps, callback overhead, CPU and battery temperature, and buffer/gate counts. CameraX reports negotiated preview/analysis mode and Camera2 sensor metadata. Video reports file name, MediaCodec YUV path, PTS, decoder progress, playback position, cadence skips, and stale drops.
+- USB permission/disconnect/format-retry state is forwarded to the source section; the existing Retry action is retained. The common panel also owns model import, source switching, and diagnostics copy.
+- `frameProcessor` is volatile because the USB callback thread, CameraX analyzer, and video decoder executor read the Activity-owned reference.
+- Common AI result and lifecycle logs now use source IDs `usb_uvc`, `phone_camera`, and `video_file`; USB capture count is recorded independently from AI admission/submission.
+
+Validation:
+- Implemented: committed to PR #20 branch; static source inspection confirms one `SharedAiPipeline` construction site in `CameraAiTestActivity`, no USB-fragment pipeline construction, one visible diagnostics panel, and one visible detection overlay.
+- CI passed: no GitHub Actions run or check-run exists for the latest head; no CI pass is claimed.
+- Build: not run locally; this environment could not resolve github.com to clone the repository.
+- Physical-device verified: no. Fold 7 test is still required for USB frame delivery, overlay alignment, panel updates, USB reconnect/retry, and thermal/runtime stability.
