@@ -2555,3 +2555,27 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - CI/build: для HEAD `cebe7f24057d577d3460f19df722701233946fd6` запущен Android CI run #1580 (`51658898057`), статус `pending` на момент проверки. Предыдущий run #1579 для промежуточного HEAD отменён; compile success для текущего HEAD пока не подтверждён.
 - Physical Galaxy Z Fold 7 verification: не выполнялась и остаётся отложенной до завершения всех четырёх источников.
 - PR #22 остаётся Draft/unmerged; `main` не изменён.
+
+
+## 2026-12-24 — Production Vulkan Surface и swapchain
+
+**Branch:** `feature/unified-vulkan-video`, PR #22 Draft; `main` unchanged.
+
+### Implemented
+- В production `Runtime` добавлены владельцы `ANativeWindow`, `VkSurfaceKHR`, `VkSwapchainKHR`, список swapchain images, format и extent.
+- Добавлен JNI lifecycle: attach Android `Surface`, создание `VkAndroidSurfaceKHR` на существующем `VkInstance`, проверка present support выбранной COMPUTE+GRAPHICS queue family для конкретной Surface, запрос capabilities/formats и создание FIFO swapchain.
+- Добавлены корректное освобождение native-window reference, swapchain и surface при detach/runtime destruction.
+- `VulkanYuvPreprocessor` предоставляет Kotlin attach/detach API.
+- Существующая Test Lab source activity содержит SurfaceView за диагностическими overlay; callbacks подключают Surface к тому же production Vulkan runtime, не создавая отдельный Vulkan device.
+- Surface lifecycle callbacks выполняются через существующий camera executor, отдельный поток под renderer не добавлялся.
+
+### Точная граница готовности
+- Реализовано: production-device Android Surface attachment и swapchain creation/recreation/destroy.
+- Ещё не реализовано: swapchain image views/framebuffers, render pass/pipeline, acquire, command submission, YUV upload/conversion и `vkQueuePresentKHR`. Поэтому изображение пока не выводится; `SWAPCHAIN_READY` означает только успешную привязку Surface и создание swapchain.
+- Выбор physical device/queue family пока происходит до получения конкретной Surface; после attach выполняется проверка present support и явный отказ при несовместимости. Автоматический повторный выбор present-capable device/family ещё не реализован.
+- Реальные source frames ещё не подключены к display subscriber. MJPEG decode по-прежнему отсутствует.
+
+### Validation
+- Android CI/build для текущего набора изменений ожидает GitHub Actions; compile success не заявлять до завершения.
+- Galaxy Z Fold 7 физически не проверялся.
+- PR #22 Draft/unmerged; `main` unchanged.
