@@ -74,3 +74,23 @@ Compare equivalent resolution, format, scene, thermal state and workload. A nego
 ## Safety and scope
 
 This work changes video transport and scheduling only. It must not bypass ArduPilot's safety loop or introduce autonomous motor control. RC remains the pilot's primary control path; Guided authorization remains a separate explicit gate.
+
+## Existing-code audit (2026-12-24)
+
+The current native Vulkan runtime is a compute runtime, not a presentation runtime:
+
+- It creates a Vulkan 1.0 instance without enabling Android surface extensions.
+- Physical-device selection prefers a compute-only queue family; the selected device queue is created for compute work.
+- No `VK_KHR_android_surface`, `VK_KHR_surface` or `VK_KHR_swapchain` enablement, Android surface creation, surface capability query or swapchain lifecycle exists in this runtime.
+- The YUV preprocessor reports whether the Android HardwareBuffer external-memory extension is advertised, but the inspected path does not call `vkGetAndroidHardwareBufferPropertiesANDROID` or import a camera/decoder HardwareBuffer into a Vulkan image.
+- Existing Vulkan preprocessing uploads source plane data and produces the CHW FP32 path; it is not currently a shared display+AI pass.
+- PR #21's file renderer is GLES2 and remains a temporary display baseline.
+
+Consequences for implementation:
+
+1. Do not extend the compute-only singleton in place in a way that changes queue selection or synchronization for the existing HTP/GMC path.
+2. Introduce a presentation-capable runtime with graphics+compute and present support, or deliberately design a shared device with explicit queue-family ownership and independent command pools.
+3. Validate extension availability and surface support before creating the device; presentation queue support is surface-specific.
+4. Keep current compute preprocessing stable while the Vulkan presentation proof is developed.
+5. Treat the advertised AHardwareBuffer extension as capability discovery only, not proof of import support.
+
