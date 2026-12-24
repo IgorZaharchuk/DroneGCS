@@ -177,3 +177,17 @@ This section supersedes stale source-boundary statements above where they confli
 - The agreed first viable upload path may use a bounded staging pool. Do not claim zero-copy until import, synchronization, buffer lifetime and device behavior are proven.
 
 The current implementation priority is presentation on the production Vulkan device, then actual shared-frame display, then MediaCodec, CameraX, UVC YUYV and UVC MJPEG migration. AI scheduler changes remain deferred.
+
+## Production Surface attachment milestone (2026-12-24)
+
+The Test Lab source activity now owns a real Android `SurfaceView` for the unified video display target. Its holder lifecycle is forwarded to the existing `VulkanYuvPreprocessor` runtime; it does not instantiate a second Vulkan device.
+
+The native production runtime now:
+- obtains an `ANativeWindow` from the Android `Surface`;
+- creates `VkSurfaceKHR` from its existing `VkInstance`;
+- queries present support for the already-selected COMPUTE+GRAPHICS queue family against that exact surface;
+- queries surface capabilities and formats, chooses a supported color format/composite-alpha mode, and creates a FIFO swapchain;
+- stores swapchain images and the drawable extent;
+- destroys/recreates swapchain and surface resources on surface changes and releases the retained native window on detach/shutdown.
+
+**Boundary:** this is a real production-device Surface + swapchain attachment, not yet frame presentation. There is no swapchain image view/framebuffer/render pass, acquire, GPU draw/convert, queue submit or `vkQueuePresentKHR` call yet. The activity logs `SWAPCHAIN_READY` only when attachment and swapchain creation succeed; it must not be interpreted as displayed video. The selected queue family is validated for the concrete surface; if it is not present-capable, attachment fails explicitly rather than silently creating another device.
