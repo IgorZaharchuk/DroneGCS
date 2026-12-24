@@ -162,7 +162,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         AppFileLogger.beginTrackHistorySession(this)
         AppFileLogger.log(this, "capture_ai_lifecycle", "state=created; source=${if (selectedVideoUri == null) "phone_camera" else "video_file"}; model=VisDrone-10-class")
 
-        // Video display is intentionally disabled until the unified Vulkan path is complete.
+        // One Vulkan SurfaceView receives the newest shared source frame; AI keeps its independent cadence.
         statusView = TextView(this).apply {
             text = "Phone camera AI test\nImport the verified VisDrone model from the Test Lab home screen…"
             setTextColor(Color.WHITE)
@@ -605,7 +605,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     /** Start paced YUV decoding only after the persistent HTP/GPU session is ready. */
     private fun beginVideoPlayback(uri: Uri) {
         if (!fileSourceActive || !detectorReady || !videoPlaybackStarted.compareAndSet(false, true)) return
-        AppFileLogger.log(this, "video_file_common_capture_start", "source=${uri.lastPathSegment}; display=DISABLED; ai_processor=LatestFrameProcessor; cadence=adaptive")
+        AppFileLogger.log(this, "video_file_common_capture_start", "source=${uri.lastPathSegment}; display=VulkanLatestFrameSlot; ai_processor=LatestFrameProcessor; cadence=adaptive")
         fileSourceExecutor.execute {
             try {
                 VirtualVideoSource(this, uri).use { source ->
