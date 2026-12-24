@@ -19,6 +19,8 @@
 #include "vulkan_gmc_lk_32_spv.h"
 #include "vulkan_gmc_lk_128_spv.h"
 #include "vulkan_gmc_lk_subgroup_spv.h"
+#include "vulkan_video_vertex_spv.h"
+#include "vulkan_video_fragment_spv.h"
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -70,6 +72,8 @@ struct Params {
 };
 static_assert(sizeof(Params)==88, "Vulkan push constant layout mismatch");
 
+struct PresentationParams { int32_t width,height,yStride,yPixelStride,uStride,uPixelStride,vStride,vPixelStride; int32_t yOffset,uOffset,vOffset,packedStride,packedOffset,packedYuyv,colorStandard,fullRange; };
+static_assert(sizeof(PresentationParams)==64, "Video presentation push-constant layout mismatch");
 struct PresentationImageResources {
     VkImageView view=VK_NULL_HANDLE;
     VkFramebuffer framebuffer=VK_NULL_HANDLE;
@@ -98,6 +102,13 @@ struct Runtime {
     VkFormat presentationFormat=VK_FORMAT_UNDEFINED;
     VkExtent2D presentationExtent{};
     VkRenderPass presentationRenderPass=VK_NULL_HANDLE;
+    VkShaderModule presentationVertexShader=VK_NULL_HANDLE,presentationFragmentShader=VK_NULL_HANDLE;
+    VkDescriptorSetLayout presentationDescriptorLayout=VK_NULL_HANDLE;
+    VkPipelineLayout presentationPipelineLayout=VK_NULL_HANDLE;
+    VkPipeline presentationPipeline=VK_NULL_HANDLE;
+    VkDescriptorPool presentationDescriptorPool=VK_NULL_HANDLE;
+    VkDescriptorSet presentationDescriptorSet=VK_NULL_HANDLE;
+    Buffer presentationSource;
     VkCommandPool presentationCommandPool=VK_NULL_HANDLE;
     VkSemaphore presentationImageAvailable=VK_NULL_HANDLE;
     VkFence presentationFence=VK_NULL_HANDLE;
@@ -146,6 +157,12 @@ struct Runtime {
         if(device) {
             vkDeviceWaitIdle(device);
             destroyPresentationFrameResources(this);
+            if(presentationPipeline) vkDestroyPipeline(device,presentationPipeline,nullptr);
+            if(presentationPipelineLayout) vkDestroyPipelineLayout(device,presentationPipelineLayout,nullptr);
+            if(presentationDescriptorPool) vkDestroyDescriptorPool(device,presentationDescriptorPool,nullptr);
+            if(presentationDescriptorLayout) vkDestroyDescriptorSetLayout(device,presentationDescriptorLayout,nullptr);
+            if(presentationVertexShader) vkDestroyShaderModule(device,presentationVertexShader,nullptr);
+            if(presentationFragmentShader) vkDestroyShaderModule(device,presentationFragmentShader,nullptr);
             if(presentationSwapchain) vkDestroySwapchainKHR(device,presentationSwapchain,nullptr);
             if(gmcHalfPipeline) vkDestroyPipeline(device,gmcHalfPipeline,nullptr);
             if(gmcCornerPipeline) vkDestroyPipeline(device,gmcCornerPipeline,nullptr);
@@ -199,7 +216,7 @@ struct Runtime {
                 if(b.handle) vkDestroyBuffer(device,b.handle,nullptr);
                 if(b.memory) vkFreeMemory(device,b.memory,nullptr);
             };
-            release(input); release(output);
+            release(input); release(output); release(presentationSource);
             release(gmcLuma); release(gmcHalf); release(gmcScores); release(gmcMaximum); release(gmcCandidates); release(gmcCandidateCount);
             release(gmcPyramid[0]); release(gmcPyramid[1]); release(gmcGradients[0]); release(gmcGradients[1]);
             release(gmcPoints[0]); release(gmcPoints[1]); release(gmcFlow);
@@ -239,6 +256,8 @@ bool hasDeviceExtension(VkPhysicalDevice physical,const char* name) {
     return false;
 }
 
+bool ensureBuffer(Runtime* r,Buffer* b,VkDeviceSize needed,VkBufferUsageFlags extraUsage);
+
 void destroyPresentationFrameResources(Runtime* r) {
     if(!r || !r->device) return;
     for(auto& frame:r->presentationFrames) {
@@ -267,6 +286,86 @@ void destroyPresentationFrameResources(Runtime* r) {
         r->presentationRenderPass=VK_NULL_HANDLE;
     }
     r->presentationFrames.clear();
+}
+
+bool createPresentationGraphicsPipeline(Runtime* r) {
+    if(!r->presentationVertexShader) {
+        VkShaderModuleCreateInfo shaderInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        shaderInfo.codeSize=sizeof(dronegcs::vulkan::VulkanVideoVertexSpirv);
+        shaderInfo.pCode=dronegcs::vulkan::VulkanVideoVertexSpirv;
+        VkResult vr=vkCreateShaderModule(r->device,&shaderInfo,nullptr,&r->presentationVertexShader);
+        if(vr!=VK_SUCCESS){r->error=vkError("vkCreateShaderModule(video vertex)",vr);return false;}
+        shaderInfo.codeSize=sizeof(dronegcs::vulkan::VulkanVideoFragmentSpirv);
+        shaderInfo.pCode=dronegcs::vulkan::VulkanVideoFragmentSpirv;
+        vr=vkCreateShaderModule(r->device,&shaderInfo,nullptr,&r->presentationFragmentShader);
+        if(vr!=VK_SUCCESS){r->error=vkError("vkCreateShaderModule(video fragment)",vr);return false;}
+    }
+    if(!r->presentationDescriptorLayout) {
+        VkDescriptorSetLayoutBinding binding{};
+        binding.binding=0; binding.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        binding.descriptorCount=1; binding.stageFlags=VK_SHADER_STAGE_FRAGMENT_BIT;
+        VkDescriptorSetLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        layoutInfo.bindingCount=1; layoutInfo.pBindings=&binding;
+        VkResult vr=vkCreateDescriptorSetLayout(r->device,&layoutInfo,nullptr,&r->presentationDescriptorLayout);
+        if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDescriptorSetLayout(video)",vr);return false;}
+        VkPushConstantRange push{}; push.stageFlags=VK_SHADER_STAGE_FRAGMENT_BIT; push.offset=0; push.size=sizeof(PresentationParams);
+        VkPipelineLayoutCreateInfo pipelineLayoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        pipelineLayoutInfo.setLayoutCount=1; pipelineLayoutInfo.pSetLayouts=&r->presentationDescriptorLayout;
+        pipelineLayoutInfo.pushConstantRangeCount=1; pipelineLayoutInfo.pPushConstantRanges=&push;
+        vr=vkCreatePipelineLayout(r->device,&pipelineLayoutInfo,nullptr,&r->presentationPipelineLayout);
+        if(vr!=VK_SUCCESS){r->error=vkError("vkCreatePipelineLayout(video)",vr);return false;}
+        VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1};
+        VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        poolInfo.maxSets=1; poolInfo.poolSizeCount=1; poolInfo.pPoolSizes=&poolSize;
+        vr=vkCreateDescriptorPool(r->device,&poolInfo,nullptr,&r->presentationDescriptorPool);
+        if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDescriptorPool(video)",vr);return false;}
+        VkDescriptorSetAllocateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        setInfo.descriptorPool=r->presentationDescriptorPool; setInfo.descriptorSetCount=1;
+        setInfo.pSetLayouts=&r->presentationDescriptorLayout;
+        vr=vkAllocateDescriptorSets(r->device,&setInfo,&r->presentationDescriptorSet);
+        if(vr!=VK_SUCCESS){r->error=vkError("vkAllocateDescriptorSets(video)",vr);return false;}
+        if(!ensureBuffer(r,&r->presentationSource,4))return false;
+        std::memset(r->presentationSource.mapped,0,4);
+        if(!flush(r,r->presentationSource))return false;
+        VkDescriptorBufferInfo bufferInfo{r->presentationSource.handle,0,r->presentationSource.size};
+        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        write.dstSet=r->presentationDescriptorSet; write.dstBinding=0; write.descriptorCount=1;
+        write.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; write.pBufferInfo=&bufferInfo;
+        vkUpdateDescriptorSets(r->device,1,&write,0,nullptr);
+    }
+    if(r->presentationPipeline) vkDestroyPipeline(r->device,r->presentationPipeline,nullptr);
+    VkPipelineShaderStageCreateInfo stages[2]{};
+    stages[0].sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[0].stage=VK_SHADER_STAGE_VERTEX_BIT; stages[0].module=r->presentationVertexShader; stages[0].pName="main";
+    stages[1].sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[1].stage=VK_SHADER_STAGE_FRAGMENT_BIT; stages[1].module=r->presentationFragmentShader; stages[1].pName="main";
+    VkPipelineVertexInputStateCreateInfo vertexInput{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    assembly.topology=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    viewport.viewportCount=1; viewport.scissorCount=1;
+    VkDynamicState dynamicStates[]={VK_DYNAMIC_STATE_VIEWPORT,VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    dynamic.dynamicStateCount=2; dynamic.pDynamicStates=dynamicStates;
+    VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    raster.polygonMode=VK_POLYGON_MODE_FILL; raster.cullMode=VK_CULL_MODE_NONE;
+    raster.frontFace=VK_FRONT_FACE_COUNTER_CLOCKWISE; raster.lineWidth=1.0f;
+    VkPipelineMultisampleStateCreateInfo multisample{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    multisample.rasterizationSamples=VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineColorBlendAttachmentState blendAttachment{};
+    blendAttachment.colorWriteMask=VK_COLOR_COMPONENT_R_BIT|VK_COLOR_COMPONENT_G_BIT|VK_COLOR_COMPONENT_B_BIT|VK_COLOR_COMPONENT_A_BIT;
+    VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    blend.attachmentCount=1; blend.pAttachments=&blendAttachment;
+    VkGraphicsPipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    pipelineInfo.stageCount=2; pipelineInfo.pStages=stages; pipelineInfo.pVertexInputState=&vertexInput;
+    pipelineInfo.pInputAssemblyState=&assembly; pipelineInfo.pViewportState=&viewport;
+    pipelineInfo.pRasterizationState=&raster; pipelineInfo.pMultisampleState=&multisample;
+    pipelineInfo.pColorBlendState=&blend; pipelineInfo.pDynamicState=&dynamic;
+    pipelineInfo.layout=r->presentationPipelineLayout; pipelineInfo.renderPass=r->presentationRenderPass;
+    pipelineInfo.subpass=0;
+    VkResult vr=vkCreateGraphicsPipelines(r->device,VK_NULL_HANDLE,1,&pipelineInfo,nullptr,&r->presentationPipeline);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateGraphicsPipelines(video)",vr);return false;}
+    return true;
 }
 
 bool createPresentationFrameResources(Runtime* r) {
@@ -315,6 +414,10 @@ bool createPresentationFrameResources(Runtime* r) {
     vr=vkCreateRenderPass(r->device,&renderPassInfo,nullptr,&r->presentationRenderPass);
     if(vr!=VK_SUCCESS) {
         r->error=vkError("vkCreateRenderPass(presentation)",vr);
+        destroyPresentationFrameResources(r);
+        return false;
+    }
+    if(!createPresentationGraphicsPipeline(r)) {
         destroyPresentationFrameResources(r);
         return false;
     }
