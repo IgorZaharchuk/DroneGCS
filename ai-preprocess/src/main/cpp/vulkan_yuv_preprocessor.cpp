@@ -138,6 +138,9 @@ struct Runtime {
     VkPipelineLayout gmcHalfPipelineLayout=VK_NULL_HANDLE,gmcCornerPipelineLayout=VK_NULL_HANDLE,gmcCompactPipelineLayout=VK_NULL_HANDLE,gmcSortPipelineLayout=VK_NULL_HANDLE,gmcSelectPipelineLayout=VK_NULL_HANDLE,gmcPyrdownPipelineLayout=VK_NULL_HANDLE,gmcScharrPipelineLayout=VK_NULL_HANDLE,gmcLkPipelineLayout=VK_NULL_HANDLE;
     VkPipeline gmcLk32Pipeline=VK_NULL_HANDLE,gmcLk128Pipeline=VK_NULL_HANDLE;
     VkPipeline gmcHalfPipeline=VK_NULL_HANDLE,gmcCornerPipeline=VK_NULL_HANDLE,gmcCompactPipeline=VK_NULL_HANDLE,gmcSortPipeline=VK_NULL_HANDLE,gmcSortLocalPipeline=VK_NULL_HANDLE,gmcSelectPipeline=VK_NULL_HANDLE,gmcPyrdownPipeline=VK_NULL_HANDLE,gmcScharrPipeline=VK_NULL_HANDLE,gmcLkPipeline=VK_NULL_HANDLE,gmcLkSubgroupPipeline=VK_NULL_HANDLE;
+    VkCommandPool gmcCommandPool=VK_NULL_HANDLE;
+    VkCommandBuffer gmcCommand=VK_NULL_HANDLE;
+    VkFence gmcFence=VK_NULL_HANDLE;
     VkDescriptorPool gmcDescriptorPool=VK_NULL_HANDLE;
     VkDescriptorSet gmcHalfDescriptorSet=VK_NULL_HANDLE,gmcCornerDescriptorSet=VK_NULL_HANDLE,gmcCompactDescriptorSet=VK_NULL_HANDLE,gmcSortDescriptorSet=VK_NULL_HANDLE,gmcSelectDescriptorSet=VK_NULL_HANDLE,gmcPyrdownDescriptorSet=VK_NULL_HANDLE,gmcScharrDescriptorSet=VK_NULL_HANDLE,gmcLkDescriptorSet=VK_NULL_HANDLE;
     Buffer gmcLuma,gmcHalf,gmcScores,gmcMaximum,gmcCandidates,gmcCandidateCount;
@@ -225,6 +228,8 @@ struct Runtime {
             release(gmcLuma); release(gmcHalf); release(gmcScores); release(gmcMaximum); release(gmcCandidates); release(gmcCandidateCount);
             release(gmcPyramid[0]); release(gmcPyramid[1]); release(gmcGradients[0]); release(gmcGradients[1]);
             release(gmcPoints[0]); release(gmcPoints[1]); release(gmcFlow);
+            if(gmcFence) vkDestroyFence(device,gmcFence,nullptr);
+            if(gmcCommandPool) vkDestroyCommandPool(device,gmcCommandPool,nullptr);
             if(fence) vkDestroyFence(device,fence,nullptr);
             if(commandPool) vkDestroyCommandPool(device,commandPool,nullptr);
             vkDestroyDevice(device,nullptr);
@@ -1080,8 +1085,24 @@ bool initGmc(Runtime* r) {
     r->gmcHalfDescriptorSet=gmcSets[0]; r->gmcCornerDescriptorSet=gmcSets[1]; r->gmcCompactDescriptorSet=gmcSets[2];
     r->gmcSortDescriptorSet=gmcSets[3]; r->gmcSelectDescriptorSet=gmcSets[4];
     r->gmcPyrdownDescriptorSet=gmcSets[5]; r->gmcScharrDescriptorSet=gmcSets[6]; r->gmcLkDescriptorSet=gmcSets[7];
-    r->gmcInitialized=true;
-    return true;
+    // GMC owns an independent command pool, command buffer and fence. The shared
+    // compute queue is still serialized only around vkQueueSubmit by queueSubmitMutex.
+    VkCommandPoolCreateInfo gmcPoolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+    gmcPoolInfo.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    gmcPoolInfo.queueFamilyIndex=r->queueFamily;
+    vr=vkCreateCommandPool(r->device,&gmcPoolInfo,nullptr,&r->gmcCommandPool);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateCommandPool(GMC)",vr);return false;}
+    VkCommandBufferAllocateInfo gmcCommandInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    gmcCommandInfo.commandPool=r->gmcCommandPool;
+    gmcCommandInfo.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    gmcCommandInfo.commandBufferCount=1;
+    vr=vkAllocateCommandBuffers(r->device,&gmcCommandInfo,&r->gmcCommand);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkAllocateCommandBuffers(GMC)",vr);return false;}
+    VkFenceCreateInfo gmcFenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    gmcFenceInfo.flags=VK_FENCE_CREATE_SIGNALED_BIT;
+    vr=vkCreateFence(r->device,&gmcFenceInfo,nullptr,&r->gmcFence);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateFence(GMC)",vr);return false;}
+    r->gmcInitialized=true;    return true;
 }
 Runtime* runtime() {
     if(gRuntime) return gRuntime;
@@ -1236,15 +1257,15 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     vkUpdateDescriptorSets(r->device,runLk?22:17,writes,0,nullptr);
     hostDescriptorsReady=std::chrono::steady_clock::now();
 
-    VkResult vr=vkWaitForFences(r->device,1,&r->fence,VK_TRUE,UINT64_MAX);
+    VkResult vr=vkWaitForFences(r->device,1,&r->gmcFence,VK_TRUE,UINT64_MAX);
     if(vr!=VK_SUCCESS){r->error=vkError("vkWaitForFences(GMC)",vr);return false;}
-    vr=vkResetFences(r->device,1,&r->fence);
+    vr=vkResetFences(r->device,1,&r->gmcFence);
     if(vr!=VK_SUCCESS){r->error=vkError("vkResetFences(GMC)",vr);return false;}
-    vr=vkResetCommandBuffer(r->command,0);
+    vr=vkResetCommandBuffer(r->gmcCommand,0);
     if(vr!=VK_SUCCESS){r->error=vkError("vkResetCommandBuffer(GMC)",vr);return false;}
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vr=vkBeginCommandBuffer(r->command,&begin);
+    vr=vkBeginCommandBuffer(r->gmcCommand,&begin);
     if(vr!=VK_SUCCESS){r->error=vkError("vkBeginCommandBuffer(GMC)",vr);return false;}
     hostCommandStart=std::chrono::steady_clock::now();
 
@@ -1258,11 +1279,11 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
         barrier.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
         barrier.buffer=hostBuffers[i]->handle; barrier.offset=0; barrier.size=hostBuffers[i]->size;
     }
-    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+    vkCmdPipelineBarrier(r->gmcCommand,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
         0,0,nullptr,hostCount,hostBarriers,0,nullptr);
     if(r->gmcTimestampPool){
-        vkCmdResetQueryPool(r->command,r->gmcTimestampPool,0,9);
-        vkCmdWriteTimestamp(r->command,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,r->gmcTimestampPool,0);
+        vkCmdResetQueryPool(r->gmcCommand,r->gmcTimestampPool,0,9);
+        vkCmdWriteTimestamp(r->gmcCommand,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,r->gmcTimestampPool,0);
     }
 
     VkBufferMemoryBarrier reuseBarriers[5]{};
@@ -1274,7 +1295,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
         barrier.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
         barrier.buffer=reuseBuffers[i]->handle; barrier.offset=0; barrier.size=reuseBuffers[i]->size;
     }
-    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_HOST_BIT,
+    vkCmdPipelineBarrier(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_HOST_BIT,
         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,5,reuseBarriers,0,nullptr);
     VkBufferMemoryBarrier candidateReuse[2]{};
     Buffer* candidateReuseBuffers[2]={&r->gmcCandidates,&r->gmcCandidateCount};
@@ -1287,10 +1308,10 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
         candidateReuse[i].buffer=candidateReuseBuffers[i]->handle;
         candidateReuse[i].offset=0; candidateReuse[i].size=candidateReuseBuffers[i]->size;
     }
-    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
+    vkCmdPipelineBarrier(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,nullptr,2,candidateReuse,0,nullptr);
-    vkCmdFillBuffer(r->command,r->gmcCandidates.handle,0,r->gmcCandidates.size,0u);
-    vkCmdFillBuffer(r->command,r->gmcCandidateCount.handle,0,sizeof(uint32_t),0u);
+    vkCmdFillBuffer(r->gmcCommand,r->gmcCandidates.handle,0,r->gmcCandidates.size,0u);
+    vkCmdFillBuffer(r->gmcCommand,r->gmcCandidateCount.handle,0,sizeof(uint32_t),0u);
     VkBufferMemoryBarrier candidateInit[2]{};
     Buffer* candidateInitBuffers[2]={&r->gmcCandidates,&r->gmcCandidateCount};
     for(int i=0;i<2;i++){
@@ -1302,9 +1323,9 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
         candidateInit[i].buffer=candidateInitBuffers[i]->handle;
         candidateInit[i].offset=0; candidateInit[i].size=candidateInitBuffers[i]->size;
     }
-    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+    vkCmdPipelineBarrier(r->gmcCommand,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
         0,0,nullptr,2,candidateInit,0,nullptr);
-    vkCmdFillBuffer(r->command,r->gmcFlow.handle,2000u*sizeof(float),1600u*sizeof(float),0u);
+    vkCmdFillBuffer(r->gmcCommand,r->gmcFlow.handle,2000u*sizeof(float),1600u*sizeof(float),0u);
     VkBufferMemoryBarrier flowMetricsInit{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
     flowMetricsInit.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
     flowMetricsInit.dstAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
@@ -1313,31 +1334,31 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     flowMetricsInit.buffer=r->gmcFlow.handle;
     flowMetricsInit.offset=2000u*sizeof(float);
     flowMetricsInit.size=1600u*sizeof(float);
-    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+    vkCmdPipelineBarrier(r->gmcCommand,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
         0,0,nullptr,1,&flowMetricsInit,0,nullptr);
 
     GmcHalfParams hp{width,height,rowStride,pixelStride,halfWidth,halfHeight,offsets[0]};
-    vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcHalfPipeline);
-    vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcHalfPipelineLayout,0,1,
+    vkCmdBindPipeline(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcHalfPipeline);
+    vkCmdBindDescriptorSets(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcHalfPipelineLayout,0,1,
         &r->gmcHalfDescriptorSet,0,nullptr);
-    vkCmdPushConstants(r->command,r->gmcHalfPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(hp),&hp);
-    vkCmdDispatch(r->command,(halfWidth+15)/16,(halfHeight+15)/16,1);
-    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,1);
+    vkCmdPushConstants(r->gmcCommand,r->gmcHalfPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(hp),&hp);
+    vkCmdDispatch(r->gmcCommand,(halfWidth+15)/16,(halfHeight+15)/16,1);
+    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,1);
 
     VkBufferMemoryBarrier pyramidReady{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
     pyramidReady.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT; pyramidReady.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
     pyramidReady.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; pyramidReady.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
     pyramidReady.buffer=pyramid.handle; pyramidReady.offset=0; pyramidReady.size=pyramid.size;
-    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+    vkCmdPipelineBarrier(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
         0,0,nullptr,1,&pyramidReady,0,nullptr);
 
     GmcCornerParams cp{halfWidth,halfHeight,halfWidth,offsets[0]};
-    vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcCornerPipeline);
-    vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcCornerPipelineLayout,0,1,
+    vkCmdBindPipeline(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcCornerPipeline);
+    vkCmdBindDescriptorSets(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcCornerPipelineLayout,0,1,
         &r->gmcCornerDescriptorSet,0,nullptr);
-    vkCmdPushConstants(r->command,r->gmcCornerPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(cp),&cp);
-    vkCmdDispatch(r->command,(halfWidth+15)/16,(halfHeight+15)/16,1);
-    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,2);
+    vkCmdPushConstants(r->gmcCommand,r->gmcCornerPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(cp),&cp);
+    vkCmdDispatch(r->gmcCommand,(halfWidth+15)/16,(halfHeight+15)/16,1);
+    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,2);
 
     VkBufferMemoryBarrier scoreBarriers[2]{};
     Buffer* scoreBuffers[2]={&r->gmcScores,&r->gmcMaximum};
@@ -1347,15 +1368,15 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
         barrier.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
         barrier.buffer=scoreBuffers[i]->handle; barrier.offset=0; barrier.size=scoreBuffers[i]->size;
     }
-    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+    vkCmdPipelineBarrier(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
         0,0,nullptr,2,scoreBarriers,0,nullptr);
-    vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcCompactPipeline);
-    vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcCompactPipelineLayout,0,1,
+    vkCmdBindPipeline(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcCompactPipeline);
+    vkCmdBindDescriptorSets(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcCompactPipelineLayout,0,1,
         &r->gmcCompactDescriptorSet,0,nullptr);
     GmcCompactParams compactParams{halfWidth,halfHeight,halfWidth};
-    vkCmdPushConstants(r->command,r->gmcCompactPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(compactParams),&compactParams);
-    vkCmdDispatch(r->command,(halfWidth+15)/16,(halfHeight+15)/16,1);
-    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,3);
+    vkCmdPushConstants(r->gmcCommand,r->gmcCompactPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(compactParams),&compactParams);
+    vkCmdDispatch(r->gmcCommand,(halfWidth+15)/16,(halfHeight+15)/16,1);
+    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,3);
 
     VkBufferMemoryBarrier compactReady{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
     compactReady.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT; compactReady.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
@@ -1363,92 +1384,92 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     compactReady.buffer=r->gmcCandidates.handle; compactReady.offset=0; compactReady.size=r->gmcCandidates.size;
     VkBufferMemoryBarrier countReady=compactReady; countReady.buffer=r->gmcCandidateCount.handle; countReady.size=r->gmcCandidateCount.size;
     VkBufferMemoryBarrier compactBarriers[2]={compactReady,countReady};
-    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,2,compactBarriers,0,nullptr);
+    vkCmdPipelineBarrier(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,2,compactBarriers,0,nullptr);
     uint32_t sortDispatchCount=0;
     VkBufferMemoryBarrier sortBarrier=compactReady;
     if(r->gmcSortMode==0){
-        vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipeline);
-        vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipelineLayout,0,1,&r->gmcSortDescriptorSet,0,nullptr);
+        vkCmdBindPipeline(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipeline);
+        vkCmdBindDescriptorSets(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipelineLayout,0,1,&r->gmcSortDescriptorSet,0,nullptr);
         for(uint32_t stageSize=2;stageSize<=32768u;stageSize<<=1u){
             for(uint32_t distance=stageSize>>1u;distance>0u;distance>>=1u){
                 GmcSortParams sp{stageSize,distance,1u};
-                vkCmdPushConstants(r->command,r->gmcSortPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(sp),&sp);
-                vkCmdDispatch(r->command,128,1,1);
+                vkCmdPushConstants(r->gmcCommand,r->gmcSortPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(sp),&sp);
+                vkCmdDispatch(r->gmcCommand,128,1,1);
         ++sortDispatchCount;
-                vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&sortBarrier,0,nullptr);
+                vkCmdPipelineBarrier(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&sortBarrier,0,nullptr);
             }
         }
     }else{
-        vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortLocalPipeline);
-        vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipelineLayout,0,1,&r->gmcSortDescriptorSet,0,nullptr);
+        vkCmdBindPipeline(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortLocalPipeline);
+        vkCmdBindDescriptorSets(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipelineLayout,0,1,&r->gmcSortDescriptorSet,0,nullptr);
         GmcSortLocalParams localSortParams{256u,1u,0u};
-        vkCmdPushConstants(r->command,r->gmcSortPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(localSortParams),&localSortParams);
-        vkCmdDispatch(r->command,128,1,1);
+        vkCmdPushConstants(r->gmcCommand,r->gmcSortPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(localSortParams),&localSortParams);
+        vkCmdDispatch(r->gmcCommand,128,1,1);
                 ++sortDispatchCount;
-        vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&sortBarrier,0,nullptr);
+        vkCmdPipelineBarrier(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&sortBarrier,0,nullptr);
 
         for(uint32_t stageSize=512u;stageSize<=32768u;stageSize<<=1u){
-            vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipeline);
-            vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipelineLayout,0,1,&r->gmcSortDescriptorSet,0,nullptr);
+            vkCmdBindPipeline(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipeline);
+            vkCmdBindDescriptorSets(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipelineLayout,0,1,&r->gmcSortDescriptorSet,0,nullptr);
             for(uint32_t distance=stageSize>>1u;distance>=256u;distance>>=1u){
                 GmcSortParams sp{stageSize,distance,1u};
-                vkCmdPushConstants(r->command,r->gmcSortPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(sp),&sp);
-                vkCmdDispatch(r->command,128,1,1);
+                vkCmdPushConstants(r->gmcCommand,r->gmcSortPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(sp),&sp);
+                vkCmdDispatch(r->gmcCommand,128,1,1);
                 ++sortDispatchCount;
-                vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&sortBarrier,0,nullptr);
+                vkCmdPipelineBarrier(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&sortBarrier,0,nullptr);
             }
-            vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortLocalPipeline);
-            vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipelineLayout,0,1,&r->gmcSortDescriptorSet,0,nullptr);
+            vkCmdBindPipeline(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortLocalPipeline);
+            vkCmdBindDescriptorSets(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipelineLayout,0,1,&r->gmcSortDescriptorSet,0,nullptr);
             localSortParams={stageSize,1u,1u};
-            vkCmdPushConstants(r->command,r->gmcSortPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(localSortParams),&localSortParams);
-            vkCmdDispatch(r->command,128,1,1);
+            vkCmdPushConstants(r->gmcCommand,r->gmcSortPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(localSortParams),&localSortParams);
+            vkCmdDispatch(r->gmcCommand,128,1,1);
                 ++sortDispatchCount;
-            vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&sortBarrier,0,nullptr);
+            vkCmdPipelineBarrier(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&sortBarrier,0,nullptr);
         }
     }
-    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,4);
-    vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSelectPipeline);
-    vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSelectPipelineLayout,0,1,&r->gmcSelectDescriptorSet,0,nullptr);
+    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,4);
+    vkCmdBindPipeline(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSelectPipeline);
+    vkCmdBindDescriptorSets(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSelectPipelineLayout,0,1,&r->gmcSelectDescriptorSet,0,nullptr);
     GmcSelectParams sp{halfWidth,halfHeight,32768};
-    vkCmdPushConstants(r->command,r->gmcSelectPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(sp),&sp);
-    vkCmdDispatch(r->command,2,1,1);
-    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,5);
+    vkCmdPushConstants(r->gmcCommand,r->gmcSelectPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(sp),&sp);
+    vkCmdDispatch(r->gmcCommand,2,1,1);
+    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,5);
     VkBufferMemoryBarrier selectedReady{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
     selectedReady.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT; selectedReady.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
     selectedReady.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; selectedReady.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
     selectedReady.buffer=r->gmcPoints[slot].handle; selectedReady.offset=0; selectedReady.size=r->gmcPoints[slot].size;
-    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&selectedReady,0,nullptr);
+    vkCmdPipelineBarrier(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&selectedReady,0,nullptr);
 
     uint32_t pyramidDispatchCount=0;
     for(int level=1;level<levels;level++){
         GmcPyrdownParams pp{widths[level-1],heights[level-1],widths[level],heights[level],
             offsets[level-1],offsets[level]};
-        vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcPyrdownPipeline);
-        vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcPyrdownPipelineLayout,0,1,
+        vkCmdBindPipeline(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcPyrdownPipeline);
+        vkCmdBindDescriptorSets(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcPyrdownPipelineLayout,0,1,
             &r->gmcPyrdownDescriptorSet,0,nullptr);
-        vkCmdPushConstants(r->command,r->gmcPyrdownPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(pp),&pp);
-        vkCmdDispatch(r->command,(widths[level]+15)/16,(heights[level]+15)/16,1);
+        vkCmdPushConstants(r->gmcCommand,r->gmcPyrdownPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(pp),&pp);
+        vkCmdDispatch(r->gmcCommand,(widths[level]+15)/16,(heights[level]+15)/16,1);
         ++pyramidDispatchCount;
         pyramidReady.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
         pyramidReady.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
-        vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        vkCmdPipelineBarrier(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             0,0,nullptr,1,&pyramidReady,0,nullptr);
     }
 
-    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,6);
+    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,6);
 
     uint32_t scharrDispatchCount=0;
     for(int level=0;level<levels;level++){
         GmcScharrParams sp{widths[level],heights[level],offsets[level],offsets[level]};
-        vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcScharrPipeline);
-        vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcScharrPipelineLayout,0,1,
+        vkCmdBindPipeline(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcScharrPipeline);
+        vkCmdBindDescriptorSets(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcScharrPipelineLayout,0,1,
             &r->gmcScharrDescriptorSet,0,nullptr);
-        vkCmdPushConstants(r->command,r->gmcScharrPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(sp),&sp);
-        vkCmdDispatch(r->command,(widths[level]+15)/16,(heights[level]+15)/16,1);
+        vkCmdPushConstants(r->gmcCommand,r->gmcScharrPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(sp),&sp);
+        vkCmdDispatch(r->gmcCommand,(widths[level]+15)/16,(heights[level]+15)/16,1);
         ++scharrDispatchCount;
     }
 
-    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,7);
+    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,7);
 
     uint32_t lkDispatchCount=0;
     uint32_t lkPointCount=0;
@@ -1461,46 +1482,46 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
             barrier.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
             barrier.buffer=previousBuffers[i]->handle; barrier.offset=0; barrier.size=previousBuffers[i]->size;
         }
-        vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        vkCmdPipelineBarrier(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             0,0,nullptr,3,previousBarriers,0,nullptr);
         GmcLkParams lp{};
         for(int level=0;level<levels;level++){
             lp.widths[level]=widths[level]; lp.heights[level]=heights[level]; lp.offsets[level]=offsets[level];
         }
         lp.levels=levels; lp.pointCount=r->gmcPointCounts[previousSlot]; lkPointCount=lp.pointCount; lp.tileCache=r->gmcLkTileMode; lp.vectorizedLoads=r->gmcLkVectorizedLoads; lp.earlyExitMode=r->gmcLkEarlyExit; lp.metricsEnabled=env->GetArrayLength(flowOutput)>=3600?1:0;
-        vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,
+        vkCmdBindPipeline(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,
             r->gmcLkMode==1?r->gmcLkSubgroupPipeline:(r->gmcLkWorkgroupSize==32?r->gmcLk32Pipeline:(r->gmcLkWorkgroupSize==128?r->gmcLk128Pipeline:r->gmcLkPipeline)));
-        vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcLkPipelineLayout,0,1,
+        vkCmdBindDescriptorSets(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcLkPipelineLayout,0,1,
             &r->gmcLkDescriptorSet,0,nullptr);
-        vkCmdPushConstants(r->command,r->gmcLkPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(lp),&lp);
+        vkCmdPushConstants(r->gmcCommand,r->gmcLkPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(lp),&lp);
         if(lp.pointCount>0){
-            vkCmdDispatch(r->command,lp.pointCount,1,1);
+            vkCmdDispatch(r->gmcCommand,lp.pointCount,1,1);
             ++lkDispatchCount;
         }
         VkBufferMemoryBarrier flowReady{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
         flowReady.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT; flowReady.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
         flowReady.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; flowReady.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
         flowReady.buffer=r->gmcFlow.handle; flowReady.offset=0; flowReady.size=r->gmcFlow.size;
-        vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
+        vkCmdPipelineBarrier(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
             0,0,nullptr,1,&flowReady,0,nullptr);
     }
 
-    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,8);
+    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,8);
     VkBufferMemoryBarrier hostRead{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
     hostRead.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT; hostRead.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
     hostRead.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; hostRead.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
     hostRead.buffer=r->gmcFlow.handle; hostRead.offset=0; hostRead.size=r->gmcFlow.size;
-    if(runLk) vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,1,&hostRead,0,nullptr);
-    vr=vkEndCommandBuffer(r->command);
+    if(runLk) vkCmdPipelineBarrier(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,1,&hostRead,0,nullptr);
+    vr=vkEndCommandBuffer(r->gmcCommand);
     if(vr!=VK_SUCCESS){r->error=vkError("vkEndCommandBuffer(GMC)",vr);return false;}
     hostCommandEnded=std::chrono::steady_clock::now();
-    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO}; submit.commandBufferCount=1; submit.pCommandBuffers=&r->command;
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO}; submit.commandBufferCount=1; submit.pCommandBuffers=&r->gmcCommand;
     {
         std::lock_guard<std::mutex> queueLock(r->queueSubmitMutex);
-        vr=vkQueueSubmit(r->queue,1,&submit,r->fence);
+        vr=vkQueueSubmit(r->queue,1,&submit,r->gmcFence);
     }
     if(vr!=VK_SUCCESS){r->error=vkError("vkQueueSubmit(GMC)",vr);return false;}
-    vr=vkWaitForFences(r->device,1,&r->fence,VK_TRUE,UINT64_MAX);
+    vr=vkWaitForFences(r->device,1,&r->gmcFence,VK_TRUE,UINT64_MAX);
     if(vr!=VK_SUCCESS){r->error=vkError("vkWaitForFences(GMC compute)",vr);return false;}
     hostFenceSignaled=std::chrono::steady_clock::now();
     if(r->gmcTimestampPool){
