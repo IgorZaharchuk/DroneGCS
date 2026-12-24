@@ -310,3 +310,12 @@ The Android camera layer does not access libuvc's opaque device handle or intern
 ### UVC colorimetry acceptance
 
 The current UVC mapper accepts the exact BT.709 tuple (primaries/transfer/matrix 1/1/1) and SMPTE 170M tuple (6/6/6), as well as explicitly partial tuples where primaries or transfer are unspecified (code 2) and the matrix identifies one of those standards. BT.470-6 System B,G (5/5/5), PQ, HLG and other unrecognized combinations are rejected as unsupported rather than being approximated as BT.601/BT.709. The descriptor does not carry quantization range; UVC limited range remains an explicit assumption.
+
+
+## Surface-aware physical-device selection (2026-12-25)
+
+When the initial Vulkan runtime is created from the Android Surface attach, the native path now creates VkSurfaceKHR immediately after VkInstance and before enumerating physical devices. Candidate GPUs are filtered against that exact Surface: each must have a COMPUTE+GRAPHICS family for the existing YUV/GMC work and at least one GRAPHICS queue family accepted by vkGetPhysicalDeviceSurfaceSupportKHR. The logical device requests the compute family and all graphics families; swapchain setup then selects the first present-capable candidate, preferring the compute family. Compute/GMC stay on their original family.
+
+The attach report includes surfaceAwarePhysicalSelection=yes|no. This flag is true only when the Surface was present during physical-device selection. If another native operation has already initialized a headless runtime, a later Surface attach cannot safely migrate the existing device and its resources; it can only select a present-capable family on that already-selected GPU, and the flag remains no. The Test Lab's Surface-first runtime ordering remains to be verified on Android.
+
+This change is source-implemented only. No Android/NDK build, validation-layer run, CI, or Fold 7 physical validation has been performed.
