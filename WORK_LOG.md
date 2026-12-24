@@ -2971,3 +2971,17 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Physical Galaxy Z Fold 7 verification: not performed.
 - No Vulkan mutex/resource changes have been made yet. gMutex, the shared compute command buffer/fence, descriptor sets and GMC buffers remain unchanged. The next step is explicit prepared-slot ownership assertions, followed by the two-slot Vulkan preprocessing resource split.
 - main unchanged.
+
+
+### Follow-up — enforce frame identity at the tracker boundary
+- VisDroneDetector now passes the router-assigned sequence with the source PTS into UltralyticsTrackerSession and returns the same sequence in InferenceResult.
+- UltralyticsTrackerSession rejects non-increasing non-zero sequence numbers and resets its sequence epoch when the tracker session is reset or closed.
+- Extended the JNI nativeUpdate ABI to carry the sequence into the Rust tracker. The Rust Tracker stores the last non-zero sequence, rejects repeats/out-of-order updates, and clears sequence state on reset. Existing Rust update() callers retain compatibility through a zero-sequence wrapper.
+- Added a Rust unit test for duplicate sequence rejection.
+- Static ABI review confirms Java declaration, Kotlin invocation and Rust JNI argument order all include sequenceNumber immediately after ptsNs.
+- Validation for these additional Kotlin/JNI/Rust changes is pending a fresh Android CI run; the already-running #51677682247 began before these follow-up commits and does not validate them.
+
+### Vulkan validation-layer audit
+- The production Vulkan instance creation currently enables only VK_KHR_surface and VK_KHR_android_surface. It does not enumerate/enable VK_LAYER_KHRONOS_validation, VK_EXT_debug_utils, or synchronization validation features.
+- Therefore synchronization validation is not currently active in Test Lab. Enabling it requires confirming the Android validation-layer package is available and adding a Test Lab-only opt-in before vkCreateInstance; do not assume the layer exists on the Fold 7 system image.
+- No Vulkan command pool, descriptor set, fence, or gMutex ownership changes have been made yet.
