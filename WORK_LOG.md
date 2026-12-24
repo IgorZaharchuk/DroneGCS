@@ -2148,7 +2148,7 @@ Validation:
 **Implemented on `fix/video-centering-remove-nv21-ai` (not merged)**
 - Centered the file VideoView in its FrameLayout using Gravity.CENTER and set a black background. Android's aspect-preserving VideoView measurement can now leave symmetric FIT_CENTER letterboxing rather than pinning the reduced SurfaceView at the top-left.
 - Removed the unused UVC NV21 buffer pool and VideoFrame wrapper; UVC AI remains on the direct packed YUYV path.
-- Removed NV21 from the AI PixelFormat contract and from the VisDrone detector dispatch.
+- Removed NV21 from active source/detector dispatch while retaining the generic `PixelFormat.NV21` + `Yuv420Reader` utility compatibility path (including tests).
 - Removed the unused scalar/NEON NV21 translation unit, its CMake inclusion, and the Kotlin/JNI NV21 preprocessing and reduced-copy HTP APIs.
 - Removed the NV21 shader read branch and YUV420-to-NV21 output/repack path. The Vulkan shader retains YUYV packed input and three-plane YUV420 input.
 - Replaced obsolete COCO/YOLO26n/NV21 architecture documentation with the current VisDrone/YUYV/YUV420/128-point GMC contract.
@@ -2158,3 +2158,8 @@ Validation:
 - CI passed: pending; no build result is claimed.
 - Physical-device verified: no; video centering and USB/camera/video input paths still require Fold 7 validation.
 - main unchanged; no PR merged.
+
+**Audit correction**
+- Restored the generic `PixelFormat.NV21` enum member because `Yuv420Reader` still deliberately supports NV21 and its tests exercise that layout. This does not re-enable NV21 on active AI sources or restore the removed NV21 Vulkan/HTP APIs.
+- GMC audit: the half-gray shader indexes luma as `y * rowStride + x * pixelStride`; the native YUYV JNI entry passes `pixelStride=2`, and the UVC frame adapter declares `rowStride=width*2, pixelStride=2`. This path is structurally correct; no YUYV chroma contamination is indicated by the inspected code.
+- File playback audit: the AI source does pace selected PTS against its own monotonic wall clock and drops frames over 250 ms late. However, that clock starts independently of MediaPlayer/VideoView, so it is not synchronized to the displayed playback clock. A shared MediaCodec decode feeding both display and AI remains the robust fix.
