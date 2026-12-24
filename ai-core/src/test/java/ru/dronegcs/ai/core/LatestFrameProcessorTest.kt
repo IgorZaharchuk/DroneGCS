@@ -297,6 +297,37 @@ class LatestFrameProcessorTest {
     }
 
     @Test
+    fun reportsThroughputFrameAgeAndIndependentStageOccupancy() {
+        val completed = CountDownLatch(1)
+        val diagnostics = AtomicReference<String>()
+        val detector = object : PipelinedDetector {
+            override val backendName = "pipeline-metrics-test"
+            override fun initialize() = Unit
+            override fun preprocess(frame: VideoFrame): PreparedAiFrame =
+                FakePreparedFrame(frame.timestampNs, frame.timestampNs)
+            override fun detectPrepared(frame: PreparedAiFrame) = InferenceResult(
+                frameTimestampNs = frame.frameTimestampNs,
+                inferenceStartedNs = frame.frameTimestampNs + 50_000_000L,
+                inferenceCompletedNs = frame.frameTimestampNs + 200_000_000L,
+                detections = emptyList(),
+                frameReceivedNs = frame.frameReceivedNs,
+            )
+            override fun close() = Unit
+        }
+        val processor = LatestFrameProcessor(
+            detector = detector,
+            onResult = { result -> diagnostics.set(result.diagnostics); completed.countDown() },
+        )
+        processor.submit(FakeFrame(1_000_000_000L))
+        assertTrue(completed.await(2, TimeUnit.SECONDS))
+        processor.close()
+        val report = requireNotNull(diagnostics.get())
+        assertTrue(report.contains("pipelineThroughputFps="))
+        assertTrue(report.contains("p95FrameAgeMs=200.00"))
+        assertTrue(report.contains("preprocessOccupancyPct="))
+        assertTrue(report.contains("inferenceOccupancyPct="))
+    }
+    @Test
     fun dropsSourceFramesBeforeGmcWhenAPreparedFrameIsWaitingForInference() {
         val preprocessCalls = Collections.synchronizedList(mutableListOf<Long>())
         val inferenceCalls = Collections.synchronizedList(mutableListOf<Long>())
@@ -380,8 +411,8 @@ class LatestFrameProcessorTest {
     }
     private class FakePreparedFrame(
         override val frameTimestampNs: Long,
+        override val frameReceivedNs: Long = 0L,
     ) : PreparedAiFrame {
-        override val frameReceivedNs = 0L
         override val sourceWidth = 2
         override val sourceHeight = 2
         override val sourceRotationDegrees = 0
