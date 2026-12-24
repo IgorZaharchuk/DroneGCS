@@ -1044,12 +1044,13 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         ((sensorOrientation - displayRotationDegrees) % 360 + 360) % 360
 
     override fun onDestroy() {
+        val sourceAtDestroy = captureSourceId
         fileSourceActive = false
         usbSourceActive = false
         stopUvcCapture()
         if (::videoView.isInitialized) videoView.stopPlayback()
         fileSourceExecutor.shutdownNow()
-        AppFileLogger.log(this, "capture_ai_lifecycle", "state=destroyed; source=$captureSourceId; captured_frames=${captureFrameCount.get()}; ai_frames=$receivedFrames")
+        AppFileLogger.log(this, "capture_ai_lifecycle", "state=destroyed; source=$sourceAtDestroy; captured_frames=${captureFrameCount.get()}; ai_frames=$receivedFrames")
         cameraPreviewUseCase = null
         cameraAnalysisUseCase = null
         cameraProvider?.unbindAll()
