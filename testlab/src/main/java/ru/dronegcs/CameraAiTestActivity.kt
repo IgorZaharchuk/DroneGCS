@@ -470,7 +470,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 }
                 AppFileLogger.log(this@CameraAiTestActivity, "${captureSourceId}_ai_init_stage", "stage=$stage")
                 runOnUiThread {
-                    statusView.text = "${if (selectedVideoUri == null) "Phone camera AI test" else "Video file AI test"}\n$stage…\n" +
+                    statusView.text = "COMMON AI PIPELINE · $captureSourceId\n$stage…\n" +
                         "$cameraModeDiagnostics\n" +
                         "Captured: ${captureFrameCount.get()} | acquired: ${acquiredFrameCount.get()} | " +
                         "submitted: ${submittedFrameCount.get()} | rejected: ${rejectedFrameCount.get()} | AI results: $receivedFrames"
@@ -626,7 +626,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 AppFileLogger.log(this@CameraAiTestActivity, "${captureSourceId}_ai_stopped", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
                 runOnUiThread {
                     detectionOverlay.setDetections(emptyList(), 0, 0, 0)
-                    statusView.text = "VisDrone / HTP / Vulkan stopped: ${error.message}\nRestart the phone-camera test to reinitialize the same hardware path."
+                    statusView.text = "Shared VisDrone / HTP / Vulkan pipeline stopped for $captureSourceId: ${error.message}\nReinitialize the capture source after correcting the reported error."
                 }
             },
             stopOnError = true,
@@ -924,18 +924,20 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                 "viewport=${previewView.width}x${previewView.height}; ae_fps=$requestedFpsRange; " +
                                 "timestamp_source=$cameraTimestampSource; rotation=$cameraDisplayRotationDegrees")
                         statusView.text =
-                            "Phone camera AI test\nVerified VisDrone model missing or HTP initialization failed. Import it from the Test Lab home screen.\n" +
+                            "COMMON AI PIPELINE · $captureSourceId\nVerified VisDrone W8A8 model missing or HTP initialization failed. Import it from this diagnostics panel.\n" +
                             "Requested 1920×1080; negotiated Preview=$actualPreviewSize, " +
                             "Analysis=$actualAnalysisSize; AE FPS range=$requestedFpsRange."
                     } catch (error: Exception) {
                         AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_bind_failed",
                             "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
                         statusView.text = "Camera bind failed: ${error.message}"
+                        sourceStatusView.text = cameraModeDiagnostics + "\nCamera bind failed: ${error.message}"
                     }
                 }
             } catch (error: Exception) {
                 AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_start_failed", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
                 statusView.text = "Camera start failed: ${error.message}"
+                sourceStatusView.text = cameraModeDiagnostics + "\nCamera start failed: ${error.message}"
             }
         }, ContextCompat.getMainExecutor(this))
     }
