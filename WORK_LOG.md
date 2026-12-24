@@ -2070,3 +2070,20 @@ Validation: implemented on feature branch; CI pending; Fold 7 verification pendi
 - **Correction implemented in PR #18:** removed the obsolete packed-NV21-to-AI callback. USB AI remains on the raw YUYV GPU preprocessing path; no NV21 AI fallback is introduced.
 - **CI-passed:** pending rerun for commit `823cdc1d06fa2a7c6f3943392724741dbebf8245`.
 - **Physical-device-verified:** pending.
+
+## 2026-12-24 — Per-result track history CSV
+
+Implemented on `feature/testlab-video-file-source` (PR #18, Draft; not merged):
+- Added `track-history.csv` to the existing Test Lab diagnostic ZIP when AppFileLogger recording is enabled.
+- Captures every completed AI result from phone camera, selected video file, and USB/UVC: source, sequence, source-frame timestamp, received/inference timestamps, detector-executed flag, frame dimensions, track ID, source/canonical class, label, confidence, pixel and normalized box coordinates, and source-class history.
+- Emits a frame-marker row when a result contains no detections, so gaps can be distinguished from absent samples.
+- CSV writes are serialized on the existing AppFileLogger executor; archive export waits for the same logger queue before copying the CSV. No new logger, ZIP, or export workflow was introduced.
+- Per-screen history is reset when the unified capture screen is created. CSV growth is bounded at 64 MiB.
+- No changes to CV/YOLO cadence, GMC point count, tracker association, model, or Production source sets.
+
+Validation status:
+- Implemented in code: commit `1c77a08845b25ed5ba03c952e6f993f8746cc8bc`.
+- CI: pending; no workflow run or combined status is visible yet for this commit.
+- Physical-device verification: not yet performed for CSV creation/content/archive inclusion.
+- PR #18 remains Draft and unmerged; `main` unchanged.
+
