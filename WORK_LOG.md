@@ -2927,3 +2927,24 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Source-level workflow checks confirm the patch script is now present in both py_compile and the cache key; prepare_uvc.sh invokes it after the raw callback patch.
 - The Android workflow is manual-only (workflow_dispatch). The available GitHub connection exposes workflow-run reads and failed-job reruns, but no workflow_dispatch action; no current-head Android/NDK build was started. No build pass is claimed.
 - Changes remain on feature/unified-vulkan-video / Draft PR #22; main is unchanged.
+
+## 2026-12-25 — Unify UVC with the host video-frame router
+
+### Audit finding and correction
+- Source audit found that CameraX and MediaCodec published into the CameraAiTestActivity router, while UVC still owned a second VideoFrameRouter and forwarded display leases through an extra subscription. Although both reached the same Vulkan renderer, this was not the agreed single fan-out point.
+- Moved router ownership to UvcCaptureHostActivity, the common host inherited by CameraAiTestActivity.
+- CameraX and MediaCodec continue publishing to that inherited router. UVC now publishes its decoded YUYV frames directly to the same router and registers its AI subscriber on that router. The host's existing display subscriber receives UVC frames directly; the extra UVC display-forwarding subscription and fragment-local router were removed.
+- The common host closes the router at activity destruction; the UVC fragment only unregisters its own AI subscription during teardown.
+
+### Static review
+- Confirmed one VideoFrameRouter() construction remains in the source host.
+- Confirmed CameraX, MediaCodec and UVC publish to / subscribe from the same inherited router.
+- Confirmed UVC no longer declares a local router or a display-forwarding subscription.
+- Existing Vulkan upload/draw path performs bounded staging-buffer upload, host-write to fragment-read barrier, fullscreen draw, acquire/submit/present; aspect-fit viewport and source rotation are present in source.
+- Surface-aware physical-device selection, queue-family selection and swapchain recovery remain source-reviewed only; live Surface timing and Vulkan synchronization still require Android/device validation.
+
+### Validation status
+- Android CI #1589 completed successfully for Production and Test Lab Release APKs on the temporary-trigger commit 93d15158634bdc2b3e7c34197caf2fc229b69a98. This run predates the shared-router correction and does not validate these latest Kotlin edits.
+- The shared-router correction is committed on this PR branch; a fresh Android CI run is required before claiming it compiles.
+- Physical Galaxy Z Fold 7 verification: not performed.
+- PR #22 remains Draft/unmerged; main unchanged.
