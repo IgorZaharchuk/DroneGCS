@@ -298,6 +298,8 @@ open class UvcCaptureHostActivity : FragmentActivity() {
 
     internal open fun onUvcFrameCaptured() {}
 
+    internal open fun onUvcSourceStopped() {}
+
     internal open fun submitUvcFrame(frame: VideoFrame, arrivalTimeNs: Long): Boolean {
         frame.close()
         return false
@@ -894,7 +896,10 @@ class UvcCaptureFragment : CameraFragment() {
     }
 
     override fun clear() {
-        (activity as? UvcCaptureHostActivity)?.let { AppFileLogger.log(it, "uvc_fragment_lifecycle", "state=cleared; captured_frames=${frameCount.get()}; ai_pipeline=activity_owned") }
+        (activity as? UvcCaptureHostActivity)?.let { host ->
+            AppFileLogger.log(host, "uvc_fragment_lifecycle", "state=cleared; captured_frames=${frameCount.get()}; ai_pipeline=activity_owned")
+            host.onUvcSourceStopped()
+        }
         (getCurrentCamera() as? CameraUVC)?.setRawFrameCallback(null)
         removePreviewDataCallBack(previewCallback)
         super.clear()
