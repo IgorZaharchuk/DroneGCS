@@ -2933,9 +2933,14 @@ jfloatArray flow) {
     const jlong capacity=env->GetDirectBufferCapacity(input);
     const uint64_t required=uint64_t(height-1)*uint64_t(rowStride)+uint64_t(width);
     if(!source||capacity<0||limit>capacity||required>uint64_t(limit-offset)||required>UINT32_MAX)return -1;
-    std::lock_guard<std::mutex> lock(gMutex);
-    Runtime* r=runtime();
-    if(!r)return -1;
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;
+    {
+        std::lock_guard<std::mutex> runtimeLock(gMutex);
+        r=runtime();
+        if(!r||!initGmc(r))return -1;
+    }
+    std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
     int selectedCount=0;
     if(!runGmcCornerPipeline(r,source+offset,static_cast<size_t>(limit-offset),
         width,height,rowStride,1,env,&selectedCount,flow)) {
@@ -2957,9 +2962,14 @@ jfloatArray flow) {
     const jlong capacity=env->GetDirectBufferCapacity(input);
     const uint64_t required=uint64_t(height-1)*uint64_t(rowStride)+uint64_t(width-1)*2u+1u;
     if(!source||capacity<0||limit>capacity||required>uint64_t(limit-offset)||required>UINT32_MAX)return -1;
-    std::lock_guard<std::mutex> lock(gMutex);
-    Runtime* r=runtime();
-    if(!r)return -1;
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;
+    {
+        std::lock_guard<std::mutex> runtimeLock(gMutex);
+        r=runtime();
+        if(!r||!initGmc(r))return -1;
+    }
+    std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
     int selectedCount=0;
     if(!runGmcCornerPipeline(r,source+offset,static_cast<size_t>(limit-offset),
         width,height,rowStride,2,env,&selectedCount,flow)) {
@@ -2973,13 +2983,16 @@ jfloatArray flow) {
 
 extern "C" JNIEXPORT void JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeResetGmcHistory(JNIEnv*,jobject) {
-    std::lock_guard<std::mutex> lock(gMutex);
-    if(!gRuntime)return;
-    gRuntime->gmcPreviousSlot=-1;
-    gRuntime->gmcPointCounts[0]=0;
-    gRuntime->gmcPointCounts[1]=0;
-    gRuntime->gmcLevelCounts[0]=0;
-    gRuntime->gmcLevelCounts[1]=0;
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;
+    { std::lock_guard<std::mutex> runtimeLock(gMutex); r=gRuntime; }
+    if(!r)return;
+    std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
+    r->gmcPreviousSlot=-1;
+    r->gmcPointCounts[0]=0;
+    r->gmcPointCounts[1]=0;
+    r->gmcLevelCounts[0]=0;
+    r->gmcLevelCounts[1]=0;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -2988,6 +3001,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcSortMode(JNIEnv
     std::lock_guard<std::mutex> lock(gMutex);
     Runtime* r=runtime();
     if(!r||!initGmc(r))return JNI_FALSE;
+    std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
     r->gmcSortMode=mode;
     r->gmcPreviousSlot=-1;
     r->gmcPointCounts[0]=r->gmcPointCounts[1]=0;
@@ -3015,6 +3029,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkTileMode(JNIE
     std::lock_guard<std::mutex> lock(gMutex);
     Runtime* r=runtime();
     if(!r||!initGmc(r))return JNI_FALSE;
+    std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
     r->gmcLkTileMode=mode;
     r->gmcPreviousSlot=-1;
     r->gmcPointCounts[0]=r->gmcPointCounts[1]=0;
@@ -3028,6 +3043,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkWorkgroupSize
     std::lock_guard<std::mutex> lock(gMutex);
     Runtime* r=runtime();
     if(!r||!initGmc(r))return JNI_FALSE;
+    std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
     r->gmcLkWorkgroupSize=size;
     r->gmcLkMode=0;
     r->gmcPreviousSlot=-1;
@@ -3041,6 +3057,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkVectorizedLoa
     std::lock_guard<std::mutex> lock(gMutex);
     Runtime* r=runtime();
     if(!r||!initGmc(r))return JNI_FALSE;
+    std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
     r->gmcLkVectorizedLoads=enabled?1:0;
     r->gmcPreviousSlot=-1;
     r->gmcPointCounts[0]=r->gmcPointCounts[1]=0;
@@ -3053,6 +3070,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkEarlyExit(JNI
     std::lock_guard<std::mutex> lock(gMutex);
     Runtime* r=runtime();
     if(!r||!initGmc(r))return JNI_FALSE;
+    std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
     r->gmcLkEarlyExit=enabled?1:0;
     r->gmcLkMode=0;
     r->gmcPreviousSlot=-1;
@@ -3064,18 +3082,22 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkEarlyExit(JNI
 extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv* env,jobject) {
     std::lock_guard<std::mutex> lock(gMutex);
-    const std::string timing=gRuntime?gRuntime->lastGmcGpuTimings:"gpuTimestamp=runtime-not-created";
+    if(!gRuntime)return env->NewStringUTF("gpuTimestamp=runtime-not-created");
+    std::lock_guard<std::mutex> gmcLock(gRuntime->gmcMutex);
+    const std::string timing=gRuntime->lastGmcGpuTimings;
     return env->NewStringUTF(timing.c_str());
 }
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcStatus(JNIEnv* env,jobject) {
     std::lock_guard<std::mutex> lock(gMutex);
+    if(!gRuntime)return env->NewStringUTF("NOT_INITIALIZED | Vulkan YUV Runtime has not been created");
+    std::lock_guard<std::mutex> gmcLock(gRuntime->gmcMutex);
     std::string status;
     if(!gRuntime) status="NOT_INITIALIZED | Vulkan YUV Runtime has not been created";
     else if(!gRuntime->gmcInitAttempted) status="NOT_INITIALIZED | GMC pipelines are lazy and have not been requested";
-    else if(!gRuntime->gmcInitialized) status="FAILED | "+gRuntime->error;
-    else if(!gRuntime->error.empty()) status="FAILED | "+gRuntime->error;
+    else if(!gRuntime->gmcInitialized) status="FAILED | "+gRuntime->gmcError;
+    else if(!gRuntime->gmcError.empty()) status="FAILED | "+gRuntime->gmcError;
     else status="READY | Vulkan GMC half-gray + GPU NMS + "+std::string(gRuntime->gmcSortMode==0?"reference bitonic":"fused-workgroup bitonic")+" top-128 + GPU pyramidal LK "+std::string(gRuntime->gmcLkMode==1?"subgroup arithmetic reductions":"shared-tree reductions")+" with shared 22x22 current-patch tile cache | lkWorkgroup="+std::to_string(gRuntime->gmcLkWorkgroupSize)+" | tileMode="+std::to_string(gRuntime->gmcLkTileMode)+" | vectorizedLoads="+std::to_string(gRuntime->gmcLkVectorizedLoads)+" | convergenceEarlyExit="+std::to_string(gRuntime->gmcLkEarlyExit)+" | subgroupSize="+std::to_string(gRuntime->gmcSubgroupSize)+" | no intermediate readback; compact flow plus optional Test Lab iteration counters | maxCandidates=32768 | maxSelected=128";
     return env->NewStringUTF(status.c_str());
 }
@@ -3816,7 +3838,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeVulkanDmaBufImportCap
                                     std::lock_guard<std::mutex> lock(gMutex);
                                     Runtime* vk = runtime();
                                     if (!vk) {
-                                        report = "FAIL | Vulkan runtime unavailable: " + (gRuntime ? gRuntime->error : std::string("initialization failed"));
+                                        report = "FAIL | Vulkan runtime unavailable: " + (gRuntime ? gRuntime->gmcError : std::string("initialization failed"));
                                     } else {
                                         uint32_t extensionCount = 0;
                                         VkResult vr = vkEnumerateDeviceExtensionProperties(vk->physical, nullptr, &extensionCount, nullptr);
