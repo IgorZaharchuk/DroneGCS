@@ -2395,3 +2395,27 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - CI/build: не запускались после этих изменений; успешная сборка не заявляется.
 - Physical Galaxy Z Fold 7 verification: не выполнялась и остаётся отложенной до полной миграции всех источников.
 - PR #22 остаётся Draft/unmerged; `main` не изменён.
+
+
+## 2026-12-24 — Единая точка fan-out для источников видео
+
+**Branch:** feature/unified-vulkan-video, PR #22 Draft; main unchanged.
+
+### Implemented
+- Добавлен ai-core/VideoFrameRouter.kt: один принятый source frame получает независимые reference-counted leases для каждого подписчика; исходный кадр закрывается после освобождения всех leases. Router не создаёт собственных потоков или неограниченных очередей.
+- Добавлены unit tests для двух потребителей, независимого lifetime, отказа потребителя, закрытия без подписчиков и unsubscribe.
+- CameraX ImageAnalysis, MediaCodec video-file source и UVC raw YUYV теперь передают принятые кадры через один и тот же router перед SharedAiPipeline. Существующие cadence gates и bounded latest-frame AI worker сохранены.
+- AUSBC UVC preview surface и detection overlay удалены. getCameraView() и getCameraViewContainer() возвращают null для offscreen capture; AspectRatioTextureView, IPreviewDataCallBack/NV21 callback и отдельный preview overlay больше не используются.
+- Добавлена явная диагностика неизвестного raw UVC pixel format; неизвестные форматы не маскируются под YUYV и не отправляются в AI.
+
+### Не завершено
+- Router — это общий ownership/fan-out слой, а не Vulkan renderer. Ни один subscriber ещё не выполняет Vulkan presentation.
+- UVC YUYV подключён. UVC MJPEG пока не подключён: текущий доступный raw callback не подтверждён как источник сжатых JPEG access units; старый NV21 preview callback удалён и как AI fallback не возвращён. При неподдерживаемом raw format приложение пишет NOT_IMPLEMENTED.
+- MediaCodec и CameraX уже используют общий router, но Vulkan image import/upload и общий GPU frame handle ещё не реализованы.
+- UVC offscreen capture остаётся на AUSBC capture engine; полный переход с AUSBC на собственный UVC transport/native source adapter не завершён.
+
+### Validation
+- Implemented: router, unit tests и подключения CameraX/file/UVC YUYV внесены в ветку.
+- CI/build: Android CI для актуальной серии изменений ещё выполняется/ожидает; успешная сборка и прохождение unit tests пока не подтверждены.
+- Physical Galaxy Z Fold 7 verification: не выполнялась по согласованному условию — только после полной миграции всех источников.
+- PR #22 остаётся Draft/unmerged; main не изменён.
