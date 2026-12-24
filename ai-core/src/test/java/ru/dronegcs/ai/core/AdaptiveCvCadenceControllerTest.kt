@@ -49,7 +49,7 @@ class AdaptiveCvCadenceControllerTest {
     }
 
     @Test
-    fun lossOfOneClassForcesImmediateDetectionEvenIfAnotherClassRemains() {
+    fun persistentLossOfOneClassForcesDetectionEvenIfAnotherClassRemains() {
         val cadence = AdaptiveCvCadenceController()
         val carAndPerson = mapOf(0 to setOf(10L), 1 to setOf(20L))
         cadence.onTrackingResult(1_000_000_000L, carAndPerson)
@@ -59,8 +59,11 @@ class AdaptiveCvCadenceControllerTest {
         assertFalse(cadence.shouldRunDetector(3_050_000_000L))
 
         cadence.onTrackingResult(3_100_000_000L, mapOf(0 to setOf(10L)))
+        assertTrue(cadence.isStableTracking()) // one-result grace
+        assertFalse(cadence.shouldRunDetector(3_100_000_000L))
+        cadence.onTrackingResult(3_166_666_667L, mapOf(0 to setOf(10L)))
         assertFalse(cadence.isStableTracking())
-        assertTrue(cadence.shouldRunDetector(3_100_000_000L))
+        assertTrue(cadence.shouldRunDetector(3_200_000_000L))
     }
 
     @Test
