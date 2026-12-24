@@ -267,8 +267,18 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(0xB3000000.toInt())
             addView(panelHeader)
-            addView(statusView)
-            addView(sourceStatusView)
+            val diagnosticsContent = LinearLayout(this@CameraAiTestActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(statusView)
+                addView(sourceStatusView)
+            }
+            addView(android.widget.ScrollView(this@CameraAiTestActivity).apply {
+                isVerticalScrollBarEnabled = true
+                addView(diagnosticsContent)
+            }, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                (resources.displayMetrics.heightPixels * 0.62f).toInt()
+            ))
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
