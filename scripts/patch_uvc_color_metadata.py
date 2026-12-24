@@ -117,14 +117,14 @@ def patch_preview_cpp(s):
         "\t\tmNegotiatedColorPrimaries = -1;\n"
         "\t\tmNegotiatedTransferCharacteristics = -1;\n"
         "\t\tmNegotiatedMatrixCoefficients = -1;\n"
-        "\\t\\tif (result == UVC_SUCCESS && mDeviceHandle) {\\n"
-        "\\t\\t\\tuint8_t primaries = 0, transfer = 0, matrix = 0;\\n"
-        "\\t\\t\\tif (uvc_get_stream_color_matching(mDeviceHandle, &ctrl, &primaries, &transfer, &matrix) == UVC_SUCCESS) {\\n"
-        "\\t\\t\\t\\tmNegotiatedColorPrimaries = primaries;\\n"
-        "\\t\\t\\t\\tmNegotiatedTransferCharacteristics = transfer;\\n"
-        "\\t\\t\\t\\tmNegotiatedMatrixCoefficients = matrix;\\n"
-        "\\t\\t\\t}\\n"
-        "\\t\\t}\\n"
+        "\t\tif (result == UVC_SUCCESS && mDeviceHandle) {\n"
+        "\t\t\tuint8_t primaries = 0, transfer = 0, matrix = 0;\n"
+        "\t\t\tif (uvc_get_stream_color_matching(mDeviceHandle, &ctrl, &primaries, &transfer, &matrix) == UVC_SUCCESS) {\n"
+        "\t\t\t\tmNegotiatedColorPrimaries = primaries;\n"
+        "\t\t\t\tmNegotiatedTransferCharacteristics = transfer;\n"
+        "\t\t\t\tmNegotiatedMatrixCoefficients = matrix;\n"
+        "\t\t\t}\n"
+        "\t\t}\n"
     )
     s = once(s, negotiation, replacement, "UVCPreview selected format color metadata lookup")
 
