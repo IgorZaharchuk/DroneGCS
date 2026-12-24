@@ -10,9 +10,4 @@ enum class PixelFormat {
      * The callback-owned memory must be copied/retained before its callback returns.
      */
     YUYV,
-    /**
-     * Generic single-plane Y + interleaved VU layout for utility readers/tests.
-     * This remains supported by Yuv420Reader but is not emitted by active AI sources.
-     */
-    NV21,
 }
