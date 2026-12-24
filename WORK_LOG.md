@@ -2636,3 +2636,30 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - CI/build: не запускались; workflow ручные.
 - Physical Galaxy Z Fold 7 verification: не выполнялась.
 - PR #22 Draft/unmerged; `main` unchanged.
+
+
+## 2026-12-24 — Подготовка подключения shared frame к Vulkan presentation
+
+### Проверено по текущему коду
+- `VideoFrame` передаёт width/height, pixel format, timestamp, rotation и список прямых ByteBuffer-плоскостей с byte rowStride/pixelStride. Для YUV_420_888 это три плоскости; для UVC YUYV — одна packed plane.
+- `SharedVideoFrame` и `VideoFrameRouter` уже обеспечивают независимые leases для каждого consumer. Router синхронно вызывает подписчиков и сам не создаёт очередей/потоков; поэтому display consumer должен немедленно передавать lease в bounded latest-frame slot и освобождать заменённый кадр.
+- В activity пока зарегистрирован только AI subscriber. SurfaceView подключён к production Vulkan runtime, но display subscriber отсутствует.
+- Текущий presentation render pass очищает swapchain image. Он не читает source planes; JNI `presentClearFrame()` не принимает кадр и не является видеовыводом.
+
+### Следующая реализация — без второго конвейера
+1. Добавить один display subscriber к тому же `VideoFrameRouter`, что уже публикует кадры источников и обслуживает AI. Subscriber принимает только ownership lease, заменяет pending lease в bounded latest-frame slot и не блокирует source callback ожиданием GPU.
+2. Добавить JNI контракт кадра с явной проверкой формата/размеров/stride/position/limit и timestamp. Не передавать Java-объекты в native асинхронно после закрытия lease.
+3. На production Vulkan device добавить bounded staging/upload resources и GPU YUV sampling/conversion graphics pipeline. Для YUV_420_888 учитывать независимые rowStride/pixelStride и chroma layout; для YUYV — packed Y0-U-Y1-V. Не конвертировать в CPU RGB/Bitmap.
+4. Удерживать frame lease до завершения GPU чтения staging/upload источника, затем освобождать его; swapchain acquire/present остаётся non-blocking и не захватывает долгий compute `gMutex`.
+5. После этого включить общий display subscriber для MediaCodec, CameraX и UVC YUYV; UVC MJPEG подключать только после явного decode-to-common-frame адаптера.
+
+### Важные ограничения
+- Не копировать ByteBuffer в асинхронный JNI вызов и сразу закрывать lease: это создаст use-after-release для CameraX/UVC.
+- Не добавлять worker на каждый consumer и не создавать отдельный preview/render pipeline. Для display нужен bounded latest-frame slot; потеря промежуточных кадров допустима.
+- Не считать очередь/submit доказательством GPU overlap. При общей очереди порядок исполнения определяется Vulkan queue; не ждать HTP/GMC на CPU.
+
+### Validation
+- Это source inspection и фиксация следующего implementation contract; код GPU upload, sampling shader и display subscriber в этом шаге не добавлялись.
+- CI/build не запускались; workflow ручные.
+- Galaxy Z Fold 7 физически не проверялся.
+- PR #22 остаётся Draft/unmerged; `main` unchanged.
