@@ -2229,3 +2229,14 @@ Validation:
 - Implemented: documentation updated on `feature/vulkan-async-gmc-pipeline`; PR #19 remains Draft and unmerged.
 - CI passed: not yet checked for this documentation commit.
 - Physical-device verified: not applicable; no runtime behavior changed.
+
+
+### 2026-12-24 — Scheduler overhead budget
+
+- Added an explicit requirement that the worker runtime itself must not become a latency or CPU bottleneck.
+- Specified fixed long-lived workers, bounded/preallocated queues, compact immutable task messages, buffer leases instead of frame copies, event-driven wakeups, local lock domains and minimal queue hops.
+- Added scheduler-specific measurements: enqueue-to-start, dispatch/dependency delay, wakeup latency, queue depth, idle/busy ratio, lock/lease wait and CPU/context-switch cost where available.
+- Added an initial Fold 7 engineering guardrail of less than 1 ms p95 scheduler bookkeeping/handoff per frame/task-chain, explicitly marked as a target to validate rather than a measured result. Worker/queue additions must demonstrate end-to-end benefit.
+- Implemented: documentation only on `feature/vulkan-async-gmc-pipeline`; no runtime code changed.
+- CI passed: no run observed yet for this commit.
+- Physical-device verified: not applicable; performance budget remains to be measured on device.
