@@ -2257,3 +2257,51 @@ Audit Vulkan instance/device extensions, queue families, surface creation, swapc
 - CI passed: pending a new Actions run; run #1543 remains failed because it tested the previous workflow revision.
 - APK compilation: Production and Test Lab Release APK build steps passed in run #1543, but the complete workflow did not pass.
 - Physical Galaxy Z Fold 7 verification: not performed.
+
+## 2026-12-24 — Functional subsystem contracts added to unified architecture roadmap
+
+**Branch:** `feature/unified-vulkan-video` (PR #22, Draft; `main` unchanged).
+
+### Agreed architecture scope
+
+This extends the existing unified Vulkan/video and bounded-concurrency roadmap; it does not create a second worker plan or a separate journal.
+
+**Shared execution infrastructure — do not create one thread per feature**
+- Keep a small number of bounded execution domains for capture/presentation, perception workloads, flight/control I/O, and diagnostics/scheduling. Reuse these executors and queues across feature modules.
+- Each module exposes an explicit lifecycle, input/output contract, state, cancellation/stop behavior, timestamps, error reporting and diagnostics.
+- Use bounded queues, latest-frame replacement where freshness matters, explicit frame/buffer ownership, and no unbounded backlog.
+- Functional modules are not synonymous with threads. Segmentation, obstacle assessment and target-following logic must not each spawn their own worker by default.
+
+**Perception Engine**
+- Object detection: retain the existing VisDrone YOLO/HTP path and adaptive detector cadence.
+- GMC and visual tracking: retain the existing GPU GMC + Rust tracker path and current target-following foundation.
+- Segmentation: define a module contract for masks/classes/confidence and frame association; initial implementation state is `NOT_IMPLEMENTED`.
+- Obstacle assessment / avoidance perception: define a contract for obstacle regions, free-space/risk estimates and confidence; initial state is `NOT_IMPLEMENTED`. This is perception/advisory only, not autonomous motor control.
+- Target following: define target selection, identity continuity, loss/reacquisition and output geometry contracts; integrate the existing tracker rather than creating a duplicate tracking engine.
+
+**Flight Engine**
+- MAVLink: preserve and extend the existing transport/session boundary; define typed telemetry, command, heartbeat, link-state and capability interfaces. Do not create a parallel MAVLink stack.
+- Navigation: define position, route, waypoint and guidance-state contracts; initial state `NOT_IMPLEMENTED` where no implementation exists.
+- Mission Manager: define mission/task lifecycle and state transitions; initial state `NOT_IMPLEMENTED`.
+- Flight Guidance: consume perception/navigation outputs and produce bounded guidance requests through the existing ArduPilot/MAVLink boundary. No direct motor control; all actual flight commands remain subject to ArduPilot modes, pilot/RC authority and explicit safety gates.
+- Obstacle avoidance remains disabled/advisory until perception quality, command limits, failsafe behavior and physical validation are established.
+
+**Cross-cutting services**
+- Source Manager: own source selection/switching across video file, CameraX and UVC without duplicating capture workers.
+- Lifecycle/scheduler: coordinate start/stop, overload and thermal-aware cadence across existing execution domains; do not introduce a dedicated thread for every lifecycle or scheduling concern.
+- Telemetry/logging: reuse the existing diagnostics and ZIP export pipeline. Do not add a separate logger, archive or export path.
+
+### Implementation status and sequencing
+
+- These functional module contracts are roadmap/interface work only; segmentation, autonomous obstacle avoidance, navigation, mission management and new flight-guidance algorithms are **not implemented** by this journal entry.
+- Existing YOLO, GMC/Rust tracking and MAVLink code must be audited and reused before introducing replacements.
+- Implement contracts and state reporting first, then connect one subsystem at a time behind explicit capability/status flags. A stub must report `NOT_IMPLEMENTED` / `DISABLED`, never synthetic READY state or fabricated metrics.
+- Keep the existing unified Vulkan work in the same roadmap: real Vulkan presentation and shared file/CameraX/UVC input path; preserve YUYV and MJPEG; evaluate hardware decode/AHardwareBuffer import based on actual capability and measurements; bounded capture/presentation/detector/tracker/diagnostics scheduling; remove GLES only as part of the working Vulkan cutover, per the user's latest direction.
+- No separate Vulkan test UI or standalone feature-specific worker farm is to be added. Validate using the real video sources and the existing diagnostics/ZIP flow.
+
+### Validation
+
+- Implemented: this entry records the agreed architecture and scope only; no functional module code is claimed.
+- CI passed: not applicable to this documentation-only entry unless a workflow is run.
+- Physical Galaxy Z Fold 7 verified: no new verification is claimed.
+- `main` unchanged; PR #22 remains Draft and unmerged.
