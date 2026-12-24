@@ -282,3 +282,14 @@ UVC MJPEG transport does not require a separate Kotlin or MediaCodec decoder in 
 The Vulkan runtime now retains the requested Surface extent and can recreate an Android `VkSurfaceKHR` from its retained `ANativeWindow` after `VK_ERROR_SURFACE_LOST_KHR`, then revalidate present support and rebuild the swapchain and per-image resources on the existing device/queue family. Acquire-side `VK_SUBOPTIMAL_KHR` also triggers swapchain recreation. Test Lab retains the active Surface/dimensions and reattaches it after `RECREATE_REQUIRED`, covering out-of-date/suboptimal invalidation. The Kotlin reference is cleared immediately on Surface destruction.
 
 These recovery paths are source-implemented only. Device/driver behavior, lifecycle races and repeated resize/surface-loss recovery still require Android build and physical-device validation. No fallback queue/device is silently selected.
+
+
+## Per-frame YUV color metadata (2026-12-25)
+
+The common `VideoFrame` contract carries `colorStandard` (0=BT.601, 1=BT.709), `fullRange`, and `colorMetadataSource`. The reference-counted frame lease preserves these fields. The display subscriber passes them into both YUV420 and packed YUYV Vulkan presentation entry points.
+
+CameraX uses the wrapped Android `Image.dataSpace` when available (API 33+). MediaCodec file playback prefers the decoded `Image.dataSpace`, then falls back to the decoder output `MediaFormat` standard/range/transfer keys. UVC's current callback does not expose the UVC color-matching descriptor, so its BT.601 limited setting is explicitly labeled as an assumption, not reported hardware metadata.
+
+The current shader supports SDR BT.601/BT.709 and full/limited range. Unsupported standards (including BT.2020) and non-SDR transfer functions are marked with colorStandard=2 and rejected by native presentation validation rather than silently mis-converted. Unspecified/partial metadata uses an explicit BT.601 limited fallback, with provenance retained for diagnostics.
+
+This is source-implemented only. Unit tests, Android build/lint, GLSL validation, CI and device validation remain outstanding.
