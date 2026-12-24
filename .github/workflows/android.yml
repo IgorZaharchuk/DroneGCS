@@ -2,16 +2,14 @@ name: Android CI
 
 on:
   workflow_dispatch:
-  push:
-    branches: [feature/unified-vulkan-video]
-    paths:
-      - "ai-core/**"
-      - ".github/workflows/android.yml"
 
 permissions:
   contents: read
 
 concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: false
+
   group: android-ci-${{ github.ref }}
   cancel-in-progress: false
 
