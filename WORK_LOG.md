@@ -2765,3 +2765,24 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Source inspection confirms the pinned MJPEG-to-YUYV decode order and the raw callback's post-decode insertion point.
 - Static checks cover surface-lost branches, requested extent retention, acquire-suboptimal handling, and Kotlin reattach handling. No Android/NDK build, GLSL compile, CI, unit tests or Fold 7 physical validation were run.
 - Surface recreation is implemented but remains unverified on an Android device. Queue-family/device reselection after a present-support failure is not implemented; recovery explicitly rechecks the existing queue family and reports failure if it cannot present.
+
+
+## 2026-12-25 — Propagate source YUV color metadata into Vulkan presentation
+
+### Shared frame contract
+- Added `colorStandard`, `fullRange` and `colorMetadataSource` to `VideoFrame`. Existing producers remain source-compatible through explicit BT.601 limited fallback defaults.
+- Shared reference-counted leases forward all three fields unchanged. Added a unit test asserting BT.709/full-range metadata survives owner closure and independent display/AI leases.
+
+### Source adapters
+- CameraX reads the wrapped Android `Image.dataSpace` on API 33+ and maps BT.601/BT.709 plus full/limited range. Missing dataspace is explicitly logged as a BT.601 limited assumption.
+- MediaCodec file playback prefers decoded output `Image.dataSpace`; if absent, it uses the decoder output `MediaFormat` color standard/range/transfer keys (captured on `INFO_OUTPUT_FORMAT_CHANGED`). Metadata is attached to each shared frame and included in decode diagnostics.
+- UVC's current AUSBC/libuvc callback does not expose a dataspace/color-matching descriptor. It therefore carries BT.601 limited as an explicit assumption, with that provenance recorded in first-frame and periodic capture logs; this is not represented as hardware-reported metadata.
+
+### Shader compatibility boundary
+- The display subscriber now passes per-frame standard/range into both YUV420 and YUYV Vulkan presentation calls; the native shader already consumes these fields.
+- BT.2020 and non-SDR transfer metadata are marked `UNSUPPORTED` instead of silently converted using BT.601/BT.709 coefficients. Native validation rejects those frames until an HDR/BT.2020-capable shader is implemented.
+- Partial metadata preserves recognized fields and explicitly marks the BT.601 limited fallback for missing fields.
+
+### Validation
+- Static source checks verified frame contract/lease propagation, CameraX and MediaCodec metadata extraction, decoder output-format updates, UVC fallback provenance, display argument propagation, and native rejection of unsupported standards.
+- Added a SharedVideoFrame unit test for metadata propagation; tests have not been executed. Android/NDK build, lint, CI and physical device validation have not been run.
