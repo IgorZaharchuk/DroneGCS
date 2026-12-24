@@ -2324,3 +2324,16 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - CI passed: not run for this documentation update.
 - Physical Galaxy Z Fold 7 verification: not performed for this architecture update.
 - PR #22 remains Draft/unmerged; `main` unchanged.
+
+
+## 2026-12-24 — Current-source audit for unified Vulkan frame graph
+- Confirmed the existing source-independent `VideoFrame` contract, adaptive `SharedAiPipeline`, and latest-frame replacement. The current contract is single-owner and lacks GPU handles, multi-consumer leases, crop/color metadata and source identity; this must be addressed before sharing frames between display and AI.
+- Video file: MediaCodec decodes once, but `VirtualVideoSource` copies YUV Image planes into direct buffers before releasing the codec output. The same resulting frame currently reaches GLES2 display and AI.
+- CameraX: Preview and ImageAnalysis are separate use cases; PreviewView displays the preview while only ImageAnalysis enters AI. ImageProxy ownership currently ends when the AI worker closes its VideoFrame.
+- UVC: MJPEG is requested first and YUYV is the retry. Raw AI callback currently accepts only YUYV; MJPEG stays on the AUSBC preview path. YUYV uses a bounded three-buffer pool.
+- Vulkan presentation remains only Surface/swapchain qualification; there is no acquire/draw/present loop. Existing compute Vulkan remains a separate runtime.
+- Sequencing: establish multi-consumer frame leases; implement real Vulkan present lifecycle; migrate shared MediaCodec file display first; then CameraX preview+analysis together; then UVC YUYV and decoded MJPEG. Keep capture paths and GLES until each live replacement path is functional; do not claim zero-copy without actual import/sync evidence.
+- Implemented: source audit and sequencing recorded in `docs/unified-vulkan-video.md` and this journal only. No runtime code changed in this audit commit.
+- CI passed: not run (documentation-only update).
+- Physical Galaxy Z Fold 7 verified: no.
+- PR #22 remains Draft/unmerged; `main` unchanged.
