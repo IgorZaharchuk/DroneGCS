@@ -3144,9 +3144,15 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeRunPreparedReducedCop
     const auto transferStart=std::chrono::steady_clock::now();
     auto inputLock=session.inputs[0].Lock(TensorBuffer::LockMode::kWrite);
     if(!inputLock){
-        std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);
-        if(slot->token==static_cast<uint64_t>(token)&&slot->state==PreprocessSlotState::READING){slot->state=PreprocessSlotState::FREE;slot->token=0;slot->timestampNs=0;slot->sequenceNumber=0;}
-        return env->NewStringUTF("FAIL | HTP input Lock(kWrite) failed");
+        bool releasedSlot=false;
+        {
+            std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);
+            if(slot->token==static_cast<uint64_t>(token)&&slot->state==PreprocessSlotState::READING){
+                slot->state=PreprocessSlotState::FREE;slot->token=0;slot->timestampNs=0;slot->sequenceNumber=0;
+                releasedSlot=true;
+            }
+        }
+        return env->NewStringUTF(releasedSlot?"FAIL | HTP input Lock(kWrite) failed":"FAIL | Prepared slot transition READING->FREE rejected after HTP lock failure");
     }
     std::memcpy(*inputLock,slot->output.mapped,session.inputElements*sizeof(float));
     auto inputUnlock=session.inputs[0].Unlock();
