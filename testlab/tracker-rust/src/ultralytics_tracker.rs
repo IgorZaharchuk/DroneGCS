@@ -1190,6 +1190,22 @@ impl UltralyticsTracker {
                 });
             }
         }
+        // During detector-skipped frames, keep established identities visible using
+        // the motion posterior advanced above. Bound prediction age so stale boxes
+        // disappear and can be reacquired by the next detector pass.
+        for t in self.tracks.iter().filter(|t| {
+            dets.is_empty() && t.missed > 0 && t.established() && time - t.last <= 0.35
+        }) {
+            let age = (time - t.last).max(0.0);
+            let confidence = (t.confidence * (-age / 0.5).exp()).clamp(0.0, 1.0);
+            hits.push(Hit {
+                idx: None,
+                xyxy: corners(&t.state).map(|value| value as f32),
+                id: t.id,
+                score: confidence as f32,
+                cls: t.label as f32,
+            });
+        }
         hits
     }
 }
@@ -1307,6 +1323,19 @@ mod tests {
         assert_eq!(dets[0].low[0], 0.0);
         assert_eq!(dets[0].high[1], 0.0);
         assert_eq!((dets[0].low[1], dets[0].high[0]), (1.0, 1.0));
+    }
+
+    #[test]
+    fn test_established_track_is_predicted_for_short_detector_gaps_only() {
+        let mut t = mature(&[[300.0, 200.0, 360.0, 300.0]]);
+        let predicted = run(&mut t, (0.1, &IDENTITY), &[], &[]);
+        assert_eq!(predicted.len(), 1);
+        assert_eq!(predicted[0].id, 1);
+        assert_eq!(predicted[0].idx, None);
+        assert!(predicted[0].score.is_finite() && predicted[0].score > 0.0);
+
+        let expired = run(&mut t, (0.3, &IDENTITY), &[], &[]);
+        assert!(expired.is_empty());
     }
 
     #[test]

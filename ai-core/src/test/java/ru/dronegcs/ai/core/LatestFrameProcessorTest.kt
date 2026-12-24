@@ -52,6 +52,43 @@ class LatestFrameProcessorTest {
     }
 
     @Test
+    fun appliesNeuralInferenceGateOnlyToCadencedDetectors() {
+        val flags = Collections.synchronizedList(mutableListOf<Boolean>())
+        val firstResult = CountDownLatch(1)
+        val secondResult = CountDownLatch(1)
+        val detector = object : CadencedDetector {
+            override val backendName = "cadenced-test"
+            override fun initialize() = Unit
+            override fun detect(frame: VideoFrame, runNeuralInference: Boolean): InferenceResult {
+                flags += runNeuralInference
+                return InferenceResult(
+                    frameTimestampNs = frame.timestampNs,
+                    inferenceStartedNs = 1L,
+                    inferenceCompletedNs = 2L,
+                    detections = emptyList(),
+                    detectorExecuted = runNeuralInference,
+                )
+            }
+            override fun close() = Unit
+        }
+        val processor = LatestFrameProcessor(
+            detector = detector,
+            onResult = { result ->
+                if (result.frameTimestampNs == 1L) firstResult.countDown()
+                if (result.frameTimestampNs == 2L) secondResult.countDown()
+            },
+            shouldRunNeuralInference = { it.timestampNs % 2L == 0L },
+        )
+
+        processor.submit(FakeFrame(1L))
+        assertTrue(firstResult.await(2, TimeUnit.SECONDS))
+        processor.submit(FakeFrame(2L))
+        assertTrue(secondResult.await(2, TimeUnit.SECONDS))
+        processor.close()
+        assertEquals(listOf(false, true), flags.toList())
+    }
+
+    @Test
     fun invokesCloseCallbackWhenProcessorWasAlreadyClosed() {
         val initialized = CountDownLatch(1)
         val detectorClosed = CountDownLatch(1)

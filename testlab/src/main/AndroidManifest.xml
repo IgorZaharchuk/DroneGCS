@@ -20,11 +20,6 @@
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="false" />
 
-        <activity
-            android:name="ru.dronegcs.UvcCaptureActivity"
-            android:configChanges="orientation|screenSize|keyboardHidden"
-            android:exported="false" />
-
         <!-- Extended diagnostics and benchmark catalog. -->
         <activity
             android:name=".TestLabActivity"

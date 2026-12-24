@@ -1841,3 +1841,303 @@
 - PR #16 открыт как Draft и не слит. `main` остаётся на `e05125de2df7f44f5a20e4d8e66006cc149af64f`.
 - На момент последней проверки GitHub Actions run не появился в доступных результатах, а combined commit status вернул пустой список. CI пока НЕ подтверждён. Не считать исправление проверенным и не утверждать, что Android APK/Gradle/native build прошли.
 - Изменения runtime-кода, GMC, 128-point selection, WIN=21, модели и tracker отсутствуют. Fold 7 не проверялся.
+
+## 2026-12-23 — Adaptive sparse CV cadence candidate
+
+User approved decoupling camera/video rate from CV and adaptive reduction of detector/tracker work while tracks remain stable.
+
+Implemented on branch `feature/adaptive-cv-cadence` (not merged):
+- Added `AdaptiveCvCadenceController`: search mode samples CV at 20 Hz and YOLO at 10 Hz; after 2 seconds with at least one continuously retained track ID it reduces to 15 Hz CV / 5 Hz YOLO. Losing all reportable tracks immediately restores search cadence and forces YOLO on the next selected CV frame.
+- Added a motion-triggered boost: mean valid GPU GMC flow displacement >= 8 px at half resolution restores search cadence for at least 1 second and forces YOLO on the next selected CV frame; flow validity flags are scanned across all 128 sparse records. Threshold is provisional and must be tuned from Fold 7 logs.
+- UVC raw YUYV callback gates frame copies before the bounded CV buffer pool. The independent camera preview/display callback is unchanged.
+- Added `CadencedDetector` and an optional cadence gate to `LatestFrameProcessor`.
+- Split `VisDroneDetector` behavior: GPU GMC and the existing Rust tracker advance on every selected CV frame; HTP YOLO, decode and P3 sampling run only when the detector scheduler says so. Tracker-only updates pass empty detections and preserve source PTS.
+- Rust tracker now emits established motion-predicted tracks for up to 350 ms after their last detector observation, with confidence decay. This is necessary because the upstream tracker previously returned no visible hits on empty-detection frames. The existing tracker remains the only tracker.
+- JNI output is bounded by the caller-provided arrays.
+- Added Kotlin cadence-controller tests (including class-specific loss, forced reacquisition, motion boost and processor gating) and a Rust test for prediction horizon. Updated runtime configuration documentation.
+
+Preserved: VisDrone-YOLO26s-W8A8, GMC top-K=128, WIN=21, HTP FastRPC path, Vulkan GMC, no CPU fallback, no COCO. No Production Activity/source-set changes.
+
+Validation status at log entry:
+- No Android build, Gradle tests, Cargo tests, GitHub Actions run, or Fold 7 device test has yet been run for this branch.
+- CI must verify Kotlin compilation, Rust compilation/tests, Production/Test Lab APK packaging, and shared tracker packaging.
+- Device validation must compare dense vs adaptive cadence on identical recordings; specifically verify class-wise people/car detection, track-ID continuity, reacquisition, GMC motion boost behavior, measured CV FPS vs YOLO FPS, frame age, queue replacements, CPU/GPU/HTP and thermal behavior.
+- 60 FPS is a video target only; this implementation intentionally does not promise 60 FPS CV.
+- Stable-mode entry is class-aware: every previously represented VisDrone class must retain at least one of its prior track IDs. Loss of a class (for example, people disappearing while cars remain) resets to search cadence and forces YOLO on the next selected CV frame.
+
+CI correction after the initial Rust check:
+- Run #1378 compiled the Rust tracker and found one type mismatch in the new prediction output: corners() returns [f64; 4], while JNI Hit.xyxy stores [f32; 4].
+- Fixed by explicitly converting each predicted coordinate to f32.
+- The same run stopped before Kotlin unit tests and Android/Gradle APK builds. Do not treat those as passed.
+- A fresh CI run on the corrected branch head is required; Fold 7 validation remains pending.
+
+Additional diagnostic separation:
+- InferenceResult now exposes YOLO candidates independently from Rust-tracked/predicted objects. UVC metrics log per-class YOLO candidate counts/confidences and per-class track IDs separately. This allows a later Fold 7 archive to distinguish detector misses (no person candidate) from tracker association/continuity loss (person candidate present, track absent or ID changed).
+- When YOLO produces candidates for a class but the tracker emits no track for that class, cadence also boosts and forces another detector pass. This prevents a stable car track from hiding person candidates that fail association.
+
+CI run #1394 (commit f4ba7e4) reached the Rust tracker tests and failed:
+- 26 passed, 1 failed, 5 ignored.
+- Existing regression test `test_ultralytics_tracker_follows_appearance_between_two_tracks` expected only the matched track [1], but received [1, 2].
+- Root cause: the new motion-prediction output appended stale-but-established unmatched tracks even on frames where YOLO had run and supplied non-empty detections. Prediction is intended only for detector-skipped frames.
+- Fix on this branch: emit motion-predicted hits only when the current detector input is empty (`dets.is_empty()`). This preserves the existing detector-frame association behavior while keeping short-gap predictions between YOLO passes.
+- Commit: `bb7c9cf076e55419e02fa9aa6290b4f48ca1a143`.
+- The failed run stopped at Rust tests; Kotlin tests and Android/Gradle APK builds were not reached. Await CI for the fix; no device validation yet.
+
+## 2026-12-23 — Test Lab: произвольный видеофайл как третий источник (начальная реализация)
+
+- Создана рабочая ветка `feature/testlab-video-file-source` от adaptive CV cadence candidate; `main` не изменялся, merge не выполнялся.
+- В `TestCatalog` оставлены только идентификация устройства и аппаратная инвентаризация MediaCodec/Vulkan/HardwareBuffer. Удалены из сборки Test Lab прежние фиксированный intersection tracker benchmark и синтетический GMC camera-motion benchmark; каталог больше не запускает эти тесты.
+- `VirtualVideoSource` теперь принимает пользовательский Android content URI через `MediaExtractor.setDataSource(context, uri, null)`, декодирует MediaCodec output в три плоскости YUV_420_888 и выдаёт общий `VideoFrame`. Жёстко заданный URL/размер/SHA intersection video удалён.
+- Добавлен Test-Lab-only `VideoFileAiTestActivity`: системный `OpenDocument` picker открывает `video/*`; видео отображается через `VideoView` с синхронными Pause/Resume controls, параллельный MediaCodec decoder подаёт YUV_420_888 кадры в `VisDroneDetector`; подключён существующий `AdaptiveCvCadenceController`: search 20 Hz GMC/tracker + 10 Hz YOLO, stable 15 Hz GMC/tracker + 5 Hz YOLO. Overlay рисует bbox, класс, confidence и track ID с учётом rotation metadata. Кнопка повторно инициализирует текущую W8A8 модель/HTP detector без перезапуска приложения.
+- В `VirtualVideoSource` добавлены события открытия/закрытия источника, codec/MIME, разрешение, rotation, FPS/duration, PTS, число декодированных кадров и среднее время копирования YUV-плоскостей. В `TestLabActivity` добавлен собственный video/* picker, чтобы системная телеметрия продолжала собираться в фоне во время просмотра файла. Каждая выбранная CV/GMC/tracker итерация логируется с признаком запуска YOLO, режимом adaptive cadence, motion magnitude, классами YOLO candidates/tracks и полными backend diagnostics. События идут через существующий `AppFileLogger`, поэтому попадают в его rotating live logs и далее в тот же `DroneGCS-TestLab-*.zip`; отдельный архив не создаётся. `telemetry.jsonl` дополнен manufacturer/model/device/hardware/board, Android/API, ABI, CPU cores, app version и Git SHA, а также продолжает содержать timestamped CPU/GPU/HTP/RAM/temperature/battery/thermal и RootCore telemetry.
+- Ограничения текущего промежуточного состояния: видео отображается отдельным `VideoView`, а AI использует отдельный MediaCodec decode экземпляр; синхронизация overlay с playback ещё не откалибрована. AI уже использует `AdaptiveCvCadenceController`; единый общий source abstraction для USB/phone/file ещё не завершён; segmentation masks/free-space не реализованы. Это не следует считать завершённой общей архитектурой трёх источников.
+- Ветка ещё не прошла CI: Kotlin compile/unit tests, Rust tests, Production/Test Lab APK packaging пока не подтверждены. Физическая проверка на Galaxy Z Fold 7 не выполнялась. Не заявлять работоспособность на устройстве до проверки.
+- Production source sets и `main` не менялись.
+
+## 2026-12-23 — исправление первой Kotlin-сборки video-file source
+
+- GitHub Actions run #1412 на commit `d9d8319` прошёл Python validation, подготовку модели/SDK и AI core/preprocess/YOLO unit tests, но остановился на `:testlab:compileReleaseKotlin`.
+- Ошибки были локализованы в `VideoFileAiTestActivity.kt`: имя `overlay` внутри `FrameLayout.apply` разрешалось как Android `ViewGroup.overlay`, из-за чего `addView` получал не View; отдельный блок после `runOnUiThread` Kotlin интерпретировал как trailing lambda.
+- Исправлено явное обращение к полю Activity через `this@VideoFileAiTestActivity.overlay`; лишний блок вокруг per-frame logger вызова убран.
+- Commit с исправлением: `3ff9af49210727164db34f06a2a1af3fac847c0e`.
+- Повторная Android CI сборка для нового HEAD ещё не подтверждена. Не считать APK собранными; физическая проверка Fold 7 также не выполнялась.
+
+## 2026-12-23 — общий экран камеры телефона и видеофайла (этап 1)
+
+**Implemented**
+- Выбор видеофайла из Test Lab теперь открывает CameraAiTestActivity с исходным content URI; отдельный VideoFileAiTestActivity удалён из AndroidManifest и из исходников.
+- В CameraAiTestActivity добавлен VideoView в тот же preview-контейнер, поверх которого остаётся существующий DetectionOverlayView и та же панель диагностики. При выборе файла PreviewView скрывается; при выборе камеры телефона используется прежний CameraX Preview.
+- В заголовке панели добавлен переключатель «Видеофайл / Камера». При смене источника текущий LatestFrameProcessor закрывается через closeAsync до запуска нового экземпляра, чтобы не перекрывать HTP sessions.
+- Инициализация VisDroneDetector и LatestFrameProcessor вынесена в общий createAiProcessor(). И телефонная камера, и файл подают VideoFrame в один и тот же экземпляр LatestFrameProcessor; для file mode отдельный HTP detector не создаётся.
+- Общий AdaptiveCvCadenceController управляет отбором CV-кадров и запуском YOLO: search 20/10 Hz, stable 15/5 Hz, class-aware reacquisition и motion boost. Камера и файл используют одинаковые cadence gates.
+- Файл декодируется VirtualVideoSource в YUV_420_888; кадры подаются по PTS, устаревшие более чем на 250 ms кадры отбрасываются. Воспроизведение и AI пока используют отдельные decoder instances, но overlay, диагностика и AI processor принадлежат одному экрану.
+- Логирование выбора/декодирования файла, cadence, счётчиков очереди и ошибок идёт через существующий AppFileLogger; отдельный ZIP/exporter не добавлялся.
+
+**Ограничения / следующий этап**
+- USB/UVC пока остаётся в UvcCaptureActivity/UvcCaptureFragment со своим UI и LatestFrameProcessor. Полное объединение всех трёх источников ещё НЕ реализовано. Следующий этап — встроить UVC lifecycle/preview в общий экран и свести его на тот же AI processor, не ломая AUSBC permission/reconnect/format handling.
+- Синхронизация второго file decoder с VideoView через PTS — предварительная; точность overlay, seek/pause/resume и codec/resource contention требуют CI и физической проверки.
+- Не проверено на Galaxy Z Fold 7. Не заявлять, что файл/камера или UVC прошли device validation.
+
+**Validation status**
+- Implemented: код этапа 1 записан в feature/testlab-video-file-source; main не менялся, PR #18 остаётся Draft.
+- CI passed: НЕТ подтверждённого CI run для нового HEAD.
+- Physical device verified: НЕТ.
+
+
+## 2026-12-23 — исправление CI #1423: общий экран камеры/видеофайла
+
+- GitHub Actions run #1423 (51389073327) на HEAD d6878c4985972f8444b461d8296cb62284a7ba1f завершился ошибкой :testlab:compileReleaseKotlin. Подготовка SDK/модели и AI core/preprocess/YOLO unit tests прошли.
+- Ошибка 1: top-level DetectionOverlayView обращался к selectedVideoUri, который является полем CameraAiTestActivity и недоступен из этого класса. Исправлено явным свойством fitCenter, которое устанавливает Activity; overlay больше не зависит от внутреннего состояния Activity.
+- Ошибка 2: legacy TestLabActivity.onActivityResult всё ещё запускал удалённый VideoFileAiTestActivity. Переключён на CameraAiTestActivity с тем же URI и grant flag.
+- Implemented: оба compile blocker исправлены в feature branch; main не менялся, PR #18 остаётся Draft.
+- CI passed: исправление ещё не проверено новым GitHub Actions run.
+- Physical device verified: НЕТ; Galaxy Z Fold 7 не тестировался.
+
+
+
+## 2026-12-23 — исправление воспроизведения видео и отображения YOLO
+
+- По диагностике пользователя: первый результат имел queueWait≈4517 ms, captureToResult≈5203 ms, GMC wall≈662 ms, HTP≈20 ms; YOLO вернул 59 tracker candidates, но tracker output был пустым. PTS видео не является системным monotonic timestamp, поэтому Frame age ранее отображался NaN.
+- Видеофайл теперь не запускает ни VideoView, ни YUV decode/pacing до callback PASS от инициализации VisDrone/Vulkan/HTP; это исключает накопление/замену кадров во время нескольких секунд старта HTP.
+- Overlay теперь показывает YOLO candidate boxes, когда detector выполнился, но tracker ещё не выдал подтверждённые tracks. Диагностика отдельно показывает Tracks и YOLO boxes.
+- Для VIDEO_PTS Frame age считается от времени получения декодированного кадра до результата; дополнительно показывается queue wait. Сравнение PTS с SystemClock не используется.
+- Adaptive cadence теперь принимает первый кадр с PTS=0 вместо его отбрасывания.
+- При изменении ориентации/позы Fold в file mode запрашивается повторный layout VideoView и overlay; камера продолжает использовать прежнюю CameraX rotation ветку.
+- **Implemented:** изменения внесены в PR #18 feature branch. main не менялся, PR остаётся Draft.
+- **CI passed:** ещё не проверено новым run.
+- **Physical device verified:** только пользовательский тест выявил проблему; исправление на Fold 7 ещё не проверено.
+
+
+## 2026-12-23 — video-file YUV input diagnostics (phase 1)
+
+**Implemented on `feature/testlab-video-file-source`**
+- Added bounded, deterministic Y/U/V plane probes in `VirtualVideoSource` for the first three decoded frames and then every 30 frames. Each probe records direct-buffer status, capacity, sampled min/max/mean/standard deviation and FNV-style sample hash, together with frame index, PTS, dimensions and average plane-copy time. Sampling is bounded to at most 2048 bytes per plane and does not scan or copy the complete frame a second time.
+- Added exact YUV420 input-contract fields to VisDrone inference diagnostics: direct-buffer flags, positions, limits, row/pixel strides, selected crop origin/size, rotation, PTS and monotonic receive timestamp. These values accompany the native Vulkan/HTP report in the existing per-frame diagnostics and therefore flow through the existing Test Lab logger/ZIP.
+- This is intended to distinguish bad/empty/repeated MediaCodec planes from incorrect crop/stride/offset arguments at the Kotlin-to-native Vulkan boundary. It does not yet prove the post-Vulkan CHW FP32 tensor contents; that requires native-side instrumentation immediately after Vulkan readback and before the FastRPC copy.
+
+**Validation**
+- Implemented: yes; commits `8c1da1b` and `24676d4` on PR #18 branch.
+- CI passed: not yet checked for these commits.
+- Physical device verified: no; Fold 7 test still required.
+- `main` unchanged; PR #18 remains Draft and unmerged. GMC selection remains 128.
+
+
+### Video-file diagnostics — post-Vulkan tensor proof
+
+- Added native-side bounded sampling immediately after `runVulkanYuv420ToTensor()` and before the FastRPC input copy. The HTP report now includes CHW FP32 sample count, min/max/mean/stddev, deterministic hash and `valid=yes/no`.
+- The probe fails the YUV420 HTP path if the mapped CHW tensor is missing or contains no finite samples. The validity flag additionally checks finite sample coverage, normalized range tolerance and non-zero variance; this is diagnostic evidence, not a substitute for visual reference comparison.
+- Probe reads at most 2048 evenly spaced float values, avoiding a full extra tensor pass.
+- This completes the main boundary evidence: MediaCodec Y/U/V plane probes → exact JNI input positions/limits/strides/crop → native Vulkan CHW readback probe → existing FastRPC stage timings and HTP output.
+- CI and Fold 7 validation remain pending; `main` unchanged, PR #18 Draft/unmerged, GMC top-K remains 128.
+
+
+### CI 1430 correction
+- CI 1430 exposed two native compile errors: the CHW probe had been inserted into the legacy NV21 function rather than the YUV420 HTP function, and the mapped output is `void*`.
+- Moved the probe into `runReducedCopyYuv420Htp()`, immediately after successful Vulkan YUV420 preprocessing and before FastRPC input copy; added an explicit `const float*` cast for the mapped CHW buffer.
+- The legacy NV21 path no longer contains or references the diagnostic probe.
+- Implemented: yes (`2a1472b`); CI passed: pending; physical Fold 7 verification: pending. Main unchanged; PR #18 remains unmerged; GMC top-K remains 128.
+
+
+### CI 1431 correction — Kotlin YUV crop diagnostics
+- CI 1431 failed in `VisDroneDetector.kt:375`: the diagnostic string invoked `SourcePixelCrop.width` and `height` as functions, although they are integer properties. This was the only reported Kotlin compilation error; the preceding AI core/preprocess/YOLO unit-test step completed successfully.
+- Replaced `crop.width()` / `crop.height()` with the property accesses `crop.width` / `crop.height` in the YUV input diagnostic.
+- Implemented: yes, commit `5721fbc` on `feature/testlab-video-file-source`. CI passed: pending a new Actions run. Physical Fold 7 verification: pending. `main` unchanged; PR #18 remains Draft/unmerged; GMC top-K remains 128.
+
+## 2026-12-23 — расширение диагностики CV/GMC/video (PR #18)
+
+Implemented:
+- Исправлено форматирование capture_ai_metrics: .format() ранее применялся только к последнему фрагменту конкатенации, оставляя первые placeholders буквальными.
+- Добавлено событие cv_frame_result на каждый завершённый CV update: source, sequence, PTS и monotonic timestamps, решение запуска YOLO, размеры/rotation, frame age, queue wait, все YOLO candidate boxes, tracker boxes/IDs, class history и полный backend stage report. Используется тот же AppFileLogger и существующий ZIP.
+- Video probe теперь пишет реальный Media.Image.cropRect, row/pixel strides всех плоскостей и delta PTS.
+- GMC native report сообщает причину пропуска LK: no_previous_frame, no_previous_points, pyramid_level_count_changed, pyramid_dimensions_changed или flow_output_missing; также пишет previous point count и current selected points.
+
+Validation: implemented on feature branch; CI pending; Fold 7 verification pending. main unchanged; PR #18 remains Draft/unmerged; GMC top-K=128, WIN=21 and W8A8 unchanged.
+### Дополнение — host-side GMC timings, video demux accounting и сохранность логов
+
+- Native GMC теперь отдельно измеряет host-side input copy/flush, descriptor update, command-buffer recording, submit+fence wait, query readback и total wall time. GPU timestamp stages остаются отдельно. Это позволит локализовать большой gmcWallMs при коротком GPU compute времени.
+- GMC отчёт содержит LK skip reason, previous point count и current selected point count; selected count выводится как значение, не как адрес указателя.
+- Video source считает compressed extractor samples/bytes, first/last input PTS, last decoded output PTS и EOS flags. Это позволит сопоставить реальный диапазон demux/decode с заявленной duration из MediaFormat.
+- Увеличен rotating AppFileLogger ring: 4 файла по 8 MiB (32 MiB суммарно), все файлы по-прежнему включаются в тот же Test Lab ZIP и публикуются в Download/DroneGCS.
+- Validation: CI run for the initial diagnostics commit is running; subsequent native/video/logger commits require the latest-head run. No physical Fold 7 verification yet.
+- Дополнительно добавлены счётчики capture/acquired/submitted/replaced/rejected в per-frame trace и отдельное событие cv_overlay_applied после фактического применения результата на UI thread. Теперь можно отличить: кадр не дошёл до CV, результат не сформирован, или результат сформирован, но overlay не применён.
+- Расширенный AppFileLogger ring: 4×8 MiB; при экспорте все rotating logs остаются в app-live-logs внутри того же ZIP.
+- Исправлен lifetime в диагностике MediaCodec: cropRect и plane strides теперь копируются в локальные значения до image.use/releaseOutputBuffer; логирование не обращается к уже освобождённому Image.
+
+- Host-side GMC timing further split into buffer allocation/ensure, luma copy+flush, descriptor update, pre-command fence/reset synchronization, command recording, submit+fence wait and query readback. This avoids mislabelling allocation or prior-fence stalls as GPU compute.
+
+
+## 2026-12-24 — достоверная диагностика фактических UVC/CV/YOLO частот
+
+**Implemented on `feature/testlab-video-file-source`**
+- Исправлено неверное позиционное форматирование `uvc_ai_metrics`: значения detector average FPS, frame age и GMC motion больше не подставляются в чужие поля. Строка теперь собирается из именованных величин.
+- Cadence UVC теперь использует монотонное время прихода callback (`elapsedRealtimeNanos`) как timestamp CV-кадра. AUSBC timestamp сохраняется отдельно для диагностики и проверяется на нулевые и немонотонные значения; cadence больше не зависит от неизвестной clock domain UVC-библиотеки.
+- Добавлены независимые счётчики входящих UVC callbacks, CV gate accepted/rejected, отказов буферного пула, фактически submitted frames, завершённых CV updates, YOLO gate requested/skipped и завершённых YOLO inference.
+- Добавлены rolling rates за измерительное окно, lifetime YOLO average, totals, processor replaced/failed/dropped и timestamp anomaly counters. Частоты отбора, отправки, завершения и реального YOLO больше не смешиваются.
+- Логируется snapshot cadence controller: текущие интервалы CV/YOLO, stable/search, forced-next-detector и остаток motion boost. UI показывает rolling rates и независимые счётчики.
+- Все данные идут через существующий AppFileLogger в тот же диагностический ZIP; отдельный экспорт не добавлен.
+
+**Validation**
+- Implemented: изменения внесены в PR #18 feature branch; `main` не менялся, PR #18 остаётся Draft.
+- CI passed: не проверено новым Actions run.
+- Physical device verified: нет; требуется новый ZIP с Fold 7.
+
+
+## 2026-12-24 — экспорт диагностического ZIP с главного экрана
+
+**Implemented**
+- На главном экране Test Lab добавлена кнопка «Скопировать логи в ZIP». Она вызывает тот же `TestLabArchiveExporter`, сохраняет архив `DroneGCS-TestLab-*.zip` в `Downloads/DroneGCS` и включает текущие rotating AppFileLogger logs через существующий `writeArchiveEntries`.
+- Для экспорта с главного экрана используется тот же формат ZIP и те же файлы сессии/телеметрии/CSV, если они уже существуют; отдельный logger и отдельный формат архива не создаются.
+- Кнопка блокируется на время фонового экспорта; пользователю показывается результат или ошибка.
+
+**Validation**
+- Implemented: изменения внесены в `feature/testlab-video-file-source`; `main` не менялся, PR #18 остаётся Draft.
+- CI passed: ожидает новый GitHub Actions run.
+- Physical device verified: нет.
+- TFT/TFLite refresh button: в текущем дереве PR #18 не найдено соответствующей кнопки или строки; требуется точное название/экран, чтобы удалить именно нужный элемент, не затронув USB refresh.
+
+
+## 2026-12-24 — единый AI pipeline для CameraX, UVC и видеофайла
+
+**Implemented**
+- Добавлен `SharedAiPipeline` в `ai-core`: он централизует `LatestFrameProcessor`, `AdaptiveCvCadenceController`, detector cadence, обновление состояния треков и lifecycle закрытия backend. Источник передаёт только `VideoFrame` и callback решения gate.
+- Phone CameraX, USB/UVC и MediaCodec video-file теперь используют один и тот же класс AI pipeline. Убраны раздельные вызовы `onTrackingResult` и раздельная настройка detector gate из source activities; UVC сохраняет свои счётчики фактических YOLO gate decisions через общий callback.
+- Все три источника применяют один и тот же `shouldAcceptFrame(timestampNs)` перед передачей кадра в общий worker. CameraX закрывает отклонённый ImageProxy до создания VideoFrame; UVC отклоняет кадр до копирования в свой ограниченный YUYV buffer pool.
+- Video-file source теперь вызывает общий frame gate сразу после получения PTS и до `getOutputImage()` / YUV plane copy. MediaCodec продолжает получать и освобождать все output buffers для непрерывного декодирования, но YUV плоскости копируются только для cadence-selected кадров.
+- `VideoFrame` остаётся единым source-independent контрактом с явным владением буфером через `close()`; YUYV и YUV_420_888 сохраняют свои прямые backend paths. Формат не переводится в Bitmap/NV21/RGB.
+
+**Оставшиеся границы**
+- USB/UVC preview и lifecycle пока остаются в отдельном AUSBC Fragment/Activity; общий именно AI processing path, не единый экран. Следующий отдельный этап — объединить presentation/lifecycle, не ломая USB permission, reconnect, AUSBC и CameraX lifecycle.
+- Принятые MediaCodec YUV кадры пока всё ещё копируются в direct buffers; это безопасно для текущего асинхронного processor lifetime. Ненужные кадры больше не копируются. Zero-copy удержание MediaCodec Image потребует отдельного ref-count/decoder-close протокола и пока не включено.
+- Video-file playback и AI по-прежнему используют два декодера (VideoView + MediaCodec); это не менялось.
+
+**Validation**
+- Implemented: изменения на `feature/testlab-video-file-source`; `main` не менялся, PR #18 остаётся Draft/unmerged.
+- CI passed: pending для HEAD после унификации.
+- Physical device verified: нет; Fold 7 ещё не проверен на этом изменении.
+
+
+## 2026-12-24 — Unified Test Lab capture screen (implementation in progress)
+
+- **Implemented in PR #18:** UVC session/permission/reconnect/format-negotiation host logic is now in `UvcCaptureHostActivity`, a base class of `CameraAiTestActivity`; the standalone `UvcCaptureActivity` screen is removed. USB entry from Test Lab routes to the shared capture Activity. The shared capture layout owns the UVC fragment container and shows USB permission/retry status in a source-specific bottom overlay; the UVC fragment's detailed diagnostics panel and its model/copy controls are not yet consolidated into the shared diagnostics panel. Phone Camera and Video File remain in the same capture Activity; source changes restart that same screen with a source-mode extra so the previous AI pipeline can close before the new source starts.
+- **CI-passed:** pending; no build result is claimed.
+- **Physical-device-verified:** pending; no Fold 7 USB validation is claimed.
+- **Follow-up required:** consolidate the UVC fragment's detailed USB metrics and model/copy controls into the shared diagnostics panel; verify Phone/USB/Video switching, permission/reconnect and format retry on device.
+
+
+## 2026-12-24 — Fix CI Kotlin failure after USB host move
+
+- **CI failure diagnosed:** Android CI run `51447651745` failed in `:testlab:compileReleaseKotlin` at `UvcCaptureHostActivity.kt:754`; the moved legacy packed-NV21 callback called a non-existent `SharedAiPipeline.submit` method.
+- **Correction implemented in PR #18:** removed the obsolete packed-NV21-to-AI callback. USB AI remains on the raw YUYV GPU preprocessing path; no NV21 AI fallback is introduced.
+- **CI-passed:** pending rerun for commit `823cdc1d06fa2a7c6f3943392724741dbebf8245`.
+- **Physical-device-verified:** pending.
+
+## 2026-12-24 — Per-result track history CSV
+
+Implemented on `feature/testlab-video-file-source` (PR #18, Draft; not merged):
+- Added `track-history.csv` to the existing Test Lab diagnostic ZIP when AppFileLogger recording is enabled.
+- Captures every completed AI result from phone camera, selected video file, and USB/UVC: source, sequence, source-frame timestamp, received/inference timestamps, detector-executed flag, frame dimensions, track ID, source/canonical class, label, confidence, pixel and normalized box coordinates, and source-class history.
+- Emits a frame-marker row when a result contains no detections, so gaps can be distinguished from absent samples.
+- CSV writes are serialized on the existing AppFileLogger executor; archive export waits for the same logger queue before copying the CSV. No new logger, ZIP, or export workflow was introduced.
+- Per-screen history is reset when the unified capture screen is created. CSV growth is bounded at 64 MiB.
+- No changes to CV/YOLO cadence, GMC point count, tracker association, model, or Production source sets.
+
+Validation status:
+- Implemented in code: commit `1c77a08845b25ed5ba03c952e6f993f8746cc8bc`.
+- CI: pending; no workflow run or combined status is visible yet for this commit.
+- Physical-device verification: not yet performed for CSV creation/content/archive inclusion.
+- PR #18 remains Draft and unmerged; `main` unchanged.
+
+
+
+## 2026-12-24 — compact category icons and cadence/GMC diagnostics
+
+Implemented on `feature/testlab-video-file-source` (PR #18):
+- Detection overlay draws a compact canonical-category pictogram plus track ID instead of the full source-class label and confidence. Category icons represent person, light vehicle, and road vehicle; source class names and confidence remain in diagnostics.
+- The existing canonical mapping already groups VisDrone `pedestrian` and `people` into `PERSON`; source taxonomy and model labels are unchanged.
+- Adaptive cadence counts detector runs, interval skips, and forced runs; diagnostics include the last detector decision and the latest reason tracking returned to search/reacquisition mode. These values are attached to each inference result and flow into the existing live logs/ZIP.
+- GMC diagnostics independently count valid flags in the 128 output slots, finite flow pairs, and non-zero flow pairs, alongside the native returned pair count. This distinguishes the native return count from the number of populated/usable output records.
+- Preserved model, HTP/Vulkan path, 128-point GMC configuration, tracker association and cadence thresholds. No Production source-set changes.
+
+Validation:
+- Implemented: yes, in PR #18.
+- CI passed: pending a new GitHub Actions run for this commit.
+- Physical-device verified: no; requires a new Test Lab APK and repeat of the same intersection clip.
+
+
+## 2026-12-24 — canonical-class continuity and transient-miss grace
+
+**Implemented on `feature/testlab-video-file-source` (PR #18, Draft)**
+- Shared AI cadence now groups active tracks and YOLO candidates by `canonicalClassId ?: classId`. VisDrone source labels remain unchanged in detections/history; only cadence continuity uses canonical association classes. This prevents source-taxonomy flicker (including pedestrian/people) from being interpreted as loss of an entire class.
+- Adaptive continuity now tolerates one consecutive result update where a previously represented class/track identity is absent. The prior identity snapshot is retained during that grace update; if the next result restores continuity, stable cadence continues without an unnecessary detector force.
+- Persistent loss on the second consecutive result forces detector reacquisition and restarts the stability window. Loss of all active tracks, a YOLO candidate without an associated track, and strong GMC motion retain their immediate reacquisition behavior.
+- Added unit tests for transient class loss, persistent class loss, and ID replacement with the grace window. Added the current miss streak to cadence diagnostics.
+- Model, HTP/Vulkan backend, GMC top-K=128, GMC thresholds, and Rust tracker association are unchanged. Production source sets are untouched.
+
+**Validation**
+- Implemented: source and tests updated on PR #18 branch.
+- CI passed: pending a new Actions run for the resulting head.
+- Physical-device verified: no; repeat the intersection clip on Fold 7 and compare forced YOLO rate.
+- `main` unchanged; PR #18 remains Draft and unmerged.
+
+## 2026-12-24 — CI #1476 test correction
+
+- CI #1476 reached Kotlin compilation and ran 25 AI-core unit tests; one assertion failed in `replacementOfAllTrackIdsRestartsStabilityWindow`.
+- Root cause was the test timeline, not production logic: it expected stable tracking at 3.0 s even though the previous stable window began at 1.0 s and the configured 2.0 s threshold had not yet elapsed at 2.9 s. The first ID replacement at 3.0 s therefore correctly entered grace while tracking was still unstable.
+- Corrected the test to establish stable tracking at 3.0 s first, then replace the ID at 3.1 s (one-result grace), verify persistent replacement resets stability at 3.2 s, and verify stability is regained after the full 2.0 s window at 5.2 s.
+- Implemented: test correction committed as `df1a628` on `feature/testlab-video-file-source`.
+- CI passed: pending a new Actions run for the corrected head.
+- Physical-device verified: no. `main` unchanged; PR #18 remains Draft and unmerged.
+
+
+## 2026-12-24 — stop detector forcing on unmatched pre-association candidates
+
+**Implemented on `feature/testlab-video-file-source` (PR #18, Draft)**
+- Removed the immediate reacquisition trigger for a YOLO candidate class that has no active Rust track. `yoloCandidates` are emitted before Rust association, so unmatched boxes can be duplicates, low-quality detections, or background objects; they are not sufficient evidence that an existing track was lost.
+- Kept the unmatched-candidate signal as telemetry: `untracked_yolo_candidate_classes` reports the number of candidate classes absent from the active track set on the latest detector-executed result.
+- Preserved immediate reacquisition when all active tracks disappear, persistent class/track-ID continuity loss after the configured grace result, and GMC motion boost. Detector and tracker intervals, model, HTP/Vulkan path, and GMC 128 configuration are unchanged.
+- Updated the cadence unit test to verify that an unmatched candidate does not break stable tracking or force the next detector run, and that the diagnostic count is emitted.
+
+**Validation**
+- Implemented: committed to PR #18 feature branch; `main` unchanged, PR #18 remains Draft/unmerged.
+- CI passed: pending a new Actions run for the latest head.
+- Physical-device verified: no; repeat the same intersection video test on Fold 7 and compare `detector_forced`, `detector_skips`, and actual detector FPS.

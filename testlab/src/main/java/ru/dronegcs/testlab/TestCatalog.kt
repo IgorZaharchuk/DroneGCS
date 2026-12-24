@@ -17,35 +17,18 @@ internal data class LabTest(
 
 internal object TestCatalog {
     val tests: List<LabTest> = listOf(
-        LabTest("device", "Device", "Device, ABI, thermal state and native library fingerprint") { context, _ ->
+        LabTest("device", "Equipment", "Device identity, ABI, thermal state and native library fingerprint") { context, _ ->
             val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
             val thermal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) power.currentThermalStatus else -1
             val nativeFile = File(context.applicationInfo.nativeLibraryDir, "libdronegcs_yuv_preprocess.so")
             val digest = if (nativeFile.isFile) sha256(nativeFile) else "not found"
-            TestOutcome(
-                TestStatus.PASS,
-                "device=${Build.MANUFACTURER} ${Build.MODEL}; android=${Build.VERSION.RELEASE} API ${Build.VERSION.SDK_INT}; " +
-                    "abis=${Build.SUPPORTED_ABIS.joinToString()}; cores=${Runtime.getRuntime().availableProcessors()}; " +
-                    "thermal=${thermalLabel(thermal)}; nativeLib=${nativeFile.exists()}; sha256=$digest",
-            )
+            TestOutcome(TestStatus.PASS, "device=${Build.MANUFACTURER} ${Build.MODEL}; android=${Build.VERSION.RELEASE} API ${Build.VERSION.SDK_INT}; " +
+                "abis=${Build.SUPPORTED_ABIS.joinToString()}; cores=${Runtime.getRuntime().availableProcessors()}; " +
+                "thermal=${thermalLabel(thermal)}; nativeLib=${nativeFile.exists()}; sha256=$digest")
         },
-        LabTest("gmc-camera-motion-benchmark", "GPU optimization", "Deterministic virtual camera pan, yaw, zoom and combined motion with exact ground truth and Rust RANSAC diagnostics") { context, shouldStop ->
-            GmcCameraMotionBenchmark.run(context, shouldStop)
-        },
-        LabTest("device-hardware-qualification", "Hardware qualification", "MediaCodec hardware decoders, Vulkan runtime and Android HardwareBuffer capability inventory; no production path changes") { _, shouldStop ->
-            if (shouldStop()) TestOutcome(TestStatus.SKIP, "Cancelled before hardware qualification")
+        LabTest("device-hardware-qualification", "Equipment", "MediaCodec hardware decoders, Vulkan runtime and Android HardwareBuffer capability inventory") { _, shouldStop ->
+            if (shouldStop()) TestOutcome(TestStatus.SKIP, "Cancelled before hardware inventory")
             else DeviceHardwareQualification.run()
-        },
-        LabTest("rootcore-capability-audit", "RootCore", "Read-only inventory of CPU, GPU, HTP, DMA-BUF, thermal and scheduler interfaces") { context, shouldStop ->
-            if (shouldStop()) TestOutcome(TestStatus.SKIP, "Cancelled before RootCore audit")
-            else RootCoreCapabilityAudit.run(context)
-        },
-        LabTest(
-            "ultralytics-tracker-video-benchmark",
-            "AI tracking research",
-            "Intersection video with virtual pan, yaw/roll, zoom and combined camera motion; real VisDrone HTP detector, P3 descriptors, shared Rust tracker and detailed per-track CSV",
-        ) { context, shouldStop ->
-            UltralyticsTrackerVideoBenchmark.run(context, shouldStop)
         },
     )
 

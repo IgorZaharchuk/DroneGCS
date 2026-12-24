@@ -13,6 +13,35 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 internal object TestLabArchiveExporter {
+    /**
+     * Exports the same diagnostic ZIP from the home screen, without requiring
+     * the user to open the full Test Lab runner. Uses the existing session files
+     * and AppFileLogger snapshot; no second archive format or logger is created.
+     */
+    fun exportHomeSnapshot(context: Context): Uri {
+        val report = buildString {
+            appendLine("DroneGCS diagnostic snapshot")
+            appendLine("reportSchemaVersion=2")
+            appendLine("appVersion=${runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull()}")
+            appendLine("device=${Build.MANUFACTURER} ${Build.MODEL}")
+            appendLine("android=${Build.VERSION.RELEASE} API ${Build.VERSION.SDK_INT}")
+            appendLine("abis=${Build.SUPPORTED_ABIS.joinToString()}")
+            appendLine("cpuCores=${Runtime.getRuntime().availableProcessors()}")
+            appendLine("timestamp=${java.util.Date()}")
+            appendLine()
+            appendLine("Exported from the DroneGCS home screen. Full Test Lab session results are included when available.")
+        }
+        return export(
+            context = context,
+            report = report,
+            logFile = File(context.filesDir, "testlab-session.log"),
+            telemetryFile = File(context.filesDir, "testlab-telemetry.jsonl"),
+            trackerCsvFile = File(context.filesDir, "ultralytics-tracker-video.csv"),
+            gmcCsvFile = File(context.filesDir, "gmc-lk-microbenchmark.csv"),
+            gmcMotionCsvFile = File(context.filesDir, "gmc-camera-motion-benchmark.csv"),
+        )
+    }
+
     fun export(
         context: Context,
         report: String,
@@ -53,9 +82,9 @@ internal object TestLabArchiveExporter {
                     zip.write(("DroneGCS Test Lab diagnostic archive\n" +
                         "report.txt: summary and test outcomes\n" +
                         "full-session.log: complete persistent application log\n" +
-                        "telemetry.jsonl: timestamped one-second device telemetry samples\n" +
-                        "app-live-logs/: flushed rotating AppFileLogger logs, including live UVC capture/AI/GMC/HTP/tracker/overlay events when recording is enabled\n" +
-                        "ultralytics-tracker-video.csv: tracker observations and per-stage timings, when generated\n" +
+                        "telemetry.jsonl: timestamped one-second device identity, CPU/GPU/HTP, memory, temperatures, battery, thermal and RootCore telemetry samples\n" +
+                        "app-live-logs/: flushed rotating AppFileLogger logs, including UVC/phone/file-video source, decoder, model fingerprint, adaptive cadence, YOLO/GMC/HTP/tracker/overlay and error events when recording is enabled\n" +
+                        "track-history.csv: per-result detections with source, timestamps, IDs, classes, confidence and normalized/pixel coordinates; present when file logging is enabled\nultralytics-tracker-video.csv: tracker observations and per-stage timings, when generated\n" +
                         "gmc-lk-microbenchmark.csv: LK variant timings and flow-parity metrics, when generated\n" +
                         "gmc-camera-motion-benchmark.csv: synthetic virtual-camera motion, ground-truth warp and RANSAC metrics, when generated\n")
                         .toByteArray(Charsets.UTF_8))

@@ -1,5 +1,7 @@
 package ru.dronegcs.testlab
 
+import ru.dronegcs.AppFileLogger
+
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -62,6 +64,7 @@ internal object TestLabProgress {
 }
 
 class TestLabActivity : Activity() {
+    companion object { private const val REQUEST_VIDEO_FILE = 4201 }
     private val executor = Executors.newSingleThreadExecutor()
     private val stopRequested = AtomicBoolean(false)
     private val pauseRequested = AtomicBoolean(false)
@@ -228,6 +231,15 @@ class TestLabActivity : Activity() {
         archiveActions.addView(button("Сохранить ZIP в Downloads") { exportArchive(shareAfterSave = false) }, weightedParams())
         archiveActions.addView(button("Отправить ZIP") { exportArchive(shareAfterSave = true) }, weightedParams())
         content.addView(archiveActions)
+
+        content.addView(button("Выбрать видеофайл · полный AI-конвейер") {
+            val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "video/*"
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+            }
+            startActivityForResult(picker, REQUEST_VIDEO_FILE)
+        })
 
         val testsHeader = TextView(this).apply {
             text = "Проверки"
@@ -518,6 +530,19 @@ class TestLabActivity : Activity() {
         val sample = JSONObject().apply {
             put("timestampEpochMs", System.currentTimeMillis())
             put("elapsedRealtimeMs", SystemClock.elapsedRealtime())
+            put("device", JSONObject().apply {
+                put("manufacturer", Build.MANUFACTURER)
+                put("model", Build.MODEL)
+                put("device", Build.DEVICE)
+                put("hardware", Build.HARDWARE)
+                put("board", Build.BOARD)
+                put("androidRelease", Build.VERSION.RELEASE)
+                put("apiLevel", Build.VERSION.SDK_INT)
+                put("supportedAbis", JSONArray(Build.SUPPORTED_ABIS))
+                put("availableProcessors", Runtime.getRuntime().availableProcessors())
+                put("appVersion", runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull())
+                put("gitSha", BuildConfig.GIT_SHA)
+            })
             put("deviceTelemetry", rendered)
             put("rootCoreStatus", rootTelemetryStatus)
             put("rootCore", rootTelemetrySnapshot?.let { runCatching { JSONObject(it) }.getOrNull() } ?: JSONObject().put("available", false))
@@ -598,6 +623,18 @@ class TestLabActivity : Activity() {
     private fun weightedParams() = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
+    @Deprecated("Uses ACTION_OPEN_DOCUMENT for broad Android API compatibility")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_VIDEO_FILE || resultCode != Activity.RESULT_OK) return
+        val uri = data?.data ?: return
+        runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        appendLog("INFO", "Selected video source: scheme=${uri.scheme}; name=${uri.lastPathSegment}")
+        AppFileLogger.log(this, "video_file_selected", "uri_scheme=${uri.scheme}; source=${uri.lastPathSegment}")
+        startActivity(Intent(this, ru.dronegcs.CameraAiTestActivity::class.java)
+            .setData(uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+    }
     override fun onDestroy() {
         stopRequested.set(true)
         TestLabProgress.attach(null)

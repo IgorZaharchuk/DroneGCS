@@ -173,3 +173,21 @@ Production:
 - Sign with the production keystore before distribution.
 
 Until these gates pass, report Test Lab and Production status separately.
+
+## Adaptive CV cadence (implementation candidate, Test Lab)
+
+The Test Lab UVC path now separates source video cadence from CV cadence. The raw YUYV callback continues independently; only selected, newest frames are copied into the bounded CV frame pool.
+
+Initial controller targets:
+- Search/reacquisition: GMC + Rust tracker up to 20 Hz; YOLO VisDrone up to 10 Hz.
+- Stable tracks for 2 seconds: GMC + Rust tracker up to 15 Hz; YOLO up to 5 Hz.
+- Loss of all reportable tracks restores search cadence immediately and forces YOLO on the next selected CV frame.
+- Mean valid GPU GMC flow displacement >= 8 px at half resolution temporarily restores search cadence for 1 second and forces YOLO on the next selected CV frame. The mean is computed by scanning validity flags across the 128 sparse flow records (the valid-pair count is not a compacted prefix length).
+- YOLO-skipped CV frames still run GPU GMC and advance the existing Rust tracker with an empty detection set. Established tracks are emitted as motion predictions for at most 350 ms after their last detector observation; confidence decays with prediction age.
+- Source timestamps (PTS) drive both schedulers and tracker dt. The processor keeps latest-frame replacement semantics; it does not queue stale frames.
+
+The 8 px motion threshold, 350 ms prediction horizon, and initial cadence values are engineering starting points, not validated quality limits. Verify them on Galaxy Z Fold 7 with the same recordings at dense and sparse cadence. Measure actual CV FPS separately from YOLO FPS, per-class detections, track-ID continuity, reacquisition time, GMC validity, frame age, queue replacements, CPU/GPU/HTP load, and thermals.
+
+This implementation is in a feature branch pending CI and device validation. It does not change the model, GMC top-K=128, WIN=21, tracker implementation identity, Production shell, or video display path. It does not claim 60 FPS CV; capture/display remain independent and may run faster than CV.
+- Stable-mode entry is class-aware: every previously represented VisDrone class must retain at least one of its prior track IDs. Loss of a class (for example, people disappearing while cars remain) resets to search cadence and forces YOLO on the next selected CV frame.
+- When YOLO produces candidates for a class but the tracker emits no track for that class, cadence also boosts and forces another detector pass. This prevents a stable car track from hiding person candidates that fail association.

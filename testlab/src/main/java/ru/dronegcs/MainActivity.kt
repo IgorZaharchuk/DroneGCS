@@ -28,6 +28,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import android.widget.Toast
+import java.util.concurrent.Executors
+import ru.dronegcs.testlab.TestLabArchiveExporter
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,6 +53,8 @@ class MainActivity : ComponentActivity() {
     private val fileLoggingEnabled = androidx.compose.runtime.mutableStateOf(false)
     private val visDroneModelImported = androidx.compose.runtime.mutableStateOf(false)
     private val fp32ReferenceImported = androidx.compose.runtime.mutableStateOf(false)
+    private val archiveExporting = androidx.compose.runtime.mutableStateOf(false)
+    private val archiveExecutor = Executors.newSingleThreadExecutor()
 
     private val modelImportLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -73,6 +77,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val videoFileLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+            AppFileLogger.log(this, "video_file_selected", "uri_scheme=${uri.scheme}; source=${uri.lastPathSegment}")
+            startActivity(Intent(this, CameraAiTestActivity::class.java).setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+        }
+    }
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             AppFileLogger.log(context, "usb_broadcast", "action=${intent.action}")
@@ -122,19 +133,22 @@ class MainActivity : ComponentActivity() {
                     fileLoggingEnabled = fileLoggingEnabled.value,
                     visDroneModelImported = visDroneModelImported.value,
                     fp32ReferenceImported = fp32ReferenceImported.value,
+                    archiveExporting = archiveExporting.value,
                     onImportVisDroneModel = { modelImportLauncher.launch(arrayOf("application/zip", "application/octet-stream", "application/x-tflite", "*/*")) },
                     onFileLoggingChanged = { enabled ->
                         AppFileLogger.setEnabled(this, enabled)
                         fileLoggingEnabled.value = enabled
                     },
                     onRefresh = ::refreshUsbDevices,
+                    onExportLogs = ::exportDiagnosticZip,
+                    onOpenVideoFile = { videoFileLauncher.launch(arrayOf("video/*")) },
                     onOpenPhoneCamera = {
                         AppFileLogger.log(this, "diagnostic_activity_open", "activity=phone_camera_ai")
                         startActivity(Intent(this, CameraAiTestActivity::class.java))
                     },
                     onOpenCamera = {
                         AppFileLogger.log(this, "diagnostic_activity_open", "activity=usb_uvc_camera")
-                        startActivity(Intent(this, UvcCaptureActivity::class.java))
+                        startActivity(Intent(this, CameraAiTestActivity::class.java).putExtra(UvcCaptureHostActivity.EXTRA_SOURCE_USB, true))
                     }
                 )
             }
@@ -176,6 +190,28 @@ class MainActivity : ComponentActivity() {
         super.onStop()
     }
 
+    private fun exportDiagnosticZip() {
+        if (archiveExporting.value) return
+        archiveExporting.value = true
+        AppFileLogger.log(this, "diagnostic_archive_requested", "source=home")
+        archiveExecutor.execute {
+            try {
+                val uri = TestLabArchiveExporter.exportHomeSnapshot(this)
+                mainHandler.post {
+                    archiveExporting.value = false
+                    Toast.makeText(this, "Диагностический ZIP сохранён в Downloads/DroneGCS", Toast.LENGTH_LONG).show()
+                    AppFileLogger.log(this, "diagnostic_archive_saved", "source=home; uri=$uri")
+                }
+            } catch (error: Throwable) {
+                mainHandler.post {
+                    archiveExporting.value = false
+                    Toast.makeText(this, "Не удалось создать ZIP: ${error.message}", Toast.LENGTH_LONG).show()
+                    AppFileLogger.log(this, "diagnostic_archive_failed", error.message ?: error.javaClass.simpleName, "ERROR")
+                }
+            }
+        }
+    }
+
     private fun refreshUsbDevices() {
         usbDevices.value = readUsbDevices(this)
         AppFileLogger.log(this, "usb_devices_snapshot", "count=${usbDevices.value.size}; devices=${usbDevices.value.joinToString { "%04X:%04X".format(it.vendorId, it.productId) }}")
@@ -188,9 +224,12 @@ private fun UsbDiagnosticsScreen(
     fileLoggingEnabled: Boolean,
     visDroneModelImported: Boolean,
     fp32ReferenceImported: Boolean,
+    archiveExporting: Boolean,
     onImportVisDroneModel: () -> Unit,
     onFileLoggingChanged: (Boolean) -> Unit,
     onRefresh: () -> Unit,
+    onExportLogs: () -> Unit,
+    onOpenVideoFile: () -> Unit,
     onOpenPhoneCamera: () -> Unit,
     onOpenCamera: () -> Unit
 ) {
@@ -228,6 +267,10 @@ private fun UsbDiagnosticsScreen(
                 Text("Refresh USB devices")
             }
 
+            Button(onClick = onExportLogs, enabled = !archiveExporting) {
+                Text(if (archiveExporting) "Создание диагностического ZIP…" else "Скопировать логи в ZIP")
+            }
+
             Button(onClick = onImportVisDroneModel) {
                 Text(if (visDroneModelImported) "W8A8 model imported — replace" else "Import W8A8 package / FP32 reference")
             }
@@ -239,6 +282,10 @@ private fun UsbDiagnosticsScreen(
                 },
                 style = MaterialTheme.typography.bodySmall,
             )
+
+            Button(onClick = onOpenVideoFile) {
+                Text("Open video file · AI pipeline")
+            }
 
             Button(onClick = onOpenPhoneCamera) {
                 Text("Open phone camera AI test")

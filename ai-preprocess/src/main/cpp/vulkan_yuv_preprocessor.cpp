@@ -513,6 +513,10 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     int width,int height,int rowStride,int pixelStride,JNIEnv* env,int* selectedCount,jfloatArray flowOutput) {
     if(!initGmc(r))return false;
     r->error.clear();
+    const auto hostStart=std::chrono::steady_clock::now();
+    auto hostBuffersReady=hostStart, hostInputReady=hostStart, hostDescriptorsReady=hostStart;
+    auto hostCommandStart=hostStart, hostCommandEnded=hostStart;
+    auto hostFenceSignaled=hostStart, hostQueryReadback=hostStart;
     const int halfWidth=width/2,halfHeight=height/2;
     if(!luma||width<6||height<6||(pixelStride!=1&&pixelStride!=2)||
        uint64_t(width)*uint64_t(pixelStride)>uint64_t(rowStride)||halfWidth<3||halfHeight<3||
@@ -553,13 +557,21 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
        !ensureBuffer(r,&r->gmcGradients[slot],totalPixels*sizeof(uint32_t))||
        !ensureBuffer(r,&r->gmcPoints[slot],128u*2u*sizeof(float))||
        !ensureBuffer(r,&r->gmcFlow,400u*9u*sizeof(float),VK_BUFFER_USAGE_TRANSFER_DST_BIT))return false;
+    hostBuffersReady=std::chrono::steady_clock::now();
 
+    const char* lkSkipReason = !flowOutput ? "flow_output_missing" :
+        previousSlot < 0 ? "no_previous_frame" :
+        r->gmcPointCounts[previousSlot] == 0 ? "no_previous_points" : "ready";
     bool runLk=flowOutput&&previousSlot>=0&&r->gmcPointCounts[previousSlot]>0;
     if(runLk){
-        runLk=r->gmcLevelCounts[previousSlot]==levels;
+        if(r->gmcLevelCounts[previousSlot]!=levels) {
+            runLk=false; lkSkipReason="pyramid_level_count_changed";
+        }
         for(int level=0;runLk&&level<levels;level++){
-            runLk=r->gmcPyramidWidths[previousSlot][level]==widths[level]&&
-                  r->gmcPyramidHeights[previousSlot][level]==heights[level];
+            if(r->gmcPyramidWidths[previousSlot][level]!=widths[level]||
+               r->gmcPyramidHeights[previousSlot][level]!=heights[level]) {
+                runLk=false; lkSkipReason="pyramid_dimensions_changed";
+            }
         }
         if(runLk&&!ensureBuffer(r,&r->gmcPoints[previousSlot],128u*2u*sizeof(float)))return false;
     }
@@ -567,6 +579,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     std::memcpy(r->gmcLuma.mapped,luma,copyBytes);
     *static_cast<uint32_t*>(r->gmcMaximum.mapped)=0u;
     if(!flush(r,r->gmcLuma)||!flush(r,r->gmcMaximum))return false;
+    hostInputReady=std::chrono::steady_clock::now();
 
     Buffer& pyramid=r->gmcPyramid[slot];
     Buffer& gradients=r->gmcGradients[slot];
@@ -606,6 +619,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     addWrites(r->gmcScharrDescriptorSet,scharrInfos,2,15);
     if(runLk)addWrites(r->gmcLkDescriptorSet,lkInfos,5,17);
     vkUpdateDescriptorSets(r->device,runLk?22:17,writes,0,nullptr);
+    hostDescriptorsReady=std::chrono::steady_clock::now();
 
     VkResult vr=vkWaitForFences(r->device,1,&r->fence,VK_TRUE,UINT64_MAX);
     if(vr!=VK_SUCCESS){r->error=vkError("vkWaitForFences(GMC)",vr);return false;}
@@ -617,6 +631,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vr=vkBeginCommandBuffer(r->command,&begin);
     if(vr!=VK_SUCCESS){r->error=vkError("vkBeginCommandBuffer(GMC)",vr);return false;}
+    hostCommandStart=std::chrono::steady_clock::now();
 
     VkBufferMemoryBarrier hostBarriers[2]{};
     Buffer* hostBuffers[2]={&r->gmcLuma,&r->gmcMaximum};
@@ -863,11 +878,13 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     if(runLk) vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,1,&hostRead,0,nullptr);
     vr=vkEndCommandBuffer(r->command);
     if(vr!=VK_SUCCESS){r->error=vkError("vkEndCommandBuffer(GMC)",vr);return false;}
+    hostCommandEnded=std::chrono::steady_clock::now();
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO}; submit.commandBufferCount=1; submit.pCommandBuffers=&r->command;
     vr=vkQueueSubmit(r->queue,1,&submit,r->fence);
     if(vr!=VK_SUCCESS){r->error=vkError("vkQueueSubmit(GMC)",vr);return false;}
     vr=vkWaitForFences(r->device,1,&r->fence,VK_TRUE,UINT64_MAX);
     if(vr!=VK_SUCCESS){r->error=vkError("vkWaitForFences(GMC compute)",vr);return false;}
+    hostFenceSignaled=std::chrono::steady_clock::now();
     if(r->gmcTimestampPool){
         uint64_t timestamps[9]{};
         vr=vkGetQueryPoolResults(r->device,r->gmcTimestampPool,0,9,sizeof(timestamps),timestamps,sizeof(uint64_t),VK_QUERY_RESULT_64_BIT);
@@ -889,6 +906,9 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
                    << ",lk:" << elapsedMs(7,8)
                    << ";lkExecuted=" << (lkDispatchCount>0?"yes":"no")
                    << ";lkPoints=" << lkPointCount
+                   << ";lkSkipReason=" << (runLk ? "none" : lkSkipReason)
+                   << ";previousPointCount=" << (previousSlot >= 0 ? r->gmcPointCounts[previousSlot] : 0)
+                   << ";currentSelectedPoints=" << (selectedCount ? *selectedCount : 0)
                    << ";dispatches=half:1,cornerResponse:1,compact:1,sort:" << sortDispatchCount
                    << ",select:1,pyramid:" << pyramidDispatchCount
                    << ",scharr:" << scharrDispatchCount << ",lk:" << lkDispatchCount
@@ -897,6 +917,19 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
             r->lastGmcGpuTimings=timing.str();
         }else r->lastGmcGpuTimings="gpuTimestamp=read-failed:"+std::to_string(static_cast<int>(vr));
     }else r->lastGmcGpuTimings="gpuTimestamp=unsupported";
+    hostQueryReadback=std::chrono::steady_clock::now();
+    auto hostMs=[](auto a,auto b){return std::chrono::duration<double,std::milli>(b-a).count();};
+    { std::ostringstream host; host.setf(std::ios::fixed); host.precision(3);
+      host << ";hostMs=buffer_ensure:" << hostMs(hostStart,hostBuffersReady)
+           << ",input_copy_flush:" << hostMs(hostBuffersReady,hostInputReady)
+           << ",descriptor_update:" << hostMs(hostInputReady,hostDescriptorsReady)
+           << ",pre_command_sync:" << hostMs(hostDescriptorsReady,hostCommandStart)
+           << ",command_record:" << hostMs(hostCommandStart,hostCommandEnded)
+           << ",submit_fence_wait:" << hostMs(hostCommandEnded,hostFenceSignaled)
+           << ",query_readback:" << hostMs(hostFenceSignaled,hostQueryReadback)
+           << ",total:" << hostMs(hostStart,hostQueryReadback);
+      r->lastGmcGpuTimings += host.str();
+    }
     if(runLk&&!invalidate(r,r->gmcFlow))return false;
     int validFlowCount=0;
     std::array<jfloat,3600> flowValues{};
@@ -1957,6 +1990,41 @@ std::string runReducedCopyYuv420Htp(
     const double preprocessMs = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - preprocessStart).count();
 
+    // Bounded post-Vulkan readback probe before the single FastRPC copy.
+    const float* chw = static_cast<const float*>(r->output.mapped);
+    const size_t chwCount = session.inputElements;
+    if (!chw || chwCount == 0) return "FAIL | Vulkan CHW output mapping is empty";
+    const size_t probeCount = std::min<size_t>(2048, chwCount);
+    const size_t probeStride = std::max<size_t>(1, chwCount / probeCount);
+    double probeSum = 0.0, probeSumSquares = 0.0;
+    float probeMin = std::numeric_limits<float>::infinity();
+    float probeMax = -std::numeric_limits<float>::infinity();
+    size_t probeFinite = 0;
+    uint64_t probeHash = 1469598103934665603ULL;
+    for (size_t i = 0, index = 0; i < probeCount && index < chwCount; ++i, index += probeStride) {
+        const float value = chw[index];
+        if (!std::isfinite(value)) continue;
+        ++probeFinite;
+        probeMin = std::min(probeMin, value);
+        probeMax = std::max(probeMax, value);
+        probeSum += value;
+        probeSumSquares += static_cast<double>(value) * value;
+        uint32_t bits = 0;
+        std::memcpy(&bits, &value, sizeof(bits));
+        probeHash ^= bits;
+        probeHash *= 1099511628211ULL;
+    }
+    if (probeFinite == 0) return "FAIL | Vulkan CHW output contains no finite samples";
+    const double probeMean = probeSum / probeFinite;
+    const double probeStd = std::sqrt(std::max(0.0, probeSumSquares / probeFinite - probeMean * probeMean));
+    const bool probeValid = probeFinite == probeCount && probeMin >= -0.01f &&
+        probeMax <= 1.01f && probeStd > 0.0001;
+    const std::string tensorProbe =
+        "; chwProbe=samples:" + std::to_string(probeFinite) +
+        ",min:" + std::to_string(probeMin) + ",max:" + std::to_string(probeMax) +
+        ",mean:" + std::to_string(probeMean) + ",std:" + std::to_string(probeStd) +
+        ",hash:" + std::to_string(probeHash) + ",valid:" + (probeValid ? "yes" : "no");
+
     const auto transferStart = std::chrono::steady_clock::now();
     auto inputLock = session.inputs[0].Lock(TensorBuffer::LockMode::kWrite);
     if (!inputLock || !*inputLock) return "FAIL | HTP input Lock(kWrite) failed";
@@ -1984,8 +2052,8 @@ std::string runReducedCopyYuv420Htp(
         std::chrono::steady_clock::now() - readStart).count();
 
     return "PASS | path=YUV420->VulkanCHWFP32->oneMemcpy->HTP->YOLOTensor; inputType=" +
-        session.inputType + "; persistentSession=yes; nonCpuFullyAccelerated=yes; copiesToHtpInput=1; " +
-        "Stages ms: prep=" + std::to_string(preprocessMs) +
+        session.inputType + "; persistentSession=yes; nonCpuFullyAccelerated=yes; copiesToHtpInput=1" +
+        tensorProbe + "; Stages ms: prep=" + std::to_string(preprocessMs) +
         " write=" + std::to_string(inputTransferMs) +
         " run=" + std::to_string(runMs) +
         " read=" + std::to_string(readMs);
