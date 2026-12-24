@@ -2914,3 +2914,16 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Confirmed the USB path inherits UvcCaptureHostActivity: startUvcCapture only requests permission and starts the UVC fragment after pendingSourceStart; the fragment starts its AI processor only on the UVC camera OPENED callback. Thus UVC AI/runtime work also follows the Surface attach attempt in this activity.
 - Source-switch buttons may start a replacement source later, but by then the activity's initial Surface attach has already been attempted. Surface recreation/destroy callbacks remain serialized through cameraExecutor.
 - This is a source-ordering audit, not a runtime timing proof. It does not cover unrelated screens/components that may initialize the shared native Vulkan singleton before entering CameraAiTestActivity.
+
+
+## 2026-12-25 — Android build preflight: include UVC color-metadata patch in CI
+
+### Found and fixed before build
+- Auditing the manual Android workflow against the recent UVC VS_COLORFORMAT work found that scripts/prepare_uvc.sh invokes scripts/patch_uvc_color_metadata.py, but the workflow's Python syntax-check list did not include that script.
+- More importantly, the prepared AUSBC cache key did not hash patch_uvc_color_metadata.py. A restored cache could therefore contain native UVC sources prepared before the color-metadata patch while the workflow skipped prepare_uvc.sh because the cached module directories already existed.
+- Added patch_uvc_color_metadata.py to the workflow py_compile list and to the AUSBC cache hash. The changed cache key forces a cache miss for the old prepared source tree and makes the preparation step apply the color-metadata patch before compilation.
+
+### Validation / execution
+- Source-level workflow checks confirm the patch script is now present in both py_compile and the cache key; prepare_uvc.sh invokes it after the raw callback patch.
+- The Android workflow is manual-only (workflow_dispatch). The available GitHub connection exposes workflow-run reads and failed-job reruns, but no workflow_dispatch action; no current-head Android/NDK build was started. No build pass is claimed.
+- Changes remain on feature/unified-vulkan-video / Draft PR #22; main is unchanged.
