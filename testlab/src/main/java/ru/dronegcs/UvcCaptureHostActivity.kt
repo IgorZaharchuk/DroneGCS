@@ -490,7 +490,6 @@ class UvcCaptureFragment : CameraFragment() {
     private lateinit var deviceInfoText: TextView
     private lateinit var modesText: TextView
     private lateinit var aiStatsText: TextView
-    private lateinit var copyDiagnosticsButton: Button
     private var latestAiReport = "USB AI: waiting for frames…"
     private val aiResultCount = AtomicLong(0)
     private val aiDetectorResultCount = AtomicLong(0)
@@ -738,13 +737,7 @@ class UvcCaptureFragment : CameraFragment() {
 
     override fun getRootView(inflater: LayoutInflater, container: ViewGroup?): View {
         val context = requireContext()
-        val density = resources.displayMetrics.density
-        fun dp(value: Int) = (value * density).toInt()
-
-        val root = FrameLayout(context).apply {
-            setBackgroundColor(Color.BLACK)
-        }
-
+        val root = FrameLayout(context).apply { setBackgroundColor(Color.BLACK) }
         statusText = TextView(context).apply {
             setTextColor(Color.WHITE)
             textSize = 14f
@@ -759,7 +752,6 @@ class UvcCaptureFragment : CameraFragment() {
             setTextColor(Color.WHITE)
             textSize = 11f
             text = "Waiting for first video frame…"
-            setPadding(0, dp(3), 0, dp(4))
         }
         modesText = TextView(context).apply {
             setTextColor(Color.LTGRAY)
@@ -769,115 +761,8 @@ class UvcCaptureFragment : CameraFragment() {
         aiStatsText = TextView(context).apply {
             setTextColor(Color.WHITE)
             textSize = 10f
-            text = "USB AI: waiting for frames…"
-            setPadding(0, dp(3), 0, 0)
+            text = "USB AI: shared Activity pipeline"
         }
-
-        fun sectionCard(view: TextView): LinearLayout = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(9), dp(7), dp(9), dp(7))
-            background = GradientDrawable().apply {
-                setColor(Color.argb(225, 12, 18, 26))
-                cornerRadius = dp(7).toFloat()
-                setStroke(dp(1), Color.argb(150, 110, 135, 155))
-            }
-            addView(view)
-        }
-        val panelHeader = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val panelTitle = TextView(context).apply {
-            text = "USB CAPTURE DIAGNOSTICS"
-            setTextColor(Color.WHITE)
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
-        }
-        copyDiagnosticsButton = Button(context).apply {
-            text = "Копировать"
-            textSize = 11f
-            minHeight = dp(40)
-            setPadding(dp(8), 0, dp(8), 0)
-            setOnClickListener { copyDiagnosticsReport() }
-        }
-        lateinit var diagnosticsPanel: LinearLayout
-        lateinit var showDiagnosticsButton: Button
-        val hideDiagnosticsButton = Button(context).apply {
-            text = "×"
-            textSize = 20f
-            minWidth = dp(40)
-            minHeight = dp(40)
-            setPadding(0, 0, 0, 0)
-            setOnClickListener {
-                diagnosticsPanel.visibility = View.GONE
-                showDiagnosticsButton.visibility = View.VISIBLE
-            }
-        }
-        val importModelButton = Button(context).apply {
-            text = "Модель"
-            textSize = 10f
-            minHeight = dp(40)
-            minWidth = dp(58)
-            setPadding(dp(5), 0, dp(5), 0)
-            setOnClickListener { modelImportLauncher.launch(arrayOf("*/*")) }
-        }
-        panelHeader.addView(panelTitle)
-        panelHeader.addView(importModelButton)
-        panelHeader.addView(copyDiagnosticsButton)
-        panelHeader.addView(hideDiagnosticsButton)
-        val panelContent = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(5), 0, 0)
-            addView(sectionCard(statusText))
-            addView(sectionCard(deviceInfoText))
-            addView(sectionCard(frameStatsText))
-            addView(sectionCard(modesText))
-            addView(sectionCard(aiStatsText))
-        }
-        val diagnosticsScroll = ScrollView(context).apply {
-            isVerticalScrollBarEnabled = true
-            addView(panelContent)
-        }
-        diagnosticsPanel = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(8), dp(6), dp(8), dp(8))
-            background = GradientDrawable().apply {
-                setColor(Color.argb(220, 0, 0, 0))
-                cornerRadius = dp(9).toFloat()
-                setStroke(dp(1), Color.argb(210, 150, 175, 195))
-            }
-            addView(panelHeader)
-            addView(diagnosticsScroll, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                (resources.displayMetrics.heightPixels * 0.62f).toInt()
-            ))
-        }
-        val panelParams = FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP
-        ).apply { setMargins(dp(8), dp(40), dp(8), 0) }
-        // Diagnostics are rendered once by CameraAiTestActivity; this fragment is capture-only.
-
-        showDiagnosticsButton = Button(context).apply {
-            text = "DIAG"
-            textSize = 10f
-            minWidth = dp(52)
-            minHeight = dp(40)
-            setPadding(dp(6), 0, dp(6), 0)
-            visibility = View.GONE
-            setOnClickListener {
-                diagnosticsPanel.visibility = View.VISIBLE
-                visibility = View.GONE
-            }
-        }
-        val showParams = FrameLayout.LayoutParams(
-            dp(58), dp(44), Gravity.TOP or Gravity.END
-        ).apply {
-            setMargins(0, dp(40), dp(8), 0)
-        }
-
         return root
     }
 
