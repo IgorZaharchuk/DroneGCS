@@ -20,44 +20,44 @@ def once(source, old, new, label):
     return source.replace(old, new)
 
 def patch_public_header(s):
-    anchor = "  uint8_t bVariableSize;\\n"
+    anchor = "  uint8_t bVariableSize;\n"
     fields = (
         anchor
-        + "  /** UVC VS_COLORFORMAT descriptor values; present flag distinguishes absent metadata. */\\n"
-        + "  uint8_t bColorMatchingDescriptorPresent;\\n"
-        + "  uint8_t bColorPrimaries;\\n"
-        + "  uint8_t bTransferCharacteristics;\\n"
-        + "  uint8_t bMatrixCoefficients;\\n"
+        + "  /** UVC VS_COLORFORMAT descriptor values; present flag distinguishes absent metadata. */\n"
+        + "  uint8_t bColorMatchingDescriptorPresent;\n"
+        + "  uint8_t bColorPrimaries;\n"
+        + "  uint8_t bTransferCharacteristics;\n"
+        + "  uint8_t bMatrixCoefficients;\n"
     )
     s = once(s, anchor, fields, "uvc_format_desc colorimetry fields")
-    api_anchor = "uvc_error_t uvc_probe_stream_ctrl(uvc_device_handle_t *devh,\\n"
+    api_anchor = "uvc_error_t uvc_probe_stream_ctrl(uvc_device_handle_t *devh,\n"
     api_decl = (
-        "/** Read color matching values for the format selected by a negotiated stream control. */\\n"
-        "uvc_error_t uvc_get_stream_color_matching(uvc_device_handle_t *devh,\\n"
-        "        const uvc_stream_ctrl_t *ctrl, uint8_t *primaries,\\n"
-        "        uint8_t *transfer, uint8_t *matrix);\\n\\n"
+        "/** Read color matching values for the format selected by a negotiated stream control. */\n"
+        "uvc_error_t uvc_get_stream_color_matching(uvc_device_handle_t *devh,\n"
+        "        const uvc_stream_ctrl_t *ctrl, uint8_t *primaries,\n"
+        "        uint8_t *transfer, uint8_t *matrix);\n\n"
     )
     return once(s, api_anchor, api_decl + api_anchor, "public UVC color matching query API")
 
 def patch_device_parser(s):
-    anchor = "\\tcase UVC_VS_FRAME_FRAME_BASED:\\n\\t\\tret = uvc_parse_vs_frame_frame(stream_if, block, block_size );\\n\\t\\tbreak;\\n"
+    anchor = "\tcase UVC_VS_FRAME_FRAME_BASED:\n\t\tret = uvc_parse_vs_frame_frame(stream_if, block, block_size );\n\t\tbreak;\n"
     case = (
         anchor
-        + "\\tcase UVC_VS_COLORFORMAT: {\\n"
-        + "\\t\\tuvc_format_desc_t *format = stream_if ? stream_if->format_descs : NULL;\\n"
-        + "\\t\\tif (block_size < 6) { ret = UVC_ERROR_INVALID_PARAM; break; }\\n"
-        + "\\t\\twhile (format && format->next) format = format->next;\\n"
-        + "\\t\\tif (!format) { LOGW(\\"UVC color matching descriptor has no preceding format\\"); break; }\\n"
-        + "\\t\\tformat->bColorPrimaries = block[3];\\n"
-        + "\\t\\tformat->bTransferCharacteristics = block[4];\\n"
-        + "\\t\\tformat->bMatrixCoefficients = block[5];\\n"
-        + "\\t\\tformat->bColorMatchingDescriptorPresent = 1;\\n"
-        + "\\t\\tbreak;\\n"
-        + "\\t}\\n"
+        + "\tcase UVC_VS_COLORFORMAT: {\n"
+        + "\t\tuvc_format_desc_t *format = stream_if ? stream_if->format_descs : NULL;\n"
+        + "\t\tif (block_size < 6) { ret = UVC_ERROR_INVALID_PARAM; break; }\n"
+        + "\t\twhile (format && format->next) format = format->next;\n"
+        + "\t\tif (!format) { LOGW(\"UVC color matching descriptor has no preceding format\"); break; }\n"
+        + "\t\tformat->bColorPrimaries = block[3];\n"
+        + "\t\tformat->bTransferCharacteristics = block[4];\n"
+        + "\t\tformat->bMatrixCoefficients = block[5];\n"
+        + "\t\tformat->bColorMatchingDescriptorPresent = 1;\n"
+        + "\t\tbreak;\n"
+        + "\t}\n"
     )
     commented = (
-        "\\tcase UVC_VS_FRAME_FRAME_BASED:\\n\\t\\tret = uvc_parse_vs_frame_frame(stream_if, block, block_size );\\n\\t\\tbreak;\\n"
-        "//\\tcase UVC_VS_COLORFORMAT:\\t// FIXME unsupported now\\n//\\t\\tbreak;\\n"
+        "\tcase UVC_VS_FRAME_FRAME_BASED:\n\t\tret = uvc_parse_vs_frame_frame(stream_if, block, block_size );\n\t\tbreak;\n"
+        "//\tcase UVC_VS_COLORFORMAT:\t// FIXME unsupported now\n//\t\tbreak;\n"
     )
     if commented in s:
         s = once(s, commented, case, "UVC color descriptor parser switch")
@@ -85,7 +85,7 @@ uvc_error_t uvc_get_stream_color_matching(
 }
 """
     if "uvc_get_stream_color_matching(" not in s:
-        s = s.rstrip() + "\\n\\n" + api
+        s = s.rstrip() + "\n\n" + api
     return s
 
 def patch_preview_header(s):
