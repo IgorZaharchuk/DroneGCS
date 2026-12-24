@@ -1100,10 +1100,10 @@ bool initGmc(Runtime* r) {
     r->gmcPyrdownDescriptorSet=gmcSets[5]; r->gmcScharrDescriptorSet=gmcSets[6]; r->gmcLkDescriptorSet=gmcSets[7];
     // GMC owns an independent command pool, command buffer and fence. The shared
     // compute queue is still serialized only around vkQueueSubmit by queueSubmitMutex.
-    VkCommandPoolCreateInfo gmcPoolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
-    gmcPoolInfo.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-    gmcPoolInfo.queueFamilyIndex=r->queueFamily;
-    vr=vkCreateCommandPool(r->device,&gmcPoolInfo,nullptr,&r->gmcCommandPool);
+    VkCommandPoolCreateInfo gmcCommandPoolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+    gmcCommandPoolInfo.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    gmcCommandPoolInfo.queueFamilyIndex=r->queueFamily;
+    vr=vkCreateCommandPool(r->device,&gmcCommandPoolInfo,nullptr,&r->gmcCommandPool);
     if(vr!=VK_SUCCESS){r->gmcError=vkError("vkCreateCommandPool(GMC)",vr);return false;}
     VkCommandBufferAllocateInfo gmcCommandInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     gmcCommandInfo.commandPool=r->gmcCommandPool;
