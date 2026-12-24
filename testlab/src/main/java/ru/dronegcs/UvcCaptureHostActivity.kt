@@ -745,15 +745,7 @@ class UvcCaptureFragment : CameraFragment() {
                 (activity as? UvcCaptureHostActivity)?.let { AppFileLogger.log(it, "uvc_capture_metrics", "frames=$receivedCount; size=${width}x${height}; format=${format.name}; bytes=${data.size}; long_gaps=$longFrameGaps; worst_interval_ms=%.1f; callback_overhead_ms=%.2f".format(Locale.US, worstFrameIntervalMs, worstCallbackOverheadMs)) }
             }
 
-            // AUSBC exposes packed NV21 as a heap ByteArray. Copy it into a
-            // bounded direct-buffer pool so JNI/Vulkan can consume it without
-            // per-frame native-buffer allocation; preview remains independent.
-            if (!useRawUvcAi && format == IPreviewDataCallBack.DataFormat.NV21) {
-                val processor = aiFrameProcessor
-                if (processor != null) {
-                    aiFrameBufferPool.acquire(data, width, height, callbackStartedNanos)?.let(processor::submit)
-                }
-            }
+            // Packed NV21 is deliberately not an AI input. USB AI uses only the raw YUYV GPU path.
 
             val frameNowNanos = SystemClock.elapsedRealtimeNanos()
             synchronized(frameTimingLock) {
