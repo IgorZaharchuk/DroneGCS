@@ -2955,3 +2955,19 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Explicitly documented the remaining limits: no AHardwareBuffer/zero-copy claim, UVC range is assumed limited because the descriptor does not report it, surface/recovery behavior is not physically verified, and Fold 7 validation remains outstanding.
 - Android CI #1590 continues validating the shared-router code correction; this documentation-only commit does not change compiled sources.
 - PR #22 remains Draft/unmerged; main unchanged.
+
+## 2026-12-25 — Carry source-frame identity through AI inference
+
+### Implemented
+- Added a monotonic sequence number at the common VideoFrameRouter publication boundary. Every consumer lease for the same published frame observes the same sequence; subsequent routed frames receive increasing sequence numbers.
+- Preserved the sequence through SharedVideoFrame leases and the prepared-frame contract.
+- Added frameSequenceNumber to InferenceResult. LatestFrameProcessor stamps results from the source/prepared frame identity rather than relying on individual detector backends to copy it correctly.
+- Added hard timestamp invariants for both classic and pipelined detector paths: a result timestamp must equal the timestamp of the source frame it claims to represent. A mismatch fails that frame instead of silently delivering mis-associated detections.
+- Added tests for shared lease sequence identity, end-to-end sequence propagation through classic inference, and rejection of mismatched result timestamps.
+
+### Validation status
+- Implemented: committed on feature/unified-vulkan-video; PR #22 remains Draft and unmerged.
+- CI: pending for these source and test changes. Earlier Android CI #1590 success predates this work and is not evidence for it.
+- Physical Galaxy Z Fold 7 verification: not performed.
+- No Vulkan mutex/resource changes have been made yet. gMutex, the shared compute command buffer/fence, descriptor sets and GMC buffers remain unchanged. The next step is explicit prepared-slot ownership assertions, followed by the two-slot Vulkan preprocessing resource split.
+- main unchanged.
