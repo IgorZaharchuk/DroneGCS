@@ -224,12 +224,26 @@ class LatestFrameProcessor(
     private fun drainPreprocessFrames() {
         val pipeline = pipelinedDetector ?: return
         while (true) {
-            val frame = synchronized(lock) {
-                val next = pendingFrame
-                pendingFrame = null
-                if (next == null) preprocessScheduled = false
-                next
-            } ?: return
+            val selection = synchronized(lock) {
+                if (pendingPrepared != null) {
+                    val skipped = pendingFrame
+                    pendingFrame = null
+                    if (skipped == null) preprocessScheduled = false
+                    null to skipped
+                } else {
+                    val next = pendingFrame
+                    pendingFrame = null
+                    if (next == null) preprocessScheduled = false
+                    next to null
+                }
+            }
+            val skippedBeforePreprocess = selection.second
+            if (skippedBeforePreprocess != null) {
+                droppedFrames++
+                try { skippedBeforePreprocess.close() } catch (error: Throwable) { onErrorSafely(error) }
+                continue
+            }
+            val frame = selection.first ?: return
 
             var prepared: PreparedAiFrame? = null
             try {
@@ -249,15 +263,15 @@ class LatestFrameProcessor(
             }
 
             if (prepared != null) {
-                var stale: PreparedAiFrame? = null
                 var closeNew = false
                 var scheduleInference = false
                 synchronized(lock) {
                     if (closed) {
                         closeNew = true
                     } else {
-                        stale = pendingPrepared
-                        if (stale != null) replacedFrames++
+                        check(pendingPrepared == null) {
+                            "Prepared frame replacement would break temporal GMC-to-tracker association"
+                        }
                         pendingPrepared = prepared
                         if (!inferenceScheduled) {
                             inferenceScheduled = true
@@ -265,7 +279,6 @@ class LatestFrameProcessor(
                         }
                     }
                 }
-                stale?.close()
                 if (closeNew) prepared.close()
                 if (scheduleInference) {
                     try {
