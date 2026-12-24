@@ -335,3 +335,16 @@ This change is source-implemented only. No Android/NDK build, validation-layer r
 ### Test Lab Surface-first source startup
 
 CameraAiTestActivity now defers phone-camera, USB/UVC and MediaCodec file-source startup until the Surface attach task has attempted native Vulkan initialization. The attach task is serialized on the camera executor, then releases the pending source-start callback on the UI thread. This prevents the file source's separate executor or early camera frames from creating a headless runtime before the initial Surface-aware physical-device selection. Capture still starts after a failed attach attempt so non-display diagnostics/AI can continue; that failure is logged and does not imply a working display path. Android lifecycle and device behavior remain unverified.
+
+
+## Bounded GPU-preprocess / HTP-inference pipeline
+
+The Test Lab VisDrone path now implements the existing two-executor PipelinedDetector contract. The preprocessing executor runs the serialized GMC context and prepares a detector tensor into one of two independent Vulkan slots. The inference executor consumes the prepared slot, copies its tensor once into the FastRPC input, frees the slot, then runs synchronous HTP inference. This permits Vulkan work for the next frame to overlap the current HTP run without a second Vulkan queue or RunAsync.
+
+Each preprocessing slot owns a separate command pool, command buffer, fence, descriptor set, input buffer and output buffer. Slot state is checked through FREE, FILLING, IN_FLIGHT, READY, READING and FREE; failed Vulkan submission/fence paths poison a slot. The token carries source PTS and sequence, which are rechecked when HTP consumes it. GMC remains asymmetric: one serialized execution context, with its small result copied into the prepared frame before the next GMC call.
+
+Prepared frames are not replaced after GMC. If inference is still busy and one prepared frame is waiting, newer source frames are dropped before preprocessing. This preserves the association between each GMC warp and the tracker update that consumes it. Frames that skip YOLO still carry GMC to the tracker. HTP/decode/P3 failures are diagnosed without silently skipping the GMC update; GMC failure resets temporal tracking on the inference executor.
+
+The pipeline reports rolling throughput, p95 frame age, and independent preprocess/inference occupancy, alongside per-frame stage durations. Stage durations can overlap across frames; their sum is not expected to equal end-to-end wall time.
+
+Test Lab requests VK_LAYER_KHRONOS_validation with synchronization validation before the initial Surface attach. Availability is runtime-dependent: the diagnostic report explicitly distinguishes ACTIVE_SYNC from missing layer/extensions or a failed validation-instance fallback. No validation-layer availability or runtime result is claimed until run on the target Android device.
