@@ -3078,8 +3078,9 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAttachPresentationSur
         return env->NewStringUTF("FAIL | Surface-aware production Vulkan runtime initialization failed");
     }
     std::lock_guard<std::mutex> presentationLock(r->presentationMutex);
-    if(r->presentationWindow==window && r->presentationSurface) {
-        ANativeWindow_release(window);
+    if(((window==nullptr) && r->presentationWindow && r->presentationSurface) ||
+       (window && r->presentationWindow==window && r->presentationSurface)) {
+        if(window) ANativeWindow_release(window);
         r->presentationRequestedWidth=static_cast<uint32_t>(std::max(0,jint(width)));
         r->presentationRequestedHeight=static_cast<uint32_t>(std::max(0,jint(height)));
         if(!createPresentationSwapchain(r,static_cast<uint32_t>(std::max(0,jint(width))),
