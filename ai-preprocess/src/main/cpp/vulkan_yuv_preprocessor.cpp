@@ -3845,7 +3845,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeVulkanDmaBufImportCap
                                     std::lock_guard<std::mutex> lock(gMutex);
                                     Runtime* vk = runtime();
                                     if (!vk) {
-                                        report = "FAIL | Vulkan runtime unavailable: " + (gRuntime ? gRuntime->gmcError : std::string("initialization failed"));
+                                        report = "FAIL | Vulkan runtime unavailable: " + (gRuntime ? gRuntime->error : std::string("initialization failed"));
                                     } else {
                                         uint32_t extensionCount = 0;
                                         VkResult vr = vkEnumerateDeviceExtensionProperties(vk->physical, nullptr, &extensionCount, nullptr);
