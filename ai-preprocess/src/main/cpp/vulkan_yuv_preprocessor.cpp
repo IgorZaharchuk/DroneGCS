@@ -163,6 +163,7 @@ struct Runtime {
     double gmcTimestampPeriodNs=0.0;
     std::string lastGmcGpuTimings="gpuTimestamp=not-run";
     std::string gmcError;
+    std::string preprocessError;
     std::string error;
     ~Runtime() {
         if(device) {
@@ -1598,23 +1599,24 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     return true;
 }
 
-bool dispatch(Runtime* r,const Params& p,uint32_t inputBytes,jfloatArray outputArray,JNIEnv* env) {
+bool dispatch(Runtime* r,const Params& p,uint32_t inputBytes,jfloatArray outputArray,JNIEnv* env,std::string* errorOut=nullptr) {
+     std::string& error=errorOut?*errorOut:r->error;
     const uint64_t pixels=uint64_t(p.targetWidth)*p.targetHeight;
     const uint64_t outputBytes=pixels*3*sizeof(float);
-    if(inputBytes==0) { r->error="Empty Vulkan input"; return false; }
-    if(outputBytes>std::numeric_limits<uint32_t>::max() || inputBytes>std::numeric_limits<uint32_t>::max()) {r->error="Vulkan buffer size overflow";return false;}
-    if(!ensureBuffer(r,&r->input,inputBytes)||!ensureBuffer(r,&r->output,outputBytes)) return false;
+    if(inputBytes==0) { error="Empty Vulkan input"; return false; }
+    if(outputBytes>std::numeric_limits<uint32_t>::max() || inputBytes>std::numeric_limits<uint32_t>::max()) {error="Vulkan buffer size overflow";return false;}
+    if(!ensureBuffer(r,&r->input,inputBytes,0,errorOut)||!ensureBuffer(r,&r->output,outputBytes,0,errorOut)) return false;
     VkResult vr=vkWaitForFences(r->device,1,&r->fence,VK_TRUE,UINT64_MAX);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkWaitForFences",vr);return false;}
+    if(vr!=VK_SUCCESS){error=vkError("vkWaitForFences",vr);return false;}
     updateDescriptors(r);
-    if(!flush(r,r->input)) return false;
+    if(!flush(r,r->input,errorOut)) return false;
     vr=vkResetFences(r->device,1,&r->fence);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkResetFences",vr);return false;}
+    if(vr!=VK_SUCCESS){error=vkError("vkResetFences",vr);return false;}
     vr=vkResetCommandBuffer(r->command,0);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkResetCommandBuffer",vr);return false;}
+    if(vr!=VK_SUCCESS){error=vkError("vkResetCommandBuffer",vr);return false;}
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}; begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vr=vkBeginCommandBuffer(r->command,&begin);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkBeginCommandBuffer",vr);return false;}
+    if(vr!=VK_SUCCESS){error=vkError("vkBeginCommandBuffer",vr);return false;}
     VkBufferMemoryBarrier inputBarrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
     inputBarrier.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT;
     inputBarrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
@@ -1639,16 +1641,16 @@ bool dispatch(Runtime* r,const Params& p,uint32_t inputBytes,jfloatArray outputA
     barrier.buffer=r->output.handle; barrier.offset=0; barrier.size=r->output.size;
     vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,1,&barrier,0,nullptr);
     vr=vkEndCommandBuffer(r->command);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkEndCommandBuffer",vr);return false;}
+    if(vr!=VK_SUCCESS){error=vkError("vkEndCommandBuffer",vr);return false;}
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO}; submit.commandBufferCount=1; submit.pCommandBuffers=&r->command;
     {
         std::lock_guard<std::mutex> queueLock(r->queueSubmitMutex);
         vr=vkQueueSubmit(r->queue,1,&submit,r->fence);
     }
-    if(vr!=VK_SUCCESS){r->error=vkError("vkQueueSubmit",vr);return false;}
+    if(vr!=VK_SUCCESS){error=vkError("vkQueueSubmit",vr);return false;}
     vr=vkWaitForFences(r->device,1,&r->fence,VK_TRUE,UINT64_MAX);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkWaitForFences(compute)",vr);return false;}
-    if(!invalidate(r,r->output))return false;
+    if(vr!=VK_SUCCESS){error=vkError("vkWaitForFences(compute)",vr);return false;}
+    if(!invalidate(r,r->output,errorOut))return false;
     if(outputArray){ if(!env)return false; env->SetFloatArrayRegion(outputArray,0,static_cast<jsize>(pixels*3),static_cast<const jfloat*>(r->output.mapped)); return !env->ExceptionCheck(); }
     return true;
 }
@@ -1676,12 +1678,12 @@ bool runVulkanYuyvToTensor(Runtime* r,const uint8_t* input,size_t inputBytes,
        width>INT32_MAX/2||rowStride<width*2||
        (rotation!=0&&rotation!=90&&rotation!=180&&rotation!=270)||
        !std::isfinite(pad)||pad<0.f||pad>1.f) {
-        if(r)r->error="Invalid Vulkan packed YUYV input";
+        if(r)r->preprocessError="Invalid Vulkan packed YUYV input";
         return false;
     }
     const uint64_t required=uint64_t(height-1)*uint64_t(rowStride)+uint64_t(width)*2u;
     if(required>inputBytes||required>UINT32_MAX) {
-        r->error="Packed YUYV input is shorter than its declared dimensions/stride";
+        r->preprocessError="Packed YUYV input is shorter than its declared dimensions/stride";
         return false;
     }
     Params p{};
@@ -1689,14 +1691,14 @@ bool runVulkanYuyvToTensor(Runtime* r,const uint8_t* input,size_t inputBytes,
     p.targetWidth=inputSize;p.targetHeight=inputSize;p.rotation=rotation;
     p.packedYuyv=1;p.packedStride=rowStride;p.packedOffset=0;p.pad=pad;
     letterbox(&p);
-    if(!ensureBuffer(r,&r->input,static_cast<size_t>(required)))return false;
+    if(!ensureBuffer(r,&r->input,static_cast<size_t>(required),0,&r->preprocessError))return false;
     std::memcpy(r->input.mapped,input,static_cast<size_t>(required));
-    return dispatch(r,p,static_cast<uint32_t>(required),nullptr,nullptr);
+    return dispatch(r,p,static_cast<uint32_t>(required),nullptr,nullptr,&r->preprocessError);
 }
 
 bool runVulkanYuv420ToTensor(Runtime* r,const Yuv420Input& f,int inputSize) {
     if(!f.y||!f.u||!f.v||(inputSize!=960&&inputSize!=1024&&inputSize!=1280)||f.width<=0||f.height<=0||
-       (f.rotation!=0&&f.rotation!=90&&f.rotation!=180&&f.rotation!=270)){r->error="Invalid Vulkan YUV420 input";return false;}
+       (f.rotation!=0&&f.rotation!=90&&f.rotation!=180&&f.rotation!=270)){r->preprocessError="Invalid Vulkan YUV420 input";return false;}
     const int cw=(f.width+1)/2,ch=(f.height+1)/2;
     auto fits=[](jint pos,jint lim,jlong cap,int w,int h,int row,int pixel){
         if(pos<0||lim<pos||lim>cap||w<=0||h<=0||row<=0||pixel<=0)return false;
@@ -1705,15 +1707,15 @@ bool runVulkanYuv420ToTensor(Runtime* r,const Yuv420Input& f,int inputSize) {
     };
     if(!fits(f.yPosition,f.yLimit,f.yCapacity,f.width,f.height,f.yRow,f.yPixel)||
        !fits(f.uPosition,f.uLimit,f.uCapacity,cw,ch,f.uRow,f.uPixel)||
-       !fits(f.vPosition,f.vLimit,f.vCapacity,cw,ch,f.vRow,f.vPixel)){r->error="Invalid YUV420 plane bounds";return false;}
+       !fits(f.vPosition,f.vLimit,f.vCapacity,cw,ch,f.vRow,f.vPixel)){r->preprocessError="Invalid YUV420 plane bounds";return false;}
     const uint64_t ys=uint64_t(f.yLimit-f.yPosition),us=uint64_t(f.uLimit-f.uPosition),vs=uint64_t(f.vLimit-f.vPosition),total=ys+us+vs;
-    if(!total||total>UINT32_MAX||ys>INT32_MAX||ys+us>INT32_MAX){r->error="YUV420 input size overflow";return false;}
+    if(!total||total>UINT32_MAX||ys>INT32_MAX||ys+us>INT32_MAX){r->preprocessError="YUV420 input size overflow";return false;}
     Params p{};p.width=f.width;p.height=f.height;p.yStride=f.yRow;p.yPixel=f.yPixel;p.uStride=f.uRow;p.uPixel=f.uPixel;p.vStride=f.vRow;p.vPixel=f.vPixel;
     p.yOffset=0;p.uOffset=static_cast<int32_t>(ys);p.vOffset=static_cast<int32_t>(ys+us);p.targetWidth=inputSize;p.targetHeight=inputSize;p.rotation=f.rotation;p.pad=f.pad;letterbox(&p);
-    if(!ensureBuffer(r,&r->input,total))return false;
+    if(!ensureBuffer(r,&r->input,total,0,&r->preprocessError))return false;
     auto* dst=static_cast<uint8_t*>(r->input.mapped);
     std::memcpy(dst,f.y+f.yPosition,ys);std::memcpy(dst+p.uOffset,f.u+f.uPosition,us);std::memcpy(dst+p.vOffset,f.v+f.vPosition,vs);
-    return dispatch(r,p,static_cast<uint32_t>(total),nullptr,nullptr);
+    return dispatch(r,p,static_cast<uint32_t>(total),nullptr,nullptr,&r->preprocessError);
 }
 #if DRONEGCS_HAS_LITERT_CPP
 using namespace litert;
@@ -2500,7 +2502,7 @@ std::string runReducedCopyYuyvHtp(
     std::unique_lock<std::mutex> preprocessLock(r->preprocessMutex);
     const auto preprocessStart=std::chrono::steady_clock::now();
     if(!runVulkanYuyvToTensor(r,input,inputBytes,width,height,rowStride,rotation,inputSize,pad))
-        return "FAIL | Vulkan packed YUYV preprocessing failed: "+r->error;
+        return "FAIL | Vulkan packed YUYV preprocessing failed: "+r->preprocessError;
     const double preprocessMs=std::chrono::duration<double,std::milli>(
         std::chrono::steady_clock::now()-preprocessStart).count();
     const auto transferStart=std::chrono::steady_clock::now();
@@ -2550,7 +2552,7 @@ std::string runReducedCopyYuv420Htp(
     std::unique_lock<std::mutex> preprocessLock(r->preprocessMutex);
     const auto preprocessStart = std::chrono::steady_clock::now();
     if (!runVulkanYuv420ToTensor(r, frame, inputSize)) {
-        return "FAIL | Vulkan YUV420 preprocessing failed: " + r->error;
+        return "FAIL | Vulkan YUV420 preprocessing failed: " + r->preprocessError;
     }
     const double preprocessMs = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - preprocessStart).count();
@@ -2920,7 +2922,8 @@ jint w,jint h,jint rotation,jfloatArray output,jint tw,jint th,jfloat pad) {
     if(!ensureBuffer(r,&r->input,total))return JNI_FALSE;
     uint8_t* dst=static_cast<uint8_t*>(r->input.mapped);
     std::memcpy(dst,y+yp,yl-yp);std::memcpy(dst+p.uOffset,u+up,ul-up);std::memcpy(dst+p.vOffset,v+vp,vl-vp);
-    if(!dispatch(r,p,uint32_t(total),output,env))return JNI_FALSE;
+    std::lock_guard<std::mutex> preprocessLock(r->preprocessMutex);
+    if(!dispatch(r,p,uint32_t(total),output,env,&r->preprocessError))return JNI_FALSE;
     return JNI_TRUE;
 }
 extern "C" JNIEXPORT jint JNICALL
@@ -3760,13 +3763,16 @@ jobject vb,jint vp,jint vl,jint vrs,jint vps,jint width,jint height,jint rotatio
         std::lock_guard<std::mutex> lock(gMutex);
         Runtime* r=runtime();
         if(!r)diagnostic="FAIL | Vulkan runtime unavailable";
-        else if(!runVulkanYuv420ToTensor(r,frame,inputSize))diagnostic="FAIL | Vulkan preprocessing failed: "+r->error;
         else {
+            std::lock_guard<std::mutex> preprocessLock(r->preprocessMutex);
+            if(!runVulkanYuv420ToTensor(r,frame,inputSize))diagnostic="FAIL | Vulkan preprocessing failed: "+r->preprocessError;
+            else {
             const double preprocessMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-preprocessStart).count();
             const double preprocessCpuMs=double(currentThreadCpuNs()-cpuStart)/1e6;
             diagnostic=runManagedTensorBufferQualification(model,libs,inputSize,
                 static_cast<const float*>(r->output.mapped),size_t(3)*inputSize*inputSize,nullptr,
                 route,preprocessMs,preprocessCpuMs,&requestedType);
+            }
         }
     }
     }
