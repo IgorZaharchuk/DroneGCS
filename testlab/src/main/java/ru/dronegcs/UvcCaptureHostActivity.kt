@@ -428,11 +428,13 @@ open class UvcCaptureHostActivity : FragmentActivity() {
         if (nextFormat == null) {
             AppFileLogger.log(this, "uvc_format_negotiation_failed", "format=$currentFormat; reason=$reason", "ERROR")
             statusText.text = "Automatic UVC setup failed. Last attempt: $reason"
+            publishUvcSourceDiagnostics("USB UVC SOURCE\nNegotiation failed: $reason")
             return
         }
 
         AppFileLogger.log(this, "uvc_format_retry", "from=$currentFormat; to=$nextFormat; reason=$reason", "WARN")
         statusText.text = "MJPEG did not produce frames. Retrying with YUY2/YUYV…"
+        publishUvcSourceDiagnostics("USB UVC SOURCE\nRetrying transport: $FORMAT_MJPEG → $nextFormat; reason=$reason")
         preferences.edit().putString(KEY_ACTIVE_FORMAT, nextFormat).apply()
         pendingFormatRetry?.let(mainHandler::removeCallbacks)
         val retryGeneration = reconnectGeneration
@@ -455,6 +457,7 @@ open class UvcCaptureHostActivity : FragmentActivity() {
 
     private fun showPermissionState(message: String) {
         statusText.text = message
+        publishUvcSourceDiagnostics("USB UVC SOURCE\nPermission / connection: $message\nRetry action is available below.")
         retryButton.visibility = View.VISIBLE
         statusOverlay.visibility = View.VISIBLE
     }
