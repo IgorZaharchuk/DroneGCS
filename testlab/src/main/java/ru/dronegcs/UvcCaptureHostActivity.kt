@@ -1147,7 +1147,7 @@ class UvcCaptureFragment : CameraFragment() {
                 mainHandler.post {
                     if (isAdded && generation == aiModelGeneration && ::aiStatsText.isInitialized) {
                         latestAiReport = text
-                        aiStatsText.text = latestAiReport                        latestAiReport = "$text\n$overlayState"
+                        latestAiReport = text
                         aiStatsText.text = latestAiReport
                     }
                 }
