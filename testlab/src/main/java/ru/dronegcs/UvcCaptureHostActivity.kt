@@ -578,6 +578,8 @@ class UvcCaptureFragment : CameraFragment() {
         get() = preferences.getString(UvcCaptureHostActivity.KEY_ACTIVE_FORMAT, UvcCaptureHostActivity.FORMAT_MJPEG)
             ?: UvcCaptureHostActivity.FORMAT_MJPEG
 
+    private val uvcColorMetadataCache = UvcColorMetadataCache()
+
     private val rawFrameCallback = object : IRawFrameCallback {
         override fun onFrame(
             data: ByteBuffer,
@@ -605,9 +607,9 @@ class UvcCaptureFragment : CameraFragment() {
             }
             val callbackStartedNanos = SystemClock.elapsedRealtimeNanos()
             val receivedCount = frameCount.incrementAndGet()
-            val colorMetadata = VideoColorMetadata.fromUvcColorMatching(
-                    colorPrimaries, transferCharacteristics, matrixCoefficients
-                )
+            val colorMetadata = uvcColorMetadataCache.resolve(
+                colorPrimaries, transferCharacteristics, matrixCoefficients
+            )
             if (timestampNs <= 0L) {
                 invalidSourceTimestampCount.incrementAndGet()
             } else {
@@ -1260,6 +1262,29 @@ class UvcCaptureFragment : CameraFragment() {
 }
 
 
+
+/**
+ * Caches UVC colorimetry for the active stream; descriptor values change only on reconnect.
+ * The native capture callback is serialized, so no per-frame synchronization is needed.
+ */
+private class UvcColorMetadataCache {
+    private var primaries = Int.MIN_VALUE
+    private var transfer = Int.MIN_VALUE
+    private var matrix = Int.MIN_VALUE
+    private var cached: VideoColorMetadata? = null
+
+    fun resolve(colorPrimaries: Int, transferCharacteristics: Int, matrixCoefficients: Int): VideoColorMetadata {
+        if (primaries == colorPrimaries && transfer == transferCharacteristics && matrix == matrixCoefficients) {
+            return cached ?: VideoColorMetadata.fallback("uvc_color_metadata_cache_empty")
+        }
+        primaries = colorPrimaries
+        transfer = transferCharacteristics
+        matrix = matrixCoefficients
+        return VideoColorMetadata.fromUvcColorMatching(
+            colorPrimaries, transferCharacteristics, matrixCoefficients
+        ).also { cached = it }
+    }
+}
 
 /** Bounded direct-buffer pool for raw packed YUYV callback frames. */
 private class UvcYuyvBufferPool(
