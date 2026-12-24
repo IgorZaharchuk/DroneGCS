@@ -2127,3 +2127,17 @@ Validation:
 - Implemented: test correction committed as `df1a628` on `feature/testlab-video-file-source`.
 - CI passed: pending a new Actions run for the corrected head.
 - Physical-device verified: no. `main` unchanged; PR #18 remains Draft and unmerged.
+
+
+## 2026-12-24 — stop detector forcing on unmatched pre-association candidates
+
+**Implemented on `feature/testlab-video-file-source` (PR #18, Draft)**
+- Removed the immediate reacquisition trigger for a YOLO candidate class that has no active Rust track. `yoloCandidates` are emitted before Rust association, so unmatched boxes can be duplicates, low-quality detections, or background objects; they are not sufficient evidence that an existing track was lost.
+- Kept the unmatched-candidate signal as telemetry: `untracked_yolo_candidate_classes` reports the number of candidate classes absent from the active track set on the latest detector-executed result.
+- Preserved immediate reacquisition when all active tracks disappear, persistent class/track-ID continuity loss after the configured grace result, and GMC motion boost. Detector and tracker intervals, model, HTP/Vulkan path, and GMC 128 configuration are unchanged.
+- Updated the cadence unit test to verify that an unmatched candidate does not break stable tracking or force the next detector run, and that the diagnostic count is emitted.
+
+**Validation**
+- Implemented: committed to PR #18 feature branch; `main` unchanged, PR #18 remains Draft/unmerged.
+- CI passed: pending a new Actions run for the latest head.
+- Physical-device verified: no; repeat the same intersection video test on Fold 7 and compare `detector_forced`, `detector_skips`, and actual detector FPS.
