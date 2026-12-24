@@ -3188,7 +3188,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePrepareReducedCopyYuv
     PreprocessSlot* slot=nullptr;
     const uint64_t token=reservePreprocessSlot(r,timestampNs,sequenceNumber,&slot);
     if(token==0)return env->NewStringUTF("NO_SLOT | Both Vulkan preprocessing slots are occupied");
-    if(!runVulkanYuv420ToSlot(r,slot,frame,inputSize,pad)){
+    if(!runVulkanYuv420ToSlot(r,slot,frame,inputSize)){
         const std::string error=slot->error;releaseFillingPreprocessSlot(r,token);
         return env->NewStringUTF(("FAIL | "+error).c_str());
     }
