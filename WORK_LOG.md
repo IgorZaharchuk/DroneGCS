@@ -2141,3 +2141,16 @@ Validation:
 - Implemented: committed to PR #18 feature branch; `main` unchanged, PR #18 remains Draft/unmerged.
 - CI passed: pending a new Actions run for the latest head.
 - Physical-device verified: no; repeat the same intersection video test on Fold 7 and compare `detector_forced`, `detector_skips`, and actual detector FPS.
+
+## 2026-12-24 — unify USB detection overlay presentation (in progress)
+
+Implemented on `feature/unified-capture-diagnostics`:
+- USB detection badges now use the same canonical category pictograms and track-ID presentation as the camera/video overlay.
+- Source-class labels and confidence remain available in diagnostics rather than being painted over the live preview.
+- No model, class mapping, inference cadence, GMC, tracker, or frame-format path was changed.
+
+Validation:
+- Implemented: yes, USB overlay renderer updated.
+- CI passed: not yet checked for this branch commit.
+- Physical-device verified: no.
+- Remaining in this workstream: consolidate source-specific and common diagnostics into one panel, and route USB frames/results through the Activity-owned shared AI pipeline.
