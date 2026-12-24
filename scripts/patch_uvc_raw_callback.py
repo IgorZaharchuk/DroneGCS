@@ -122,7 +122,8 @@ void UVCPreview::dispatchRawFrame(JNIEnv *env, uvc_frame_t *frame) {
         return;
     }
 
-    // do_capture_callback receives the post-decode frame: MJPEG has already passed through uvc_mjpeg2yuyv.\n    const jint format = 0; // IRawFrameCallback.FORMAT_YUYV.
+    // do_capture_callback receives the post-decode frame: MJPEG has already passed through uvc_mjpeg2yuyv.
+    const jint format = 0; // IRawFrameCallback.FORMAT_YUYV.
     const size_t minimumBytes = static_cast<size_t>(frame->width) *
         static_cast<size_t>(frame->height) * 2u;
     if (frame->actual_bytes < minimumBytes) {
