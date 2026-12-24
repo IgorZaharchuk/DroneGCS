@@ -10,6 +10,10 @@ import java.nio.ByteBuffer
  */
 object VulkanYuvPreprocessor {
     fun deviceInfo(): String = if (NativeYuvPreprocessor.available) nativeInfo() else "Native preprocessing library unavailable"
+    /** Must be called by Test Lab before the first Vulkan runtime/Surface is created. */
+    fun requestSynchronizationValidation(): String = if (NativeYuvPreprocessor.available) nativeRequestSynchronizationValidation() else "UNAVAILABLE | Native preprocessing library unavailable"
+
+    fun validationReport(): String = if (NativeYuvPreprocessor.available) nativeValidationReport() else "UNAVAILABLE | Native preprocessing library unavailable"
 
     /**
      * Attach the current Android Surface to the production Vulkan device.
@@ -412,6 +416,8 @@ object VulkanYuvPreprocessor {
         padValue: Float, output: FloatArray,
     ): String
 
+    private external fun nativeRequestSynchronizationValidation(): String
+    private external fun nativeValidationReport(): String
     private external fun nativeInfo(): String
     private external fun nativeManagedTensorBufferInferenceInfo(
         modelPath: String, nativeLibraryDir: String, inputSize: Int, inputTensor: FloatArray,
