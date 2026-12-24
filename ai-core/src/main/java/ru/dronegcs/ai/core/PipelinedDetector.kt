@@ -6,6 +6,8 @@ package ru.dronegcs.ai.core
  */
 interface PreparedAiFrame : AutoCloseable {
     val frameTimestampNs: Long
+    /** Router-assigned source identity retained across preprocessing; 0 if unavailable. */
+    val frameSequenceNumber: Long get() = 0L
     val frameReceivedNs: Long
     /** Start of preprocessing, in elapsedRealtimeNanos clock domain. */
     val preprocessStartedNs: Long get() = 0L
