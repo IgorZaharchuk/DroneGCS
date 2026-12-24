@@ -271,7 +271,7 @@ bool hasDeviceExtension(VkPhysicalDevice physical,const char* name) {
     return false;
 }
 
-bool ensureBuffer(Runtime* r,Buffer* b,VkDeviceSize needed,VkBufferUsageFlags extraUsage);
+bool ensureBuffer(Runtime* r,Buffer* b,VkDeviceSize needed,VkBufferUsageFlags extraUsage=0,std::string* errorOut=nullptr);
 bool flush(Runtime* r,Buffer& b,std::string* errorOut=nullptr);
 
 void destroyPresentationFrameResources(Runtime* r) {
@@ -756,7 +756,7 @@ bool createBuffer(Runtime* r,Buffer* b,VkDeviceSize size,VkBufferUsageFlags extr
     if(vr!=VK_SUCCESS){error=vkError("vkMapMemory",vr);return false;}
     return true;
 }
-bool ensureBuffer(Runtime* r,Buffer* b,VkDeviceSize needed,VkBufferUsageFlags extraUsage=0,std::string* errorOut=nullptr) {
+bool ensureBuffer(Runtime* r,Buffer* b,VkDeviceSize needed,VkBufferUsageFlags extraUsage,std::string* errorOut) {
     if(b->handle && b->size>=needed) return true;
     if(b->mapped && b->memory) vkUnmapMemory(r->device,b->memory);
     if(b->handle) vkDestroyBuffer(r->device,b->handle,nullptr);
