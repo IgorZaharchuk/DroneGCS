@@ -377,8 +377,16 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                             }
                             when {
                                 report.startsWith("PRESENTED") -> displayPresentedFrames.incrementAndGet()
-                                report.startsWith("DROPPED") || report.startsWith("NOT_READY") ||
-                                    report.startsWith("RECREATE_REQUIRED") -> displayDroppedFrames.incrementAndGet()
+                                report.startsWith("RECREATE_REQUIRED") -> {
+                                    displayDroppedFrames.incrementAndGet()
+                                    val recovery = runCatching { restorePresentationSurface() }
+                                        .getOrElse { "FAIL | ${it.javaClass.simpleName}: ${it.message}" }
+                                    AppFileLogger.log(this@CameraAiTestActivity,"vulkan_surface_recovery",
+                                        "trigger=$report; result=$recovery",
+                                        if (recovery.startsWith("SWAPCHAIN_READY")) "WARN" else "ERROR")
+                                }
+                                report.startsWith("DROPPED") || report.startsWith("NOT_READY") ->
+                                    displayDroppedFrames.incrementAndGet()
                                 else -> {
                                     val failures = displayFailedFrames.incrementAndGet()
                                     if (failures == 1L || failures % 120L == 0L) {
