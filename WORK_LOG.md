@@ -2906,3 +2906,11 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - This serializes the first native runtime creation behind the real Surface attach in the Test Lab, preventing the file source's independent executor or early camera frames from winning the lazy-runtime race and creating a headless VkDevice first.
 - If Surface-aware initialization fails, capture startup still proceeds after the failure is logged; AI/headless operation can therefore continue, but display remains unavailable until a compatible runtime/Surface is established.
 - This ordering is source-reviewed only; Android lifecycle timing, all three source modes, and actual physical-device selection still require device validation.
+
+
+### Follow-up audit — first-runtime call ordering across source modes
+- Enumerated native runtime() call sites in the Vulkan JNI implementation. Runtime creation occurs on frame preprocessing/GMC/presentation and diagnostic entry points; the Test Lab source startup is now held until the Surface attach task completes.
+- Confirmed CameraAiTestActivity calls createAiProcessor only from startVideoFile and CameraX startCamera; both are reachable through pendingSourceStart after the Surface attach attempt. MediaCodec decoding begins only after createAiProcessor is started.
+- Confirmed the USB path inherits UvcCaptureHostActivity: startUvcCapture only requests permission and starts the UVC fragment after pendingSourceStart; the fragment starts its AI processor only on the UVC camera OPENED callback. Thus UVC AI/runtime work also follows the Surface attach attempt in this activity.
+- Source-switch buttons may start a replacement source later, but by then the activity's initial Surface attach has already been attempted. Surface recreation/destroy callbacks remain serialized through cameraExecutor.
+- This is a source-ordering audit, not a runtime timing proof. It does not cover unrelated screens/components that may initialize the shared native Vulkan singleton before entering CameraAiTestActivity.
