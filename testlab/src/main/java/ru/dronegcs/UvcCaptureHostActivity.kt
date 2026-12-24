@@ -586,6 +586,9 @@ class UvcCaptureFragment : CameraFragment() {
             height: Int,
             timestampNs: Long,
             actualBytes: Int,
+            colorPrimaries: Int,
+            transferCharacteristics: Int,
+            matrixCoefficients: Int,
         ) {
             if (!useRawUvcAi || width <= 0 || height <= 0) return
             if (format != IRawFrameCallback.FORMAT_YUYV) {
@@ -612,11 +615,16 @@ class UvcCaptureFragment : CameraFragment() {
             }
             if (receivedCount == 1L) {
                 testStartedAtMs = SystemClock.elapsedRealtime()
+                val colorMetadata = VideoColorMetadata.fromUvcColorMatching(
+                    colorPrimaries, transferCharacteristics, matrixCoefficients
+                )
                 (activity as? UvcCaptureHostActivity)?.let {
                     AppFileLogger.log(it, "uvc_first_frame",
                         "size=${width}x${height}; transport_request=$requestedFormat; decoded_format=YUYV; " +
                             "decode_path=libuvc_native_mjpeg_to_yuyv_when_mjpeg; bytes=$actualBytes; " +
-                            "color_standard=BT601; full_range=false; color_metadata=uvc_dataspace_unavailable_bt601_limited_assumption")
+                            "uvc_color_primaries=$colorPrimaries; uvc_transfer=$transferCharacteristics; " +
+                            "uvc_matrix=$matrixCoefficients; color_standard=${colorMetadata.standard}; " +
+                            "full_range=${colorMetadata.fullRange}; color_metadata=${colorMetadata.source}")
                 }
                 updateStatus("UVC $requestedFormat transport active; native output YUYV; shared Vulkan display + AI path enabled")
                 mainHandler.post { if (isAdded) refreshSupportedModes() }
@@ -630,7 +638,8 @@ class UvcCaptureFragment : CameraFragment() {
                     AppFileLogger.log(
                         it, "uvc_capture_metrics",
                         "frames=$receivedCount; size=${width}x${height}; transport_request=$requestedFormat; decoded_format=YUYV; bytes=$actualBytes; " +
-                            "color_standard=BT601; full_range=false; color_metadata=uvc_dataspace_unavailable_bt601_limited_assumption; " +
+                            "uvc_color_primaries=$colorPrimaries; uvc_transfer=$transferCharacteristics; uvc_matrix=$matrixCoefficients; " +
+                            "color_standard=${colorMetadata.standard}; full_range=${colorMetadata.fullRange}; color_metadata=${colorMetadata.source}; " +
                             "long_gaps=$longFrameGaps; worst_interval_ms=%.1f; callback_overhead_ms=%.2f".format(
                                 Locale.US, worstFrameIntervalMs, worstCallbackOverheadMs
                             )
@@ -642,7 +651,8 @@ class UvcCaptureFragment : CameraFragment() {
             // Copy every captured frame into the bounded, Kotlin-owned pool before returning.
             // AI cadence is applied by its router subscriber, not by the source callback.
             val frame = aiRawFrameBufferPool.acquire(
-                data, actualBytes, width, height, callbackStartedNanos, callbackStartedNanos
+                data, actualBytes, width, height, callbackStartedNanos, callbackStartedNanos,
+                colorMetadata,
             )
             if (frame == null) {
                 cvBufferAcquireFailedCount.incrementAndGet()
@@ -1266,6 +1276,7 @@ private class UvcYuyvBufferPool(
         height: Int,
         timestampNs: Long,
         receivedAtNs: Long,
+        colorMetadata: VideoColorMetadata,
     ): VideoFrame? {
         if (width <= 0 || height <= 0 || width % 2 != 0 ||
             width > Int.MAX_VALUE / 2 || height > Int.MAX_VALUE / (width * 2)
@@ -1298,7 +1309,7 @@ private class UvcYuyvBufferPool(
         view.limit(view.position() + requiredBytes)
         buffer.put(view)
         buffer.flip()
-        return UvcYuyvVideoFrame(buffer, width, height, timestampNs, receivedAtNs) { release(buffer) }
+        return UvcYuyvVideoFrame(buffer, width, height, timestampNs, receivedAtNs, colorMetadata) { release(buffer) }
     }
 
     private fun release(buffer: ByteBuffer) {
@@ -1316,13 +1327,14 @@ private class UvcYuyvVideoFrame(
     override val height: Int,
     override val timestampNs: Long,
     override val receivedAtNs: Long,
+    private val colorMetadata: VideoColorMetadata,
     private val releaseBuffer: (ByteBuffer) -> Unit,
 ) : VideoFrame {
     private val released = AtomicBoolean(false)
     override val pixelFormat: PixelFormat = PixelFormat.YUYV
-    override val colorStandard: Int = VideoColorMetadata.BT601
-    override val fullRange: Boolean = false
-    override val colorMetadataSource: String = "uvc_dataspace_unavailable_bt601_limited_assumption"
+    override val colorStandard: Int = colorMetadata.standard
+    override val fullRange: Boolean = colorMetadata.fullRange
+    override val colorMetadataSource: String = colorMetadata.source
     override val planes: List<FramePlane> = listOf(
         FramePlane(buffer, rowStride = width * 2, pixelStride = 2)
     )
