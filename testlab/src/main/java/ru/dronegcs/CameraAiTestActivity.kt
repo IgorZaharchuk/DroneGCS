@@ -91,6 +91,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     @Volatile private var activePresentationSurface: Surface? = null
     @Volatile private var activePresentationWidth = 0
     @Volatile private var activePresentationHeight = 0
+    private var pendingSourceStart: (() -> Unit)? = null
     private val videoSurfaceCallback = object : SurfaceHolder.Callback {
         override fun surfaceCreated(holder: SurfaceHolder) {
             activePresentationSurface = holder.surface
@@ -108,6 +109,9 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 }.getOrElse { "FAIL | ${it.javaClass.simpleName}: ${it.message}" }
                 AppFileLogger.log(this@CameraAiTestActivity, "vulkan_surface_attach", report,
                     if (report.startsWith("SWAPCHAIN_READY")) "INFO" else "ERROR")
+                // The first native runtime must see the real Surface before any
+                // source/AI call can lazily create a headless VkDevice.
+                runOnUiThread { startPendingCaptureSource() }
             }
         }
 
@@ -121,6 +125,12 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             }
         }
     }
+    private fun startPendingCaptureSource() {
+        val start = pendingSourceStart ?: return
+        pendingSourceStart = null
+        start()
+    }
+
     private var cameraProvider: ProcessCameraProvider? = null
     private var cameraAnalysisUseCase: ImageAnalysis? = null
     private var cameraSensorOrientation = 0
@@ -309,22 +319,23 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         ).apply {
             setMargins(8, 0, 8, 8)
         })
+        val videoUri = selectedVideoUri
+        pendingSourceStart = {
+            if (startWithUsb) {
+                startUvcCapture()
+            } else if (videoUri != null) {
+                startVideoFile(videoUri)
+            } else if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                startCamera()
+            } else {
+                permissionRequest.launch(Manifest.permission.CAMERA)
+            }
+        }
         setContentView(root)
 
         displayFrameSubscription = videoFrameRouter.subscribe { frame -> offerDisplayFrame(frame) }
-
-        val videoUri = selectedVideoUri
-        if (startWithUsb) {
-            startUvcCapture()
-        } else if (videoUri != null) {
-            startVideoFile(videoUri)
-        } else if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            startCamera()
-        } else {
-            permissionRequest.launch(Manifest.permission.CAMERA)
-        }
     }
 
 
