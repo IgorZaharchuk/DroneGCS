@@ -2899,3 +2899,10 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Static source checks confirm Surface creation precedes physical-device enumeration in the initial-Surface path, device candidates are filtered by present support on that Surface, and the status field distinguishes true surface-aware selection from late attachment.
 - Android/NDK build, Vulkan validation layers, unit tests, GitHub Actions and Galaxy Z Fold 7 physical validation were not run. No compile, CI or live-video pass is claimed.
 - Changes remain on feature/unified-vulkan-video / Draft PR #22; main is unchanged.
+
+
+### Test Lab Surface-first startup ordering
+- Changed CameraAiTestActivity so phone camera, USB/UVC and MediaCodec file sources are not started immediately after setContentView. The source-start callback is held until the Surface attach task has attempted native Vulkan initialization, then dispatched back to the UI thread.
+- This serializes the first native runtime creation behind the real Surface attach in the Test Lab, preventing the file source's independent executor or early camera frames from winning the lazy-runtime race and creating a headless VkDevice first.
+- If Surface-aware initialization fails, capture startup still proceeds after the failure is logged; AI/headless operation can therefore continue, but display remains unavailable until a compatible runtime/Surface is established.
+- This ordering is source-reviewed only; Android lifecycle timing, all three source modes, and actual physical-device selection still require device validation.
