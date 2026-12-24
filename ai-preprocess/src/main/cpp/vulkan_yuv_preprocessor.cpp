@@ -559,7 +559,7 @@ bool createPresentationSwapchain(Runtime* r,uint32_t requestedWidth,uint32_t req
             r->presentationQueue=candidate.queue;
             r->presentationQueueFamily=candidate.family;
             foundPresentQueue=true;
-            if(candidate.family==r->queueFamily) break;
+            break; // candidates are ordered with the compute family first
         }
     }
     if(!foundPresentQueue) {
