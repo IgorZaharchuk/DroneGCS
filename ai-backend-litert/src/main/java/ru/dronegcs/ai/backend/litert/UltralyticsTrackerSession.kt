@@ -96,7 +96,7 @@ class UltralyticsTrackerSession(
         val outputRows = FloatArray(maxOf(detections.size, 100) * 7)
         val outputIds = LongArray(maxOf(detections.size, 100))
         val count = UltralyticsTrackerNative.nativeUpdate(
-            handle, ptsNs, frameWidth, frameHeight, rows, recoveryRows, features, gmcFlowRows, outputRows, outputIds,
+            handle, ptsNs, sequenceNumber, frameWidth, frameHeight, rows, recoveryRows, features, gmcFlowRows, outputRows, outputIds,
         )
         check(count >= 0) { "Native Ultralytics tracker update failed" }
         lastPtsNs = ptsNs
