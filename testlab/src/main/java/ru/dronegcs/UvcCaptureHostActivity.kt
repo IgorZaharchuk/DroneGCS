@@ -27,9 +27,6 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.ScrollView
 import android.widget.Toast
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import androidx.fragment.app.FragmentActivity
@@ -38,10 +35,8 @@ import com.jiangdg.ausbc.MultiCameraClient
 import com.jiangdg.ausbc.base.CameraFragment
 import com.jiangdg.ausbc.camera.CameraUVC
 import com.jiangdg.ausbc.callback.ICameraStateCallBack
-import com.jiangdg.ausbc.callback.IPreviewDataCallBack
 import com.jiangdg.uvc.IRawFrameCallback
 import com.jiangdg.ausbc.camera.bean.CameraRequest
-import com.jiangdg.ausbc.widget.AspectRatioTextureView
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.ArrayDeque
@@ -483,13 +478,11 @@ open class UvcCaptureHostActivity : FragmentActivity() {
 }
 
 class UvcCaptureFragment : CameraFragment() {
-    private lateinit var previewContainer: FrameLayout
     private lateinit var statusText: TextView
     private lateinit var frameStatsText: TextView
     private lateinit var deviceInfoText: TextView
     private lateinit var modesText: TextView
     private lateinit var aiStatsText: TextView
-    private lateinit var detectionOverlay: UvcDetectionOverlayView
     private lateinit var copyDiagnosticsButton: Button
     private var latestAiReport = "USB AI: waiting for frames…"
     @Volatile private var aiFrameProcessor: SharedAiPipeline? = null
@@ -523,7 +516,6 @@ class UvcCaptureFragment : CameraFragment() {
     private val cvCadence = AdaptiveCvCadenceController()
     @Volatile private var aiLastResultAtMs = 0L
     @Volatile private var aiLastResultCount = 0L
-    private lateinit var previewView: AspectRatioTextureView
 
     private val modelImportLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null && isAdded) {
@@ -722,107 +714,6 @@ class UvcCaptureFragment : CameraFragment() {
         }
     }
 
-    private val previewCallback = object : IPreviewDataCallBack {
-        override fun onPreviewData(
-            data: ByteArray?,
-            width: Int,
-            height: Int,
-            format: IPreviewDataCallBack.DataFormat
-        ) {
-            if (data == null) return
-            val callbackStartedNanos = SystemClock.elapsedRealtimeNanos()
-
-            val receivedCount = frameCount.incrementAndGet()
-            if (receivedCount == 1L) {
-                testStartedAtMs = SystemClock.elapsedRealtime()
-                (activity as? UvcCaptureHostActivity)?.let { AppFileLogger.log(it, "uvc_first_frame", "size=${width}x${height}; format=${format.name}; bytes=${data.size}") }
-                updateStatus("Video stream active; decoded frames are arriving")
-                mainHandler.post { if (isAdded) refreshSupportedModes() }
-            }
-            lastFrameSize = data.size
-            lastFrameFormat = format.name
-            val logNow = SystemClock.elapsedRealtime()
-            if (logNow - lastFileLogAtMs >= 1_000L) {
-                lastFileLogAtMs = logNow
-                (activity as? UvcCaptureHostActivity)?.let { AppFileLogger.log(it, "uvc_capture_metrics", "frames=$receivedCount; size=${width}x${height}; format=${format.name}; bytes=${data.size}; long_gaps=$longFrameGaps; worst_interval_ms=%.1f; callback_overhead_ms=%.2f".format(Locale.US, worstFrameIntervalMs, worstCallbackOverheadMs)) }
-            }
-
-            val frameNowNanos = SystemClock.elapsedRealtimeNanos()
-            synchronized(frameTimingLock) {
-                if (lastCallbackFrameNanos != 0L) {
-                    val interval = frameNowNanos - lastCallbackFrameNanos
-                    worstFrameIntervalMs = maxOf(worstFrameIntervalMs, interval / 1_000_000.0)
-                    if (frameIntervalsNanos.size >= 8) {
-                        val sorted = frameIntervalsNanos.toList().sorted()
-                        val median = sorted[sorted.size / 2]
-                        if (median > 0L && interval > median * 1.8) longFrameGaps++
-                    }
-                    frameIntervalsNanos.addLast(interval)
-                    while (frameIntervalsNanos.size > 60) frameIntervalsNanos.removeFirst()
-                }
-                lastCallbackFrameNanos = frameNowNanos
-            }
-
-            val callbackOverheadMs = (SystemClock.elapsedRealtimeNanos() - callbackStartedNanos) / 1_000_000.0
-            worstCallbackOverheadMs = maxOf(worstCallbackOverheadMs, callbackOverheadMs)
-            val now = SystemClock.elapsedRealtime()
-            val previous = lastUiUpdate.get()
-            if (now - previous >= 1000 && lastUiUpdate.compareAndSet(previous, now)) {
-                val processCpuNowMs = android.os.Process.getElapsedCpuTime()
-                val appCpuPercent = if (lastCpuSampleAtMs == 0L) {
-                    null
-                } else {
-                    val wallDelta = (now - lastCpuSampleAtMs).coerceAtLeast(1L)
-                    val cpuDelta = (processCpuNowMs - lastProcessCpuTimeMs).coerceAtLeast(0L)
-                    (cpuDelta * 100.0 / wallDelta /
-                        Runtime.getRuntime().availableProcessors().coerceAtLeast(1)).coerceIn(0.0, 100.0)
-                }
-                lastCpuSampleAtMs = now
-                lastProcessCpuTimeMs = processCpuNowMs
-                if (appCpuPercent != null) {
-                    peakAppCpuPercent = maxOf(peakAppCpuPercent, appCpuPercent)
-                }
-                mainHandler.post {
-                    if (!isAdded || !::frameStatsText.isInitialized) return@post
-                    val count = frameCount.get()
-                    val elapsed = (now - lastDisplayedAt).coerceAtLeast(1)
-                    val hasPreviousFpsSample = lastDisplayedAt != 0L
-                    val fps = if (!hasPreviousFpsSample) 0.0
-                    else (count - lastDisplayedFrameCount) * 1000.0 / elapsed
-                    lastDisplayedFrameCount = count
-                    lastDisplayedAt = now
-                    if (hasPreviousFpsSample) minimumFps = minOf(minimumFps, fps)
-                    val timingSnapshot = synchronized(frameTimingLock) {
-                        val sorted = frameIntervalsNanos.toList().sorted()
-                        val medianMs = if (sorted.isEmpty()) 0.0 else sorted[sorted.size / 2] / 1_000_000.0
-                        Triple(longFrameGaps, medianMs, worstFrameIntervalMs)
-                    }
-                    val elapsedMinutes = ((now - testStartedAtMs).coerceAtLeast(1L)) / 60_000.0
-                    val gapsPerMinute = timingSnapshot.first / elapsedMinutes
-                    val cpuLabel = appCpuPercent?.let { "%.1f%%".format(it) } ?: "sampling…"
-                    val peakCpuLabel = if (peakAppCpuPercent > 0.0) "%.1f%%".format(peakAppCpuPercent) else "—"
-                    val minFpsLabel = if (minimumFps.isFinite()) "%.1f".format(minimumFps) else "sampling…"
-                    val batteryIntent = requireContext().registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-                    val batteryTempTenths = batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
-                        ?: Int.MIN_VALUE
-                    val batteryTempLabel = if (batteryTempTenths != Int.MIN_VALUE) {
-                        "%.1f°C".format(batteryTempTenths / 10.0)
-                    } else {
-                        "n/a"
-                    }
-                    frameStatsText.text =
-                        "Frames: $count  |  FPS: ${"%.1f".format(fps)}  |  Min: $minFpsLabel\n" +
-                            "Frame: ${width}×${height}  |  ${lastFrameFormat}  |  ${lastFrameSize} bytes\n" +
-                            "Long gaps: ${timingSnapshot.first}  |  ${"%.1f".format(gapsPerMinute)}/min\n" +
-                            "Median interval: ${"%.1f".format(timingSnapshot.second)} ms  |  Max: ${"%.1f".format(timingSnapshot.third)} ms\n" +
-                            "App CPU: $cpuLabel  |  Peak: $peakCpuLabel\n" +
-                            "Callback: ${"%.2f".format(callbackOverheadMs)} ms  |  Max: ${"%.2f".format(worstCallbackOverheadMs)} ms\n" +
-                            "Battery temperature: $batteryTempLabel"
-                }
-            }
-        }
-    }
-
     override fun getRootView(inflater: LayoutInflater, container: ViewGroup?): View {
         val context = requireContext()
         val density = resources.displayMetrics.density
@@ -831,21 +722,6 @@ class UvcCaptureFragment : CameraFragment() {
         val root = FrameLayout(context).apply {
             setBackgroundColor(Color.BLACK)
         }
-
-        // Camera preview stays full-screen; detections are drawn in a separate overlay.
-        previewContainer = FrameLayout(context).apply { setBackgroundColor(Color.BLACK) }
-        root.addView(previewContainer, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
-        ))
-        detectionOverlay = UvcDetectionOverlayView(context).apply {
-            // Keep the overlay in the same container as AUSBC's TextureView.
-            // Re-raise it after the camera view is attached (AUSBC may add its view later).
-            elevation = dp(20).toFloat()
-            setWillNotDraw(false)
-        }
-        previewContainer.addView(detectionOverlay, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
-        ))
 
         statusText = TextView(context).apply {
             setTextColor(Color.WHITE)
@@ -984,12 +860,10 @@ class UvcCaptureFragment : CameraFragment() {
         return root
     }
 
-    override fun getCameraView(): AspectRatioTextureView {
-        previewView = AspectRatioTextureView(requireContext())
-        return previewView
-    }
+    // AUSBC offscreen capture: no TextureView, SurfaceView or preview renderer.
+    override fun getCameraView(): com.jiangdg.ausbc.widget.IAspectRatio? = null
 
-    override fun getCameraViewContainer(): ViewGroup = previewContainer
+    override fun getCameraViewContainer(): ViewGroup? = null
 
     override fun getGravity(): Int = Gravity.CENTER
 
@@ -1028,15 +902,10 @@ class UvcCaptureFragment : CameraFragment() {
         when (code) {
             ICameraStateCallBack.State.OPENED -> {
                 (activity as? UvcCaptureHostActivity)?.let { AppFileLogger.log(it, "uvc_camera_state", "state=OPENED; message=$msg; format=$requestedFormat") }
-                // AUSBC may rebuild/clear the preview container while attaching its TextureView.
-                // Reattach the overlay after camera startup instead of assuming it survived.
-                ensureDetectionOverlayAttached()
-                detectionOverlay.invalidate()
                 startUsbAiProcessor()
                 if (useRawUvcAi) {
                     (getCurrentCamera() as? CameraUVC)?.setRawFrameCallback(rawFrameCallback)
                 } else {
-                    addPreviewDataCallBack(previewCallback)
                 }
                 val usbDevice = getCurrentCamera()?.device ?: getDefaultCamera()
                 val deviceName = usbDevice?.productName ?: usbDevice?.deviceName ?: "UVC capture device"
@@ -1058,7 +927,6 @@ class UvcCaptureFragment : CameraFragment() {
             ICameraStateCallBack.State.CLOSED -> {
                 (activity as? UvcCaptureHostActivity)?.let { AppFileLogger.log(it, "uvc_camera_state", "state=CLOSED; message=$msg") }
                 (getCurrentCamera() as? CameraUVC)?.setRawFrameCallback(null)
-                removePreviewDataCallBack(previewCallback)
                 stopUsbAiProcessor()
                 updateStatus("UVC camera closed")
             }
@@ -1077,32 +945,9 @@ class UvcCaptureFragment : CameraFragment() {
     override fun clear() {
         (activity as? UvcCaptureHostActivity)?.let { AppFileLogger.log(it, "uvc_fragment_lifecycle", "state=cleared; captured_frames=${frameCount.get()}; ai_frames=${aiResultCount.get()}") }
         (getCurrentCamera() as? CameraUVC)?.setRawFrameCallback(null)
-        removePreviewDataCallBack(previewCallback)
         stopUsbAiProcessor()
         videoFrameRouter.close()
         super.clear()
-    }
-
-    /**
-     * AUSBC owns and may rebuild previewContainer's child hierarchy when opening UVC.
-     * Keep the detection layer attached after those changes and above the TextureView.
-     */
-    private fun ensureDetectionOverlayAttached() {
-        if (!::previewContainer.isInitialized || !::detectionOverlay.isInitialized) return
-        val currentParent = detectionOverlay.parent as? ViewGroup
-        if (currentParent !== previewContainer) {
-            currentParent?.removeView(detectionOverlay)
-            previewContainer.addView(
-                detectionOverlay,
-                FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-            )
-        }
-        detectionOverlay.elevation = 20f * resources.displayMetrics.density
-        detectionOverlay.bringToFront()
-        previewContainer.invalidate()
     }
 
     private fun startUsbAiProcessor() {
@@ -1288,24 +1133,8 @@ class UvcCaptureFragment : CameraFragment() {
                 }
                 mainHandler.post {
                     if (isAdded && generation == aiModelGeneration && ::aiStatsText.isInitialized) {
-                        ensureDetectionOverlayAttached()
-                        detectionOverlay.setDetections(result.detections, result.sourceWidth, result.sourceHeight, result.sourceRotationDegrees)
-                        val overlayDeliveryMs = (SystemClock.elapsedRealtimeNanos() - resultReadyNs) / 1_000_000.0
-                        val captureToOverlayMs = if (result.frameReceivedNs > 0L) {
-                            (SystemClock.elapsedRealtimeNanos() - result.frameReceivedNs) / 1_000_000.0
-                        } else Double.NaN
-                        if (now - lastOverlayFileLogAtMs >= 1_000L) {
-                            lastOverlayFileLogAtMs = now
-                            AppFileLogger.log(
-                                requireContext(), "uvc_overlay_metrics",
-                                "overlay_delivery_ms=%.2f;capture_to_overlay_ms=%.2f;processed=${processor?.processedFrames ?: 0};replaced=${processor?.replacedFrames ?: 0}".format(
-                                    Locale.US, overlayDeliveryMs, captureToOverlayMs,
-                                ),
-                            )
-                        }
-                        val overlayState = "Overlay: attached=${detectionOverlay.parent === previewContainer} " +
-                            "${detectionOverlay.width}×${detectionOverlay.height} px | boxes=${result.detections.size}"
-                        latestAiReport = "$text\n$overlayState"
+                        latestAiReport = text
+                        aiStatsText.text = latestAiReport                        latestAiReport = "$text\n$overlayState"
                         aiStatsText.text = latestAiReport
                     }
                 }
@@ -1314,9 +1143,6 @@ class UvcCaptureFragment : CameraFragment() {
                 (activity as? UvcCaptureHostActivity)?.let { AppFileLogger.log(it, "uvc_ai_stopped", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR") }
                 mainHandler.post {
                     if (isAdded && generation == aiModelGeneration && ::aiStatsText.isInitialized) {
-                        if (::detectionOverlay.isInitialized) {
-                            detectionOverlay.setDetections(emptyList(), 0, 0, 0)
-                        }
                         latestAiReport = "USB AI unavailable: the verified VisDrone model is missing or HTP initialization failed. Use the Model button to import the SHA-256-verified file.\n${error.message}\nVideo capture remains available; no COCO fallback is used."
                         aiStatsText.text = latestAiReport
                     }
@@ -1399,63 +1225,6 @@ class UvcCaptureFragment : CameraFragment() {
 }
 
 
-
-/** Draws detector boxes over the live UVC preview using center-crop coordinates. */
-private class UvcDetectionOverlayView(context: Context) : View(context) {
-    private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.GREEN
-        style = Paint.Style.STROKE
-        strokeWidth = 3f * resources.displayMetrics.density
-    }
-    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        textSize = 12f * resources.displayMetrics.density
-        typeface = Typeface.DEFAULT_BOLD
-    }
-    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xCC008000.toInt()
-        style = Paint.Style.FILL
-    }
-    @Volatile private var detections = emptyList<ru.dronegcs.ai.core.Detection>()
-    @Volatile private var sourceWidth = 0
-    @Volatile private var sourceHeight = 0
-    @Volatile private var rotationDegrees = 0
-
-    fun setDetections(detections: List<ru.dronegcs.ai.core.Detection>, width: Int, height: Int, rotation: Int) {
-        this.detections = detections
-        sourceWidth = width
-        sourceHeight = height
-        rotationDegrees = ((rotation % 360) + 360) % 360
-        visibility = View.VISIBLE
-        postInvalidateOnAnimation()
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        val sw = sourceWidth
-        val sh = sourceHeight
-        if (sw <= 0 || sh <= 0 || width <= 0 || height <= 0) return
-        // The UVC TextureView is MATCH_PARENT and aspect-ratio adjustment is disabled
-        // in CameraRequest. Android therefore maps the complete preview buffer to the
-        // complete view bounds; applying center-crop here shifts boxes horizontally.
-        // Detector boxes are already normalized back into source-frame coordinates.
-        detections.forEach { detection ->
-            val box = detection.box
-            val left = box.left * width
-            val top = box.top * height
-            val right = box.right * width
-            val bottom = box.bottom * height
-            if (right <= left || bottom <= top) return@forEach
-            canvas.drawRect(RectF(left, top, right, bottom), boxPaint)
-            val trackLabel = detection.trackId?.let { "#$it " } ?: ""
-            val label = "$trackLabel${detection.label} ${(detection.confidence * 100).toInt()}%"
-            val labelTop = (top - textPaint.textSize - 8f).coerceAtLeast(0f)
-            canvas.drawRect(left, labelTop, left + textPaint.measureText(label) + 12f,
-                labelTop + textPaint.textSize + 8f, labelPaint)
-            canvas.drawText(label, left + 6f, labelTop + textPaint.textSize + 2f, textPaint)
-        }
-    }
-}
 
 /** Bounded direct-buffer pool for raw packed YUYV callback frames. */
 private class UvcYuyvBufferPool(
