@@ -1179,7 +1179,7 @@ uint64_t reservePreprocessSlot(Runtime* r,int64_t timestampNs,int64_t sequenceNu
     for(auto& slot:r->preprocessSlots) {
         if(slot.state!=PreprocessSlotState::FREE)continue;
         uint64_t token=r->nextPreparedToken++;
-        if(token==0||token>static_cast<uint64_t>(INT64_MAX)){r->nextPreparedToken=2;token=1;}
+        if(token==0||token>static_cast<uint64_t>(std::numeric_limits<int64_t>::max())){r->nextPreparedToken=2;token=1;}
         slot.state=PreprocessSlotState::FILLING;
         slot.token=token;
         slot.timestampNs=timestampNs;
