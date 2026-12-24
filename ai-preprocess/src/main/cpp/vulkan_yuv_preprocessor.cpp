@@ -1012,7 +1012,6 @@ bool init(Runtime* r) {
     }
 
     return true;
-    return true;
 }
 bool initGmc(Runtime* r) {
     if(r->gmcInitialized)return true;
