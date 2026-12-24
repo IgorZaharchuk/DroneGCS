@@ -2187,3 +2187,15 @@ Validation:
 - CI passed: no GitHub Actions run or check-run exists for the latest head; no CI pass is claimed.
 - Build: not run locally; this environment could not resolve github.com to clone the repository.
 - Physical-device verified: no. Fold 7 test is still required for USB frame delivery, overlay alignment, panel updates, USB reconnect/retry, and thermal/runtime stability.
+
+Lifecycle and final source-section refinements:
+- USB capture callbacks are detached before the Activity resets/closes the shared pipeline on UVC fragment teardown.
+- USB detach/reconnect recreates the Activity-owned pipeline after close completion so tracker history from the disconnected stream is not silently carried into a new USB session.
+- Activity shutdown marks the source inactive and removes the UVC fragment before closing the shared pipeline, avoiding a callback/close race.
+- CameraX source metadata is refreshed in the source section as live capture results arrive; video source diagnostics include decoder progress and current PTS/playback position.
+- USB capture callback count is sampled before buffer acquisition, so capture FPS is not understated when a bounded buffer slot is unavailable.
+
+Validation remains:
+- CI: no workflow/check-run exists for the current PR head; not passed.
+- Build: not run locally because GitHub could not be resolved from this environment.
+- Fold 7: not tested.
