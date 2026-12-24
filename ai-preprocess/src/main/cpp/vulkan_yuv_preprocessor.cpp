@@ -22,6 +22,7 @@
 #include "vulkan_video_vertex_spv.h"
 #include "vulkan_video_fragment_spv.h"
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -98,6 +99,11 @@ struct Runtime;
 void destroyPresentationFrameResources(Runtime* r);
 struct Runtime {
     VkInstance instance=VK_NULL_HANDLE;
+    VkDebugUtilsMessengerEXT validationMessenger=VK_NULL_HANDLE;
+    std::string validationStatus="DISABLED";
+    std::atomic<uint64_t> validationErrorCount{0},validationWarningCount{0};
+    std::mutex validationMutex;
+    std::vector<std::string> validationMessages;
     VkPhysicalDevice physical=VK_NULL_HANDLE;
     VkPhysicalDeviceMemoryProperties memory{};
     VkDevice device=VK_NULL_HANDLE;
@@ -261,14 +267,35 @@ struct Runtime {
         }
         if(presentationSurface && instance) vkDestroySurfaceKHR(instance,presentationSurface,nullptr);
         if(presentationWindow) ANativeWindow_release(presentationWindow);
+        if(instance && validationMessenger) {
+            auto destroyMessenger=reinterpret_cast<PFN_vkDestroyDebugUtilsMessengerEXT>(vkGetInstanceProcAddr(instance,"vkDestroyDebugUtilsMessengerEXT"));
+            if(destroyMessenger)destroyMessenger(instance,validationMessenger,nullptr);
+        }
         if(instance) vkDestroyInstance(instance,nullptr);
     }
 };
 std::mutex gMutex;
 std::mutex gHtpMutex;
+bool gValidationRequested=false;
 // Runtime operations that outlive the short gMutex lookup hold a shared lifetime lock; shutdown takes the exclusive lock.
 std::shared_mutex gRuntimeLifetimeMutex;
 Runtime* gRuntime=nullptr;
+VKAPI_ATTR VkBool32 VKAPI_CALL onVulkanValidationMessage(
+    VkDebugUtilsMessageSeverityFlagBitsEXT severity,VkDebugUtilsMessageTypeFlagsEXT,
+    const VkDebugUtilsMessengerCallbackDataEXT* data,void* userData) {
+    auto* r=static_cast<Runtime*>(userData);
+    if(!r)return VK_FALSE;
+    if(severity&VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT)r->validationErrorCount.fetch_add(1,std::memory_order_relaxed);
+    else r->validationWarningCount.fetch_add(1,std::memory_order_relaxed);
+    const std::string message=(data&&data->pMessageIdName?std::string(data->pMessageIdName)+": ":std::string())+
+        (data&&data->pMessage?data->pMessage:"(no validation message)");
+    {
+        std::lock_guard<std::mutex> lock(r->validationMutex);
+        if(r->validationMessages.size()>=8)r->validationMessages.erase(r->validationMessages.begin());
+        r->validationMessages.push_back(message);
+    }
+    return VK_FALSE;
+}
 std::string vkError(const char* op,VkResult r) {
     return std::string(op)+" VkResult="+std::to_string(static_cast<int>(r));
 }
