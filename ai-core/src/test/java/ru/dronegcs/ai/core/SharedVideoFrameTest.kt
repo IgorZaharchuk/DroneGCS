@@ -17,6 +17,9 @@ class SharedVideoFrameTest {
 
         shared.close()
         assertEquals(0, source.closeCount.get())
+        assertEquals(1, display.colorStandard)
+        assertTrue(display.fullRange)
+        assertEquals("test_dataspace", ai.colorMetadataSource)
         assertEquals(1920, display.width)
         assertEquals(1080, ai.height)
 
@@ -67,6 +70,9 @@ class SharedVideoFrameTest {
         override val height = 1080
         override val pixelFormat = PixelFormat.YUV_420_888
         override val timestampNs = 123456L
+        override val colorStandard = 1
+        override val fullRange = true
+        override val colorMetadataSource = "test_dataspace"
         override val planes = listOf(
             FramePlane(ByteBuffer.allocate(4), 2, 1),
             FramePlane(ByteBuffer.allocate(1), 1, 1),
