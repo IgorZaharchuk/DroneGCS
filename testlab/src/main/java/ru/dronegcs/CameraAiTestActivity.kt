@@ -597,9 +597,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                         if (captureSourceId != "usb_uvc") {
                             sourceStatusView.text = cameraModeDiagnostics + "\n" + camera2SensorDiagnostics
                         }
-                        if (captureSourceId != "usb_uvc") {
-                            sourceStatusView.text = cameraModeDiagnostics + "\n" + camera2SensorDiagnostics
-                        }
                         statusView.text =
                             "COMMON AI PIPELINE · $captureSourceId\n" +
                             "Capture: %.1f FPS | AI: %.1f FPS\n".format(captureFps, fps) +
