@@ -3067,3 +3067,10 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - GMC timing/status queries and all six GMC configuration setters now acquire the Runtime pointer under gMutex and release the global lock before waiting on gmcMutex. Runtime lifetime remains protected while those operations run.
 - Test Lab now starts its archive session before logging the synchronization-validation request, so the request/status is captured in the same diagnostic ZIP. If a Runtime already exists, the request is retained for the next Runtime creation.
 - Android CI #51682611343: Rust tracker tests and AI Core/preprocess/YOLO unit tests passed; APK build failed on two C++ integration errors in the new slot/validation JNI code (literal escaped line breaks in the JNI block and one extra YUV420 slot-call argument). Both source errors have been corrected on the feature branch. This run does not validate the corrected HEAD; a fresh Android CI run is required.
+
+
+## 2026-12-25 — UVC display orientation and single diagnostics panel
+- Fixed the missing UVC presentation rotation: packed YUYV frames have no source orientation metadata, so the display path now compares source aspect orientation with the active Android Surface and applies a 90-degree presentation rotation when they differ. CameraX/MediaCodec keep their explicit per-frame rotation metadata.
+- Rotation is applied only in the Vulkan presentation call. Source width/height, AI preprocessing, detection coordinates and tracker geometry remain unchanged.
+- Fixed the duplicate USB diagnostics UI: when CameraAiTestActivity is launched in USB mode, its generic AI diagnostics panel is hidden; the UvcCaptureFragment's single USB capture diagnostics panel remains available. Non-USB camera/file mode retains the generic AI diagnostics panel.
+- Validation: source-level change only at this commit; Android CI and physical Fold 7 display/orientation validation are pending.
