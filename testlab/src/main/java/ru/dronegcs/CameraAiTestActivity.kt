@@ -191,7 +191,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         val validationRequest = VulkanYuvPreprocessor.requestSynchronizationValidation()
         AppFileLogger.log(this,"vulkan_sync_validation_request",validationRequest,
             if(validationRequest.startsWith("REQUESTED |") || validationRequest.contains("ACTIVE_SYNC")) "INFO" else "WARN")
-        AppFileLogger.log(this, "capture_ai_lifecycle", "state=created; source=${if (selectedVideoUri == null) "phone_camera" else "video_file"}; model=VisDrone-10-class")
+        AppFileLogger.log(this, "capture_ai_lifecycle", "state=created; source=${if (startWithUsb) "usb_uvc" else if (selectedVideoUri == null) "phone_camera" else "video_file"}; model=VisDrone-10-class")
 
         // One Vulkan SurfaceView receives the newest shared source frame; AI keeps its independent cadence.
         statusView = TextView(this).apply {
@@ -506,6 +506,18 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     }
 
 
+    private fun activeSourceId(): String = when (cameraTimestampSource) {
+        "UVC_CALLBACK" -> "usb_uvc"
+        "VIDEO_PTS" -> "video_file"
+        else -> "phone_camera"
+    }
+
+    private fun activeSourceLabel(): String = when (cameraTimestampSource) {
+        "UVC_CALLBACK" -> "USB UVC AI test"
+        "VIDEO_PTS" -> "Video file AI test"
+        else -> "Phone camera AI test"
+    }
+
     private fun createAiProcessor() {
         if (frameProcessor != null) return
         cvCadence.reset()
@@ -525,9 +537,9 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 if (stage.startsWith("PASS |")) {
                     detectorReady = true
                 }
-                AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_ai_init_stage", "stage=$stage")
+                AppFileLogger.log(this@CameraAiTestActivity, "${activeSourceId()}_ai_init_stage", "stage=$stage")
                 runOnUiThread {
-                    statusView.text = "${if (selectedVideoUri == null) "Phone camera AI test" else "Video file AI test"}\n$stage…\n" +
+                    statusView.text = "${activeSourceLabel()}\n$stage…\n" +
                         "$cameraModeDiagnostics\n" +
                         "Captured: ${captureFrameCount.get()} | acquired: ${acquiredFrameCount.get()} | " +
                         "submitted: ${submittedFrameCount.get()} | rejected: ${rejectedFrameCount.get()} | AI results: $receivedFrames"
@@ -627,7 +639,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                             "${d.box.left},${d.box.top},${d.box.right},${d.box.bottom},history=${d.sourceClassHistory.joinToString(",")}"
                     }
                     AppFileLogger.log(this@CameraAiTestActivity, "cv_frame_result",
-                        "seq=$receivedFrames;source=${if (selectedVideoUri == null) "phone_camera" else "video_file"};" +
+                        "seq=$receivedFrames;source=${activeSourceId()};" +
                             "pts_ns=${result.frameTimestampNs};received_ns=${result.frameReceivedNs};" +
                             "inference_start_ns=${result.inferenceStartedNs};inference_end_ns=${result.inferenceCompletedNs};" +
                             "detector_executed=${result.detectorExecuted};width=${result.sourceWidth};height=${result.sourceHeight};" +
@@ -678,7 +690,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_ai_stopped", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
                 runOnUiThread {
                     detectionOverlay.setDetections(emptyList(), 0, 0, 0)
-                    statusView.text = "VisDrone / HTP / Vulkan stopped: ${error.message}\nRestart the phone-camera test to reinitialize the same hardware path."
+                    statusView.text = "${activeSourceLabel()} VisDrone / HTP / Vulkan stopped: ${error.message}\nRestart the capture source to reinitialize the same hardware path."
                 }
             },
             stopOnError = true,
@@ -980,7 +992,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     override fun onDestroy() {
         fileSourceActive = false
         fileSourceExecutor.shutdownNow()
-        AppFileLogger.log(this, "capture_ai_lifecycle", "state=destroyed; source=" + (if (selectedVideoUri == null) "phone_camera" else "video_file") + "; captured_frames=" + captureFrameCount.get() + "; ai_frames=" + receivedFrames)
+        AppFileLogger.log(this, "capture_ai_lifecycle", "state=destroyed; source=" + activeSourceId() + "; captured_frames=" + captureFrameCount.get() + "; ai_frames=" + receivedFrames)
         cameraAnalysisUseCase = null
         videoSurfaceView?.holder?.removeCallback(videoSurfaceCallback)
         videoSurfaceView = null
