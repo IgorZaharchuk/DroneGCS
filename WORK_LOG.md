@@ -3072,7 +3072,7 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 ## 2026-12-25 — UVC orientation heuristic audit (superseded)
 - The earlier UVC-only aspect-ratio heuristic was not a valid orientation source and did not solve the all-source orientation issue. It has been removed from the current branch.
 - Orientation must come from source metadata: CameraX ImageProxy rotation, MediaCodec track KEY_ROTATION, or an explicit UVC source orientation setting when one is available. Surface/source aspect-ratio comparison is not used to guess a rotation.
-- The previous USB-only diagnostics-panel workaround did not restore the PR #20 shared diagnostics architecture. The UVC fragment's legacy panel is still a known regression and remains to be consolidated.
+- The previous USB-only diagnostics-panel workaround did not restore the PR #20 shared diagnostics architecture. This regression was subsequently corrected in the shared diagnostics restoration section below.
 
 ## 2026-12-25 — Shared Vulkan detection overlay and source rotation contract
 ### Implemented
@@ -3084,4 +3084,5 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - No Android build/CI result has yet validated this exact commit. No physical Fold 7 validation has been performed.
 - Restored the PR #20 diagnostics ownership pattern: UVC fragment no longer attaches its own diagnostics panel or constructs a separate AI pipeline. It publishes USB device/mode/frame timing/CPU/temperature metrics to the Activity-owned common panel.
 - USB, CameraX and MediaCodec now use the single Activity-owned SharedAiPipeline subscription to the shared frame router. UVC remains capture-only and publishes frames into that router; the Activity applies the same AI cadence and overlay path.
+- The UVC fragment root is transparent so its capture-only host does not obscure the Vulkan SurfaceView.
 - Remaining: validate the display rotation direction and overlay alignment on device for CameraX, file and UVC; verify USB source switching/reconnect with the shared Activity pipeline.
