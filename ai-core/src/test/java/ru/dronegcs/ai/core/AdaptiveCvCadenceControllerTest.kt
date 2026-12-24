@@ -123,13 +123,17 @@ class AdaptiveCvCadenceControllerTest {
     @Test
     fun replacementOfAllTrackIdsRestartsStabilityWindow() {
         val cadence = AdaptiveCvCadenceController()
-        cadence.onTrackingResult(1_000_000_000L, mapOf(0 to setOf(1L)))
-        cadence.onTrackingResult(2_900_000_000L, mapOf(0 to setOf(1L)))
-        cadence.onTrackingResult(3_000_000_000L, mapOf(0 to setOf(2L)))
+        val originalTrack = mapOf(0 to setOf(1L))
+        val replacementTrack = mapOf(0 to setOf(2L))
+        cadence.onTrackingResult(1_000_000_000L, originalTrack)
+        cadence.onTrackingResult(3_000_000_000L, originalTrack)
+        assertTrue(cadence.isStableTracking())
+
+        cadence.onTrackingResult(3_100_000_000L, replacementTrack)
         assertTrue(cadence.isStableTracking()) // one-result grace
-        cadence.onTrackingResult(3_100_000_000L, mapOf(0 to setOf(2L)))
-        assertFalse(cadence.isStableTracking())
-        cadence.onTrackingResult(5_100_000_000L, mapOf(0 to setOf(2L)))
+        cadence.onTrackingResult(3_200_000_000L, replacementTrack)
+        assertFalse(cadence.isStableTracking()) // persistent ID replacement restarts stability
+        cadence.onTrackingResult(5_200_000_000L, replacementTrack)
         assertTrue(cadence.isStableTracking())
     }
 
