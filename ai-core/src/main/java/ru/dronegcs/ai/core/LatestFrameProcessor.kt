@@ -199,14 +199,14 @@ class LatestFrameProcessor(
                     detector.detect(frame)
                 }
                 val inferenceStageCompletedNs = System.nanoTime()
-                pipelineMetrics.recordInference(inferenceStageStartedNs,inferenceStageCompletedNs,rawResult)
-                val measuredResult = rawResult.copy(diagnostics = rawResult.diagnostics + "; " + pipelineMetrics.snapshot())
-                check(measuredResult.frameTimestampNs == frame.timestampNs) {
+                check(rawResult.frameTimestampNs == frame.timestampNs) {
                     "Detector returned timestamp ${rawResult.frameTimestampNs} for frame ${frame.timestampNs}"
                 }
-                check(measuredResult.frameSequenceNumber == 0L || measuredResult.frameSequenceNumber == frame.sequenceNumber) {
-                    "Detector returned sequence ${measuredResult.frameSequenceNumber} for frame ${frame.sequenceNumber}"
+                check(rawResult.frameSequenceNumber == 0L || rawResult.frameSequenceNumber == frame.sequenceNumber) {
+                    "Detector returned sequence ${rawResult.frameSequenceNumber} for frame ${frame.sequenceNumber}"
                 }
+                pipelineMetrics.recordInference(inferenceStageStartedNs,inferenceStageCompletedNs,rawResult)
+                val measuredResult = rawResult.copy(diagnostics = rawResult.diagnostics + "; " + pipelineMetrics.snapshot())
                 val result = measuredResult.copy(frameSequenceNumber = frame.sequenceNumber)
                 processedFrames++
                 try {
@@ -314,14 +314,14 @@ class LatestFrameProcessor(
                 val inferenceStageStartedNs = System.nanoTime()
                 val rawResult = pipeline.detectPrepared(prepared)
                 val inferenceStageCompletedNs = System.nanoTime()
-                pipelineMetrics.recordInference(inferenceStageStartedNs,inferenceStageCompletedNs,rawResult)
-                val measuredResult = rawResult.copy(diagnostics = rawResult.diagnostics + "; " + pipelineMetrics.snapshot())
-                check(measuredResult.frameTimestampNs == prepared.frameTimestampNs) {
+                check(rawResult.frameTimestampNs == prepared.frameTimestampNs) {
                     "Prepared detector returned timestamp ${rawResult.frameTimestampNs} for frame ${prepared.frameTimestampNs}"
                 }
-                check(measuredResult.frameSequenceNumber == 0L || measuredResult.frameSequenceNumber == prepared.frameSequenceNumber) {
-                    "Prepared detector returned sequence ${measuredResult.frameSequenceNumber} for frame ${prepared.frameSequenceNumber}"
+                check(rawResult.frameSequenceNumber == 0L || rawResult.frameSequenceNumber == prepared.frameSequenceNumber) {
+                    "Prepared detector returned sequence ${rawResult.frameSequenceNumber} for frame ${prepared.frameSequenceNumber}"
                 }
+                pipelineMetrics.recordInference(inferenceStageStartedNs,inferenceStageCompletedNs,rawResult)
+                val measuredResult = rawResult.copy(diagnostics = rawResult.diagnostics + "; " + pipelineMetrics.snapshot())
                 val result = measuredResult.copy(frameSequenceNumber = prepared.frameSequenceNumber)
                 processedFrames++
                 try {
