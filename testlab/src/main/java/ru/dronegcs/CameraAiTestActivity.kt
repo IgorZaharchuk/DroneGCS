@@ -207,7 +207,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             textSize = 10f
             typeface = Typeface.MONOSPACE
             includeFontPadding = false
-            maxLines = 30
+            maxLines = 14
             setPadding(12, 4, 12, 9)
         }
         collapseButton = Button(this).apply {
@@ -273,8 +273,18 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(0xB3000000.toInt())
             addView(panelHeader)
-            addView(statusView)
-            addView(sourceStatusView)
+            val diagnosticsContent = LinearLayout(this@CameraAiTestActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(statusView)
+                addView(sourceStatusView)
+            }
+            addView(ScrollView(this@CameraAiTestActivity).apply {
+                isVerticalScrollBarEnabled = true
+                addView(diagnosticsContent)
+            }, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                (resources.displayMetrics.heightPixels * 0.62f).toInt()
+            ))
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -458,7 +468,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                         runOnUiThread { if (fileSourceActive) beginVideoPlayback(uri) }
                     }
                 }
-                AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_ai_init_stage", "stage=$stage")
+                AppFileLogger.log(this@CameraAiTestActivity, "${captureSourceId}_ai_init_stage", "stage=$stage")
                 runOnUiThread {
                     statusView.text = "${if (selectedVideoUri == null) "Phone camera AI test" else "Video file AI test"}\n$stage…\n" +
                         "$cameraModeDiagnostics\n" +
@@ -613,7 +623,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 }
             },
             onError = { error ->
-                AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_ai_stopped", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
+                AppFileLogger.log(this@CameraAiTestActivity, "${captureSourceId}_ai_stopped", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
                 runOnUiThread {
                     detectionOverlay.setDetections(emptyList(), 0, 0, 0)
                     statusView.text = "VisDrone / HTP / Vulkan stopped: ${error.message}\nRestart the phone-camera test to reinitialize the same hardware path."
