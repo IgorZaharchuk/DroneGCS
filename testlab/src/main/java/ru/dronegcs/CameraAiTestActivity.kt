@@ -38,6 +38,7 @@ import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
+import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -365,6 +366,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                         u.buffer,u.buffer.position(),u.buffer.limit(),u.rowStride,u.pixelStride,
                                         v.buffer,v.buffer.position(),v.buffer.limit(),v.rowStride,v.pixelStride,
                                         frame.width,frame.height,frame.rotationDegrees,
+                                        frame.colorStandard,frame.fullRange,
                                     )
                                 } else "FAIL | YUV420 frame must contain three planes"
                                 PixelFormat.YUYV -> if (planes.size == 1) {
@@ -372,6 +374,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                     VulkanYuvPreprocessor.presentYuyvFrame(
                                         packed.buffer,packed.buffer.position(),packed.buffer.limit(),packed.rowStride,
                                         frame.width,frame.height,frame.rotationDegrees,
+                                        frame.colorStandard,frame.fullRange,
                                     )
                                 } else "FAIL | YUYV frame must contain one packed plane"
                             }
@@ -804,7 +807,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                 "phone_camera_frame_geometry",
                                 "image=${image.width}x${image.height}; crop=${crop.left},${crop.top},${crop.right},${crop.bottom}; " +
                                     "planes=${planes.size}; y_pixel_stride=${planes.getOrNull(0)?.pixelStride}; " +
-                                    "y_row_stride=${planes.getOrNull(0)?.rowStride}; rotation=${image.imageInfo.rotationDegrees}"
+                                    "y_row_stride=${planes.getOrNull(0)?.rowStride}; rotation=${image.imageInfo.rotationDegrees}; " +
+                                    "color_standard=${frame.colorStandard}; full_range=${frame.fullRange}; color_metadata=${frame.colorMetadataSource}"
                             )
                         }
                         videoFrameRouter.publish(frame)
@@ -927,6 +931,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         super.onDestroy()
     }
 
+    @OptIn(ExperimentalGetImage::class)
     private class CameraXVideoFrame(
         private val image: ImageProxy,
     ) : VideoFrame {
@@ -965,6 +970,13 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         override val timestampNs: Long get() = image.imageInfo.timestamp
         override val receivedAtNs: Long = SystemClock.elapsedRealtimeNanos()
         override val rotationDegrees: Int get() = image.imageInfo.rotationDegrees
+        private val colorMetadata = VideoColorMetadata.fromAndroidDataSpace(
+            if (android.os.Build.VERSION.SDK_INT >= 33) image.image?.dataSpace ?: 0 else 0,
+            "camera_dataspace_unavailable_bt601_limited_assumption",
+        )
+        override val colorStandard: Int get() = colorMetadata.standard
+        override val fullRange: Boolean get() = colorMetadata.fullRange
+        override val colorMetadataSource: String get() = colorMetadata.source
 
         override fun close() {
             if (released.compareAndSet(false, true)) image.close()
