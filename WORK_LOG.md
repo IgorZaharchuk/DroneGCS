@@ -2102,3 +2102,19 @@ Validation:
 - Implemented: yes, in PR #18.
 - CI passed: pending a new GitHub Actions run for this commit.
 - Physical-device verified: no; requires a new Test Lab APK and repeat of the same intersection clip.
+
+
+## 2026-12-24 — canonical-class continuity and transient-miss grace
+
+**Implemented on `feature/testlab-video-file-source` (PR #18, Draft)**
+- Shared AI cadence now groups active tracks and YOLO candidates by `canonicalClassId ?: classId`. VisDrone source labels remain unchanged in detections/history; only cadence continuity uses canonical association classes. This prevents source-taxonomy flicker (including pedestrian/people) from being interpreted as loss of an entire class.
+- Adaptive continuity now tolerates one consecutive result update where a previously represented class/track identity is absent. The prior identity snapshot is retained during that grace update; if the next result restores continuity, stable cadence continues without an unnecessary detector force.
+- Persistent loss on the second consecutive result forces detector reacquisition and restarts the stability window. Loss of all active tracks, a YOLO candidate without an associated track, and strong GMC motion retain their immediate reacquisition behavior.
+- Added unit tests for transient class loss, persistent class loss, and ID replacement with the grace window. Added the current miss streak to cadence diagnostics.
+- Model, HTP/Vulkan backend, GMC top-K=128, GMC thresholds, and Rust tracker association are unchanged. Production source sets are untouched.
+
+**Validation**
+- Implemented: source and tests updated on PR #18 branch.
+- CI passed: pending a new Actions run for the resulting head.
+- Physical-device verified: no; repeat the intersection clip on Fold 7 and compare forced YOLO rate.
+- `main` unchanged; PR #18 remains Draft and unmerged.
