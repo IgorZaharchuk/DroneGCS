@@ -80,6 +80,7 @@ struct PresentationImageResources {
     VkCommandBuffer command=VK_NULL_HANDLE;
     VkSemaphore renderFinished=VK_NULL_HANDLE;
 };
+struct PresentationQueueCandidate { uint32_t family=0; VkQueue queue=VK_NULL_HANDLE; };
 struct Runtime;
 void destroyPresentationFrameResources(Runtime* r);
 struct Runtime {
@@ -88,7 +89,9 @@ struct Runtime {
     VkPhysicalDeviceMemoryProperties memory{};
     VkDevice device=VK_NULL_HANDLE;
     VkQueue queue=VK_NULL_HANDLE; // queue 0: existing YUV/GMC compute work
-    VkQueue presentationQueue=VK_NULL_HANDLE; // queue 1 when the family exposes it
+    VkQueue presentationQueue=VK_NULL_HANDLE;
+    uint32_t presentationQueueFamily=UINT32_MAX;
+    std::vector<PresentationQueueCandidate> presentationQueueCandidates;
     // Presentation has independent command/swapchain ownership. These locks are deliberately
     // narrower than gMutex so frame submission does not wait behind HTP/GMC host work.
     std::mutex presentationMutex;
@@ -384,7 +387,7 @@ bool createPresentationFrameResources(Runtime* r) {
     destroyPresentationFrameResources(r);
     VkCommandPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     poolInfo.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-    poolInfo.queueFamilyIndex=r->queueFamily;
+    poolInfo.queueFamilyIndex=r->presentationQueueFamily;
     VkResult vr=vkCreateCommandPool(r->device,&poolInfo,nullptr,&r->presentationCommandPool);
     if(vr!=VK_SUCCESS) { r->error=vkError("vkCreateCommandPool(presentation)",vr); return false; }
 
@@ -532,6 +535,8 @@ void destroyPresentation(Runtime* r) {
     }
     r->presentationFormat=VK_FORMAT_UNDEFINED;
     r->presentationExtent={};
+    r->presentationQueueFamily=UINT32_MAX;
+    r->presentationQueue=VK_NULL_HANDLE;
     r->presentationRequestedWidth=0;
     r->presentationRequestedHeight=0;
 }
@@ -541,13 +546,24 @@ bool createPresentationSwapchain(Runtime* r,uint32_t requestedWidth,uint32_t req
         r->error="Presentation surface or Vulkan device is missing";
         return false;
     }
-    VkBool32 supported=VK_FALSE;
-    VkResult vr=vkGetPhysicalDeviceSurfaceSupportKHR(
-        r->physical,r->queueFamily,r->presentationSurface,&supported);
-    if(vr!=VK_SUCCESS || !supported) {
-        r->error=vr==VK_SUCCESS
-            ? "Selected COMPUTE+GRAPHICS queue family cannot present to this Android Surface"
-            : vkError("vkGetPhysicalDeviceSurfaceSupportKHR",vr);
+    VkResult vr=VK_SUCCESS;
+    bool foundPresentQueue=false;
+    for(const auto& candidate:r->presentationQueueCandidates) {
+        VkBool32 supported=VK_FALSE;
+        vr=vkGetPhysicalDeviceSurfaceSupportKHR(r->physical,candidate.family,r->presentationSurface,&supported);
+        if(vr!=VK_SUCCESS) {
+            r->error=vkError("vkGetPhysicalDeviceSurfaceSupportKHR",vr);
+            return false;
+        }
+        if(supported) {
+            r->presentationQueue=candidate.queue;
+            r->presentationQueueFamily=candidate.family;
+            foundPresentQueue=true;
+            if(candidate.family==r->queueFamily) break;
+        }
+    }
+    if(!foundPresentQueue) {
+        r->error="Selected Vulkan device has no requested GRAPHICS queue family that can present to this Android Surface";
         return false;
     }
     VkSurfaceCapabilitiesKHR capabilities{};
@@ -814,25 +830,53 @@ bool init(Runtime* r) {
     }
     if(!r->physical){r->error="No Vulkan queue supporting COMPUTE+GRAPHICS with VK_KHR_swapchain";return false;}
     vkGetPhysicalDeviceMemoryProperties(r->physical,&r->memory);
-    float priorities[2]={1.0f,1.0f};
-    VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
-    qi.queueFamilyIndex=r->queueFamily;
-    qi.queueCount=r->queueCount;
-    qi.pQueuePriorities=priorities;
+    uint32_t familyCount=0;
+    vkGetPhysicalDeviceQueueFamilyProperties(r->physical,&familyCount,nullptr);
+    std::vector<VkQueueFamilyProperties> familyProperties(familyCount);
+    vkGetPhysicalDeviceQueueFamilyProperties(r->physical,&familyCount,familyProperties.data());
+    std::vector<uint32_t> requestedFamilies{r->queueFamily};
+    std::vector<uint32_t> requestedCounts{r->queueCount};
+    for(uint32_t i=0;i<familyCount;i++) {
+        if(!familyProperties[i].queueCount || !(familyProperties[i].queueFlags&VK_QUEUE_GRAPHICS_BIT)) continue;
+        if(std::find(requestedFamilies.begin(),requestedFamilies.end(),i)==requestedFamilies.end()) {
+            requestedFamilies.push_back(i);
+            requestedCounts.push_back(1);
+        }
+    }
+    std::vector<std::vector<float>> prioritiesByFamily;
+    prioritiesByFamily.reserve(requestedFamilies.size());
+    for(uint32_t requested:requestedCounts) prioritiesByFamily.emplace_back(requested,1.0f);
+    std::vector<VkDeviceQueueCreateInfo> queueCreateInfos;
+    queueCreateInfos.reserve(requestedFamilies.size());
+    for(size_t i=0;i<requestedFamilies.size();i++) {
+        VkDeviceQueueCreateInfo queueInfo{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+        queueInfo.queueFamilyIndex=requestedFamilies[i];
+        queueInfo.queueCount=requestedCounts[i];
+        queueInfo.pQueuePriorities=prioritiesByFamily[i].data();
+        queueCreateInfos.push_back(queueInfo);
+    }
     VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
-    di.queueCreateInfoCount=1;
-    di.pQueueCreateInfos=&qi;
+    di.queueCreateInfoCount=static_cast<uint32_t>(queueCreateInfos.size());
+    di.pQueueCreateInfos=queueCreateInfos.data();
     const char* deviceExtensions[]={VK_KHR_SWAPCHAIN_EXTENSION_NAME};
     di.enabledExtensionCount=1;
     di.ppEnabledExtensionNames=deviceExtensions;
     vr=vkCreateDevice(r->physical,&di,nullptr,&r->device);
     if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDevice",vr);return false;}
     vkGetDeviceQueue(r->device,r->queueFamily,0,&r->queue);
-    // Reserve an independent queue for presentation when the selected family
-    // exposes one. A single-queue device remains supported, but cannot provide
-    // queue-level overlap between compute and presentation.
+    // Reserve every GRAPHICS family so an Android Surface can select a family
+    // with present support after it becomes available. Queue 0 remains the
+    // compute/GMC queue; queue 1 is preferred for presentation in that family.
+    r->presentationQueueCandidates.clear();
+    for(size_t i=0;i<requestedFamilies.size();i++) {
+        const uint32_t family=requestedFamilies[i];
+        const uint32_t queueIndex=(family==r->queueFamily && requestedCounts[i]>1)?1u:0u;
+        VkQueue candidateQueue=VK_NULL_HANDLE;
+        vkGetDeviceQueue(r->device,family,queueIndex,&candidateQueue);
+        if(candidateQueue) r->presentationQueueCandidates.push_back({family,candidateQueue});
+    }
     r->presentationQueue=r->queue;
-    if(r->queueCount>1) vkGetDeviceQueue(r->device,r->queueFamily,1,&r->presentationQueue);
+    r->presentationQueueFamily=r->queueFamily;
     VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pi.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT; pi.queueFamilyIndex=r->queueFamily;
     vr=vkCreateCommandPool(r->device,&pi,nullptr,&r->commandPool);
