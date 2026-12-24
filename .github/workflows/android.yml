@@ -244,7 +244,7 @@ jobs:
           python - "${DATABASES[@]}" <<'PY'
           import json, pathlib, re, sys
           needles = ("vulkan_yuv_preprocessor.cpp", "vulkan_compute_backend.cpp",
-                     "yuv_preprocessor.cpp", "nv21_preprocessor.cpp",
+                     "vulkan_video_presentation_probe.cpp", "yuv_preprocessor.cpp",
                      "yolo_score_reducer.cpp")
           found = set()
           dependency_units = 0
@@ -255,6 +255,8 @@ jobs:
               for entry in entries:
                   source = entry.get("file", "")
                   command = entry.get("command") or " ".join(entry.get("arguments", []))
+                  if source.endswith("nv21_preprocessor.cpp"):
+                      raise SystemExit("Legacy NV21 translation unit must not be part of the active native target")
                   if any(source.endswith(item) for item in needles):
                       print(f"\\nSOURCE: {source}\\nCOMMAND: {command}")
                       found.add(pathlib.Path(source).name)
