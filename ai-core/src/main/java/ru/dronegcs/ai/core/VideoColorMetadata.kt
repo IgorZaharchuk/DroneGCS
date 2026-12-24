@@ -46,8 +46,8 @@ data class VideoColorMetadata(
         }
 
         fun fromMediaFormat(format: MediaFormat): VideoColorMetadata {
-            val standardValue = format.getIntegerOrNull(MediaFormat.KEY_COLOR_STANDARD)
-            val rangeValue = format.getIntegerOrNull(MediaFormat.KEY_COLOR_RANGE)
+            val standardValue = if (format.containsKey(MediaFormat.KEY_COLOR_STANDARD)) format.getInteger(MediaFormat.KEY_COLOR_STANDARD) else null
+            val rangeValue = if (format.containsKey(MediaFormat.KEY_COLOR_RANGE)) format.getInteger(MediaFormat.KEY_COLOR_RANGE) else null
             val standard = when (standardValue) {
                 MediaFormat.COLOR_STANDARD_BT709 -> BT709
                 MediaFormat.COLOR_STANDARD_BT601_PAL, MediaFormat.COLOR_STANDARD_BT601_NTSC -> BT601
