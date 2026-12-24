@@ -3321,14 +3321,17 @@ jint w,jint h,jint rotation,jfloatArray output,jint tw,jint th,jfloat pad) {
     if(!y||!u||!v||!fits(yp,yl,yc,w,h,yrs,yps)||!fits(up,ul,uc,cw,ch,urs,ups)||!fits(vp,vl,vc,cw,ch,vrs,vps))return JNI_FALSE;
     uint64_t total=uint64_t(yl-yp)+uint64_t(ul-up)+uint64_t(vl-vp);
     if(total>UINT32_MAX)return JNI_FALSE;
-    std::lock_guard<std::mutex> lock(gMutex); Runtime* r=runtime(); if(!r)return JNI_FALSE;
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;
+    { std::lock_guard<std::mutex> runtimeLock(gMutex); r=runtime(); }
+    if(!r)return JNI_FALSE;
+    std::lock_guard<std::mutex> preprocessLock(r->preprocessMutex);
     Params p{}; p.width=w;p.height=h;p.yStride=yrs;p.yPixel=yps;p.uStride=urs;p.uPixel=ups;p.vStride=vrs;p.vPixel=vps;
     p.yOffset=0;p.uOffset=yl-yp;p.vOffset=p.uOffset+(ul-up);p.targetWidth=tw;p.targetHeight=th;p.rotation=rotation;p.pad=pad;
     letterbox(&p);
     if(!ensureBuffer(r,&r->input,total,0,&r->preprocessError))return JNI_FALSE;
     uint8_t* dst=static_cast<uint8_t*>(r->input.mapped);
     std::memcpy(dst,y+yp,yl-yp);std::memcpy(dst+p.uOffset,u+up,ul-up);std::memcpy(dst+p.vOffset,v+vp,vl-vp);
-    std::lock_guard<std::mutex> preprocessLock(r->preprocessMutex);
     if(!dispatch(r,p,uint32_t(total),output,env,&r->preprocessError))return JNI_FALSE;
     return JNI_TRUE;
 }
