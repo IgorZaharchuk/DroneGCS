@@ -78,7 +78,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private var diagnosticsCollapsed = false
     private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var frameProcessor: SharedAiPipeline? = null
-    private val videoFrameRouter = VideoFrameRouter()
+    private val sharedVideoFrameRouter = sharedVideoFrameRouter
     private val displayFrameSlot = LatestVideoFrameSlot()
     private val presentationExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val presentationDrainScheduled = AtomicBoolean(false)
@@ -335,7 +335,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         }
         setContentView(root)
 
-        displayFrameSubscription = videoFrameRouter.subscribe { frame -> offerDisplayFrame(frame) }
+        displayFrameSubscription = sharedVideoFrameRouter.subscribe { frame -> offerDisplayFrame(frame) }
     }
 
 
@@ -625,7 +625,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         )
         frameProcessor = pipeline
         aiFrameSubscription?.close()
-        aiFrameSubscription = videoFrameRouter.subscribe { frame ->
+        aiFrameSubscription = sharedVideoFrameRouter.subscribe { frame ->
             if (detectorReady && pipeline.shouldAcceptFrame(frame.timestampNs)) {
                 pipeline.submitAccepted(frame)
             } else {
@@ -689,7 +689,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                         // Publish every decoded frame; each consumer applies its own bounded cadence.
                         // Display will receive the full source cadence while AI samples in its subscriber.
                         captureFrameCount.incrementAndGet()
-                        videoFrameRouter.publish(frame)
+                        sharedVideoFrameRouter.publish(frame)
                         submitted++
                         if (selected % 120L == 0L) {
                             AppFileLogger.log(this, "video_file_common_capture_progress",
@@ -822,7 +822,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                     "color_standard=${frame.colorStandard}; full_range=${frame.fullRange}; color_metadata=${frame.colorMetadataSource}"
                             )
                         }
-                        videoFrameRouter.publish(frame)
+                        sharedVideoFrameRouter.publish(frame)
                         val submitted = submittedFrameCount.incrementAndGet()
                         if (captured % 120L == 0L) {
                             val detail = "captured=$captured; acquired=${acquiredFrameCount.get()}; " +
@@ -934,7 +934,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         presentationExecutor.shutdown()
         aiFrameSubscription?.close()
         aiFrameSubscription = null
-        videoFrameRouter.close()
         cameraProvider?.unbindAll()
         frameProcessor?.close()
         frameProcessor = null
