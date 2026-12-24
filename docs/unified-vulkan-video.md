@@ -293,3 +293,12 @@ CameraX uses the wrapped Android `Image.dataSpace` when available (API 33+). Med
 The current shader supports SDR BT.601/BT.709 and full/limited range. Unsupported standards (including BT.2020) and non-SDR transfer functions are marked with colorStandard=2 and rejected by native presentation validation rather than silently mis-converted. Unspecified/partial metadata uses an explicit BT.601 limited fallback, with provenance retained for diagnostics.
 
 This is source-implemented only. Unit tests, Android build/lint, GLSL validation, CI and device validation remain outstanding.
+
+
+## UVC color matching descriptor propagation (2026-12-25)
+
+The pinned libuvc version previously skipped `UVC_VS_COLORFORMAT` (descriptor subtype 0x0D). The Test Lab preparation script now patches libuvc to parse the three color-matching fields (`bColorPrimaries`, `bTransferCharacteristics`, `bMatrixCoefficients`) and associate them with the preceding UVC format descriptor. After PROBE negotiation, the selected interface and format index are used to read the matching values for the active stream.
+
+Those raw values travel through the native decoded-YUYV callback into each shared `VideoFrame`. The mapper recognizes supported BT.709 and SMPTE 170M/BT.601 combinations. Unspecified, conflicting, or unsupported values remain explicit; known unsupported colorimetry/transfer (including PQ) is rejected by the current SDR Vulkan shader path.
+
+Important limitation: the UVC color-matching descriptor does not carry YCbCr full/limited quantization range. The adapter therefore keeps limited range as an explicitly labeled assumption, not a value reported by the camera. Logs retain all three raw descriptor bytes and the mapped metadata provenance. Tests are added but not executed; native/Android builds and physical Walksnail validation remain outstanding.
