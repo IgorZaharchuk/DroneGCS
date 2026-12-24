@@ -3150,10 +3150,15 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeRunPreparedReducedCop
     }
     std::memcpy(*inputLock,slot->output.mapped,session.inputElements*sizeof(float));
     auto inputUnlock=session.inputs[0].Unlock();
+    bool releasedSlot=false;
     {
         std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);
-        if(slot->token==static_cast<uint64_t>(token)&&slot->state==PreprocessSlotState::READING){slot->state=PreprocessSlotState::FREE;slot->token=0;slot->timestampNs=0;slot->sequenceNumber=0;}
+        if(slot->token==static_cast<uint64_t>(token)&&slot->state==PreprocessSlotState::READING){
+            slot->state=PreprocessSlotState::FREE;slot->token=0;slot->timestampNs=0;slot->sequenceNumber=0;
+            releasedSlot=true;
+        }
     }
+    if(!releasedSlot)return env->NewStringUTF("FAIL | Prepared slot transition READING->FREE rejected");
     if(!inputUnlock)return env->NewStringUTF("FAIL | HTP input Unlock failed after prepared-slot transfer");
     const double inputTransferMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-transferStart).count();
     const auto runStart=std::chrono::steady_clock::now();
