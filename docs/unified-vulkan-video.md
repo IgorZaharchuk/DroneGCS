@@ -306,3 +306,7 @@ Important limitation: the UVC color-matching descriptor does not carry YCbCr ful
 ### libuvc API boundary
 
 The Android camera layer does not access libuvc's opaque device handle or internal streaming-interface structures. The preparation patch adds the public `uvc_get_stream_color_matching()` query to `libuvc.h`, implements descriptor lookup inside `device.c`, and calls that API from `UVCPreview.cpp` using the negotiated stream control's interface and format indices. This keeps private libuvc structure access inside libuvc itself.
+
+### UVC colorimetry acceptance
+
+The current UVC mapper accepts the exact BT.709 tuple (primaries/transfer/matrix 1/1/1) and SMPTE 170M tuple (6/6/6), as well as explicitly partial tuples where primaries or transfer are unspecified (code 2) and the matrix identifies one of those standards. BT.470-6 System B,G (5/5/5), PQ, HLG and other unrecognized combinations are rejected as unsupported rather than being approximated as BT.601/BT.709. The descriptor does not carry quantization range; UVC limited range remains an explicit assumption.
