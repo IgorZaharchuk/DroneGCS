@@ -3262,7 +3262,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePresentYuv420Frame(
 extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePresentYuyvFrame(
     JNIEnv* env,jobject,jobject input,jint position,jint limit,jint rowStride,
-    jint width,jint height,jint colorStandard,jint fullRange) {
+    jint width,jint height,jint rotationDegrees,jint colorStandard,jint fullRange) {
     std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
     Runtime* r=gRuntime;
     if(!r) return env->NewStringUTF("NOT_READY | Vulkan runtime is not initialized");
