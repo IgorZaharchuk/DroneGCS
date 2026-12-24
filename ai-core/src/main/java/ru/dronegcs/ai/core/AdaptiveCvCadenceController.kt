@@ -22,6 +22,11 @@ class AdaptiveCvCadenceController(
     @Volatile private var stableTracking = false
     private var boostUntilNs = 0L
     private var forceDetectorOnNextFrame = true
+    private var detectorRunCount = 0L
+    private var detectorSkipCount = 0L
+    private var forcedDetectorCount = 0L
+    private var lastDetectorDecision = "initial_forced"
+    private var lastTrackingResetReason = "initial"
 
     init {
         require(searchTrackerIntervalNs > 0L && stableTrackerIntervalNs >= searchTrackerIntervalNs)
@@ -43,18 +48,33 @@ class AdaptiveCvCadenceController(
 
     @Synchronized
     fun shouldRunDetector(timestampNs: Long): Boolean {
-        if (timestampNs <= 0L) return true
+        if (timestampNs <= 0L) {
+            detectorRunCount++
+            lastDetectorDecision = "invalid_or_zero_timestamp_run"
+            return true
+        }
         if (forceDetectorOnNextFrame) {
             forceDetectorOnNextFrame = false
             lastDetectionNs = timestampNs
+            detectorRunCount++
+            forcedDetectorCount++
+            lastDetectorDecision = "forced_reacquisition"
             return true
         }
         if (lastDetectionNs != 0L && timestampNs <= lastDetectionNs) {
             lastDetectionNs = 0L
+            lastDetectorDecision = "timestamp_reset"
         }
-        val interval = if (stableTracking && timestampNs >= boostUntilNs) stableDetectorIntervalNs else searchDetectorIntervalNs
-        if (lastDetectionNs != 0L && timestampNs - lastDetectionNs < interval) return false
+        val stableMode = stableTracking && timestampNs >= boostUntilNs
+        val interval = if (stableMode) stableDetectorIntervalNs else searchDetectorIntervalNs
+        if (lastDetectionNs != 0L && timestampNs - lastDetectionNs < interval) {
+            detectorSkipCount++
+            lastDetectorDecision = if (stableMode) "stable_interval_skip" else "search_interval_skip"
+            return false
+        }
         lastDetectionNs = timestampNs
+        detectorRunCount++
+        lastDetectorDecision = if (stableMode) "stable_interval_elapsed" else "search_interval_elapsed"
         return true
     }
 
@@ -71,6 +91,7 @@ class AdaptiveCvCadenceController(
             stableSinceNs = 0L
             stableTracking = false
             forceDetectorOnNextFrame = true
+            lastTrackingResetReason = "gmc_motion_boost"
         }
         val activeTracks = trackIdsByClass.filterValues { it.isNotEmpty() }
         if (detectorExecuted && yoloCandidateClassIds.any { it !in activeTracks }) {
@@ -79,12 +100,14 @@ class AdaptiveCvCadenceController(
             stableSinceNs = 0L
             stableTracking = false
             forceDetectorOnNextFrame = true
+            lastTrackingResetReason = "yolo_candidate_without_track"
         }
         if (activeTracks.isEmpty()) {
             stableSinceNs = 0L
             lastTrackIdsByClass = emptyMap()
             stableTracking = false
             forceDetectorOnNextFrame = true
+            lastTrackingResetReason = "no_active_tracks"
             return
         }
         if (timestampNs < boostUntilNs) {
@@ -102,6 +125,7 @@ class AdaptiveCvCadenceController(
             }
         if (!continuous && lastTrackIdsByClass.isNotEmpty()) {
             forceDetectorOnNextFrame = true
+            lastTrackingResetReason = "track_id_or_class_continuity_lost"
         }
         if (!continuous || stableSinceNs == 0L || timestampNs <= stableSinceNs) {
             stableSinceNs = timestampNs
@@ -123,6 +147,11 @@ class AdaptiveCvCadenceController(
         lastTrackIdsByClass = emptyMap()
         boostUntilNs = 0L
         forceDetectorOnNextFrame = true
+        detectorRunCount = 0L
+        detectorSkipCount = 0L
+        forcedDetectorCount = 0L
+        lastDetectorDecision = "initial_forced"
+        lastTrackingResetReason = "reset"
     }
 
     @Synchronized
@@ -130,7 +159,7 @@ class AdaptiveCvCadenceController(
         val stableMode = stableTracking && timestampNs >= boostUntilNs
         val trackerInterval = if (stableMode) stableTrackerIntervalNs else searchTrackerIntervalNs
         val detectorInterval = if (stableMode) stableDetectorIntervalNs else searchDetectorIntervalNs
-        return "tracker_interval_ms=%.2f;detector_interval_ms=%.2f;stable=$stableTracking;forced_next_detector=$forceDetectorOnNextFrame;boost_remaining_ms=%.1f".format(
+        return "tracker_interval_ms=%.2f;detector_interval_ms=%.2f;stable=$stableTracking;forced_next_detector=$forceDetectorOnNextFrame;boost_remaining_ms=%.1f;detector_runs=$detectorRunCount;detector_skips=$detectorSkipCount;detector_forced=$forcedDetectorCount;detector_last_decision=$lastDetectorDecision;tracking_reset_reason=$lastTrackingResetReason".format(
             java.util.Locale.US,
             trackerInterval / 1_000_000.0,
             detectorInterval / 1_000_000.0,
