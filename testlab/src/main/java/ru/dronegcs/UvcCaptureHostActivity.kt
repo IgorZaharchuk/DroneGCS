@@ -1401,13 +1401,13 @@ private class UvcDetectionOverlayView(context: Context) : View(context) {
         style = Paint.Style.STROKE
         strokeWidth = 3f * resources.displayMetrics.density
     }
-    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         textSize = 12f * resources.displayMetrics.density
-        typeface = Typeface.DEFAULT_BOLD
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     }
-    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xCC008000.toInt()
+    private val labelBackgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xCC00A000.toInt()
         style = Paint.Style.FILL
     }
     @Volatile private var detections = emptyList<ru.dronegcs.ai.core.Detection>()
@@ -1441,12 +1441,27 @@ private class UvcDetectionOverlayView(context: Context) : View(context) {
             val bottom = box.bottom * height
             if (right <= left || bottom <= top) return@forEach
             canvas.drawRect(RectF(left, top, right, bottom), boxPaint)
-            val trackLabel = detection.trackId?.let { "#$it " } ?: ""
-            val label = "$trackLabel${detection.label} ${(detection.confidence * 100).toInt()}%"
-            val labelTop = (top - textPaint.textSize - 8f).coerceAtLeast(0f)
-            canvas.drawRect(left, labelTop, left + textPaint.measureText(label) + 12f,
-                labelTop + textPaint.textSize + 8f, labelPaint)
-            canvas.drawText(label, left + 6f, labelTop + textPaint.textSize + 2f, textPaint)
+            // Match the common camera/video overlay: canonical category pictogram
+            // plus track ID. Source label and confidence stay in diagnostics.
+            val categoryIcon = when (detection.canonicalClassId) {
+                0 -> "👤"
+                1 -> "🚲"
+                2 -> "🚗"
+                else -> "•"
+            }
+            val label = categoryIcon + (detection.trackId?.let { " #$it" } ?: "")
+            val textWidth = labelPaint.measureText(label)
+            val textHeight = labelPaint.textSize
+            val badgeLeft = left.coerceAtMost((width - textWidth - 10f).coerceAtLeast(0f))
+            val badgeTop = top.coerceAtMost((height - textHeight - 6f).coerceAtLeast(0f))
+            val badgeRect = RectF(
+                badgeLeft,
+                badgeTop,
+                badgeLeft + textWidth + 10f,
+                badgeTop + textHeight + 6f,
+            )
+            canvas.drawRoundRect(badgeRect, 5f, 5f, labelBackgroundPaint)
+            canvas.drawText(label, badgeLeft + 5f, badgeTop + textHeight + 1f, labelPaint)
         }
     }
 }
