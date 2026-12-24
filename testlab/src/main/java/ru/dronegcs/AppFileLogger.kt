@@ -9,6 +9,8 @@ import android.provider.MediaStore
 import android.util.Log
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
+import ru.dronegcs.ai.core.InferenceResult
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import java.util.concurrent.ScheduledExecutorService
@@ -37,6 +39,8 @@ object AppFileLogger {
     private const val MAX_FILE_BYTES = 8 * 1024 * 1024
     private const val FILE_COUNT = 4
     private const val DOWNLOAD_NAME = "dronegcs-live.log"
+    private const val TRACK_HISTORY_FILE = "track-history.csv"
+    private const val TRACK_HISTORY_HEADER = "record_type,source,seq,frame_timestamp_ns,frame_received_ns,inference_started_ns,inference_completed_ns,detector_executed,frame_width,frame_height,track_id,class_id,canonical_class_id,label,confidence,x1_px,y1_px,x2_px,y2_px,x1_norm,y1_norm,x2_norm,y2_norm,source_class_history"
     private val DOWNLOAD_NAMES = listOf("dronegcs-live.log", "dronegcs-1.log", "dronegcs-2.log", "dronegcs-3.log")
 
     private val executor: ScheduledExecutorService =
@@ -96,6 +100,61 @@ object AppFileLogger {
         executor.execute { writeLine(severity, event, message) }
     }
 
+    /** Start a fresh per-screen track history; queued before subsequent frame rows. */
+    fun beginTrackHistorySession(context: Context) {
+        executor.execute {
+            runCatching {
+                val file = File(context.filesDir, TRACK_HISTORY_FILE)
+                file.delete()
+                if (enabled) file.writeText(TRACK_HISTORY_HEADER + "\n", Charsets.UTF_8)
+            }.onFailure { Log.e(TAG, "Unable to initialize track history", it) }
+        }
+    }
+
+    /** Append one row per detection, plus a frame marker when no detections exist. */
+    fun logTrackHistoryResult(context: Context, source: String, sequence: Long, result: InferenceResult) {
+        if (!isEnabled(context)) return
+        executor.execute {
+            runCatching {
+                val file = File(context.filesDir, TRACK_HISTORY_FILE)
+                if (!file.isFile) file.writeText(TRACK_HISTORY_HEADER + "\n", Charsets.UTF_8)
+                if (file.length() > 64L * 1024L * 1024L) return@runCatching
+                FileOutputStream(file, true).bufferedWriter(Charsets.UTF_8).use { writer ->
+                    fun row(values: List<String>) {
+                        writer.append(values.joinToString(",") { csvCell(it) })
+                        writer.newLine()
+                    }
+                    val common = listOf(
+                        source, sequence.toString(), result.frameTimestampNs.toString(),
+                        result.frameReceivedNs.toString(), result.inferenceStartedNs.toString(),
+                        result.inferenceCompletedNs.toString(), result.detectorExecuted.toString(),
+                        result.sourceWidth.toString(), result.sourceHeight.toString(),
+                    )
+                    if (result.detections.isEmpty()) {
+                        row(listOf("frame") + common + List(14) { "" })
+                    } else {
+                        result.detections.forEach { detection ->
+                            val box = detection.box
+                            row(listOf("track") + common + listOf(
+                                detection.trackId?.toString().orEmpty(), detection.classId.toString(),
+                                detection.canonicalClassId?.toString().orEmpty(), detection.label,
+                                detection.confidence.toString(),
+                                (box.left * result.sourceWidth).toString(),
+                                (box.top * result.sourceHeight).toString(),
+                                (box.right * result.sourceWidth).toString(),
+                                (box.bottom * result.sourceHeight).toString(),
+                                box.left.toString(), box.top.toString(), box.right.toString(), box.bottom.toString(),
+                                detection.sourceClassHistory.joinToString("|"),
+                            ))
+                        }
+                    }
+                }
+            }.onFailure { Log.e(TAG, "Unable to append track history", it) }
+        }
+    }
+
+    private fun csvCell(value: String): String = "\"${value.replace("\"", "\"\"")}\""
+
     /**
      * Adds the existing rotating live diagnostics to a Test Lab archive.
      * The flush and file reads run on the logger's single writer executor, so
@@ -114,6 +173,12 @@ object AppFileLogger {
                 FileInputStream(source).use { input -> input.copyTo(zip) }
                 zip.closeEntry()
                 copied++
+            }
+            val trackHistory = File(context.filesDir, TRACK_HISTORY_FILE)
+            if (trackHistory.isFile) {
+                zip.putNextEntry(ZipEntry(TRACK_HISTORY_FILE))
+                FileInputStream(trackHistory).use { it.copyTo(zip) }
+                zip.closeEntry()
             }
             zip.putNextEntry(ZipEntry("app-live-logs/README.txt"))
             val state = if (enabled) "enabled" else "disabled"

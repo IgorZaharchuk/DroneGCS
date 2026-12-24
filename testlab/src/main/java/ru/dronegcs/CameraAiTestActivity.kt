@@ -135,6 +135,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         super.onCreate(savedInstanceState)
         selectedVideoUri = intent.data
         val startWithUsb = intent.getBooleanExtra(UvcCaptureHostActivity.EXTRA_SOURCE_USB, false)
+        AppFileLogger.beginTrackHistorySession(this)
         AppFileLogger.log(this, "capture_ai_lifecycle", "state=created; source=${if (selectedVideoUri == null) "phone_camera" else "video_file"}; model=VisDrone-10-class")
 
         previewView = PreviewView(this).apply {
@@ -363,6 +364,12 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             cadence = cvCadence,
             onResult = { result ->
                 receivedFrames++
+                AppFileLogger.logTrackHistoryResult(
+                    this@CameraAiTestActivity,
+                    if (selectedVideoUri == null) "phone_camera" else "video_file",
+                    receivedFrames,
+                    result,
+                )
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastUpdateMs >= 500) {
                     val fps = (receivedFrames - lastCount) * 1000.0 /

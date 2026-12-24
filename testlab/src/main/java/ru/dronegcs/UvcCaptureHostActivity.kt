@@ -1172,6 +1172,9 @@ class UvcCaptureFragment : CameraFragment() {
             cadence = cvCadence,
             onResult = { result ->
                 val count = aiResultCount.incrementAndGet()
+                (activity as? UvcCaptureHostActivity)?.let { host ->
+                    AppFileLogger.logTrackHistoryResult(host, "usb_uvc", count, result)
+                }
                 if (result.detectorExecuted) aiDetectorResultCount.incrementAndGet()
                 val now = SystemClock.elapsedRealtime()
                 val nowNs = SystemClock.elapsedRealtimeNanos()

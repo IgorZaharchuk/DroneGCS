@@ -84,7 +84,7 @@ internal object TestLabArchiveExporter {
                         "full-session.log: complete persistent application log\n" +
                         "telemetry.jsonl: timestamped one-second device identity, CPU/GPU/HTP, memory, temperatures, battery, thermal and RootCore telemetry samples\n" +
                         "app-live-logs/: flushed rotating AppFileLogger logs, including UVC/phone/file-video source, decoder, model fingerprint, adaptive cadence, YOLO/GMC/HTP/tracker/overlay and error events when recording is enabled\n" +
-                        "ultralytics-tracker-video.csv: tracker observations and per-stage timings, when generated\n" +
+                        "track-history.csv: per-result detections with source, timestamps, IDs, classes, confidence and normalized/pixel coordinates; present when file logging is enabled\nultralytics-tracker-video.csv: tracker observations and per-stage timings, when generated\n" +
                         "gmc-lk-microbenchmark.csv: LK variant timings and flow-parity metrics, when generated\n" +
                         "gmc-camera-motion-benchmark.csv: synthetic virtual-camera motion, ground-truth warp and RANSAC metrics, when generated\n")
                         .toByteArray(Charsets.UTF_8))
