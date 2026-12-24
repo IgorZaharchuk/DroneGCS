@@ -246,17 +246,25 @@ class VisDroneDetector(
         }
         var motionMagnitudeSum = 0.0
         var motionMagnitudeCount = 0
-        // Flow records are sparse: gmcValidCount is a count, not a compacted prefix length.
-        // The selected top-K buffer contains 128 records; inspect their validity flags.
+        var gmcOutputValidFlags = 0
+        var gmcFinitePairs = 0
+        var gmcNonZeroPairs = 0
+        // Count sparse output flags independently from the native return value.
         for (index in 0 until minOf(128, gmcFlow.size / 5)) {
             val base = index * 5
             if (gmcFlow[base + 4] > 0.5f) {
-                val dx = gmcFlow[base + 2] - gmcFlow[base]
-                val dy = gmcFlow[base + 3] - gmcFlow[base + 1]
-                val magnitude = kotlin.math.sqrt(dx * dx + dy * dy)
-                if (magnitude.isFinite()) {
-                    motionMagnitudeSum += magnitude
-                    motionMagnitudeCount++
+                gmcOutputValidFlags++
+                val valuesFinite = (0..3).all { gmcFlow[base + it].isFinite() }
+                if (valuesFinite) {
+                    gmcFinitePairs++
+                    val dx = gmcFlow[base + 2] - gmcFlow[base]
+                    val dy = gmcFlow[base + 3] - gmcFlow[base + 1]
+                    val magnitude = kotlin.math.sqrt(dx * dx + dy * dy)
+                    if (magnitude.isFinite()) {
+                        if (magnitude > 0.001f) gmcNonZeroPairs++
+                        motionMagnitudeSum += magnitude
+                        motionMagnitudeCount++
+                    }
                 }
             }
         }
@@ -388,7 +396,7 @@ class VisDroneDetector(
             append("; recoveryCandidates=${decoded?.recoveryCandidates?.size ?: 0}")
             append("; p3Channels=${VisDroneYolo26Profile.P3_CHANNELS}")
             append("; p3Descriptors=${p3Descriptors.size}")
-            append("; gmcValidPairs=$gmcValidCount; gmcMotionMeanPx=%.2f".format(gmcMotionMagnitudePx))
+            append("; gmcNativeReturnedPairs=$gmcValidCount; gmcOutputValidFlags=$gmcOutputValidFlags; gmcFinitePairs=$gmcFinitePairs; gmcNonZeroPairs=$gmcNonZeroPairs; gmcOutputSlots=128; gmcMotionMeanPx=%.2f".format(gmcMotionMagnitudePx))
             append("; gmcGpuStages=")
             append(VulkanYuvPreprocessor.gmcTimingInfo())
             append("; decodeStagesMs=%.2f".format(
