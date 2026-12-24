@@ -13,7 +13,7 @@ object VulkanYuvPreprocessor {
 
     /**
      * Attach the current Android Surface to the production Vulkan device.
-     * This creates/refreshes its swapchain but does not yet submit video frames.
+     * This creates/refreshes its swapchain; presentYuv420Frame/presentYuyvFrame submit source video.
      */
     fun attachPresentationSurface(surface: Surface, width: Int, height: Int): String =
         if (NativeYuvPreprocessor.available) {
