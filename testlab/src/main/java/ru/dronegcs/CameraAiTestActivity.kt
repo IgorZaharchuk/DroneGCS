@@ -416,8 +416,11 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     }
 
 
-    internal override fun submitUvcFrame(frame: VideoFrame, arrivalTimeNs: Long): Boolean {
+    internal override fun onUvcFrameCaptured() {
         captureFrameCount.incrementAndGet()
+    }
+
+    internal override fun submitUvcFrame(frame: VideoFrame, arrivalTimeNs: Long): Boolean {
         val processor = frameProcessor
         if (processor == null) {
             frame.close()
