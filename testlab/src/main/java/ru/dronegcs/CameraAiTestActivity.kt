@@ -639,8 +639,9 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         cameraTimestampSource = "VIDEO_PTS"
         cameraModeDiagnostics = "Video file source · MediaCodec YUV_420_888"
         camera2SensorDiagnostics = "Camera2 sensor metadata: not applicable to file source"
-        sourceStatusView.text = cameraModeDiagnostics + "\n" + camera2SensorDiagnostics
-        statusView.text = "Video file AI test\nInitializing VisDrone / Vulkan / HTP before playback…"
+        sourceStatusView.text = "VIDEO FILE SOURCE\nName: ${uri.lastPathSegment ?: "selected video"}\n" +
+            cameraModeDiagnostics + "\n" + camera2SensorDiagnostics + "\nPTS: waiting for first decoded frame"
+        statusView.text = "COMMON AI PIPELINE · video_file\nInitializing VisDrone / Vulkan / HTP before playback…"
         createAiProcessor()
         if (detectorReady) beginVideoPlayback(uri)
     }
@@ -701,6 +702,17 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                         frameProcessor?.submitAccepted(frame) ?: frame.close()
                         submitted++
                         if (selected % 120L == 0L) {
+                            runOnUiThread {
+                                if (fileSourceActive) {
+                                    sourceStatusView.text =
+                                        "VIDEO FILE SOURCE\nName: ${uri.lastPathSegment ?: "selected video"}\n" +
+                                        "$cameraModeDiagnostics\n" +
+                                        "Decoder: MediaCodec YUV_420_888\n" +
+                                        "PTS: ${ptsNs / 1_000_000L} ms | Playback: ${videoView.currentPosition}/${videoView.duration} ms\n" +
+                                        "Decoded: ${source.decodedFrames} | selected: $selected | submitted: $submitted | stale dropped: $stale\n" +
+                                        "Cadence skipped: ${source.cadenceSkippedFrames}"
+                                }
+                            }
                             AppFileLogger.log(this, "video_file_common_capture_progress",
                                 "decoded=${source.decodedFrames}; cadence_skipped=${source.cadenceSkippedFrames}; selected=$selected; submitted=$submitted; stale_dropped=$stale; " +
                                     "processor_submitted=${frameProcessor?.submittedFrames ?: 0}; " +
