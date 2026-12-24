@@ -535,10 +535,9 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     var selected = 0L
                     var submitted = 0L
                     var stale = 0L
+                    var aiCadenceSkipped = 0L
                     while (fileSourceActive && !Thread.currentThread().isInterrupted) {
-                        val frame = source.nextFrameOrNull { timestampNs ->
-                            frameProcessor?.shouldAcceptFrame(timestampNs) ?: false
-                        } ?: break
+                        val frame = source.nextFrameOrNull() ?: break
                         selected++
                         val ptsNs = frame.timestampNs
                         if (firstPtsNs < 0L) {
@@ -567,17 +566,22 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                         }
                         videoFileView.setFrame(frame)
                         captureFrameCount.incrementAndGet()
-                        frameProcessor?.submitAccepted(frame) ?: frame.close()
-                        submitted++
+                        if (frameProcessor?.shouldAcceptFrame(ptsNs) == true) {
+                            frameProcessor?.submitAccepted(frame) ?: frame.close()
+                            submitted++
+                        } else {
+                            aiCadenceSkipped++
+                            frame.close()
+                        }
                         if (selected % 120L == 0L) {
                             AppFileLogger.log(this, "video_file_common_capture_progress",
-                                "decoded=${source.decodedFrames}; cadence_skipped=${source.cadenceSkippedFrames}; selected=$selected; submitted=$submitted; stale_dropped=$stale; " +
+                                "decoded=${source.decodedFrames}; cadence_skipped=${source.cadenceSkippedFrames}; selected=$selected; submitted=$submitted; ai_cadence_skipped=$aiCadenceSkipped; stale_dropped=$stale; " +
                                     "processor_submitted=${frameProcessor?.submittedFrames ?: 0}; " +
                                     "replaced=${frameProcessor?.replacedFrames ?: 0}; pts_ns=$ptsNs")
                         }
                     }
                     AppFileLogger.log(this, "video_file_common_capture_complete",
-                        "decoded=${source.decodedFrames}; cadence_skipped=${source.cadenceSkippedFrames}; selected=$selected; submitted=$submitted; stale_dropped=$stale; " +
+                        "decoded=${source.decodedFrames}; cadence_skipped=${source.cadenceSkippedFrames}; selected=$selected; submitted=$submitted; ai_cadence_skipped=$aiCadenceSkipped; stale_dropped=$stale; " +
                             "processed=${frameProcessor?.processedFrames ?: 0}; failed=${frameProcessor?.failedFrames ?: 0}")
                 }
             } catch (error: Throwable) {
