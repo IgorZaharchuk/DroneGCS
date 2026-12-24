@@ -2358,3 +2358,16 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - CI/build: not run in this environment.
 - Physical Galaxy Z Fold 7 verification: not performed.
 - PR #22 remains Draft/unmerged; `main` unchanged.
+
+
+## 2026-12-24 — Решение: единый Vulkan video path без GLES промежуточного этапа
+
+- Пользователь подтвердил: GLES можно удалить до первого device test; проверка на Galaxy Z Fold 7 начнётся только после перевода всех источников на единый Vulkan path.
+- Обязательные источники: MediaCodec/video file, CameraX, UVC YUYV и UVC MJPEG. MJPEG декодируется в общий кадр; каждый источник подключается тонким адаптером без отдельного renderer/preview pipeline.
+- Общий кадр должен иметь единое владение и lifetime для display и AI; не создавать отдельные копии/конвейеры только ради отображения.
+- GLES/GLSurfaceView и CameraX PreviewView не сохраняются как fallback. Их удаление выполняется в рамках полной миграции источников, до device validation.
+- Предыдущая запись о сохранении GLES до функционального Vulkan пути заменена этим решением пользователя.
+- Статус реализации на момент записи: Vulkan presentation probe всё ещё только создаёт Surface/swapchain; render/acquire/present loop и YUV upload отсутствуют. Все четыре источника ещё не подключены к Vulkan presentation.
+- CI/build: не запускались для этого решения.
+- Физическая проверка Galaxy Z Fold 7: отложена до завершения миграции всех четырёх источников.
+- PR #22 остаётся Draft/unmerged; `main` не изменён.
