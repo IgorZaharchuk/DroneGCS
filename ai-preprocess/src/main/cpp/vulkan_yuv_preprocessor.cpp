@@ -1844,6 +1844,51 @@ bool runVulkanYuv420ToTensor(Runtime* r,const Yuv420Input& f,int inputSize) {
     std::memcpy(dst,f.y+f.yPosition,ys);std::memcpy(dst+p.uOffset,f.u+f.uPosition,us);std::memcpy(dst+p.vOffset,f.v+f.vPosition,vs);
     return dispatch(r,p,static_cast<uint32_t>(total),nullptr,nullptr,&r->preprocessError);
 }
+bool runVulkanYuyvToSlot(Runtime* r,PreprocessSlot* slot,const uint8_t* input,size_t inputBytes,
+    int width,int height,int rowStride,int rotation,int inputSize,float pad) {
+    if(!r||!slot)return false;
+    slot->error.clear();
+    if(!input||(inputSize!=960&&inputSize!=1024&&inputSize!=1280)||width<=0||height<=0||(width&1)||
+       width>INT32_MAX/2||rowStride<width*2||(rotation!=0&&rotation!=90&&rotation!=180&&rotation!=270)||
+       !std::isfinite(pad)||pad<0.f||pad>1.f) {slot->error="Invalid Vulkan packed YUYV slot input";return false;}
+    const uint64_t required=uint64_t(height-1)*uint64_t(rowStride)+uint64_t(width)*2u;
+    if(required>inputBytes||required>UINT32_MAX){slot->error="Packed YUYV slot input is shorter than its declared dimensions/stride";return false;}
+    Params p{};
+    p.width=width;p.height=height;p.yStride=rowStride;p.yPixel=2;
+    p.targetWidth=inputSize;p.targetHeight=inputSize;p.rotation=rotation;
+    p.packedYuyv=1;p.packedStride=rowStride;p.packedOffset=0;p.pad=pad;letterbox(&p);
+    if(!ensureBuffer(r,&slot->input,static_cast<size_t>(required),0,&slot->error))return false;
+    std::memcpy(slot->input.mapped,input,static_cast<size_t>(required));
+    return dispatchResources(r,slot->input,slot->output,slot->descriptorSet,slot->command,slot->fence,
+        p,static_cast<uint32_t>(required),nullptr,nullptr,&slot->error,slot);
+}
+
+bool runVulkanYuv420ToSlot(Runtime* r,PreprocessSlot* slot,const Yuv420Input& f,int inputSize) {
+    if(!r||!slot)return false;
+    slot->error.clear();
+    if(!f.y||!f.u||!f.v||(inputSize!=960&&inputSize!=1024&&inputSize!=1280)||f.width<=0||f.height<=0||
+       (f.rotation!=0&&f.rotation!=90&&f.rotation!=180&&f.rotation!=270)){slot->error="Invalid Vulkan YUV420 slot input";return false;}
+    const int cw=(f.width+1)/2,ch=(f.height+1)/2;
+    auto fits=[](jint pos,jint lim,jlong cap,int w,int h,int row,int pixel){
+        if(pos<0||lim<pos||lim>cap||w<=0||h<=0||row<=0||pixel<=0)return false;
+        jlong extent=jlong(w-1)*pixel+1;
+        return extent<=row&&jlong(pos)+jlong(h-1)*row+extent<=lim;
+    };
+    if(!fits(f.yPosition,f.yLimit,f.yCapacity,f.width,f.height,f.yRow,f.yPixel)||
+       !fits(f.uPosition,f.uLimit,f.uCapacity,cw,ch,f.uRow,f.uPixel)||
+       !fits(f.vPosition,f.vLimit,f.vCapacity,cw,ch,f.vRow,f.vPixel)){slot->error="Invalid YUV420 slot plane bounds";return false;}
+    const uint64_t ys=uint64_t(f.yLimit-f.yPosition),us=uint64_t(f.uLimit-f.uPosition),vs=uint64_t(f.vLimit-f.vPosition),total=ys+us+vs;
+    if(!total||total>UINT32_MAX||ys>INT32_MAX||ys+us>INT32_MAX){slot->error="YUV420 slot input size overflow";return false;}
+    Params p{};
+    p.width=f.width;p.height=f.height;p.yStride=f.yRow;p.yPixel=f.yPixel;p.uStride=f.uRow;p.uPixel=f.uPixel;p.vStride=f.vRow;p.vPixel=f.vPixel;
+    p.yOffset=0;p.uOffset=static_cast<int32_t>(ys);p.vOffset=static_cast<int32_t>(ys+us);
+    p.targetWidth=inputSize;p.targetHeight=inputSize;p.rotation=f.rotation;p.pad=f.pad;letterbox(&p);
+    if(!ensureBuffer(r,&slot->input,total,0,&slot->error))return false;
+    auto* dst=static_cast<uint8_t*>(slot->input.mapped);
+    std::memcpy(dst,f.y+f.yPosition,ys);std::memcpy(dst+p.uOffset,f.u+f.uPosition,us);std::memcpy(dst+p.vOffset,f.v+f.vPosition,vs);
+    return dispatchResources(r,slot->input,slot->output,slot->descriptorSet,slot->command,slot->fence,
+        p,static_cast<uint32_t>(total),nullptr,nullptr,&slot->error,slot);
+}
 #if DRONEGCS_HAS_LITERT_CPP
 using namespace litert;
 std::string managedBufferTypeName(TensorBufferType type) {
