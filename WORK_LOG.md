@@ -2663,3 +2663,22 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - CI/build не запускались; workflow ручные.
 - Galaxy Z Fold 7 физически не проверялся.
 - PR #22 остаётся Draft/unmerged; `main` unchanged.
+
+
+## 2026-12-24 — Bounded latest-frame handoff для display
+
+### Implemented
+- Добавлен `LatestVideoFrameSlot` в `ai-core`: ровно один pending lease, новый кадр атомарно заменяет старый, заменённый lease закрывается вне lock.
+- `takeLatest()` передаёт ownership вызывающему renderer; slot не закрывает уже переданный кадр. Renderer обязан удерживать lease до окончания последнего CPU/native чтения или отдельного GPU completion handoff.
+- Закрытие slot освобождает pending lease; предложения после закрытия отклоняются с немедленным освобождением входящего lease.
+- Добавлены счётчики offered/replaced/taken/rejected и unit tests для replacement, ownership transfer, close и rejected offer.
+
+### Not yet implemented
+- Slot пока не зарегистрирован как subscriber в `CameraAiTestActivity`: текущий native API не умеет принимать/копировать source planes для presentation. Подписка сейчас удерживала бы CameraX ImageProxy без потребителя и могла бы исчерпать ImageAnalysis buffer pool.
+- Нет JNI upload contract, staging buffer, YUV/YUYV sampling shader или draw pass с кадром. Никакой источник пока не выводится на экран.
+- Следующая безопасная задача — реализовать native upload/draw с чётким синхронным копированием plane data в bounded GPU staging memory; только после этого подключать slot consumer и подписку.
+
+### Validation
+- Добавлены unit tests, но они не запускались: нет доступного build runner в текущем GitHub-инструментарии, CI workflows остаются manual.
+- Android build/CI не подтверждены; Fold 7 физически не проверялся.
+- PR #22 Draft/unmerged; `main` unchanged.
