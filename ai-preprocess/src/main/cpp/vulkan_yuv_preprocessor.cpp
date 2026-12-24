@@ -3410,9 +3410,13 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeResetGmcHistory(JNIEn
 extern "C" JNIEXPORT jboolean JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcSortMode(JNIEnv*,jobject,jint mode) {
     if(mode<0||mode>1)return JNI_FALSE;
-    std::lock_guard<std::mutex> lock(gMutex);
-    Runtime* r=runtime();
-    if(!r||!initGmc(r))return JNI_FALSE;
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;
+    {
+        std::lock_guard<std::mutex> runtimeLock(gMutex);
+        r=runtime();
+        if(!r||!initGmc(r))return JNI_FALSE;
+    }
     std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
     r->gmcSortMode=mode;
     r->gmcPreviousSlot=-1;
@@ -3424,9 +3428,13 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcSortMode(JNIEnv
 extern "C" JNIEXPORT jboolean JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkMode(JNIEnv*,jobject,jint mode) {
     if(mode<0||mode>1)return JNI_FALSE;
-    std::lock_guard<std::mutex> lock(gMutex);
-    Runtime* r=runtime();
-    if(!r||!initGmc(r))return JNI_FALSE;
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;
+    {
+        std::lock_guard<std::mutex> runtimeLock(gMutex);
+        r=runtime();
+        if(!r||!initGmc(r))return JNI_FALSE;
+    }
     std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
     if(mode==1 && (!r->gmcSubgroupArithmetic || !r->gmcLkSubgroupPipeline))return JNI_FALSE;
     r->gmcLkMode=mode;
@@ -3439,9 +3447,13 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkMode(JNIEnv*,
 extern "C" JNIEXPORT jboolean JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkTileMode(JNIEnv*,jobject,jint mode) {
     if(mode<1||mode>3)return JNI_FALSE;
-    std::lock_guard<std::mutex> lock(gMutex);
-    Runtime* r=runtime();
-    if(!r||!initGmc(r))return JNI_FALSE;
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;
+    {
+        std::lock_guard<std::mutex> runtimeLock(gMutex);
+        r=runtime();
+        if(!r||!initGmc(r))return JNI_FALSE;
+    }
     std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
     r->gmcLkTileMode=mode;
     r->gmcPreviousSlot=-1;
@@ -3453,9 +3465,13 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkTileMode(JNIE
 extern "C" JNIEXPORT jboolean JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkWorkgroupSize(JNIEnv*,jobject,jint size) {
     if(size!=32&&size!=64&&size!=128)return JNI_FALSE;
-    std::lock_guard<std::mutex> lock(gMutex);
-    Runtime* r=runtime();
-    if(!r||!initGmc(r))return JNI_FALSE;
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;
+    {
+        std::lock_guard<std::mutex> runtimeLock(gMutex);
+        r=runtime();
+        if(!r||!initGmc(r))return JNI_FALSE;
+    }
     std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
     r->gmcLkWorkgroupSize=size;
     r->gmcLkMode=0;
@@ -3467,9 +3483,13 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkWorkgroupSize
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkVectorizedLoads(JNIEnv*,jobject,jboolean enabled) {
-    std::lock_guard<std::mutex> lock(gMutex);
-    Runtime* r=runtime();
-    if(!r||!initGmc(r))return JNI_FALSE;
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;
+    {
+        std::lock_guard<std::mutex> runtimeLock(gMutex);
+        r=runtime();
+        if(!r||!initGmc(r))return JNI_FALSE;
+    }
     std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
     r->gmcLkVectorizedLoads=enabled?1:0;
     r->gmcPreviousSlot=-1;
@@ -3480,9 +3500,13 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkVectorizedLoa
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkEarlyExit(JNIEnv*,jobject,jboolean enabled) {
-    std::lock_guard<std::mutex> lock(gMutex);
-    Runtime* r=runtime();
-    if(!r||!initGmc(r))return JNI_FALSE;
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;
+    {
+        std::lock_guard<std::mutex> runtimeLock(gMutex);
+        r=runtime();
+        if(!r||!initGmc(r))return JNI_FALSE;
+    }
     std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
     r->gmcLkEarlyExit=enabled?1:0;
     r->gmcLkMode=0;
@@ -3494,24 +3518,27 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkEarlyExit(JNI
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv* env,jobject) {
-    std::lock_guard<std::mutex> lock(gMutex);
-    if(!gRuntime)return env->NewStringUTF("gpuTimestamp=runtime-not-created");
-    std::lock_guard<std::mutex> gmcLock(gRuntime->gmcMutex);
-    const std::string timing=gRuntime->lastGmcGpuTimings;
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;
+    { std::lock_guard<std::mutex> runtimeLock(gMutex); r=gRuntime; }
+    if(!r)return env->NewStringUTF("gpuTimestamp=runtime-not-created");
+    std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
+    const std::string timing=r->lastGmcGpuTimings;
     return env->NewStringUTF(timing.c_str());
 }
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcStatus(JNIEnv* env,jobject) {
-    std::lock_guard<std::mutex> lock(gMutex);
-    if(!gRuntime)return env->NewStringUTF("NOT_INITIALIZED | Vulkan YUV Runtime has not been created");
-    std::lock_guard<std::mutex> gmcLock(gRuntime->gmcMutex);
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;
+    { std::lock_guard<std::mutex> runtimeLock(gMutex); r=gRuntime; }
+    if(!r)return env->NewStringUTF("NOT_INITIALIZED | Vulkan YUV Runtime has not been created");
+    std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
     std::string status;
-    if(!gRuntime) status="NOT_INITIALIZED | Vulkan YUV Runtime has not been created";
-    else if(!gRuntime->gmcInitAttempted) status="NOT_INITIALIZED | GMC pipelines are lazy and have not been requested";
-    else if(!gRuntime->gmcInitialized) status="FAILED | "+gRuntime->gmcError;
-    else if(!gRuntime->gmcError.empty()) status="FAILED | "+gRuntime->gmcError;
-    else status="READY | Vulkan GMC half-gray + GPU NMS + "+std::string(gRuntime->gmcSortMode==0?"reference bitonic":"fused-workgroup bitonic")+" top-128 + GPU pyramidal LK "+std::string(gRuntime->gmcLkMode==1?"subgroup arithmetic reductions":"shared-tree reductions")+" with shared 22x22 current-patch tile cache | lkWorkgroup="+std::to_string(gRuntime->gmcLkWorkgroupSize)+" | tileMode="+std::to_string(gRuntime->gmcLkTileMode)+" | vectorizedLoads="+std::to_string(gRuntime->gmcLkVectorizedLoads)+" | convergenceEarlyExit="+std::to_string(gRuntime->gmcLkEarlyExit)+" | subgroupSize="+std::to_string(gRuntime->gmcSubgroupSize)+" | no intermediate readback; compact flow plus optional Test Lab iteration counters | maxCandidates=32768 | maxSelected=128";
+    if(!r->gmcInitAttempted) status="NOT_INITIALIZED | GMC pipelines are lazy and have not been requested";
+    else if(!r->gmcInitialized) status="FAILED | "+r->gmcError;
+    else if(!r->gmcError.empty()) status="FAILED | "+r->gmcError;
+    else status="READY | Vulkan GMC half-gray + GPU NMS + "+std::string(r->gmcSortMode==0?"reference bitonic":"fused-workgroup bitonic")+" top-128 + GPU pyramidal LK "+std::string(r->gmcLkMode==1?"subgroup arithmetic reductions":"shared-tree reductions")+" with shared 22x22 current-patch tile cache | lkWorkgroup="+std::to_string(r->gmcLkWorkgroupSize)+" | tileMode="+std::to_string(r->gmcLkTileMode)+" | vectorizedLoads="+std::to_string(r->gmcLkVectorizedLoads)+" | convergenceEarlyExit="+std::to_string(r->gmcLkEarlyExit)+" | subgroupSize="+std::to_string(r->gmcSubgroupSize)+" | no intermediate readback; compact flow plus optional Test Lab iteration counters | maxCandidates=32768 | maxSelected=128";
     return env->NewStringUTF(status.c_str());
 }
 
