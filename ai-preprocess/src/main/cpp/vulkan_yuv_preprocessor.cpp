@@ -1,5 +1,6 @@
 #include <jni.h>
 #include <android/hardware_buffer.h>
+#include <android/native_window_jni.h>
 #include "yuv_preprocessor.h"
 #ifndef VK_USE_PLATFORM_ANDROID_KHR
 #define VK_USE_PLATFORM_ANDROID_KHR
@@ -75,6 +76,12 @@ struct Runtime {
     VkDevice device=VK_NULL_HANDLE;
     VkQueue queue=VK_NULL_HANDLE; // queue 0: existing YUV/GMC compute work
     VkQueue presentationQueue=VK_NULL_HANDLE; // queue 1 when the family exposes it
+    VkSurfaceKHR presentationSurface=VK_NULL_HANDLE;
+    VkSwapchainKHR presentationSwapchain=VK_NULL_HANDLE;
+    ANativeWindow* presentationWindow=nullptr;
+    std::vector<VkImage> presentationImages;
+    VkFormat presentationFormat=VK_FORMAT_UNDEFINED;
+    VkExtent2D presentationExtent{};
     uint32_t queueFamily=0;
     uint32_t queueCount=1;
     uint32_t apiVersion=VK_API_VERSION_1_0;
@@ -118,6 +125,7 @@ struct Runtime {
     ~Runtime() {
         if(device) {
             vkDeviceWaitIdle(device);
+            if(presentationSwapchain) vkDestroySwapchainKHR(device,presentationSwapchain,nullptr);
             if(gmcHalfPipeline) vkDestroyPipeline(device,gmcHalfPipeline,nullptr);
             if(gmcCornerPipeline) vkDestroyPipeline(device,gmcCornerPipeline,nullptr);
             if(gmcCompactPipeline) vkDestroyPipeline(device,gmcCompactPipeline,nullptr);
@@ -178,6 +186,8 @@ struct Runtime {
             if(commandPool) vkDestroyCommandPool(device,commandPool,nullptr);
             vkDestroyDevice(device,nullptr);
         }
+        if(presentationSurface && instance) vkDestroySurfaceKHR(instance,presentationSurface,nullptr);
+        if(presentationWindow) ANativeWindow_release(presentationWindow);
         if(instance) vkDestroyInstance(instance,nullptr);
     }
 };
@@ -205,6 +215,137 @@ bool hasDeviceExtension(VkPhysicalDevice physical,const char* name) {
     for(const auto& extension:extensions)if(std::strcmp(extension.extensionName,name)==0)return true;
     return false;
 }
+
+void destroyPresentation(Runtime* r) {
+    if(r->device) vkDeviceWaitIdle(r->device);
+    if(r->presentationSwapchain && r->device) {
+        vkDestroySwapchainKHR(r->device,r->presentationSwapchain,nullptr);
+        r->presentationSwapchain=VK_NULL_HANDLE;
+        r->presentationImages.clear();
+    }
+    if(r->presentationSurface && r->instance) {
+        vkDestroySurfaceKHR(r->instance,r->presentationSurface,nullptr);
+        r->presentationSurface=VK_NULL_HANDLE;
+    }
+    if(r->presentationWindow) {
+        ANativeWindow_release(r->presentationWindow);
+        r->presentationWindow=nullptr;
+    }
+    r->presentationFormat=VK_FORMAT_UNDEFINED;
+    r->presentationExtent={};
+}
+
+bool createPresentationSwapchain(Runtime* r,uint32_t requestedWidth,uint32_t requestedHeight) {
+    if(!r->presentationSurface || !r->device) {
+        r->error="Presentation surface or Vulkan device is missing";
+        return false;
+    }
+    VkBool32 supported=VK_FALSE;
+    VkResult vr=vkGetPhysicalDeviceSurfaceSupportKHR(
+        r->physical,r->queueFamily,r->presentationSurface,&supported);
+    if(vr!=VK_SUCCESS || !supported) {
+        r->error=vr==VK_SUCCESS
+            ? "Selected COMPUTE+GRAPHICS queue family cannot present to this Android Surface"
+            : vkError("vkGetPhysicalDeviceSurfaceSupportKHR",vr);
+        return false;
+    }
+    VkSurfaceCapabilitiesKHR capabilities{};
+    vr=vkGetPhysicalDeviceSurfaceCapabilitiesKHR(r->physical,r->presentationSurface,&capabilities);
+    if(vr!=VK_SUCCESS) { r->error=vkError("vkGetPhysicalDeviceSurfaceCapabilitiesKHR",vr); return false; }
+    if(!(capabilities.supportedUsageFlags&VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) {
+        r->error="Android Surface swapchain does not support COLOR_ATTACHMENT usage";
+        return false;
+    }
+    uint32_t formatCount=0;
+    vr=vkGetPhysicalDeviceSurfaceFormatsKHR(r->physical,r->presentationSurface,&formatCount,nullptr);
+    if(vr!=VK_SUCCESS || formatCount==0) {
+        r->error=vr==VK_SUCCESS ? "Android Surface exposes no swapchain formats"
+                                : vkError("vkGetPhysicalDeviceSurfaceFormatsKHR",vr);
+        return false;
+    }
+    std::vector<VkSurfaceFormatKHR> formats(formatCount);
+    vr=vkGetPhysicalDeviceSurfaceFormatsKHR(r->physical,r->presentationSurface,&formatCount,formats.data());
+    if(vr!=VK_SUCCESS) { r->error=vkError("vkGetPhysicalDeviceSurfaceFormatsKHR(list)",vr); return false; }
+    VkSurfaceFormatKHR selected=formats.front();
+    if(formats.size()==1 && formats.front().format==VK_FORMAT_UNDEFINED) {
+        selected={VK_FORMAT_B8G8R8A8_UNORM,VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
+    } else {
+        for(const auto& candidate:formats) {
+            if(candidate.format==VK_FORMAT_B8G8R8A8_UNORM &&
+               candidate.colorSpace==VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) { selected=candidate; break; }
+            if(candidate.format==VK_FORMAT_R8G8B8A8_UNORM &&
+               candidate.colorSpace==VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) selected=candidate;
+        }
+    }
+    VkExtent2D extent=capabilities.currentExtent;
+    if(extent.width==UINT32_MAX) {
+        const uint32_t width=requestedWidth ? requestedWidth :
+            static_cast<uint32_t>(std::max(1,ANativeWindow_getWidth(r->presentationWindow)));
+        const uint32_t height=requestedHeight ? requestedHeight :
+            static_cast<uint32_t>(std::max(1,ANativeWindow_getHeight(r->presentationWindow)));
+        extent.width=std::clamp(width,capabilities.minImageExtent.width,capabilities.maxImageExtent.width);
+        extent.height=std::clamp(height,capabilities.minImageExtent.height,capabilities.maxImageExtent.height);
+    }
+    if(extent.width==0 || extent.height==0) {
+        r->error="Android Surface has zero drawable extent";
+        return false;
+    }
+    uint32_t imageCount=capabilities.minImageCount+1;
+    if(capabilities.maxImageCount>0) imageCount=std::min(imageCount,capabilities.maxImageCount);
+    VkCompositeAlphaFlagBitsKHR composite=VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    if(!(capabilities.supportedCompositeAlpha&composite)) {
+        const VkCompositeAlphaFlagBitsKHR choices[]={
+            VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
+            VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR,
+            VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR
+        };
+        bool found=false;
+        for(auto choice:choices) if(capabilities.supportedCompositeAlpha&choice) {
+            composite=choice; found=true; break;
+        }
+        if(!found) { r->error="Android Surface exposes no supported composite-alpha mode"; return false; }
+    }
+    VkSwapchainCreateInfoKHR ci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
+    ci.surface=r->presentationSurface;
+    ci.minImageCount=imageCount;
+    ci.imageFormat=selected.format;
+    ci.imageColorSpace=selected.colorSpace;
+    ci.imageExtent=extent;
+    ci.imageArrayLayers=1;
+    ci.imageUsage=VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    ci.imageSharingMode=VK_SHARING_MODE_EXCLUSIVE;
+    ci.preTransform=capabilities.currentTransform;
+    ci.compositeAlpha=composite;
+    ci.presentMode=VK_PRESENT_MODE_FIFO_KHR;
+    ci.clipped=VK_TRUE;
+    ci.oldSwapchain=r->presentationSwapchain;
+    VkSwapchainKHR replacement=VK_NULL_HANDLE;
+    vr=vkCreateSwapchainKHR(r->device,&ci,nullptr,&replacement);
+    if(vr!=VK_SUCCESS) { r->error=vkError("vkCreateSwapchainKHR",vr); return false; }
+    uint32_t actualCount=0;
+    vr=vkGetSwapchainImagesKHR(r->device,replacement,&actualCount,nullptr);
+    if(vr!=VK_SUCCESS || actualCount==0) {
+        vkDestroySwapchainKHR(r->device,replacement,nullptr);
+        r->error=vr==VK_SUCCESS ? "Created swapchain contains no images"
+                                : vkError("vkGetSwapchainImagesKHR",vr);
+        return false;
+    }
+    std::vector<VkImage> images(actualCount);
+    vr=vkGetSwapchainImagesKHR(r->device,replacement,&actualCount,images.data());
+    if(vr!=VK_SUCCESS) {
+        vkDestroySwapchainKHR(r->device,replacement,nullptr);
+        r->error=vkError("vkGetSwapchainImagesKHR(list)",vr);
+        return false;
+    }
+    if(r->presentationSwapchain) vkDestroySwapchainKHR(r->device,r->presentationSwapchain,nullptr);
+    r->presentationSwapchain=replacement;
+    r->presentationImages=std::move(images);
+    r->presentationFormat=selected.format;
+    r->presentationExtent=extent;
+    r->error.clear();
+    return true;
+}
+
 bool createBuffer(Runtime* r,Buffer* b,VkDeviceSize size,VkBufferUsageFlags extraUsage=0) {
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.size=size; bi.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|extraUsage; bi.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
