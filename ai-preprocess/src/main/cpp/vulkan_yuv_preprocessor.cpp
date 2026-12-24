@@ -2919,7 +2919,7 @@ jint w,jint h,jint rotation,jfloatArray output,jint tw,jint th,jfloat pad) {
     Params p{}; p.width=w;p.height=h;p.yStride=yrs;p.yPixel=yps;p.uStride=urs;p.uPixel=ups;p.vStride=vrs;p.vPixel=vps;
     p.yOffset=0;p.uOffset=yl-yp;p.vOffset=p.uOffset+(ul-up);p.targetWidth=tw;p.targetHeight=th;p.rotation=rotation;p.pad=pad;
     letterbox(&p);
-    if(!ensureBuffer(r,&r->input,total))return JNI_FALSE;
+    if(!ensureBuffer(r,&r->input,total,0,&r->preprocessError))return JNI_FALSE;
     uint8_t* dst=static_cast<uint8_t*>(r->input.mapped);
     std::memcpy(dst,y+yp,yl-yp);std::memcpy(dst+p.uOffset,u+up,ul-up);std::memcpy(dst+p.vOffset,v+vp,vl-vp);
     std::lock_guard<std::mutex> preprocessLock(r->preprocessMutex);
@@ -3018,6 +3018,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkMode(JNIEnv*,
     std::lock_guard<std::mutex> lock(gMutex);
     Runtime* r=runtime();
     if(!r||!initGmc(r))return JNI_FALSE;
+    std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
     if(mode==1 && (!r->gmcSubgroupArithmetic || !r->gmcLkSubgroupPipeline))return JNI_FALSE;
     r->gmcLkMode=mode;
     r->gmcPreviousSlot=-1;
