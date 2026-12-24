@@ -677,7 +677,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 }
                 val analysisBuilder = ImageAnalysis.Builder()
                     .setResolutionSelector(fullHdSelector)
-                    // Keep native three-plane YUV_420_888 buffers; do not repack to NV21.
+                    // Keep native three-plane YUV_420_888 buffers without an intermediate packed image.
                     .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
                     // Match analysis rotation to PreviewView. Vulkan rotates YUV on-GPU;
                     // GMC/tracker coordinates are mapped back to the sensor frame.
