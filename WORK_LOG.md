@@ -2805,3 +2805,12 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Static source checks passed for build-script integration, descriptor parsing, selected-format lookup, extended JNI signature, Kotlin propagation, diagnostic provenance, and bounded frame-pool handoff.
 - Confirmed against the pinned upstream source that the format struct is zero-initialized, the color descriptor parser switch previously skipped subtype 0x0D, and the negotiated stream control carries both interface and format indices.
 - Tests have not been executed. Native compilation, Android build, CI, and Fold 7/Walksnail validation remain outstanding.
+
+## 2026-12-25 — Keep UVC color descriptor access behind libuvc public API
+
+### Compile-readiness correction
+- Reviewing the pinned upstream headers showed that `UVCPreview.cpp` includes the public `libuvc.h`, while `uvc_device_handle_t` is opaque there and `uvc_streaming_interface_t` is an internal type. Directly walking `mDeviceHandle->info` from the Android camera layer would not compile.
+- Reworked the patch generator to expose `uvc_get_stream_color_matching()` as a small public libuvc API. Its implementation lives in `device.c`, where internal device/stream descriptor types are available. `UVCPreview.cpp` now calls this API using the negotiated `uvc_stream_ctrl_t`; it no longer accesses libuvc internals.
+- Corrected escaped patch-template strings and retained idempotent application. The prepare order remains raw callback patch first, color metadata patch second.
+- Static review confirms the public declaration follows the stream-control type declaration, and the native callback continues to pass all three descriptor values through the extended JNI signature.
+- This is a source-level correction, not a successful native build. The generated patch has not yet been executed against a clean checkout and compiled; CI and physical device validation remain outstanding.
