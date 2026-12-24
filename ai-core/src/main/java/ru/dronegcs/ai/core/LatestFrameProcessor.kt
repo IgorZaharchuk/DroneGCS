@@ -197,6 +197,9 @@ class LatestFrameProcessor(
                 check(rawResult.frameTimestampNs == frame.timestampNs) {
                     "Detector returned timestamp ${rawResult.frameTimestampNs} for frame ${frame.timestampNs}"
                 }
+                check(rawResult.frameSequenceNumber == 0L || rawResult.frameSequenceNumber == frame.sequenceNumber) {
+                    "Detector returned sequence ${rawResult.frameSequenceNumber} for frame ${frame.sequenceNumber}"
+                }
                 val result = rawResult.copy(frameSequenceNumber = frame.sequenceNumber)
                 processedFrames++
                 try {
@@ -287,6 +290,9 @@ class LatestFrameProcessor(
                 val rawResult = pipeline.detectPrepared(prepared)
                 check(rawResult.frameTimestampNs == prepared.frameTimestampNs) {
                     "Prepared detector returned timestamp ${rawResult.frameTimestampNs} for frame ${prepared.frameTimestampNs}"
+                }
+                check(rawResult.frameSequenceNumber == 0L || rawResult.frameSequenceNumber == prepared.frameSequenceNumber) {
+                    "Prepared detector returned sequence ${rawResult.frameSequenceNumber} for frame ${prepared.frameSequenceNumber}"
                 }
                 val result = rawResult.copy(frameSequenceNumber = prepared.frameSequenceNumber)
                 processedFrames++
