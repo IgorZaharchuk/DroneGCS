@@ -380,6 +380,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
 
     /** Uses source-provided rotation metadata; never infer orientation from aspect ratio. */
     /** Receives a display lease forwarded by the UVC fragment's source router. */
+    internal override fun onUvcFrameCaptured() { captureFrameCount.incrementAndGet() }
+
     internal override fun onUvcDiagnosticsSnapshot(report: String) {
         runOnUiThread { if (::sourceStatusView.isInitialized) sourceStatusView.text = report }
     }
@@ -508,6 +510,12 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         if (frameProcessor != null) return
         cvCadence.reset()
         val modelFile = VisDroneModelStore.modelFile(this@CameraAiTestActivity)
+        if (!VisDroneModelStore.hasW8a8Model(this@CameraAiTestActivity)) {
+            detectorReady = false
+            statusView.text = "Verified VisDrone W8A8 model is missing. Import the model from Test Lab before enabling AI."
+            AppFileLogger.log(this@CameraAiTestActivity, "ai_start_rejected", "source=$cameraTimestampSource; reason=verified W8A8 model missing", "WARN")
+            return
+        }
         val pipeline = SharedAiPipeline(
             detector = VisDroneDetector(
                 modelPath = modelFile.absolutePath,
