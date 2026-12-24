@@ -540,7 +540,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                             frameProcessor?.shouldAcceptFrame(timestampNs) ?: false
                         } ?: break
                         selected++
-                        videoFileView.setFrame(frame)
                         val ptsNs = frame.timestampNs
                         if (firstPtsNs < 0L) {
                             firstPtsNs = ptsNs
@@ -566,6 +565,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                             frame.close()
                             continue
                         }
+                        videoFileView.setFrame(frame)
                         captureFrameCount.incrementAndGet()
                         frameProcessor?.submitAccepted(frame) ?: frame.close()
                         submitted++
