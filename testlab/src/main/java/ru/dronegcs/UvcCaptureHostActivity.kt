@@ -605,7 +605,7 @@ class UvcCaptureFragment : CameraFragment() {
             }
             val callbackStartedNanos = SystemClock.elapsedRealtimeNanos()
             val receivedCount = frameCount.incrementAndGet()
-                val colorMetadata = VideoColorMetadata.fromUvcColorMatching(
+            val colorMetadata = VideoColorMetadata.fromUvcColorMatching(
                     colorPrimaries, transferCharacteristics, matrixCoefficients
                 )
             if (timestampNs <= 0L) {
