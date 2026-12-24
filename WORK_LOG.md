@@ -2141,3 +2141,102 @@ Validation:
 - Implemented: committed to PR #18 feature branch; `main` unchanged, PR #18 remains Draft/unmerged.
 - CI passed: pending a new Actions run for the latest head.
 - Physical-device verified: no; repeat the same intersection video test on Fold 7 and compare `detector_forced`, `detector_skips`, and actual detector FPS.
+
+
+## 2026-12-24 — Vulkan asynchronous GMC pipeline investigation
+
+**Implemented**
+- Merged PR #18 into `main` via squash commit `0376782dfde7953177b0547f5849eba43a6fbae3`. The exact PR head `d2702d22625f73c9109a59b64fc27585d4a6745e` passed Android CI run #1481, including AI core/preprocess/YOLO tests, Production and Test Lab Release APK builds, native compile checks, HTP packaging and tracker parity checks.
+- Created branch `feature/vulkan-async-gmc-pipeline` from the merged main snapshot.
+- Added `docs/vulkan-async-gmc-pipeline.md` with a source-level audit and staged design for safe asynchronous GMC/HTP overlap.
+- Source audit found one Runtime queue, command buffer and fence; blocking `vkWaitForFences(..., UINT64_MAX)` in GMC; shared scratch buffers; a global native mutex shared by GMC and reduced-copy HTP JNI entry points; and a serial `VisDroneDetector.detect` path. The current detector implements `CadencedDetector`, not `PipelinedDetector`, so the generic two-executor path in `LatestFrameProcessor` is not active for VisDrone.
+- Confirmed GMC history is temporal: each frame's LK reads the prior frame's selected points/pyramid, and host state advances only after completion/readback. A naive triple-buffer patch would race shared scratch/history resources.
+
+**CI passed**
+- PR #18 head CI run #1481: success. This is validation of the merged baseline, not of the new async work branch.
+
+**Not yet implemented / not yet validated**
+- No Vulkan runtime or detector behavior changed in this investigation commit.
+- Async slot ownership, non-blocking fence handling, mutex/resource separation and HTP/GMC overlap remain to be implemented.
+- No CI run for this new branch yet.
+- No physical Galaxy Z Fold 7 validation.
+
+
+### 2026-12-24 — Native lock-contention instrumentation (Phase A, step 1)
+
+**Implemented**
+- Instrumented native mutex wait and hold duration for the GMC YUV420/YUYV JNI entry points and reduced-copy HTP YUV420/YUYV/NV21 entry points in `vulkan_yuv_preprocessor.cpp`.
+- GMC timing now appends `nativeMutexWaitMs` and `nativeMutexHoldMs` to the existing `gmcGpuStages` string. HTP report strings append the same fields.
+- This is measurement-only: the mutex scope, queue submission, fence wait, buffer ownership and execution order are unchanged. No async behavior is claimed.
+- Commit: `b9990dc5cd33906947169b72230606a5c33c48ec`.
+
+**CI passed**
+- No CI result for this instrumentation commit has been observed yet.
+
+**Not verified**
+- No native compile result for this commit yet.
+- No physical Fold 7 test; new timing fields have not yet been observed in a device ZIP/log.
+
+
+### 2026-12-24 — Split Vulkan submit, fence and GPU timings (Phase A, step 2)
+
+**Implemented**
+- Added separate `queue_submit` and `fence_wait` host timings around GMC `vkQueueSubmit` and `vkWaitForFences`; retained the existing `submit_fence_wait` aggregate for compatibility.
+- Added `gpuTimestampMs.total` (first-to-last GPU timestamp) while retaining per-stage GPU timings.
+- Documented the new timing fields in `docs/vulkan-async-gmc-pipeline.md`.
+- Commit: `c39fcbd61938866a9643a113793723fc85657d38` (followed by documentation commit below).
+
+**CI passed**
+- No CI result for the updated work-branch head has been observed yet.
+
+**Not verified**
+- No native compile result for the updated head yet.
+- No physical Fold 7 log has confirmed the new timing fields.
+
+
+### 2026-12-24 — Expanded scope to whole-SoC task graph
+
+**Implemented**
+- Expanded `docs/vulkan-async-gmc-pipeline.md` from GMC/HTP overlap to a whole-SoC scheduling design covering CPU, Adreno Vulkan and Qualcomm HTP.
+- Added a stage inventory for MediaCodec/source ownership, GMC, YUV→CHW, FastRPC/YOLO, CPU decode/NMS, GPU P3 sampling, ordered Rust tracker, result mapping, UI and telemetry.
+- Confirmed the active VisDrone runtime is still serial: `VisDroneDetector` implements `CadencedDetector`, not `PipelinedDetector`; its synchronized `detect()` performs GMC → Vulkan preprocessing/HTP → CPU decode → GPU P3 → Rust tracker. The existing generic two-stage `PipelinedDetector` path is not active for VisDrone.
+- Specified typed frame-owned stage products, bounded stage-specific pools, slot ownership lifecycle, PTS ordering, safe replacement boundaries and acceptance criteria.
+- Identified target overlap: GMC(N+1) with HTP(N), CPU decode(N) with GPU preparation(N+1), followed by frame-local P3 and ordered tracker handoff.
+- No runtime scheduling behavior changed in this documentation update.
+
+**CI passed**
+- No new CI result for the updated work branch has been observed yet. Earlier PR #18 CI validates only the merged baseline.
+
+**Not verified**
+- Whole-SoC concurrency is not implemented yet.
+- No native compile result for current work-branch head.
+- No physical Galaxy Z Fold 7 test.
+
+
+### 2026-12-24 — Extensible worker architecture and future subsystem contracts
+
+**Implemented in PR #19 documentation**
+- Extended `docs/vulkan-async-gmc-pipeline.md` beyond the current CPU/Vulkan/HTP vision stages: the scheduler is now specified as a reusable task runtime with resource ownership, domain workers, typed pipeline graphs and a separate safety/control boundary.
+- Added explicit extension domains for segmentation, selected-target follow guidance, obstacle perception/planning, MAVLink RX/TX, telemetry and diagnostics.
+- Defined separate scheduling classes so MAVLink heartbeat/approved command TX cannot queue behind AI, segmentation, telemetry presentation or disk logging.
+- Distinguished multi-object tracker state from selected-target follow state; target identity remains explicit and cannot silently switch after loss.
+- Defined timestamp/generation-aware typed products for detection, masks, tracked targets, obstacle fields, avoidance proposals, telemetry snapshots and MAVLink commands.
+- Added admission requirements for future workers: task contracts, resource needs, concurrency/order rules, bounded queues, deadlines, overload behavior, cancellation/reset/shutdown, metrics and deterministic tests.
+- Preserved the boundary that perception/planning produce proposals only; no AI worker directly controls motors or bypasses ArduPilot, RC override or configured failsafes.
+- No segmentation, obstacle-avoidance or MAVLink feature implementation was added; this commit establishes architecture contracts only.
+
+**Validation**
+- Implemented: documentation updated on `feature/vulkan-async-gmc-pipeline`; PR #19 remains Draft and unmerged.
+- CI passed: not yet checked for this documentation commit.
+- Physical-device verified: not applicable; no runtime behavior changed.
+
+
+### 2026-12-24 — Scheduler overhead budget
+
+- Added an explicit requirement that the worker runtime itself must not become a latency or CPU bottleneck.
+- Specified fixed long-lived workers, bounded/preallocated queues, compact immutable task messages, buffer leases instead of frame copies, event-driven wakeups, local lock domains and minimal queue hops.
+- Added scheduler-specific measurements: enqueue-to-start, dispatch/dependency delay, wakeup latency, queue depth, idle/busy ratio, lock/lease wait and CPU/context-switch cost where available.
+- Added an initial Fold 7 engineering guardrail of less than 1 ms p95 scheduler bookkeeping/handoff per frame/task-chain, explicitly marked as a target to validate rather than a measured result. Worker/queue additions must demonstrate end-to-end benefit.
+- Implemented: documentation only on `feature/vulkan-async-gmc-pipeline`; no runtime code changed.
+- CI passed: no run observed yet for this commit.
+- Physical-device verified: not applicable; performance budget remains to be measured on device.
