@@ -2722,3 +2722,27 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Source edits committed to `feature/unified-vulkan-video`; no local NDK/CMake/GLSL compiler run was available through the GitHub connector.
 - Android CI was not dispatched; Fold 7 was not tested.
 - PR #22 remains Draft/unmerged; `main` unchanged.
+
+
+## 2026-12-24 — Vulkan source-frame upload, draw and bounded display fan-out
+
+### Implemented
+- Added native JNI entry points for direct-buffer YUV_420_888 and packed YUYV presentation. Every plane validates direct-buffer capacity, explicit position/limit, dimensions, row stride and pixel stride before any read.
+- Source planes are copied synchronously into one persistently mapped Vulkan storage buffer on the existing production VkDevice. The aggregate upload is capped at 16 MiB and checked against maxStorageBufferRange. Plane offsets are four-byte aligned for the fragment shader's uint-word byte reads.
+- The previous presentation fence is polled before any staging-buffer write/reallocation. If the previous GPU submission is still active, the frame is dropped without touching the buffer. A reallocated storage buffer causes its descriptor set binding to be rewritten.
+- Added host-write to fragment-shader-read buffer visibility, graphics pipeline/descriptor binding, 68-byte push constants, dynamic aspect-fit viewport, source rotation (0/90/180/270), and fullscreen-triangle vkCmdDraw(3,1,0,0), followed by the existing non-blocking acquire/submit/present sequence.
+- The fragment shader supports independent Y/U/V strides, YUYV Y0-U-Y1-V unpacking, BT.601/BT.709 and limited/full range. The API defaults to BT.601 limited range until adapters provide source color metadata.
+- Added Kotlin presentation APIs and connected CameraX/MediaCodec frames to a one-entry LatestVideoFrameSlot display subscriber. A single presentation execution domain drains the slot; source callbacks only offer/replace leases. The UVC fragment forwards its own router's display lease to the same activity renderer.
+- The native JNI call completes its source-plane copy before returning, so the renderer closes the frame lease immediately afterward. Pending frames are replaced and closed; there is no unbounded presentation queue or worker-per-feature.
+
+### Remaining source coverage
+- CameraX YUV_420_888, MediaCodec YUV_420_888 and raw UVC YUYV now have display subscriber wiring.
+- UVC MJPEG decode into the common YUV frame contract remains NOT_IMPLEMENTED. Do not report MJPEG display migration complete.
+- Source-specific color standard/range metadata is not yet propagated; the presentation API currently uses BT.601 limited defaults.
+- Rotation is applied in the shader; the viewport preserves source aspect ratio with letterboxing.
+
+### Validation / boundary
+- Static source checks verified the JNI/Kotlin API names and parameter shape, 68-byte C++/GLSL push-constant contract, shader rotation fields, draw call, host-to-fragment barrier, descriptor update on buffer replacement, fence-before-write ordering, and CameraX/file/UVC display routing.
+- These are source-level checks only. Android/NDK build, GLSL compilation, unit tests and GitHub Actions were not run; no compile or CI pass is claimed.
+- Galaxy Z Fold 7 has not been physically tested. No live video output is claimed until build and device validation.
+- PR #22 remains Draft/unmerged on feature/unified-vulkan-video; main is unchanged.
