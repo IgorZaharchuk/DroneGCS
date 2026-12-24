@@ -2209,3 +2209,10 @@ Validation:
 ### Next engineering step
 Audit Vulkan instance/device extensions, queue families, surface creation, swapchain lifecycle, shader/build pipeline and existing YUYV/YUV420 preprocessing. Then implement the smallest Vulkan presentation proof for file playback before adapting CameraX or UVC. Preserve both UVC formats and current capture paths until the new adapters pass parity and performance tests.
 
+### Vulkan presentation prerequisite audit
+- Confirmed in `vulkan_compute_backend.cpp`: current runtime creates a Vulkan 1.0 instance without Android surface extensions and selects a compute-capable queue, preferring compute-only.
+- No Android surface/swapchain setup or present-queue support is present in the inspected compute runtime.
+- Confirmed in `vulkan_yuv_preprocessor.cpp`: the diagnostic reports whether `VK_ANDROID_external_memory_android_hardware_buffer` is advertised, but the inspected code does not import CameraX/MediaCodec HardwareBuffers into Vulkan images.
+- Existing Vulkan preprocessing and CHW path must remain stable while a separate presentation-capable runtime is introduced.
+- Audit documented in `docs/unified-vulkan-video.md`. This is source inspection only; no build/CI/device result.
+
