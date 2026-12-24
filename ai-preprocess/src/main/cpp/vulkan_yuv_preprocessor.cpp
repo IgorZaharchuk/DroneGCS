@@ -98,6 +98,7 @@ struct Runtime {
     VkSurfaceKHR presentationSurface=VK_NULL_HANDLE;
     VkSwapchainKHR presentationSwapchain=VK_NULL_HANDLE;
     ANativeWindow* presentationWindow=nullptr;
+    uint32_t presentationRequestedWidth=0,presentationRequestedHeight=0;
     std::vector<VkImage> presentationImages;
     VkFormat presentationFormat=VK_FORMAT_UNDEFINED;
     VkExtent2D presentationExtent{};
@@ -531,6 +532,8 @@ void destroyPresentation(Runtime* r) {
     }
     r->presentationFormat=VK_FORMAT_UNDEFINED;
     r->presentationExtent={};
+    r->presentationRequestedWidth=0;
+    r->presentationRequestedHeight=0;
 }
 
 bool createPresentationSwapchain(Runtime* r,uint32_t requestedWidth,uint32_t requestedHeight) {
@@ -646,6 +649,44 @@ bool createPresentationSwapchain(Runtime* r,uint32_t requestedWidth,uint32_t req
         const std::string failure=r->error;
         invalidatePresentationSwapchain(r);
         r->error=failure;
+        return false;
+    }
+    r->error.clear();
+    return true;
+}
+
+bool recreatePresentationSurface(Runtime* r) {
+    if(!r || !r->instance || !r->device || !r->presentationWindow) {
+        if(r) r->error="Cannot recreate Android Surface without the retained window and Vulkan device";
+        return false;
+    }
+    vkDeviceWaitIdle(r->device);
+    destroyPresentationFrameResources(r);
+    if(r->presentationSwapchain) {
+        vkDestroySwapchainKHR(r->device,r->presentationSwapchain,nullptr);
+        r->presentationSwapchain=VK_NULL_HANDLE;
+    }
+    r->presentationImages.clear();
+    r->presentationFormat=VK_FORMAT_UNDEFINED;
+    r->presentationExtent={};
+    if(r->presentationSurface) {
+        vkDestroySurfaceKHR(r->instance,r->presentationSurface,nullptr);
+        r->presentationSurface=VK_NULL_HANDLE;
+    }
+    VkAndroidSurfaceCreateInfoKHR surfaceInfo{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
+    surfaceInfo.window=r->presentationWindow;
+    VkResult vr=vkCreateAndroidSurfaceKHR(r->instance,&surfaceInfo,nullptr,&r->presentationSurface);
+    if(vr!=VK_SUCCESS) {
+        r->error=vkError("vkCreateAndroidSurfaceKHR(recovery)",vr);
+        return false;
+    }
+    if(!createPresentationSwapchain(r,r->presentationRequestedWidth,r->presentationRequestedHeight)) {
+        const std::string failure=r->error;
+        if(r->presentationSurface) {
+            vkDestroySurfaceKHR(r->instance,r->presentationSurface,nullptr);
+            r->presentationSurface=VK_NULL_HANDLE;
+        }
+        r->error="Surface recreation failed: "+failure;
         return false;
     }
     r->error.clear();
@@ -2959,6 +3000,8 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAttachPresentationSur
     std::lock_guard<std::mutex> presentationLock(r->presentationMutex);
     if(r->presentationWindow==window && r->presentationSurface) {
         ANativeWindow_release(window);
+        r->presentationRequestedWidth=static_cast<uint32_t>(std::max(0,jint(width)));
+        r->presentationRequestedHeight=static_cast<uint32_t>(std::max(0,jint(height)));
         if(!createPresentationSwapchain(r,static_cast<uint32_t>(std::max(0,jint(width))),
                                           static_cast<uint32_t>(std::max(0,jint(height))))) {
             const std::string report="FAIL | "+r->error;
@@ -2976,6 +3019,8 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAttachPresentationSur
     }
     destroyPresentation(r);
     r->presentationWindow=window;
+    r->presentationRequestedWidth=static_cast<uint32_t>(std::max(0,jint(width)));
+    r->presentationRequestedHeight=static_cast<uint32_t>(std::max(0,jint(height)));
     VkAndroidSurfaceCreateInfoKHR surfaceInfo{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
     surfaceInfo.window=window;
     VkResult vr=vkCreateAndroidSurfaceKHR(r->instance,&surfaceInfo,nullptr,&r->presentationSurface);
@@ -3123,6 +3168,11 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
     if(vr==VK_ERROR_OUT_OF_DATE_KHR) {
         invalidatePresentationSwapchain(r); return "RECREATE_REQUIRED | Swapchain is out of date";
     }
+    if(vr==VK_ERROR_SURFACE_LOST_KHR) {
+        if(recreatePresentationSurface(r))
+            return "RECREATE_REQUIRED | Android Surface was lost and has been recreated";
+        return "FAIL | Android Surface was lost; "+r->error;
+    }
     if(vr!=VK_SUCCESS && vr!=VK_SUBOPTIMAL_KHR) {
         const std::string report="FAIL | "+vkError("vkAcquireNextImageKHR(video)",vr);
         invalidatePresentationSwapchain(r); return report;
@@ -3225,6 +3275,11 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
     }
     if(vr==VK_ERROR_OUT_OF_DATE_KHR || vr==VK_SUBOPTIMAL_KHR) {
         invalidatePresentationSwapchain(r); return "RECREATE_REQUIRED | Swapchain needs recreation";
+    }
+    if(vr==VK_ERROR_SURFACE_LOST_KHR) {
+        if(recreatePresentationSurface(r))
+            return "RECREATE_REQUIRED | Android Surface was lost and has been recreated";
+        return "FAIL | Android Surface was lost; "+r->error;
     }
     if(vr!=VK_SUCCESS) {
         const std::string report="FAIL | "+vkError("vkQueuePresentKHR(video)",vr);
