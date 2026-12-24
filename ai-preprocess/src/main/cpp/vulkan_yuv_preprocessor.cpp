@@ -2632,6 +2632,54 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInfo(JNIEnv* env,jobj
     }
     return env->NewStringUTF(s.c_str());
 }
+extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAttachPresentationSurface(
+    JNIEnv* env,jobject,jobject surface,jint width,jint height) {
+    if(!surface) return env->NewStringUTF("FAIL | Android Surface is null");
+    ANativeWindow* window=ANativeWindow_fromSurface(env,surface);
+    if(!window) return env->NewStringUTF("FAIL | ANativeWindow_fromSurface returned null");
+    std::lock_guard<std::mutex> lock(gMutex);
+    Runtime* r=runtime();
+    if(!r) {
+        ANativeWindow_release(window);
+        return env->NewStringUTF("FAIL | Production Vulkan runtime initialization failed");
+    }
+    destroyPresentation(r);
+    r->presentationWindow=window;
+    VkAndroidSurfaceCreateInfoKHR surfaceInfo{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
+    surfaceInfo.window=window;
+    VkResult vr=vkCreateAndroidSurfaceKHR(r->instance,&surfaceInfo,nullptr,&r->presentationSurface);
+    if(vr!=VK_SUCCESS) {
+        r->error=vkError("vkCreateAndroidSurfaceKHR",vr);
+        const std::string report="FAIL | "+r->error;
+        destroyPresentation(r);
+        r->error=report;
+        return env->NewStringUTF(report.c_str());
+    }
+    if(!createPresentationSwapchain(r,static_cast<uint32_t>(std::max(0,jint(width))),
+                                      static_cast<uint32_t>(std::max(0,jint(height))))) {
+        const std::string report="FAIL | "+r->error;
+        destroyPresentation(r);
+        r->error=report;
+        return env->NewStringUTF(report.c_str());
+    }
+    const std::string report="SWAPCHAIN_READY | extent="+
+        std::to_string(r->presentationExtent.width)+"x"+
+        std::to_string(r->presentationExtent.height)+" | images="+
+        std::to_string(r->presentationImages.size())+" | format="+
+        std::to_string(static_cast<int>(r->presentationFormat))+
+        " | queueFamily="+std::to_string(r->queueFamily)+
+        " | queueCount="+std::to_string(r->queueCount)+
+        " | sameProductionVkDevice=yes | framePresentation=not-yet-implemented";
+    return env->NewStringUTF(report.c_str());
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeDetachPresentationSurface(JNIEnv*,jobject) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    if(gRuntime) destroyPresentation(gRuntime);
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeShutdown(JNIEnv*,jobject) {
     std::lock_guard<std::mutex> lock(gMutex);
