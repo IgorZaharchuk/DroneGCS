@@ -76,6 +76,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private val fileSourceExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val cvCadence = AdaptiveCvCadenceController()
     private lateinit var statusView: TextView
+    private lateinit var sourceStatusView: TextView
     private lateinit var diagnosticsPanel: LinearLayout
     private lateinit var collapseButton: Button
     private lateinit var expandDiagnosticsButton: Button
@@ -83,6 +84,13 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private var diagnosticsCollapsed = false
     private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var frameProcessor: SharedAiPipeline? = null
+    @Volatile private var usbSourceActive = false
+    private val captureSourceId: String
+        get() = when {
+            usbSourceActive -> "usb_uvc"
+            selectedVideoUri != null -> "video_file"
+            else -> "phone_camera"
+        }
     private var cameraProvider: ProcessCameraProvider? = null
     private var cameraPreviewUseCase: Preview? = null
     private var cameraAnalysisUseCase: ImageAnalysis? = null
@@ -122,6 +130,27 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             }
         }
 
+    private val modelImportLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) try {
+                val model = VisDroneModelStore.importModel(this, uri)
+                val profile = VisDroneModelStore.profile(model)
+                AppFileLogger.log(this, "visdrone_model_import", "profile=$profile; sha256=${VisDroneModelStore.sha256(model)}; bytes=${model.length()}")
+                if (profile == "W8A8") {
+                    val previous = frameProcessor
+                    frameProcessor = null
+                    val restart = { createAiProcessor() }
+                    if (previous != null) previous.closeAsync { runOnUiThread(restart) } else restart()
+                    Toast.makeText(this, "VisDrone W8A8 проверена и готова к HTP", Toast.LENGTH_LONG).show()
+                } else {
+                    Toast.makeText(this, "FP32 reference сохранена отдельно; live inference остаётся только на W8A8", Toast.LENGTH_LONG).show()
+                }
+            } catch (error: Throwable) {
+                AppFileLogger.log(this, "visdrone_model_import_failed", error.message ?: error.javaClass.simpleName, "ERROR")
+                Toast.makeText(this, "Импорт модели отклонён: ${error.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+
     private val permissionRequest =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (granted) startCamera()
@@ -135,8 +164,19 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         super.onCreate(savedInstanceState)
         selectedVideoUri = intent.data
         val startWithUsb = intent.getBooleanExtra(UvcCaptureHostActivity.EXTRA_SOURCE_USB, false)
+        usbSourceActive = startWithUsb
+        cameraTimestampSource = when {
+            startWithUsb -> "UVC_CALLBACK"
+            selectedVideoUri != null -> "VIDEO_PTS"
+            else -> "UNKNOWN"
+        }
+        cameraModeDiagnostics = when {
+            startWithUsb -> "USB UVC · raw YUYV / GPU preprocessing"
+            selectedVideoUri != null -> "Video file · MediaCodec YUV_420_888"
+            else -> "Phone camera · CameraX YUV_420_888"
+        }
         AppFileLogger.beginTrackHistorySession(this)
-        AppFileLogger.log(this, "capture_ai_lifecycle", "state=created; source=${if (selectedVideoUri == null) "phone_camera" else "video_file"}; model=VisDrone-10-class")
+        AppFileLogger.log(this, "capture_ai_lifecycle", "state=created; source=$captureSourceId; model=VisDrone-10-class")
 
         previewView = PreviewView(this).apply {
             layoutParams = FrameLayout.LayoutParams(
@@ -153,13 +193,22 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             visibility = if (selectedVideoUri == null) View.GONE else View.VISIBLE
         }
         statusView = TextView(this).apply {
-            text = "Phone camera AI test\nImport the verified VisDrone model from the Test Lab home screen…"
+            text = "Common AI pipeline: initializing…"
             setTextColor(Color.WHITE)
             textSize = 10f
             typeface = Typeface.MONOSPACE
             includeFontPadding = false
             maxLines = 24
             setPadding(12, 8, 12, 9)
+        }
+        sourceStatusView = TextView(this).apply {
+            text = cameraModeDiagnostics
+            setTextColor(Color.LTGRAY)
+            textSize = 10f
+            typeface = Typeface.MONOSPACE
+            includeFontPadding = false
+            maxLines = 30
+            setPadding(12, 4, 12, 9)
         }
         collapseButton = Button(this).apply {
             text = "Свернуть"
@@ -188,6 +237,13 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 else replaceCaptureSource(null, useUsb = true)
             }
         }
+        val modelButton = Button(this).apply {
+            text = "Модель"
+            textSize = 10f
+            minHeight = (34 * resources.displayMetrics.density).toInt()
+            setPadding(8, 0, 8, 0)
+            setOnClickListener { modelImportLauncher.launch(arrayOf("*/*")) }
+        }
         val copyButton = Button(this).apply {
             text = "Копировать"
             textSize = 10f
@@ -209,6 +265,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(sourceButton)
             addView(usbButton)
+            addView(modelButton)
             addView(copyButton)
             addView(collapseButton)
         }
@@ -217,6 +274,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             setBackgroundColor(0xB3000000.toInt())
             addView(panelHeader)
             addView(statusView)
+            addView(sourceStatusView)
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -282,7 +340,9 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         if (startWithUsb) {
             previewView.visibility = View.GONE
             videoView.visibility = View.GONE
-            detectionOverlay.visibility = View.GONE
+            detectionOverlay.visibility = View.VISIBLE
+            sourceStatusView.text = "USB UVC · waiting for device permission and stream…"
+            createAiProcessor()
             startUvcCapture()
         } else if (videoUri != null) {
             previewView.visibility = View.GONE
@@ -329,13 +389,48 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     }
 
     private fun copyDiagnostics() {
-        val text = statusView.text?.toString().orEmpty()
+        val text = buildString {
+            appendLine("DroneGCS capture diagnostics")
+            appendLine("Source: $captureSourceId")
+            appendLine(statusView.text?.toString().orEmpty())
+            appendLine(sourceStatusView.text?.toString().orEmpty())
+            appendLine(deviceDiagnostics.snapshot())
+        }
         if (text.isBlank()) return
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("DroneGCS camera diagnostics", text))
+        clipboard.setPrimaryClip(ClipData.newPlainText("DroneGCS capture diagnostics", text))
         Toast.makeText(this, "Диагностика скопирована", Toast.LENGTH_SHORT).show()
     }
 
+
+    internal override fun submitUvcFrame(frame: VideoFrame, arrivalTimeNs: Long): Boolean {
+        val processor = frameProcessor
+        if (processor == null) {
+            frame.close()
+            return false
+        }
+        if (!processor.shouldAcceptFrame(arrivalTimeNs)) {
+            rejectedFrameCount.incrementAndGet()
+            frame.close()
+            return false
+        }
+        return try {
+            processor.submitAccepted(frame)
+            submittedFrameCount.incrementAndGet()
+            true
+        } catch (error: Throwable) {
+            frame.close()
+            AppFileLogger.log(this, "uvc_shared_pipeline_submit_failed",
+                "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
+            false
+        }
+    }
+
+    internal override fun publishUvcSourceDiagnostics(report: String) {
+        runOnUiThread {
+            if (::sourceStatusView.isInitialized && usbSourceActive) sourceStatusView.text = report
+        }
+    }
 
     private fun createAiProcessor() {
         if (frameProcessor != null) return
@@ -366,7 +461,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 receivedFrames++
                 AppFileLogger.logTrackHistoryResult(
                     this@CameraAiTestActivity,
-                    if (selectedVideoUri == null) "phone_camera" else "video_file",
+                    captureSourceId,
                     receivedFrames,
                     result,
                 )
@@ -384,7 +479,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                         (result.inferenceCompletedNs - result.inferenceStartedNs) / 1_000_000.0
                     val frameAgeMs = when (cameraTimestampSource) {
                         "REALTIME" -> (result.inferenceCompletedNs - result.frameTimestampNs).coerceAtLeast(0L) / 1_000_000.0
-                        "VIDEO_PTS" -> if (result.frameReceivedNs > 0L)
+                        "VIDEO_PTS", "UVC_CALLBACK" -> if (result.frameReceivedNs > 0L)
                             (result.inferenceCompletedNs - result.frameReceivedNs).coerceAtLeast(0L) / 1_000_000.0
                             else Double.NaN
                         else -> Double.NaN
@@ -409,7 +504,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     else Double.NaN
                     val aiWorkMs = (result.inferenceCompletedNs - result.inferenceStartedNs)
                         .coerceAtLeast(0L) / 1_000_000.0
-                    if (selectedVideoUri == null) {
+                    if (cameraTimestampSource == "REALTIME") {
                         val matchedMetadata = synchronized(captureMetadataLock) {
                             captureMetadataByTimestamp.remove(result.frameTimestampNs)
                         }
@@ -421,6 +516,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                 "pipelineDepth=${metadata.pipelineDepth ?: "n/a"} | " +
                                 "matches=$matchedCaptureResults misses=$unmatchedCaptureResults"
                         } ?: "Camera2 result timestamp not matched | matches=$matchedCaptureResults misses=$unmatchedCaptureResults"
+                    } else if (cameraTimestampSource == "UVC_CALLBACK") {
+                        camera2SensorDiagnostics = "USB callback-arrival timestamp; UVC sensor timestamp unavailable"
                     } else {
                         camera2SensorDiagnostics = "Video PTS timestamp; Camera2 sensor metadata not applicable"
                     }
@@ -475,7 +572,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     }.ifEmpty { "none" }
                     runOnUiThread {
                         statusView.text =
-                            "${if (selectedVideoUri == null) "Phone camera AI test" else "Video file AI test"}\n" +
+                            "COMMON AI PIPELINE · $captureSourceId\n" +
                             "Capture: %.1f FPS | AI: %.1f FPS\n".format(captureFps, fps) +
                             "AI submitted: $submitted | replaced: $dropped\n" +
                             "Frame age: %.1f ms\n".format(frameAgeMs) +
@@ -495,7 +592,9 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                             "VisDrone / HTP: %.1f ms\n".format(inferenceMs) +
                             "Tracks: ${detections.size} | YOLO boxes: ${result.yoloCandidates.size}\n$previewText\n" +
                             (result.diagnostics ?: "No backend diagnostics") + "\n" +
-                            camera2SensorDiagnostics + "\n\n" +
+                            camera2SensorDiagnostics + "\n" +
+                            "Pipeline submitted=${frameProcessor?.submittedFrames ?: 0} replaced=${frameProcessor?.replacedFrames ?: 0} " +
+                            "processed=${frameProcessor?.processedFrames ?: 0} failed=${frameProcessor?.failedFrames ?: 0}\n" +
                             deviceDiagnostics.snapshot()
                     }
                 }
@@ -512,6 +611,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     }
 
     private fun startVideoFile(uri: Uri) {
+        usbSourceActive = false
         fileSourceActive = true
         cameraTimestampSource = "VIDEO_PTS"
         cameraModeDiagnostics = "Video file source · MediaCodec YUV_420_888"
@@ -600,6 +700,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
 
     @OptIn(ExperimentalCamera2Interop::class)
     private fun startCamera() {
+        usbSourceActive = false
+        cameraTimestampSource = "UNKNOWN"
         AppFileLogger.log(this, "phone_camera_start", "requested=1920x1080; model=VisDrone-10-class")
         val providerFuture = ProcessCameraProvider.getInstance(this)
         providerFuture.addListener({
