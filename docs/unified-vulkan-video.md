@@ -269,7 +269,7 @@ The production Vulkan presentation runtime now has a source-frame path in additi
 - CameraX YUV_420_888: display subscriber connected.
 - MediaCodec file YUV_420_888: display subscriber connected.
 - UVC raw YUYV: display subscriber connected.
-- UVC MJPEG: decode-to-common-frame adapter is still NOT_IMPLEMENTED; it is not connected to this upload path.
+- UVC MJPEG transport: decoded natively by the pinned AUSBC/libuvc `uvc_mjpeg2yuyv` step before the raw callback. That callback receives packed YUYV and routes it through the same bounded UVC frame pool, shared router and Vulkan YUYV upload path. No second decoder or display pipeline is added. Test Lab logs now distinguish the requested/negotiated transport from the decoded YUYV pixel format.
 
 ### Validation boundary
 Static source checks confirm the intended JNI/Kotlin names and argument order, matching 68-byte C++/GLSL push constants, shader rotation support, draw/barrier commands, descriptor update on buffer replacement, fence-before-write ordering, and source-router fan-out. These checks do not prove C++/Kotlin compilation, GLSL compiler success, Vulkan validation-layer correctness or runtime presentation. Android build, CI, unit tests and Fold 7 validation remain outstanding. The SWAPCHAIN_READY status still means only swapchain attachment; live video output is not yet device-verified.
