@@ -2552,6 +2552,6 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 
 ### Validation
 - Implemented: изменения CameraX/file/UVC source routing и AI subscriber committed; docs updated.
-- CI/build: для текущего HEAD успешный запуск не подтверждён; проверка workflow не вернула run для последнего commit. Не заявлять compile success.
+- CI/build: для HEAD `cebe7f24057d577d3460f19df722701233946fd6` запущен Android CI run #1580 (`51658898057`), статус `pending` на момент проверки. Предыдущий run #1579 для промежуточного HEAD отменён; compile success для текущего HEAD пока не подтверждён.
 - Physical Galaxy Z Fold 7 verification: не выполнялась и остаётся отложенной до завершения всех четырёх источников.
 - PR #22 остаётся Draft/unmerged; `main` не изменён.
