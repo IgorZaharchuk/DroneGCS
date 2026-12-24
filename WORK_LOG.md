@@ -2199,3 +2199,15 @@ Validation remains:
 - CI: no workflow/check-run exists for the current PR head; not passed.
 - Build: not run locally because GitHub could not be resolved from this environment.
 - Fold 7: not tested.
+
+## 2026-12-24 — PR #20 CI compile failure and correction
+
+GitHub Actions run 1510 failed in `:testlab:compileReleaseKotlin` with these source errors:
+- `CameraAiTestActivity.kt:281`: missing `android.widget.ScrollView` import.
+- `UvcCaptureHostActivity.kt:545-549`: missing declarations for the USB source timestamp diagnostics state (`invalidSourceTimestampCount`, `nonMonotonicSourceTimestampCount`, `lastSourceTimestampNs`).
+
+Corrections committed to the same PR branch:
+- Added the ScrollView import used by the unified diagnostics panel.
+- Added atomic counters and timestamp state to the UVC capture fragment; this is diagnostics-only and does not alter frame admission or inference cadence.
+
+The next CI run must confirm the fix; no successful build is claimed yet.
