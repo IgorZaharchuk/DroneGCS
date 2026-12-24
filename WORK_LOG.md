@@ -2160,3 +2160,19 @@ Validation:
 - Async slot ownership, non-blocking fence handling, mutex/resource separation and HTP/GMC overlap remain to be implemented.
 - No CI run for this new branch yet.
 - No physical Galaxy Z Fold 7 validation.
+
+
+### 2026-12-24 — Native lock-contention instrumentation (Phase A, step 1)
+
+**Implemented**
+- Instrumented native mutex wait and hold duration for the GMC YUV420/YUYV JNI entry points and reduced-copy HTP YUV420/YUYV/NV21 entry points in `vulkan_yuv_preprocessor.cpp`.
+- GMC timing now appends `nativeMutexWaitMs` and `nativeMutexHoldMs` to the existing `gmcGpuStages` string. HTP report strings append the same fields.
+- This is measurement-only: the mutex scope, queue submission, fence wait, buffer ownership and execution order are unchanged. No async behavior is claimed.
+- Commit: `b9990dc5cd33906947169b72230606a5c33c48ec`.
+
+**CI passed**
+- No CI result for this instrumentation commit has been observed yet.
+
+**Not verified**
+- No native compile result for this commit yet.
+- No physical Fold 7 test; new timing fields have not yet been observed in a device ZIP/log.
