@@ -2863,7 +2863,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAttachPresentationSur
             std::to_string(static_cast<int>(r->presentationFormat))+
             " | queueFamily="+std::to_string(r->queueFamily)+
             " | queueCount="+std::to_string(r->queueCount)+
-            " | sameProductionVkDevice=yes | surfaceReused=yes | framePresentation=acquire-submit-present-ready";
+            " | sameProductionVkDevice=yes | surfaceReused=yes | framePresentation=command-path-ready";
         return env->NewStringUTF(report.c_str());
     }
     destroyPresentation(r);
@@ -2892,7 +2892,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAttachPresentationSur
         std::to_string(static_cast<int>(r->presentationFormat))+
         " | queueFamily="+std::to_string(r->queueFamily)+
         " | queueCount="+std::to_string(r->queueCount)+
-        " | sameProductionVkDevice=yes | framePresentation=acquire-submit-present-ready";
+        " | sameProductionVkDevice=yes | framePresentation=command-path-ready";
     return env->NewStringUTF(report.c_str());
 }
 

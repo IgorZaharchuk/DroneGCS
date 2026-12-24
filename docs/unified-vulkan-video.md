@@ -170,9 +170,9 @@ This section supersedes stale source-boundary statements above where they confli
 - `VideoFrameRouter` and reference-counted `SharedVideoFrame` leases exist. CameraX, MediaCodec file and UVC raw YUYV now publish every accepted source frame into the common router; the AI subscriber applies its own cadence and releases skipped leases. This is the required fan-out boundary for a future display subscriber, but it is not yet a shared Vulkan display/AI frame graph.
 - The MediaCodec file source currently has no display consumer. CameraX PreviewView/Preview use case and the GLES file renderer have been removed; no replacement display path is active.
 - UVC capture remains on AUSBC offscreen capture. The raw AI adapter accepts packed YUYV. MJPEG decode into the common frame contract is not implemented; do not report MJPEG as migrated.
-- The production Vulkan compute runtime enables Android surface instance extensions and swapchain device extension, selects a COMPUTE+GRAPHICS queue family, and reserves a second queue when available. It still has no Android Surface attachment, swapchain, acquire, presentation command submission or present call.
+- The production Vulkan runtime enables Android Surface/swapchain support, attaches the Android Surface to its existing device, creates swapchain views/framebuffers and a clear render pass, and exposes a non-blocking acquire/submit/present qualification entry point. Actual source-frame upload/conversion and display subscription are still absent.
 - The standalone `VulkanPresentationProbe` creates a separate Vulkan instance/device and a swapchain solely for qualification. It must be integrated into or replaced by the production runtime; it is not a renderer.
-- Existing compute resources still share a global mutex, command buffer and fence with synchronous waits. Queue reservation alone does not establish concurrent presentation/compute execution.
+- Existing compute operations still use the synchronous compute command buffer/fence under `gMutex`. Presentation uses separate command resources and does not take that mutex; queue reservation alone does not prove GPU overlap, especially when only one queue is exposed.
 - No AHardwareBuffer import, source-to-display Vulkan conversion, MJPEG decode adapter or complete all-source presentation lifecycle is implemented.
 - The agreed first viable upload path may use a bounded staging pool. Do not claim zero-copy until import, synchronization, buffer lifetime and device behavior are proven.
 
@@ -190,18 +190,18 @@ The native production runtime now:
 - stores swapchain images and the drawable extent;
 - destroys/recreates swapchain and surface resources on surface changes and releases the retained native window on detach/shutdown.
 
-**Boundary:** this is a real production-device Surface + swapchain attachment, not yet frame presentation. There is no swapchain image view/framebuffer/render pass, acquire, GPU draw/convert, queue submit or `vkQueuePresentKHR` call yet. The activity logs `SWAPCHAIN_READY` only when attachment and swapchain creation succeed; it must not be interpreted as displayed video. The selected queue family is validated for the concrete surface; if it is not present-capable, attachment fails explicitly rather than silently creating another device.
+**Boundary:** Surface attachment and swapchain resources are real, and the production runtime now has a clear-frame acquire/submit/present path. This proves only the swapchain command path; it does not display camera, UVC or file video. The activity's `SWAPCHAIN_READY` status still means attachment/resource creation, not successful video display. The selected queue family is validated for the concrete surface; if it is not present-capable, attachment fails explicitly rather than silently creating another device.
 
 ## Vulkan host synchronization foundation (2026-12-24)
 
-The production runtime now separates synchronization responsibilities in preparation for a non-blocking presentation entry point:
+The production runtime separates synchronization responsibilities between compute and presentation:
 
-- `presentationMutex` owns Surface/swapchain lifecycle and will also guard presentation command resources. Attach, resize/recreate and detach are serialized through this lock.
-- `queueSubmitMutex` protects the short host calls to `vkQueueSubmit` on the production queues. Both existing compute submission sites use it; the future presentation submit/present calls must use the same lock for Vulkan queue external synchronization.
-- `gRuntimeLifetimeMutex` is a shared/exclusive lifetime gate. A future frame-present call must hold a shared lock while using the runtime; shutdown takes the exclusive lock before destroying it.
+- `presentationMutex` owns Surface/swapchain lifecycle and presentation command resources. Attach, resize/recreate, present and detach are serialized through this lock.
+- `queueSubmitMutex` protects the short host calls to `vkQueueSubmit` and `vkQueuePresentKHR`. Both existing compute submission sites and the presentation entry point use it for Vulkan queue external host synchronization.
+- `gRuntimeLifetimeMutex` is a shared/exclusive lifetime gate. The frame-present entry point holds a shared lock while using the runtime; shutdown takes the exclusive lock before destroying it.
 - Presentation must not acquire the long-held `gMutex` used by current synchronous compute/HTP entry points. It must use independent command pools/buffers, semaphores and fences. If only one VkQueue is available, GPU execution is necessarily ordered on that queue; the host must still avoid waiting for HTP/GMC work merely to submit a frame.
 
-This is synchronization groundwork only. There is still no swapchain image acquire, render pass/pipeline, frame upload/conversion, presentation command submission or `vkQueuePresentKHR` call. No video is displayed by this change.
+The clear-frame entry point now exercises acquire, render-pass clear, submit and present without taking the compute `gMutex`. It is not a video renderer: frame upload/conversion and the shared-frame display subscriber are still missing.
 
 
 ## Vulkan acquire / clear-submit / present path
