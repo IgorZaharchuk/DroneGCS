@@ -63,7 +63,7 @@ struct Buffer {
     void* mapped = nullptr;
     bool coherent = false;
 };
-enum class PreprocessSlotState : uint8_t { FREE, FILLING, READY, IN_FLIGHT, READING };
+enum class PreprocessSlotState : uint8_t { FREE, FILLING, READY, IN_FLIGHT, READING, FAILED };
 struct PreprocessSlot {
     VkCommandPool commandPool=VK_NULL_HANDLE;
     VkCommandBuffer command=VK_NULL_HANDLE;
@@ -786,12 +786,12 @@ bool ensureBuffer(Runtime* r,Buffer* b,VkDeviceSize needed,VkBufferUsageFlags ex
     VkDeviceSize capacity=(std::max<VkDeviceSize>(65536,needed)+3u)&~VkDeviceSize(3u);
     return createBuffer(r,b,capacity,extraUsage,errorOut);
 }
-void updateDescriptors(Runtime* r) {
-    VkDescriptorBufferInfo infos[2]={{r->input.handle,0,r->input.size},{r->output.handle,0,r->output.size}};
+void updateDescriptors(Runtime* r,VkDescriptorSet set,Buffer& input,Buffer& output) {
+    VkDescriptorBufferInfo infos[2]={{input.handle,0,input.size},{output.handle,0,output.size}};
     VkWriteDescriptorSet writes[2]{};
     for(uint32_t i=0;i<2;i++){
         writes[i].sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writes[i].dstSet=r->descriptorSet; writes[i].dstBinding=i;
+        writes[i].dstSet=set; writes[i].dstBinding=i;
         writes[i].descriptorCount=1; writes[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         writes[i].pBufferInfo=&infos[i];
     }
@@ -1650,61 +1650,89 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     return true;
 }
 
-bool dispatch(Runtime* r,const Params& p,uint32_t inputBytes,jfloatArray outputArray,JNIEnv* env,std::string* errorOut=nullptr) {
-     std::string& error=errorOut?*errorOut:r->error;
+bool dispatchResources(Runtime* r,Buffer& input,Buffer& output,VkDescriptorSet descriptorSet,
+    VkCommandBuffer command,VkFence fence,const Params& p,uint32_t inputBytes,
+    jfloatArray outputArray,JNIEnv* env,std::string* errorOut,PreprocessSlot* slot=nullptr) {
+    std::string& error=errorOut?*errorOut:r->error;
     error.clear();
     const uint64_t pixels=uint64_t(p.targetWidth)*p.targetHeight;
     const uint64_t outputBytes=pixels*3*sizeof(float);
     if(inputBytes==0) { error="Empty Vulkan input"; return false; }
     if(outputBytes>std::numeric_limits<uint32_t>::max() || inputBytes>std::numeric_limits<uint32_t>::max()) {error="Vulkan buffer size overflow";return false;}
-    if(!ensureBuffer(r,&r->input,inputBytes,0,errorOut)||!ensureBuffer(r,&r->output,outputBytes,0,errorOut)) return false;
-    VkResult vr=vkWaitForFences(r->device,1,&r->fence,VK_TRUE,UINT64_MAX);
-    if(vr!=VK_SUCCESS){error=vkError("vkWaitForFences",vr);return false;}
-    updateDescriptors(r);
-    if(!flush(r,r->input,errorOut)) return false;
-    vr=vkResetFences(r->device,1,&r->fence);
-    if(vr!=VK_SUCCESS){error=vkError("vkResetFences",vr);return false;}
-    vr=vkResetCommandBuffer(r->command,0);
-    if(vr!=VK_SUCCESS){error=vkError("vkResetCommandBuffer",vr);return false;}
+    if(!ensureBuffer(r,&input,inputBytes,0,errorOut)||!ensureBuffer(r,&output,outputBytes,0,errorOut)) return false;
+    VkResult vr=vkWaitForFences(r->device,1,&fence,VK_TRUE,UINT64_MAX);
+    if(vr!=VK_SUCCESS){error=vkError("vkWaitForFences(preprocess)",vr);return false;}
+    updateDescriptors(r,descriptorSet,input,output);
+    if(!flush(r,input,errorOut)) return false;
+    vr=vkResetFences(r->device,1,&fence);
+    if(vr!=VK_SUCCESS){error=vkError("vkResetFences(preprocess)",vr);return false;}
+    vr=vkResetCommandBuffer(command,0);
+    if(vr!=VK_SUCCESS){error=vkError("vkResetCommandBuffer(preprocess)",vr);return false;}
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}; begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vr=vkBeginCommandBuffer(r->command,&begin);
-    if(vr!=VK_SUCCESS){error=vkError("vkBeginCommandBuffer",vr);return false;}
+    vr=vkBeginCommandBuffer(command,&begin);
+    if(vr!=VK_SUCCESS){error=vkError("vkBeginCommandBuffer(preprocess)",vr);return false;}
     VkBufferMemoryBarrier inputBarrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
     inputBarrier.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT;
     inputBarrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
     inputBarrier.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
     inputBarrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
-    inputBarrier.buffer=r->input.handle; inputBarrier.offset=0; inputBarrier.size=inputBytes;
+    inputBarrier.buffer=input.handle; inputBarrier.offset=0; inputBarrier.size=inputBytes;
     VkBufferMemoryBarrier outputInitBarrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
     outputInitBarrier.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT;
     outputInitBarrier.dstAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
     outputInitBarrier.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
     outputInitBarrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
-    outputInitBarrier.buffer=r->output.handle; outputInitBarrier.offset=0; outputInitBarrier.size=r->output.size;
+    outputInitBarrier.buffer=output.handle; outputInitBarrier.offset=0; outputInitBarrier.size=output.size;
     VkBufferMemoryBarrier hostBarriers[2]={inputBarrier,outputInitBarrier};
-    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,2,hostBarriers,0,nullptr);
-    vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->pipeline);
-    vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->pipelineLayout,0,1,&r->descriptorSet,0,nullptr);
-    vkCmdPushConstants(r->command,r->pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(Params),&p);
-    vkCmdDispatch(r->command,(p.targetWidth+15)/16,(p.targetHeight+15)/16,1);
+    vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,2,hostBarriers,0,nullptr);
+    vkCmdBindPipeline(command,VK_PIPELINE_BIND_POINT_COMPUTE,r->pipeline);
+    vkCmdBindDescriptorSets(command,VK_PIPELINE_BIND_POINT_COMPUTE,r->pipelineLayout,0,1,&descriptorSet,0,nullptr);
+    vkCmdPushConstants(command,r->pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(Params),&p);
+    vkCmdDispatch(command,(p.targetWidth+15)/16,(p.targetHeight+15)/16,1);
     VkBufferMemoryBarrier barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
     barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT; barrier.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
     barrier.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
-    barrier.buffer=r->output.handle; barrier.offset=0; barrier.size=r->output.size;
-    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,1,&barrier,0,nullptr);
-    vr=vkEndCommandBuffer(r->command);
-    if(vr!=VK_SUCCESS){error=vkError("vkEndCommandBuffer",vr);return false;}
-    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO}; submit.commandBufferCount=1; submit.pCommandBuffers=&r->command;
+    barrier.buffer=output.handle; barrier.offset=0; barrier.size=output.size;
+    vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,1,&barrier,0,nullptr);
+    vr=vkEndCommandBuffer(command);
+    if(vr!=VK_SUCCESS){error=vkError("vkEndCommandBuffer(preprocess)",vr);return false;}
+    if(slot) {
+        std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);
+        if(slot->state!=PreprocessSlotState::FILLING){error="Preprocess slot transition FILLING->IN_FLIGHT rejected";return false;}
+        slot->state=PreprocessSlotState::IN_FLIGHT;
+    }
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO}; submit.commandBufferCount=1; submit.pCommandBuffers=&command;
     {
         std::lock_guard<std::mutex> queueLock(r->queueSubmitMutex);
-        vr=vkQueueSubmit(r->queue,1,&submit,r->fence);
+        vr=vkQueueSubmit(r->queue,1,&submit,fence);
     }
-    if(vr!=VK_SUCCESS){error=vkError("vkQueueSubmit",vr);return false;}
-    vr=vkWaitForFences(r->device,1,&r->fence,VK_TRUE,UINT64_MAX);
-    if(vr!=VK_SUCCESS){error=vkError("vkWaitForFences(compute)",vr);return false;}
-    if(!invalidate(r,r->output,errorOut))return false;
-    if(outputArray){ if(!env)return false; env->SetFloatArrayRegion(outputArray,0,static_cast<jsize>(pixels*3),static_cast<const jfloat*>(r->output.mapped)); return !env->ExceptionCheck(); }
+    if(vr!=VK_SUCCESS){
+        error=vkError("vkQueueSubmit(preprocess)",vr);
+        if(slot){std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);slot->state=PreprocessSlotState::FREE;slot->token=0;}
+        return false;
+    }
+    vr=vkWaitForFences(r->device,1,&fence,VK_TRUE,UINT64_MAX);
+    if(vr!=VK_SUCCESS){
+        error=vkError("vkWaitForFences(preprocess complete)",vr);
+        if(slot){std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);slot->state=PreprocessSlotState::FAILED;}
+        return false;
+    }
+    if(!invalidate(r,output,errorOut)){
+        if(slot){std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);slot->state=PreprocessSlotState::FAILED;}
+        return false;
+    }
+    if(slot) {
+        std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);
+        if(slot->state!=PreprocessSlotState::IN_FLIGHT){error="Preprocess slot transition IN_FLIGHT->READY rejected";slot->state=PreprocessSlotState::FAILED;return false;}
+        slot->state=PreprocessSlotState::READY;
+    }
+    if(outputArray){ if(!env)return false; env->SetFloatArrayRegion(outputArray,0,static_cast<jsize>(pixels*3),static_cast<const jfloat*>(output.mapped)); return !env->ExceptionCheck(); }
     return true;
+}
+
+bool dispatch(Runtime* r,const Params& p,uint32_t inputBytes,jfloatArray outputArray,JNIEnv* env,std::string* errorOut=nullptr) {
+    return dispatchResources(r,r->input,r->output,r->descriptorSet,r->command,r->fence,
+        p,inputBytes,outputArray,env,errorOut,nullptr);
 }
 void letterbox(Params* p) {
     int ow=(p->rotation==90||p->rotation==270)?p->height:p->width;
