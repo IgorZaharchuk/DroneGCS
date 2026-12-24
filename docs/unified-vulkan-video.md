@@ -167,7 +167,7 @@ This section records source inspection only. No runtime code, CI result, or phys
 
 This section supersedes stale source-boundary statements above where they conflict with the current PR #22 head.
 
-- `VideoFrameRouter` and reference-counted `SharedVideoFrame` leases exist. CameraX, MediaCodec file and UVC raw YUYV currently submit through the common router to the AI consumer; this is not yet a shared Vulkan display/AI frame graph.
+- `VideoFrameRouter` and reference-counted `SharedVideoFrame` leases exist. CameraX, MediaCodec file and UVC raw YUYV now publish every accepted source frame into the common router; the AI subscriber applies its own cadence and releases skipped leases. This is the required fan-out boundary for a future display subscriber, but it is not yet a shared Vulkan display/AI frame graph.
 - The MediaCodec file source currently has no display consumer. CameraX PreviewView/Preview use case and the GLES file renderer have been removed; no replacement display path is active.
 - UVC capture remains on AUSBC offscreen capture. The raw AI adapter accepts packed YUYV. MJPEG decode into the common frame contract is not implemented; do not report MJPEG as migrated.
 - The production Vulkan compute runtime enables Android surface instance extensions and swapchain device extension, selects a COMPUTE+GRAPHICS queue family, and reserves a second queue when available. It still has no Android Surface attachment, swapchain, acquire, presentation command submission or present call.
