@@ -3054,6 +3054,140 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeRunReducedCopyYuv420H
 }
 
 extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePrepareReducedCopyYuyvHtp(
+    JNIEnv* env,jobject,jobject inputBuffer,jint inputOffset,jint inputLimit,jint rowStride,
+    jint width,jint height,jint rotation,jint inputSize,jfloat pad,jlong timestampNs,jlong sequenceNumber) {
+    if(!inputBuffer||timestampNs<0||sequenceNumber<0)return env->NewStringUTF("FAIL | Invalid YUYV prepared-frame arguments");
+    auto* input=static_cast<const uint8_t*>(env->GetDirectBufferAddress(inputBuffer));
+    const jlong capacity=env->GetDirectBufferCapacity(inputBuffer);
+    if(!input||capacity<0||inputOffset<0||inputLimit<inputOffset||inputLimit>capacity)
+        return env->NewStringUTF("FAIL | YUYV input must be a valid direct ByteBuffer range");
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;
+    { std::lock_guard<std::mutex> runtimeLock(gMutex); r=runtime(); }
+    if(!r)return env->NewStringUTF("FAIL | Vulkan runtime unavailable");
+    PreprocessSlot* slot=nullptr;
+    const uint64_t token=reservePreprocessSlot(r,timestampNs,sequenceNumber,&slot);
+    if(token==0)return env->NewStringUTF("NO_SLOT | Both Vulkan preprocessing slots are occupied");
+    const bool ok=runVulkanYuyvToSlot(r,slot,input+inputOffset,static_cast<size_t>(inputLimit-inputOffset),
+        width,height,rowStride,rotation,inputSize,pad);
+    if(!ok){const std::string error=slot->error;releaseFillingPreprocessSlot(r,token);return env->NewStringUTF(("FAIL | "+error).c_str());}
+    return env->NewStringUTF(("READY | token="+std::to_string(token)).c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePrepareReducedCopyYuv420Htp(
+    JNIEnv* env,jobject,jobject yb,jint yp,jint yl,jint yrs,jint yps,
+    jobject ub,jint up,jint ul,jint urs,jint ups,
+    jobject vb,jint vp,jint vl,jint vrs,jint vps,
+    jint width,jint height,jint rotation,jint inputSize,jfloat pad,jlong timestampNs,jlong sequenceNumber) {
+    if(!yb||!ub||!vb||timestampNs<0||sequenceNumber<0)return env->NewStringUTF("FAIL | Invalid YUV420 prepared-frame arguments");
+    Yuv420Input frame{};
+    frame.y=static_cast<const uint8_t*>(env->GetDirectBufferAddress(yb));frame.yCapacity=env->GetDirectBufferCapacity(yb);
+    frame.yPosition=yp;frame.yLimit=yl;frame.yRow=yrs;frame.yPixel=yps;
+    frame.u=static_cast<const uint8_t*>(env->GetDirectBufferAddress(ub));frame.uCapacity=env->GetDirectBufferCapacity(ub);
+    frame.uPosition=up;frame.uLimit=ul;frame.uRow=urs;frame.uPixel=ups;
+    frame.v=static_cast<const uint8_t*>(env->GetDirectBufferAddress(vb));frame.vCapacity=env->GetDirectBufferCapacity(vb);
+    frame.vPosition=vp;frame.vLimit=vl;frame.vRow=vrs;frame.vPixel=vps;
+    frame.width=width;frame.height=height;frame.rotation=rotation;frame.pad=pad;
+    if(!frame.y||!frame.u||!frame.v||frame.yCapacity<0||frame.uCapacity<0||frame.vCapacity<0)
+        return env->NewStringUTF("FAIL | YUV420 planes must be direct ByteBuffers");
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;
+    { std::lock_guard<std::mutex> runtimeLock(gMutex); r=runtime(); }
+    if(!r)return env->NewStringUTF("FAIL | Vulkan runtime unavailable");
+    PreprocessSlot* slot=nullptr;
+    const uint64_t token=reservePreprocessSlot(r,timestampNs,sequenceNumber,&slot);
+    if(token==0)return env->NewStringUTF("NO_SLOT | Both Vulkan preprocessing slots are occupied");
+    if(!runVulkanYuv420ToSlot(r,slot,frame,inputSize,pad)){
+        const std::string error=slot->error;releaseFillingPreprocessSlot(r,token);
+        return env->NewStringUTF(("FAIL | "+error).c_str());
+    }
+    return env->NewStringUTF(("READY | token="+std::to_string(token)).c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeRunPreparedReducedCopyHtp(
+    JNIEnv* env,jobject,jlong token,jlong timestampNs,jlong sequenceNumber,jfloatArray outputArray) {
+    if(token<=0||timestampNs<0||sequenceNumber<0||!outputArray)
+        return env->NewStringUTF("FAIL | Invalid prepared HTP token or frame identity");
+#if DRONEGCS_HAS_LITERT_CPP
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    std::lock_guard<std::mutex> htpLock(gHtpMutex);
+    Runtime* r=nullptr;
+    { std::lock_guard<std::mutex> runtimeLock(gMutex); r=runtime(); }
+    if(!r||!gReducedCopySession){
+        if(r)releaseReadyPreprocessSlot(r,static_cast<uint64_t>(token));
+        return env->NewStringUTF("FAIL | Vulkan runtime or persistent HTP session unavailable");
+    }
+    auto& session=*gReducedCopySession;
+    if(env->GetArrayLength(outputArray)!=static_cast<jsize>(session.outputElements)){
+        releaseReadyPreprocessSlot(r,static_cast<uint64_t>(token));
+        return env->NewStringUTF("FAIL | Prepared HTP output tensor shape mismatch");
+    }
+    PreprocessSlot* slot=nullptr;
+    {
+        std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);
+        slot=findPreprocessSlotLocked(r,static_cast<uint64_t>(token));
+        if(!slot||slot->state!=PreprocessSlotState::READY){
+            return env->NewStringUTF("FAIL | Prepared preprocessing slot is not READY");
+        }
+        if(slot->timestampNs!=timestampNs||slot->sequenceNumber!=sequenceNumber){
+            slot->state=PreprocessSlotState::FREE;slot->token=0;slot->timestampNs=0;slot->sequenceNumber=0;
+            return env->NewStringUTF("FAIL | Prepared slot PTS/sequence does not match the source frame");
+        }
+        if(!slot->output.mapped||slot->output.size<session.inputElements*sizeof(float)){
+            slot->state=PreprocessSlotState::FREE;slot->token=0;slot->timestampNs=0;slot->sequenceNumber=0;
+            return env->NewStringUTF("FAIL | Prepared slot output buffer is smaller than the HTP input");
+        }
+        slot->state=PreprocessSlotState::READING;
+    }
+    const auto transferStart=std::chrono::steady_clock::now();
+    auto inputLock=session.inputs[0].Lock(TensorBuffer::LockMode::kWrite);
+    if(!inputLock||!*inputLock){
+        std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);
+        if(slot->token==static_cast<uint64_t>(token)&&slot->state==PreprocessSlotState::READING){slot->state=PreprocessSlotState::FREE;slot->token=0;slot->timestampNs=0;slot->sequenceNumber=0;}
+        return env->NewStringUTF("FAIL | HTP input Lock(kWrite) failed");
+    }
+    std::memcpy(*inputLock,slot->output.mapped,session.inputElements*sizeof(float));
+    auto inputUnlock=session.inputs[0].Unlock();
+    {
+        std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);
+        if(slot->token==static_cast<uint64_t>(token)&&slot->state==PreprocessSlotState::READING){slot->state=PreprocessSlotState::FREE;slot->token=0;slot->timestampNs=0;slot->sequenceNumber=0;}
+    }
+    if(!inputUnlock)return env->NewStringUTF("FAIL | HTP input Unlock failed after prepared-slot transfer");
+    const double inputTransferMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-transferStart).count();
+    const auto runStart=std::chrono::steady_clock::now();
+    auto runResult=session.model->Run(session.inputs,session.outputs);
+    const double runMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-runStart).count();
+    if(!runResult)return env->NewStringUTF("FAIL | Qualcomm HTP inference failed");
+    const auto readStart=std::chrono::steady_clock::now();
+    auto outputLock=session.outputs[0].Lock(TensorBuffer::LockMode::kRead);
+    if(!outputLock||!*outputLock)return env->NewStringUTF("FAIL | HTP output Lock(kRead) failed");
+    env->SetFloatArrayRegion(outputArray,0,static_cast<jsize>(session.outputElements),static_cast<const jfloat*>(*outputLock));
+    auto outputUnlock=session.outputs[0].Unlock();
+    if(!outputUnlock)return env->NewStringUTF("FAIL | HTP output Unlock failed");
+    if(env->ExceptionCheck())return env->NewStringUTF("FAIL | JNI failed to copy HTP output tensor");
+    const double readMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-readStart).count();
+    return env->NewStringUTF(("PASS | path=VulkanPreparedSlot->oneMemcpy->HTP->YOLOTensor; copiesToHtpInput=1; prepSlotToken="+
+        std::to_string(token)+"; inputTransferMs="+std::to_string(inputTransferMs)+"; runMs="+
+        std::to_string(runMs)+"; readMs="+std::to_string(readMs)).c_str());
+#else
+    return env->NewStringUTF("UNSUPPORTED | LiteRT C++ SDK was not staged for this build");
+#endif
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeReleasePreparedPreprocessSlot(
+    JNIEnv*,jobject,jlong token) {
+    if(token<=0)return JNI_TRUE;
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;
+    { std::lock_guard<std::mutex> runtimeLock(gMutex); r=gRuntime; }
+    if(!r)return JNI_TRUE;
+    return releaseReadyPreprocessSlot(r,static_cast<uint64_t>(token))?JNI_TRUE:JNI_FALSE;
+}
+extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSampleP3Features(
     JNIEnv* env, jobject, jfloatArray points, jfloatArray features) {
 #if DRONEGCS_HAS_LITERT_CPP
