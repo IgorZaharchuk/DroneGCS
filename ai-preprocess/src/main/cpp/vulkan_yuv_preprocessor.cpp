@@ -1664,8 +1664,6 @@ bool dispatchResources(Runtime* r,Buffer& input,Buffer& output,VkDescriptorSet d
     if(vr!=VK_SUCCESS){error=vkError("vkWaitForFences(preprocess)",vr);return false;}
     updateDescriptors(r,descriptorSet,input,output);
     if(!flush(r,input,errorOut)) return false;
-    vr=vkResetFences(r->device,1,&fence);
-    if(vr!=VK_SUCCESS){error=vkError("vkResetFences(preprocess)",vr);return false;}
     vr=vkResetCommandBuffer(command,0);
     if(vr!=VK_SUCCESS){error=vkError("vkResetCommandBuffer(preprocess)",vr);return false;}
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}; begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -1696,6 +1694,12 @@ bool dispatchResources(Runtime* r,Buffer& input,Buffer& output,VkDescriptorSet d
     vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,1,&barrier,0,nullptr);
     vr=vkEndCommandBuffer(command);
     if(vr!=VK_SUCCESS){error=vkError("vkEndCommandBuffer(preprocess)",vr);return false;}
+    vr=vkResetFences(r->device,1,&fence);
+    if(vr!=VK_SUCCESS){
+        error=vkError("vkResetFences(preprocess)",vr);
+        if(slot){std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);slot->state=PreprocessSlotState::FAILED;}
+        return false;
+    }
     if(slot) {
         std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);
         if(slot->state!=PreprocessSlotState::FILLING){error="Preprocess slot transition FILLING->IN_FLIGHT rejected";return false;}
@@ -1708,7 +1712,7 @@ bool dispatchResources(Runtime* r,Buffer& input,Buffer& output,VkDescriptorSet d
     }
     if(vr!=VK_SUCCESS){
         error=vkError("vkQueueSubmit(preprocess)",vr);
-        if(slot){std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);slot->state=PreprocessSlotState::FREE;slot->token=0;}
+        if(slot){std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);slot->state=PreprocessSlotState::FAILED;}
         return false;
     }
     vr=vkWaitForFences(r->device,1,&fence,VK_TRUE,UINT64_MAX);
