@@ -72,8 +72,8 @@ struct Params {
 };
 static_assert(sizeof(Params)==88, "Vulkan push constant layout mismatch");
 
-struct PresentationParams { int32_t width,height,yStride,yPixelStride,uStride,uPixelStride,vStride,vPixelStride; int32_t yOffset,uOffset,vOffset,packedStride,packedOffset,packedYuyv,colorStandard,fullRange; };
-static_assert(sizeof(PresentationParams)==64, "Video presentation push-constant layout mismatch");
+struct PresentationParams { int32_t width,height,yStride,yPixelStride,uStride,uPixelStride,vStride,vPixelStride; int32_t yOffset,uOffset,vOffset,packedStride,packedOffset,packedYuyv,colorStandard,fullRange,rotationDegrees; };
+static_assert(sizeof(PresentationParams)==68, "Video presentation push-constant layout mismatch");
 struct PresentationImageResources {
     VkImageView view=VK_NULL_HANDLE;
     VkFramebuffer framebuffer=VK_NULL_HANDLE;
@@ -3035,11 +3035,12 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
                               const uint8_t* u,size_t uBytes,int uStride,int uPixel,
                               const uint8_t* v,size_t vBytes,int vStride,int vPixel,
                               const uint8_t* packed,size_t packedBytes,int packedStride,
-                              int width,int height,bool packedYuyv,int colorStandard,int fullRange) {
+                              int width,int height,bool packedYuyv,int colorStandard,int fullRange,int rotationDegrees) {
     constexpr VkDeviceSize kMaxVideoUploadBytes=16u*1024u*1024u;
     if(!r) return "NOT_READY | Vulkan runtime is not initialized";
     if(width<=0 || height<=0 || width>8192 || height>8192 ||
-       (colorStandard!=0 && colorStandard!=1) || (fullRange!=0 && fullRange!=1)) {
+       (colorStandard!=0 && colorStandard!=1) || (fullRange!=0 && fullRange!=1) ||
+       (rotationDegrees!=0 && rotationDegrees!=90 && rotationDegrees!=180 && rotationDegrees!=270)) {
         return "FAIL | Invalid video dimensions or color metadata";
     }
     if(packedYuyv) {
@@ -3169,11 +3170,21 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
     params.vOffset=static_cast<int32_t>(vOffset);
     params.packedStride=packedStride; params.packedOffset=0;
     params.packedYuyv=packedYuyv?1:0;
-    params.colorStandard=colorStandard; params.fullRange=fullRange;
+    params.colorStandard=colorStandard; params.fullRange=fullRange; params.rotationDegrees=rotationDegrees;
     vkCmdPushConstants(frame.command,r->presentationPipelineLayout,VK_SHADER_STAGE_FRAGMENT_BIT,
         0,sizeof(params),&params);
-    VkViewport viewport{0.0f,0.0f,static_cast<float>(r->presentationExtent.width),
-        static_cast<float>(r->presentationExtent.height),0.0f,1.0f};
+    const bool quarterTurn=rotationDegrees==90 || rotationDegrees==270;
+    const float sourceWidth=static_cast<float>(quarterTurn?height:width);
+    const float sourceHeight=static_cast<float>(quarterTurn?width:height);
+    const float sourceAspect=sourceWidth/sourceHeight;
+    const float surfaceWidth=static_cast<float>(r->presentationExtent.width);
+    const float surfaceHeight=static_cast<float>(r->presentationExtent.height);
+    const float surfaceAspect=surfaceWidth/surfaceHeight;
+    float viewportWidth=surfaceWidth,viewportHeight=surfaceHeight;
+    if(sourceAspect>surfaceAspect) viewportHeight=surfaceWidth/sourceAspect;
+    else viewportWidth=surfaceHeight*sourceAspect;
+    VkViewport viewport{(surfaceWidth-viewportWidth)*0.5f,(surfaceHeight-viewportHeight)*0.5f,
+        viewportWidth,viewportHeight,0.0f,1.0f};
     VkRect2D scissor{{0,0},r->presentationExtent};
     vkCmdSetViewport(frame.command,0,1,&viewport);
     vkCmdSetScissor(frame.command,0,1,&scissor);
@@ -3228,7 +3239,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePresentYuv420Frame(
     JNIEnv* env,jobject,jobject yBuffer,jint yPosition,jint yLimit,jint yStride,jint yPixel,
     jobject uBuffer,jint uPosition,jint uLimit,jint uStride,jint uPixel,
     jobject vBuffer,jint vPosition,jint vLimit,jint vStride,jint vPixel,
-    jint width,jint height,jint colorStandard,jint fullRange) {
+    jint width,jint height,jint rotationDegrees,jint colorStandard,jint fullRange) {
     std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
     Runtime* r=gRuntime;
     if(!r) return env->NewStringUTF("NOT_READY | Vulkan runtime is not initialized");
@@ -3244,7 +3255,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePresentYuv420Frame(
        !getDirectPlane(env,vBuffer,vPosition,vLimit,vStride,vPixel,chromaWidth,chromaHeight,&v,&vBytes,&error))
         return env->NewStringUTF(("FAIL | "+error).c_str());
     const std::string result=presentVideoFrame(r,y,yBytes,yStride,yPixel,u,uBytes,uStride,uPixel,
-        v,vBytes,vStride,vPixel,nullptr,0,0,width,height,false,colorStandard,fullRange);
+        v,vBytes,vStride,vPixel,nullptr,0,0,width,height,false,colorStandard,fullRange,rotationDegrees);
     return env->NewStringUTF(result.c_str());
 }
 
@@ -3266,7 +3277,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePresentYuyvFrame(
     if(required>uint64_t(limit-position) || required>SIZE_MAX)
         return env->NewStringUTF("FAIL | YUYV input limit does not cover the frame");
     const std::string result=presentVideoFrame(r,nullptr,0,0,0,nullptr,0,0,0,nullptr,0,0,0,
-        base+position,static_cast<size_t>(required),rowStride,width,height,true,colorStandard,fullRange);
+        base+position,static_cast<size_t>(required),rowStride,width,height,true,colorStandard,fullRange,rotationDegrees);
     return env->NewStringUTF(result.c_str());
 }
 
