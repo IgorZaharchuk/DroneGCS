@@ -77,3 +77,92 @@ The first measurement-only implementation adds:
 - `gpuTimestampMs.total` from the first to last GMC GPU timestamp, alongside the existing per-stage GPU timings.
 
 This should let the next device log distinguish (a) waiting to enter the global native mutex, (b) time spent in `vkQueueSubmit`, (c) actual host wait for the fence, and (d) GPU timestamp span. It does not yet make submissions asynchronous.
+
+
+# Expanded scope: whole-SoC task graph (CPU + Adreno + HTP)
+
+The goal is broader than asynchronous GMC. DroneGCS should schedule every eligible stage across CPU, Adreno GPU and Qualcomm HTP, with bounded in-flight work and explicit dependencies. This is a task-graph/pipeline project, not "put every function on another thread".
+
+## Current VisDrone frame task inventory
+
+| Stage | Current execution resource | Dependency / safe concurrency |
+|---|---|---|
+| MediaCodec decode and source delivery | MediaCodec / Android codec threads | Can run ahead of AI within a bounded queue; source output buffer must be copied or retained until consumers finish. |
+| Source YUV/YUYV acquisition and ownership transfer | Source thread + direct buffers | Can overlap compute for older frames; never mutate/recycle a buffer still referenced by GPU/HTP. |
+| GMC luma preparation, pyramid, Scharr, corners, sorting, selection, LK | Adreno Vulkan | GMC temporal history is ordered N→N+1. Independent stateless preprocessing may overlap only with distinct owned resources and correct queue synchronization. |
+| YUV→CHW FP32 preprocessing | Adreno Vulkan | Candidate to overlap with previous-frame HTP, once separate command/resource slots and mutex domains exist. |
+| FastRPC input transfer + YOLO26s W8A8 | Qualcomm HTP + native host call | Detector cadence already skips many frames. HTP session calls must remain serialized unless runtime explicitly documents safe concurrent executions with separate IO buffers/session. |
+| Detection output decode, thresholding and NMS | CPU | Can operate on frame N after HTP completion while GPU begins independent work for N+1, provided output storage is frame-owned. |
+| P3 feature sampling | Adreno Vulkan | Currently occurs after YOLO decode and uses shared Runtime/lock. Can be scheduled after candidate coordinates exist; must complete before tracker association if tracker consumes descriptors. |
+| Rust tracker association/update | CPU / Rust | Strict frame PTS order; consumes that frame's GMC flow, detections and P3 descriptors. Keep serialized. |
+| Result mapping, diagnostics and UI callback | CPU | Mapping/diagnostics can run after tracker result; UI callback must not block compute workers. |
+| Device telemetry / logger | CPU background | Periodic and low priority; must not contend with frame-critical workers or write synchronously in the hot path. |
+
+## Key architectural correction
+
+The existing `PipelinedDetector` contract and `LatestFrameProcessor` already support one generic overlap: preprocessing on a dedicated worker while inference is serialized on another worker. However, the active `VisDroneDetector` implements only `CadencedDetector`, and its `@Synchronized detect()` performs GMC → optional Vulkan preprocessing + HTP → CPU decode → GPU P3 sampling → Rust tracker in one serial call. Therefore the generic two-stage path is currently unused by the production VisDrone runtime.
+
+The first useful refactor is not to blindly make `VisDroneDetector` implement `PipelinedDetector`. Its current preprocessing method bundles Vulkan work and HTP execution under one global native mutex and shared Runtime. Instead, introduce explicit frame-owned stage products and a scheduler contract with typed dependencies:
+
+1. `FrameInput`: immutable frame identity (PTS, source clock, dimensions, format) and owned source planes.
+2. `GmcResult`: frame identity + ordered GMC flow/history completion token.
+3. `PreparedTensor`: frame identity + owned CHW staging slot and HTP input transfer state.
+4. `DetectionOutput`: frame identity + owned detector output tensor.
+5. `P3Descriptors`: frame identity + descriptor buffer.
+6. `TrackedResult`: frame identity + tracker output.
+
+The task graph should allow:
+- CPU source/decode for N+2 while GPU GMC for N+1 is running.
+- GPU GMC for N+1 to overlap HTP inference for N, once native lock/resource ownership is split safely.
+- CPU decode/NMS for N after HTP completion while the next eligible frame is being prepared.
+- P3 sampling for N after detections are known, with tracker N waiting only on its own GMC + P3 + detection dependencies.
+- UI/telemetry/logging to consume immutable completed results without holding native or tracker locks.
+
+It must NOT allow:
+- GMC history updates out of PTS order.
+- Rust tracker updates out of PTS order.
+- Reuse of source planes, CHW input, HTP output, descriptor buffers, command buffers, descriptor sets, query ranges or fences while an in-flight task still owns them.
+- Unbounded queues. Latest-frame replacement remains the policy for work not yet started; in-flight work is drained or safely discarded only at explicit ownership boundaries.
+
+## Scheduler and resource-pool design
+
+Use bounded, stage-specific pools rather than a single global executor:
+- source/decode: Android-owned, bounded handoff;
+- CPU prep/decode: small fixed worker pool, measured before increasing parallelism;
+- Vulkan: one queue initially, per-slot command buffer/fence/descriptors/scratch; serialize only temporal GMC history mutation;
+- HTP: one serialized session worker initially, with per-frame IO ownership; investigate multi-execution only if QAIRT/FastRPC API and hardware support are proven;
+- Rust tracker: one ordered consumer;
+- diagnostics: low-priority asynchronous consumer.
+
+A slot has an explicit lifecycle (FREE → WRITING → SUBMITTED → GPU_COMPLETE → HOST_CONSUMED → FREE). Cancellation/replacement may happen only before submission or after completion/readback; never recycle an in-flight slot. Each result carries PTS/frame sequence so stale or out-of-order completions cannot corrupt tracking.
+
+## Revised implementation phases
+
+### Phase A — measure and map (current)
+- Separate native mutex wait/hold, Vulkan queue submit, fence wait, GPU timestamp span.
+- Add/verify per-stage CPU timing and source queue timing.
+- Map every native shared resource and lock owner, including P3 sampling, HTP session init/run/close and GMC reset/configuration.
+- Establish same-clip baseline p50/p95 and thermal/power baseline.
+
+### Phase B — resource ownership and lock domains
+- Give Vulkan submissions explicit per-slot resources.
+- Separate HTP session lifetime/serialization from Vulkan command/resource synchronization; do not remove locks until each shared object has a replacement ownership rule.
+- Keep GMC history as an ordered state machine independent from per-submission scratch/output slots.
+- Make P3 and preprocessing APIs consume/produce frame-owned buffers.
+
+### Phase C — stage graph
+- Split VisDrone into GMC, tensor preparation, HTP, CPU decode/NMS, P3, ordered Rust tracker and result mapping stages.
+- Schedule only dependency-ready tasks; bound each queue and expose queue depth/wait/drop counters.
+- First target overlap: GMC(N+1) + HTP(N); then CPU decode(N) + GPU prep(N+1); then P3/tracker handoff.
+- Preserve adaptive detector cadence and latest-frame semantics.
+
+### Phase D — optimize and validate
+- Tune CPU worker count and thread priorities only from measured CPU contention; do not starve MediaCodec, UI or USB capture.
+- Tune GPU queue depth and slot count (2 then 3) from p95 frame age and thermal/power, not assumptions.
+- Investigate parallel HTP executions only after confirming API/session concurrency guarantees.
+- Validate result identity/order, no buffer reuse races, no leaks on close/reset/error, and tracker continuity.
+- Compare p50/p95 capture-to-result age, source queue wait, per-stage CPU/GPU/HTP timings, frame replacements, detector/tracker FPS, CPU/GPU utilization, thermal and battery drain.
+
+## Acceptance criteria
+
+A change is accepted only if it improves end-to-end p50/p95 frame age or sustainable throughput under the same clip and device conditions, without reducing detection/tracking quality, losing frame order, introducing unbounded buffering, raising thermal throttling, or breaking source lifecycle. Lower isolated stage latency alone is not sufficient.
