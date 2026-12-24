@@ -190,6 +190,7 @@ struct Runtime {
     std::mutex gpuTraceMutex;
     uint64_t lastGmcGpuStartTick=0,lastGmcGpuEndTick=0;
     uint64_t lastYoloGpuStartTick=0,lastYoloGpuEndTick=0;
+    bool lastGmcGpuTimestampsValid=false,lastYoloGpuTimestampsValid=false;
     std::string lastGmcGpuTimings="gpuTimestamp=not-run";
     std::string gmcError;
     std::string preprocessError;
@@ -1356,7 +1357,7 @@ static_assert(sizeof(GmcHalfParams)==28 && sizeof(GmcCornerParams)==16 && sizeof
 bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     int width,int height,int rowStride,int pixelStride,JNIEnv* env,int* selectedCount,jfloatArray flowOutput) {
     r->gmcError.clear();
-    { std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex); r->lastGmcGpuStartTick=0; r->lastGmcGpuEndTick=0; }
+    { std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex); r->lastGmcGpuStartTick=0; r->lastGmcGpuEndTick=0; r->lastGmcGpuTimestampsValid=false; }
     const auto hostStart=std::chrono::steady_clock::now();
     auto hostBuffersReady=hostStart, hostInputReady=hostStart, hostDescriptorsReady=hostStart;
     auto hostCommandStart=hostStart, hostCommandEnded=hostStart;
@@ -1740,6 +1741,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
                 std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
                 r->lastGmcGpuStartTick=timestamps[0];
                 r->lastGmcGpuEndTick=timestamps[8];
+                r->lastGmcGpuTimestampsValid=true;
             }
             auto elapsedMs=[&](uint32_t a,uint32_t b){
                 uint64_t delta=timestamps[b]-timestamps[a];
@@ -1812,7 +1814,7 @@ bool dispatchResources(Runtime* r,Buffer& input,Buffer& output,VkDescriptorSet d
     error.clear();
     if(slot && slot->timestampPool) {
         std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
-        r->lastYoloGpuStartTick=0; r->lastYoloGpuEndTick=0;
+        r->lastYoloGpuStartTick=0; r->lastYoloGpuEndTick=0; r->lastYoloGpuTimestampsValid=false;
     }
     const uint64_t pixels=uint64_t(p.targetWidth)*p.targetHeight;
     const uint64_t outputBytes=pixels*3*sizeof(float);
@@ -1894,6 +1896,7 @@ bool dispatchResources(Runtime* r,Buffer& input,Buffer& output,VkDescriptorSet d
             std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
             r->lastYoloGpuStartTick=timestamps[0];
             r->lastYoloGpuEndTick=timestamps[1];
+            r->lastYoloGpuTimestampsValid=true;
         }
     }
     if(!invalidate(r,output,errorOut)){
@@ -3571,15 +3574,19 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
     if(!r)return env->NewStringUTF("gpuTimestamp=runtime-not-created");
     std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
     uint64_t gmcStart=0,gmcEnd=0,yoloStart=0,yoloEnd=0;
+    bool gmcTimestampsValid=false,yoloTimestampsValid=false;
     {
         std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
         gmcStart=r->lastGmcGpuStartTick; gmcEnd=r->lastGmcGpuEndTick;
         yoloStart=r->lastYoloGpuStartTick; yoloEnd=r->lastYoloGpuEndTick;
+        gmcTimestampsValid=r->lastGmcGpuTimestampsValid;
+        yoloTimestampsValid=r->lastYoloGpuTimestampsValid;
         r->lastGmcGpuStartTick=0; r->lastGmcGpuEndTick=0;
         r->lastYoloGpuStartTick=0; r->lastYoloGpuEndTick=0;
+        r->lastGmcGpuTimestampsValid=false; r->lastYoloGpuTimestampsValid=false;
     }
     double gmcMs=0.0,yoloMs=0.0,overlapMs=0.0;
-    if(r->computeTimestampPeriodNs>0.0 && gmcEnd>=gmcStart && yoloEnd>=yoloStart) {
+    if(gmcTimestampsValid && yoloTimestampsValid && r->computeTimestampPeriodNs>0.0 && gmcEnd>=gmcStart && yoloEnd>=yoloStart) {
         gmcMs=double(gmcEnd-gmcStart)*r->computeTimestampPeriodNs/1.0e6;
         yoloMs=double(yoloEnd-yoloStart)*r->computeTimestampPeriodNs/1.0e6;
         const uint64_t overlapStart=std::max(gmcStart,yoloStart);
@@ -3596,7 +3603,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
           << ";yoloGpuIntervalMs=" << yoloMs
           << ";gmcYoloGpuOverlapMs=" << overlapMs
           << ";gmcYoloGpuOverlapDetected=" << (overlapMs>0.0?"yes":"no")
-          << ";gmcYoloGpuOverlapMeasured=" << (gmcStart>0&&gmcEnd>0&&yoloStart>0&&yoloEnd>0?"yes":"no");
+          << ";gmcYoloGpuOverlapMeasured=" << (gmcTimestampsValid&&yoloTimestampsValid?"yes":"no");
     const std::string timing=trace.str();
     return env->NewStringUTF(timing.c_str());
 }
