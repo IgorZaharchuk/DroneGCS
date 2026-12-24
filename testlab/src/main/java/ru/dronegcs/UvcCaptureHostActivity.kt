@@ -591,11 +591,11 @@ class UvcCaptureFragment : CameraFragment() {
                 val unsupported = unsupportedRawFormatCount.incrementAndGet()
                 if (unsupported == 1L) {
                     (activity as? UvcCaptureHostActivity)?.let {
-                        AppFileLogger.log(it, "uvc_raw_format_not_implemented",
-                            "format=$format; requested=$requestedFormat; supported=YUYV; mjpeg_decode=NOT_IMPLEMENTED",
+                        AppFileLogger.log(it, "uvc_decoded_frame_format_unsupported",
+                            "callback_format=$format; transport_request=$requestedFormat; supported_decoded_format=YUYV",
                             "WARN")
                     }
-                    updateStatus("UVC raw format $format is not connected to the common frame path; MJPEG decode NOT_IMPLEMENTED")
+                    updateStatus("UVC decoded frame format $format is unsupported; expected YUYV from the common UVC decode path")
                 }
                 return
             }
@@ -612,9 +612,11 @@ class UvcCaptureFragment : CameraFragment() {
             if (receivedCount == 1L) {
                 testStartedAtMs = SystemClock.elapsedRealtime()
                 (activity as? UvcCaptureHostActivity)?.let {
-                    AppFileLogger.log(it, "uvc_first_frame", "size=${width}x${height}; format=YUYV; bytes=$actualBytes")
+                    AppFileLogger.log(it, "uvc_first_frame",
+                        "size=${width}x${height}; transport_request=$requestedFormat; decoded_format=YUYV; " +
+                            "decode_path=libuvc_native_mjpeg_to_yuyv_when_mjpeg; bytes=$actualBytes")
                 }
-                updateStatus("Raw YUYV stream active; GPU preprocessing enabled")
+                updateStatus("UVC $requestedFormat transport active; native output YUYV; shared Vulkan display + AI path enabled")
                 mainHandler.post { if (isAdded) refreshSupportedModes() }
             }
             lastFrameSize = actualBytes
@@ -625,7 +627,7 @@ class UvcCaptureFragment : CameraFragment() {
                 (activity as? UvcCaptureHostActivity)?.let {
                     AppFileLogger.log(
                         it, "uvc_capture_metrics",
-                        "frames=$receivedCount; size=${width}x${height}; format=YUYV; bytes=$actualBytes; " +
+                        "frames=$receivedCount; size=${width}x${height}; transport_request=$requestedFormat; decoded_format=YUYV; bytes=$actualBytes; " +
                             "long_gaps=$longFrameGaps; worst_interval_ms=%.1f; callback_overhead_ms=%.2f".format(
                                 Locale.US, worstFrameIntervalMs, worstCallbackOverheadMs
                             )
