@@ -95,6 +95,7 @@ struct Runtime {
     // Presentation has independent command/swapchain ownership. These locks are deliberately
     // narrower than gMutex so frame submission does not wait behind HTP/GMC host work.
     std::mutex presentationMutex;
+    std::mutex preprocessMutex;
     std::mutex gmcMutex;
     // Vulkan requires external host synchronization for each VkQueue. Keep submit/present
     // calls short and serialized even when compute and presentation use separate queues.
@@ -242,7 +243,8 @@ struct Runtime {
     }
 };
 std::mutex gMutex;
-// Presentation entry points take a shared lock; shutdown takes the exclusive lock.
+std::mutex gHtpMutex;
+// Runtime operations that outlive the short gMutex lookup hold a shared lifetime lock; shutdown takes the exclusive lock.
 std::shared_mutex gRuntimeLifetimeMutex;
 Runtime* gRuntime=nullptr;
 std::string vkError(const char* op,VkResult r) {
@@ -2727,6 +2729,8 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInitReducedCopyHtpSes
     std::string report;
 #if DRONEGCS_HAS_LITERT_CPP
     const auto started = std::chrono::steady_clock::now();
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    std::lock_guard<std::mutex> htpLock(gHtpMutex);
     {
         std::lock_guard<std::mutex> lock(gMutex);
         report = initializeReducedCopyHtpSession(model, libs, inputSize, vtcmSizeMb, false);
@@ -2758,6 +2762,8 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInitFastRpcReducedCop
     std::string report;
 #if DRONEGCS_HAS_LITERT_CPP
     const auto started = std::chrono::steady_clock::now();
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    std::lock_guard<std::mutex> htpLock(gHtpMutex);
     {
         std::lock_guard<std::mutex> lock(gMutex);
         report = initializeReducedCopyHtpSession(model, libs, inputSize, vtcmSizeMb, true, true);
@@ -2789,6 +2795,8 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInitFastRpcReducedCop
     std::string report;
 #if DRONEGCS_HAS_LITERT_CPP
     const auto started = std::chrono::steady_clock::now();
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    std::lock_guard<std::mutex> htpLock(gHtpMutex);
     {
         std::lock_guard<std::mutex> lock(gMutex);
         report = initializeReducedCopyHtpSession(model, libs, inputSize, vtcmSizeMb, true);
@@ -2816,8 +2824,10 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeRunReducedCopyYuyvHtp
         return env->NewStringUTF("FAIL | YUYV input must be a valid direct ByteBuffer range");
     std::string report;
 #if DRONEGCS_HAS_LITERT_CPP
-    std::lock_guard<std::mutex> lock(gMutex);
-    Runtime* r=runtime();
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    std::lock_guard<std::mutex> htpLock(gHtpMutex);
+    Runtime* r=nullptr;
+    { std::lock_guard<std::mutex> lock(gMutex); r=runtime(); }
     if(!r)report="FAIL | Vulkan runtime unavailable";
     else report=runReducedCopyYuyvHtp(r,env,input+inputOffset,
         static_cast<size_t>(inputLimit-inputOffset),width,height,rowStride,rotation,inputSize,pad,outputArray);
@@ -2853,8 +2863,10 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeRunReducedCopyYuv420H
     }
     std::string report;
 #if DRONEGCS_HAS_LITERT_CPP
-    std::lock_guard<std::mutex> lock(gMutex);
-    Runtime* r = runtime();
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    std::lock_guard<std::mutex> htpLock(gHtpMutex);
+    Runtime* r=nullptr;
+    { std::lock_guard<std::mutex> lock(gMutex); r=runtime(); }
     if (!r) report = "FAIL | Vulkan runtime unavailable";
     else report = runReducedCopyYuv420Htp(r, env, frame, inputSize, pad, outputArray);
 #else
@@ -2867,6 +2879,8 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSampleP3Features(
     JNIEnv* env, jobject, jfloatArray points, jfloatArray features) {
 #if DRONEGCS_HAS_LITERT_CPP
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    std::lock_guard<std::mutex> htpLock(gHtpMutex);
     std::lock_guard<std::mutex> lock(gMutex);
     const std::string report = sampleP3Features(env, points, features);
 #else
