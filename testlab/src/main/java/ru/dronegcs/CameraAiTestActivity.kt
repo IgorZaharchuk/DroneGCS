@@ -75,6 +75,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private val fileSourceExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val cvCadence = AdaptiveCvCadenceController()
     private lateinit var statusView: TextView
+    private lateinit var sourceStatusView: TextView
     private lateinit var diagnosticsPanel: LinearLayout
     private lateinit var detectionOverlay: DetectionOverlayView
     private lateinit var collapseButton: Button
@@ -202,6 +203,14 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             maxLines = 24
             setPadding(12, 8, 12, 9)
         }
+        sourceStatusView = TextView(this).apply {
+            text = "Source diagnostics: waiting"
+            setTextColor(Color.WHITE)
+            textSize = 10f
+            typeface = Typeface.MONOSPACE
+            includeFontPadding = false
+            setPadding(12, 4, 12, 8)
+        }
         collapseButton = Button(this).apply {
             text = "Свернуть"
             textSize = 10f
@@ -258,6 +267,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             setBackgroundColor(0xB3000000.toInt())
             addView(panelHeader)
             addView(statusView)
+            addView(sourceStatusView)
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -334,6 +344,9 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         val videoUri = selectedVideoUri
         pendingSourceStart = {
             if (startWithUsb) {
+                cameraTimestampSource = "UVC_CALLBACK"
+                cameraModeDiagnostics = "USB UVC · shared frame router · Vulkan presentation"
+                createAiProcessor()
                 startUvcCapture()
             } else if (videoUri != null) {
                 startVideoFile(videoUri)
@@ -367,6 +380,10 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
 
     /** Uses source-provided rotation metadata; never infer orientation from aspect ratio. */
     /** Receives a display lease forwarded by the UVC fragment's source router. */
+    internal override fun onUvcDiagnosticsSnapshot(report: String) {
+        runOnUiThread { if (::sourceStatusView.isInitialized) sourceStatusView.text = report }
+    }
+
     internal fun offerExternalDisplayFrame(frame: VideoFrame) = offerDisplayFrame(frame)
 
     private fun offerDisplayFrame(frame: VideoFrame) {
@@ -479,7 +496,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     }
 
     private fun copyDiagnostics() {
-        val text = statusView.text?.toString().orEmpty()
+        val text = statusView.text?.toString().orEmpty() + "\n\n" + sourceStatusView.text?.toString().orEmpty()
         if (text.isBlank()) return
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText("DroneGCS camera diagnostics", text))
@@ -513,7 +530,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 receivedFrames++
                 AppFileLogger.logTrackHistoryResult(
                     this@CameraAiTestActivity,
-                    if (selectedVideoUri == null) "phone_camera" else "video_file",
+                    when (cameraTimestampSource) { "UVC_CALLBACK" -> "usb_uvc"; "VIDEO_PTS" -> "video_file"; else -> "phone_camera" },
                     receivedFrames,
                     result,
                 )
@@ -530,6 +547,9 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     val inferenceMs =
                         (result.inferenceCompletedNs - result.inferenceStartedNs) / 1_000_000.0
                     val frameAgeMs = when (cameraTimestampSource) {
+                        "UVC_CALLBACK" -> if (result.frameReceivedNs > 0L)
+                            (result.inferenceCompletedNs - result.frameReceivedNs).coerceAtLeast(0L) / 1_000_000.0
+                            else Double.NaN
                         "REALTIME" -> (result.inferenceCompletedNs - result.frameTimestampNs).coerceAtLeast(0L) / 1_000_000.0
                         "VIDEO_PTS" -> if (result.frameReceivedNs > 0L)
                             (result.inferenceCompletedNs - result.frameReceivedNs).coerceAtLeast(0L) / 1_000_000.0
@@ -556,7 +576,9 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     else Double.NaN
                     val aiWorkMs = (result.inferenceCompletedNs - result.inferenceStartedNs)
                         .coerceAtLeast(0L) / 1_000_000.0
-                    if (selectedVideoUri == null) {
+                    if (cameraTimestampSource == "UVC_CALLBACK") {
+                        camera2SensorDiagnostics = "USB UVC callback-arrival timestamp; sensor timestamp unavailable"
+                    } else if (selectedVideoUri == null) {
                         val matchedMetadata = synchronized(captureMetadataLock) {
                             captureMetadataByTimestamp.remove(result.frameTimestampNs)
                         }
@@ -647,6 +669,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             onError = { error ->
                 AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_ai_stopped", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
                 runOnUiThread {
+                    detectionOverlay.setDetections(emptyList(), 0, 0, 0)
                     statusView.text = "VisDrone / HTP / Vulkan stopped: ${error.message}\nRestart the phone-camera test to reinitialize the same hardware path."
                 }
             },
