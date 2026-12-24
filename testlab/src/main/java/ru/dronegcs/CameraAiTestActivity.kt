@@ -491,7 +491,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 runOnUiThread {
                     statusView.text = "COMMON AI PIPELINE\n$stage…\n" +
                         "AI results: $receivedFrames | submitted: ${submittedFrameCount.get()} | " +
-                        "submitted: ${submittedFrameCount.get()} | rejected: ${rejectedFrameCount.get()} | AI results: $receivedFrames"
+                        "rejected: ${rejectedFrameCount.get()} | detector: $detectorInitializationStage"
                 }
             },
             cadence = cvCadence,
