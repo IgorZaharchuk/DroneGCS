@@ -63,6 +63,8 @@ private fun isUvcVideoDevice(device: UsbDevice): Boolean {
 }
 
 open class UvcCaptureHostActivity : FragmentActivity() {
+    /** One frame fan-out shared by CameraX, MediaCodec and UVC source adapters. */
+    internal val sharedVideoFrameRouter = VideoFrameRouter()
     protected lateinit var statusText: TextView
     protected lateinit var retryButton: Button
     protected lateinit var statusOverlay: LinearLayout
@@ -452,6 +454,7 @@ open class UvcCaptureHostActivity : FragmentActivity() {
     }
 
     override fun onDestroy() {
+        sharedVideoFrameRouter.close()
         AppFileLogger.log(this, "uvc_activity_lifecycle", "state=destroyed; active_device_id=$activeUsbDeviceId")
         invalidatePendingCameraWork()
         if (permissionReceiverRegistered) {
@@ -487,8 +490,6 @@ class UvcCaptureFragment : CameraFragment() {
     private lateinit var copyDiagnosticsButton: Button
     private var latestAiReport = "USB AI: waiting for frames…"
     @Volatile private var aiFrameProcessor: SharedAiPipeline? = null
-    private val videoFrameRouter = VideoFrameRouter()
-    private var displayFrameSubscription: AutoCloseable? = null
     private var aiFrameSubscription: AutoCloseable? = null
     @Volatile private var aiModelGeneration = 0
     private var aiClosePending = false
@@ -660,7 +661,7 @@ class UvcCaptureFragment : CameraFragment() {
                 cvBufferAcquireFailedCount.incrementAndGet()
             } else {
                 cvSubmittedCount.incrementAndGet()
-                videoFrameRouter.publish(frame)
+                (activity as? UvcCaptureHostActivity)?.sharedVideoFrameRouter?.publish(frame) ?: frame.close()
             }
 
             val frameNowNanos = SystemClock.elapsedRealtimeNanos()
@@ -879,11 +880,6 @@ class UvcCaptureFragment : CameraFragment() {
         }
         root.addView(showDiagnosticsButton, showParams)
 
-        displayFrameSubscription?.close()
-        displayFrameSubscription = videoFrameRouter.subscribe { frame ->
-            val host = activity as? CameraAiTestActivity
-            if (host != null) host.offerExternalDisplayFrame(frame) else frame.close()
-        }
         return root
     }
 
@@ -973,9 +969,6 @@ class UvcCaptureFragment : CameraFragment() {
         (activity as? UvcCaptureHostActivity)?.let { AppFileLogger.log(it, "uvc_fragment_lifecycle", "state=cleared; captured_frames=${frameCount.get()}; ai_frames=${aiResultCount.get()}") }
         (getCurrentCamera() as? CameraUVC)?.setRawFrameCallback(null)
         stopUsbAiProcessor()
-        displayFrameSubscription?.close()
-        displayFrameSubscription = null
-        videoFrameRouter.close()
         super.clear()
     }
 
@@ -1184,7 +1177,7 @@ class UvcCaptureFragment : CameraFragment() {
         )
         aiFrameProcessor = pipeline
         aiFrameSubscription?.close()
-        aiFrameSubscription = videoFrameRouter.subscribe { frame ->
+        aiFrameSubscription = (activity as? UvcCaptureHostActivity)?.sharedVideoFrameRouter?.subscribe { frame ->
             if (pipeline.shouldAcceptFrame(frame.timestampNs)) {
                 cvGateAcceptedCount.incrementAndGet()
                 pipeline.submitAccepted(frame)
