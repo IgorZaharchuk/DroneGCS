@@ -2737,7 +2737,7 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 
 ### Remaining source coverage
 - CameraX YUV_420_888, MediaCodec YUV_420_888 and raw UVC YUYV now have display subscriber wiring.
-- UVC MJPEG decode into the common YUV frame contract remains NOT_IMPLEMENTED. Do not report MJPEG display migration complete.
+- UVC MJPEG transport is already decoded by the pinned AUSBC/libuvc native preview loop via `uvc_mjpeg2yuyv` before `do_capture_callback`. The raw callback is dispatched from that post-decode callback and therefore receives packed YUYV, regardless of whether the negotiated USB transport is MJPEG or YUYV. The frame then enters the same bounded UVC YUYV pool, VideoFrameRouter and Vulkan YUYV upload path. The earlier `MJPEG NOT_IMPLEMENTED` status was incorrect and has been corrected in Test Lab diagnostics and the UVC patch script.
 - Source-specific color standard/range metadata is not yet propagated; the presentation API currently uses BT.601 limited defaults.
 - Rotation is applied in the shader; the viewport preserves source aspect ratio with letterboxing.
 
