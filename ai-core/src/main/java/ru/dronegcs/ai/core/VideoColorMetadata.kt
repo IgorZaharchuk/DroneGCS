@@ -16,6 +16,7 @@ data class VideoColorMetadata(
     companion object {
         const val BT601 = 0
         const val BT709 = 1
+        const val UNSUPPORTED = 2
 
         fun fromAndroidDataSpace(dataSpace: Int, fallbackSource: String): VideoColorMetadata {
             if (Build.VERSION.SDK_INT < 33 || dataSpace == 0) {
@@ -26,21 +27,26 @@ data class VideoColorMetadata(
             val mappedStandard = when (standard) {
                 DataSpace.STANDARD_BT709 -> BT709
                 DataSpace.STANDARD_BT601_625, DataSpace.STANDARD_BT601_525 -> BT601
-                else -> null
+                DataSpace.STANDARD_UNSPECIFIED -> null
+                else -> UNSUPPORTED
             }
             val mappedRange = when (range) {
                 DataSpace.RANGE_FULL -> true
                 DataSpace.RANGE_LIMITED -> false
                 else -> null
             }
-            if (mappedStandard == null && mappedRange == null) return fallback(fallbackSource)
+            val transfer = DataSpace.getTransfer(dataSpace)
+            val transferUnsupported = transfer != DataSpace.TRANSFER_UNSPECIFIED &&
+                transfer != DataSpace.TRANSFER_SMPTE_170M && transfer != DataSpace.TRANSFER_SRGB
+            if (mappedStandard == null && mappedRange == null && !transferUnsupported) return fallback(fallbackSource)
+            val unsupported = mappedStandard == UNSUPPORTED || transferUnsupported
             return VideoColorMetadata(
-                standard = mappedStandard ?: BT601,
+                standard = if (unsupported) UNSUPPORTED else mappedStandard ?: BT601,
                 fullRange = mappedRange ?: false,
-                source = if (mappedStandard != null && mappedRange != null) {
-                    "android_dataspace"
-                } else {
-                    "android_dataspace_partial_with_bt601_limited_fallback"
+                source = when {
+                    unsupported -> "android_dataspace_unsupported_standard_or_transfer"
+                    mappedStandard != null && mappedRange != null -> "android_dataspace"
+                    else -> "android_dataspace_partial_with_bt601_limited_fallback"
                 },
             )
         }
@@ -51,23 +57,30 @@ data class VideoColorMetadata(
             val standard = when (standardValue) {
                 MediaFormat.COLOR_STANDARD_BT709 -> BT709
                 MediaFormat.COLOR_STANDARD_BT601_PAL, MediaFormat.COLOR_STANDARD_BT601_NTSC -> BT601
-                else -> null
+                null, 0 -> null
+                else -> UNSUPPORTED
             }
             val fullRange = when (rangeValue) {
                 MediaFormat.COLOR_RANGE_FULL -> true
                 MediaFormat.COLOR_RANGE_LIMITED -> false
                 else -> null
             }
-            if (standard == null && fullRange == null) {
+            val transferValue = if (format.containsKey(MediaFormat.KEY_COLOR_TRANSFER)) {
+                format.getInteger(MediaFormat.KEY_COLOR_TRANSFER)
+            } else null
+            val transferUnsupported = transferValue != null && transferValue != 0 &&
+                transferValue != MediaFormat.COLOR_TRANSFER_SDR_VIDEO
+            if (standard == null && fullRange == null && !transferUnsupported) {
                 return fallback("media_format_color_metadata_unavailable")
             }
+            val unsupported = standard == UNSUPPORTED || transferUnsupported
             return VideoColorMetadata(
-                standard = standard ?: BT601,
+                standard = if (unsupported) UNSUPPORTED else standard ?: BT601,
                 fullRange = fullRange ?: false,
-                source = if (standard != null && fullRange != null) {
-                    "media_format"
-                } else {
-                    "media_format_partial_with_bt601_limited_fallback"
+                source = when {
+                    unsupported -> "media_format_unsupported_standard_or_transfer"
+                    standard != null && fullRange != null -> "media_format"
+                    else -> "media_format_partial_with_bt601_limited_fallback"
                 },
             )
         }
