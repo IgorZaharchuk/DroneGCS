@@ -311,9 +311,15 @@ class VisDroneDetector(
             }
         }
 
-        if (gmcFailure != null) throw gmcFailure
+        if (gmcFailure != null) {
+            slotToken?.let { VulkanYuvPreprocessor.releasePreparedPreprocessSlot(it) }
+            throw gmcFailure
+        }
         val completedGmc = requireNotNull(gmcResult) { "GMC task completed without a result" }
-        check(completedGmc.validCount >= 0) { "GPU GMC failed" }
+        if (completedGmc.validCount < 0) {
+            slotToken?.let { VulkanYuvPreprocessor.releasePreparedPreprocessSlot(it) }
+            error("GPU GMC failed")
+        }
         return ParallelPreprocessResult(completedGmc, slotToken, prepareFailure)
     }
 
@@ -532,7 +538,7 @@ class VisDroneDetector(
             append(";aboveFloor=${decoded?.candidatesAboveThreshold ?: 0};trackerCandidates=${decoded?.trackerCandidates?.size ?: 0};recoveryCandidates=${decoded?.recoveryCandidates?.size ?: 0}")
             append(";p3Channels=${VisDroneYolo26Profile.P3_CHANNELS};p3Descriptors=${p3Descriptors.size}")
             append(";gmcNativeReturnedPairs=${prepared.gmcValidCount};gmcOutputValidFlags=$gmcOutputValidFlags;gmcFinitePairs=$gmcFinitePairs;gmcNonZeroPairs=$gmcNonZeroPairs;gmcOutputSlots=128;gmcMotionMeanPx=%.2f".format(gmcMotionMagnitudePx))
-            append(";gmcGpuStages=${prepared.gmcTiming}")
+            append(";gpuParallelFrameSequence=${prepared.frameSequenceNumber};gmcYoloDispatch=concurrent-workers;gmcGpuStages=${prepared.gmcTiming}")
             append(";vulkanSyncValidation=${VulkanYuvPreprocessor.validationReport()}")
             append(";decodeStagesMs=%.2f".format((decoded?.scoreScanMs ?: 0.0)+(decoded?.boxMapMs ?: 0.0)+(decoded?.nmsMs ?: 0.0)))
         }
