@@ -2211,3 +2211,21 @@ Validation:
 - Whole-SoC concurrency is not implemented yet.
 - No native compile result for current work-branch head.
 - No physical Galaxy Z Fold 7 test.
+
+
+### 2026-12-24 — Extensible worker architecture and future subsystem contracts
+
+**Implemented in PR #19 documentation**
+- Extended `docs/vulkan-async-gmc-pipeline.md` beyond the current CPU/Vulkan/HTP vision stages: the scheduler is now specified as a reusable task runtime with resource ownership, domain workers, typed pipeline graphs and a separate safety/control boundary.
+- Added explicit extension domains for segmentation, selected-target follow guidance, obstacle perception/planning, MAVLink RX/TX, telemetry and diagnostics.
+- Defined separate scheduling classes so MAVLink heartbeat/approved command TX cannot queue behind AI, segmentation, telemetry presentation or disk logging.
+- Distinguished multi-object tracker state from selected-target follow state; target identity remains explicit and cannot silently switch after loss.
+- Defined timestamp/generation-aware typed products for detection, masks, tracked targets, obstacle fields, avoidance proposals, telemetry snapshots and MAVLink commands.
+- Added admission requirements for future workers: task contracts, resource needs, concurrency/order rules, bounded queues, deadlines, overload behavior, cancellation/reset/shutdown, metrics and deterministic tests.
+- Preserved the boundary that perception/planning produce proposals only; no AI worker directly controls motors or bypasses ArduPilot, RC override or configured failsafes.
+- No segmentation, obstacle-avoidance or MAVLink feature implementation was added; this commit establishes architecture contracts only.
+
+**Validation**
+- Implemented: documentation updated on `feature/vulkan-async-gmc-pipeline`; PR #19 remains Draft and unmerged.
+- CI passed: not yet checked for this documentation commit.
+- Physical-device verified: not applicable; no runtime behavior changed.
