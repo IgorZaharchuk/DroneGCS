@@ -69,6 +69,7 @@ struct PreprocessSlot {
     VkCommandPool commandPool=VK_NULL_HANDLE;
     VkCommandBuffer command=VK_NULL_HANDLE;
     VkFence fence=VK_NULL_HANDLE;
+    VkQueryPool timestampPool=VK_NULL_HANDLE;
     VkDescriptorSet descriptorSet=VK_NULL_HANDLE;
     Buffer input,output;
     PreprocessSlotState state=PreprocessSlotState::FREE;
@@ -184,6 +185,11 @@ struct Runtime {
     VkQueryPool gmcTimestampPool=VK_NULL_HANDLE;
     uint32_t gmcTimestampValidBits=0;
     double gmcTimestampPeriodNs=0.0;
+    uint32_t computeTimestampValidBits=0;
+    double computeTimestampPeriodNs=0.0;
+    std::mutex gpuTraceMutex;
+    uint64_t lastGmcGpuStartTick=0,lastGmcGpuEndTick=0;
+    uint64_t lastYoloGpuStartTick=0,lastYoloGpuEndTick=0;
     std::string lastGmcGpuTimings="gpuTimestamp=not-run";
     std::string gmcError;
     std::string preprocessError;
@@ -253,6 +259,7 @@ struct Runtime {
             };
             for(auto& slot:preprocessSlots) {
                 release(slot.input); release(slot.output);
+                if(slot.timestampPool) vkDestroyQueryPool(device,slot.timestampPool,nullptr);
                 if(slot.fence) vkDestroyFence(device,slot.fence,nullptr);
                 if(slot.commandPool) vkDestroyCommandPool(device,slot.commandPool,nullptr);
             }
@@ -990,10 +997,14 @@ bool init(Runtime* r) {
         return false;
     }
     vkGetPhysicalDeviceMemoryProperties(r->physical,&r->memory);
+    VkPhysicalDeviceProperties timestampDeviceProperties{};
+    vkGetPhysicalDeviceProperties(r->physical,&timestampDeviceProperties);
+    r->computeTimestampPeriodNs=timestampDeviceProperties.limits.timestampPeriod;
     uint32_t familyCount=0;
     vkGetPhysicalDeviceQueueFamilyProperties(r->physical,&familyCount,nullptr);
     std::vector<VkQueueFamilyProperties> familyProperties(familyCount);
     vkGetPhysicalDeviceQueueFamilyProperties(r->physical,&familyCount,familyProperties.data());
+    if(r->queueFamily<familyProperties.size())r->computeTimestampValidBits=familyProperties[r->queueFamily].timestampValidBits;
     std::vector<uint32_t> requestedFamilies{r->queueFamily};
     std::vector<uint32_t> requestedCounts{r->queueCount};
     for(uint32_t i=0;i<familyCount;i++) {
@@ -1102,6 +1113,13 @@ bool init(Runtime* r) {
         slotFenceInfo.flags=VK_FENCE_CREATE_SIGNALED_BIT;
         vr=vkCreateFence(r->device,&slotFenceInfo,nullptr,&slot.fence);
         if(vr!=VK_SUCCESS){r->error=vkError("vkCreateFence(preprocess slot)",vr);return false;}
+        if(r->computeTimestampValidBits>0) {
+            VkQueryPoolCreateInfo queryInfo{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+            queryInfo.queryType=VK_QUERY_TYPE_TIMESTAMP;
+            queryInfo.queryCount=2;
+            vr=vkCreateQueryPool(r->device,&queryInfo,nullptr,&slot.timestampPool);
+            if(vr!=VK_SUCCESS){r->error=vkError("vkCreateQueryPool(preprocess slot)",vr);return false;}
+        }
     }
 
     return true;
@@ -1717,6 +1735,11 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
         uint64_t timestamps[9]{};
         vr=vkGetQueryPoolResults(r->device,r->gmcTimestampPool,0,9,sizeof(timestamps),timestamps,sizeof(uint64_t),VK_QUERY_RESULT_64_BIT);
         if(vr==VK_SUCCESS){
+            {
+                std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
+                r->lastGmcGpuStartTick=timestamps[0];
+                r->lastGmcGpuEndTick=timestamps[8];
+            }
             auto elapsedMs=[&](uint32_t a,uint32_t b){
                 uint64_t delta=timestamps[b]-timestamps[a];
                 if(r->gmcTimestampValidBits<64)delta&=((uint64_t(1)<<r->gmcTimestampValidBits)-1u);
@@ -1800,6 +1823,10 @@ bool dispatchResources(Runtime* r,Buffer& input,Buffer& output,VkDescriptorSet d
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}; begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vr=vkBeginCommandBuffer(command,&begin);
     if(vr!=VK_SUCCESS){error=vkError("vkBeginCommandBuffer(preprocess)",vr);if(slot){std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);slot->state=PreprocessSlotState::FAILED;}return false;}
+    if(slot && slot->timestampPool) {
+        vkCmdResetQueryPool(command,slot->timestampPool,0,2);
+        vkCmdWriteTimestamp(command,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,slot->timestampPool,0);
+    }
     VkBufferMemoryBarrier inputBarrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
     inputBarrier.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT;
     inputBarrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
@@ -1818,6 +1845,8 @@ bool dispatchResources(Runtime* r,Buffer& input,Buffer& output,VkDescriptorSet d
     vkCmdBindDescriptorSets(command,VK_PIPELINE_BIND_POINT_COMPUTE,r->pipelineLayout,0,1,&descriptorSet,0,nullptr);
     vkCmdPushConstants(command,r->pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(Params),&p);
     vkCmdDispatch(command,(p.targetWidth+15)/16,(p.targetHeight+15)/16,1);
+    if(slot && slot->timestampPool)
+        vkCmdWriteTimestamp(command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,slot->timestampPool,1);
     VkBufferMemoryBarrier barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
     barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT; barrier.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
     barrier.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
@@ -1852,6 +1881,15 @@ bool dispatchResources(Runtime* r,Buffer& input,Buffer& output,VkDescriptorSet d
         error=vkError("vkWaitForFences(preprocess complete)",vr);
         if(slot){std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);slot->state=PreprocessSlotState::FAILED;}
         return false;
+    }
+    if(slot && slot->timestampPool) {
+        uint64_t timestamps[2]{};
+        vr=vkGetQueryPoolResults(r->device,slot->timestampPool,0,2,sizeof(timestamps),timestamps,sizeof(uint64_t),VK_QUERY_RESULT_64_BIT);
+        if(vr==VK_SUCCESS) {
+            std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
+            r->lastYoloGpuStartTick=timestamps[0];
+            r->lastYoloGpuEndTick=timestamps[1];
+        }
     }
     if(!invalidate(r,output,errorOut)){
         if(slot){std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);slot->state=PreprocessSlotState::FAILED;}
@@ -3527,10 +3565,31 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
     { std::lock_guard<std::mutex> runtimeLock(gMutex); r=gRuntime; }
     if(!r)return env->NewStringUTF("gpuTimestamp=runtime-not-created");
     std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
-    const std::string timing=r->lastGmcGpuTimings+
-        ";computeQueueCount="+std::to_string(r->queueCount)+
-        ";gmcQueueIndex=0;yoloQueueIndex="+(r->queueCount>1?std::string("1"):std::string("0"))+
-        ";gmcYoloSeparateVkQueues="+(r->queueCount>1?std::string("yes"):std::string("no"));
+    uint64_t gmcStart=0,gmcEnd=0,yoloStart=0,yoloEnd=0;
+    {
+        std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
+        gmcStart=r->lastGmcGpuStartTick; gmcEnd=r->lastGmcGpuEndTick;
+        yoloStart=r->lastYoloGpuStartTick; yoloEnd=r->lastYoloGpuEndTick;
+    }
+    double gmcMs=0.0,yoloMs=0.0,overlapMs=0.0;
+    if(r->computeTimestampPeriodNs>0.0 && gmcEnd>=gmcStart && yoloEnd>=yoloStart) {
+        gmcMs=double(gmcEnd-gmcStart)*r->computeTimestampPeriodNs/1.0e6;
+        yoloMs=double(yoloEnd-yoloStart)*r->computeTimestampPeriodNs/1.0e6;
+        const uint64_t overlapStart=std::max(gmcStart,yoloStart);
+        const uint64_t overlapEnd=std::min(gmcEnd,yoloEnd);
+        if(overlapEnd>overlapStart)overlapMs=double(overlapEnd-overlapStart)*r->computeTimestampPeriodNs/1.0e6;
+    }
+    std::ostringstream trace;
+    trace.setf(std::ios::fixed); trace.precision(3);
+    trace << r->lastGmcGpuTimings
+          << ";computeQueueCount=" << r->queueCount
+          << ";gmcQueueIndex=0;yoloQueueIndex=" << (r->queueCount>1?1:0)
+          << ";gmcYoloSeparateVkQueues=" << (r->queueCount>1?"yes":"no")
+          << ";gmcGpuIntervalMs=" << gmcMs
+          << ";yoloGpuIntervalMs=" << yoloMs
+          << ";gmcYoloGpuOverlapMs=" << overlapMs
+          << ";gmcYoloGpuOverlapMeasured=" << (r->computeTimestampValidBits>0?"yes":"no");
+    const std::string timing=trace.str();
     return env->NewStringUTF(timing.c_str());
 }
 
