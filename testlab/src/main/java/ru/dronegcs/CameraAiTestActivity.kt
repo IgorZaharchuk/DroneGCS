@@ -438,9 +438,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 detectorInitializationStage = stage
                 if (stage.startsWith("PASS |")) {
                     detectorReady = true
-                    selectedVideoUri?.let { uri ->
-                        runOnUiThread { if (fileSourceActive) beginVideoPlayback(uri) }
-                    }
                 }
                 AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_ai_init_stage", "stage=$stage")
                 runOnUiThread {
@@ -583,7 +580,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         frameProcessor = pipeline
         aiFrameSubscription?.close()
         aiFrameSubscription = videoFrameRouter.subscribe { frame ->
-            if (pipeline.shouldAcceptFrame(frame.timestampNs)) {
+            if (detectorReady && pipeline.shouldAcceptFrame(frame.timestampNs)) {
                 pipeline.submitAccepted(frame)
             } else {
                 rejectedFrameCount.incrementAndGet()
@@ -599,13 +596,13 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         camera2SensorDiagnostics = "Camera2 sensor metadata: not applicable to file source"
         statusView.text = "Video file AI test\nInitializing VisDrone / Vulkan / HTP before playback…"
         createAiProcessor()
-        if (detectorReady) beginVideoPlayback(uri)
+        beginVideoPlayback(uri)
     }
 
-    /** Start paced YUV decoding only after the persistent HTP/GPU session is ready. */
+    /** Start paced YUV decoding independently; AI joins the same router when HTP is ready. */
     private fun beginVideoPlayback(uri: Uri) {
-        if (!fileSourceActive || !detectorReady || !videoPlaybackStarted.compareAndSet(false, true)) return
-        AppFileLogger.log(this, "video_file_common_capture_start", "source=${uri.lastPathSegment}; display=VulkanLatestFrameSlot; ai_processor=LatestFrameProcessor; cadence=adaptive")
+        if (!fileSourceActive || !videoPlaybackStarted.compareAndSet(false, true)) return
+        AppFileLogger.log(this, "video_file_common_capture_start", "source=${uri.lastPathSegment}; display=VulkanLatestFrameSlot; ai_processor=independent_when_ready; cadence=adaptive")
         fileSourceExecutor.execute {
             try {
                 VirtualVideoSource(this, uri).use { source ->
