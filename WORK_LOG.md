@@ -2062,3 +2062,11 @@ Validation: implemented on feature branch; CI pending; Fold 7 verification pendi
 - **CI-passed:** pending; no build result is claimed.
 - **Physical-device-verified:** pending; no Fold 7 USB validation is claimed.
 - **Follow-up required:** consolidate the UVC fragment's detailed USB metrics and model/copy controls into the shared diagnostics panel; verify Phone/USB/Video switching, permission/reconnect and format retry on device.
+
+
+## 2026-12-24 — Fix CI Kotlin failure after USB host move
+
+- **CI failure diagnosed:** Android CI run `51447651745` failed in `:testlab:compileReleaseKotlin` at `UvcCaptureHostActivity.kt:754`; the moved legacy packed-NV21 callback called a non-existent `SharedAiPipeline.submit` method.
+- **Correction implemented in PR #18:** removed the obsolete packed-NV21-to-AI callback. USB AI remains on the raw YUYV GPU preprocessing path; no NV21 AI fallback is introduced.
+- **CI-passed:** pending rerun for commit `823cdc1d06fa2a7c6f3943392724741dbebf8245`.
+- **Physical-device-verified:** pending.
