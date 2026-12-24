@@ -28,7 +28,8 @@ class SharedAiPipeline(
                 detectorExecuted = result.detectorExecuted,
                 yoloCandidateClassIds = result.yoloCandidates.map { it.classId }.toSet(),
             )
-            onResult(result)
+            val cadenceDetails = cadence.diagnosticsSnapshot(result.frameTimestampNs)
+            onResult(result.copy(diagnostics = result.diagnostics + "; " + cadenceDetails))
         },
         onError = onError,
         stopOnError = stopOnError,
