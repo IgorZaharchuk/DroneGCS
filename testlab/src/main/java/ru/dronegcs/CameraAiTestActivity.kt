@@ -83,7 +83,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private lateinit var detectionOverlay: DetectionOverlayView
     private var diagnosticsCollapsed = false
     private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
-    private var frameProcessor: SharedAiPipeline? = null
+    @Volatile private var frameProcessor: SharedAiPipeline? = null
     @Volatile private var usbSourceActive = false
     private val captureSourceId: String
         get() = when {
