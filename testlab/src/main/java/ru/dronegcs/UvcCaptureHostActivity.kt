@@ -543,6 +543,7 @@ class UvcCaptureFragment : CameraFragment() {
         ) {
             if (!useRawUvcAi || format != IRawFrameCallback.FORMAT_YUYV || width <= 0 || height <= 0) return
             val callbackStartedNanos = SystemClock.elapsedRealtimeNanos()
+            (activity as? UvcCaptureHostActivity)?.onUvcFrameCaptured()
             val receivedCount = frameCount.incrementAndGet()
             if (timestampNs <= 0L) {
                 invalidSourceTimestampCount.incrementAndGet()
