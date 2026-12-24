@@ -173,6 +173,7 @@ class UltralyticsTrackerSession(
             handle = 0L
             sourceClassHistory.clear()
             lastPtsNs = null
+            lastSequenceNumber = null
             UltralyticsTrackerNative.nativeDestroy(current)
         }
     }
