@@ -20,6 +20,8 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.view.Gravity
 import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
@@ -40,6 +42,7 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import ru.dronegcs.ai.backend.litert.VisDroneDetector
+import ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor
 import ru.dronegcs.ai.core.AdaptiveCvCadenceController
 import ru.dronegcs.ai.core.FramePlane
 import ru.dronegcs.ai.core.SharedAiPipeline
@@ -74,6 +77,29 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private var frameProcessor: SharedAiPipeline? = null
     private val videoFrameRouter = VideoFrameRouter()
     private var aiFrameSubscription: AutoCloseable? = null
+    private var videoSurfaceView: SurfaceView? = null
+    private val videoSurfaceCallback = object : SurfaceHolder.Callback {
+        override fun surfaceCreated(holder: SurfaceHolder) = Unit
+
+        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+            if (width <= 0 || height <= 0) return
+            val surface = holder.surface
+            cameraExecutor.execute {
+                val report = runCatching {
+                    VulkanYuvPreprocessor.attachPresentationSurface(surface, width, height)
+                }.getOrElse { "FAIL | ${it.javaClass.simpleName}: ${it.message}" }
+                AppFileLogger.log(this@CameraAiTestActivity, "vulkan_surface_attach", report,
+                    if (report.startsWith("SWAPCHAIN_READY")) "INFO" else "ERROR")
+            }
+        }
+
+        override fun surfaceDestroyed(holder: SurfaceHolder) {
+            cameraExecutor.execute {
+                runCatching { VulkanYuvPreprocessor.detachPresentationSurface() }
+                AppFileLogger.log(this@CameraAiTestActivity, "vulkan_surface_detach", "surfaceDestroyed")
+            }
+        }
+    }
     private var cameraProvider: ProcessCameraProvider? = null
     private var cameraAnalysisUseCase: ImageAnalysis? = null
     private var cameraSensorOrientation = 0
@@ -211,8 +237,19 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             visibility = View.GONE
             setOnClickListener { setDiagnosticsCollapsed(false) }
         }
+        videoSurfaceView = SurfaceView(this).also { view ->
+            view.holder.addCallback(videoSurfaceCallback)
+            view.layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+        }
         val root = FrameLayout(this).apply {
             if (selectedVideoUri != null) setBackgroundColor(Color.BLACK)
+            addView(videoSurfaceView, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ))
             addView(FrameLayout(this@CameraAiTestActivity).apply { id = cameraContainerId; visibility = if (startWithUsb) View.VISIBLE else View.GONE })
             addView(diagnosticsPanel)
             addView(expandDiagnosticsButton, FrameLayout.LayoutParams(
@@ -759,6 +796,12 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         fileSourceExecutor.shutdownNow()
         AppFileLogger.log(this, "capture_ai_lifecycle", "state=destroyed; source=" + (if (selectedVideoUri == null) "phone_camera" else "video_file") + "; captured_frames=" + captureFrameCount.get() + "; ai_frames=" + receivedFrames)
         cameraAnalysisUseCase = null
+        videoSurfaceView?.holder?.removeCallback(videoSurfaceCallback)
+        videoSurfaceView = null
+        cameraExecutor.execute {
+            runCatching { VulkanYuvPreprocessor.detachPresentationSurface() }
+            AppFileLogger.log(this, "vulkan_surface_detach", "activityDestroyed")
+        }
         aiFrameSubscription?.close()
         aiFrameSubscription = null
         videoFrameRouter.close()
