@@ -17,6 +17,9 @@ import android.content.res.Configuration
 import android.os.SystemClock
 import android.util.Size
 import android.graphics.Color
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.view.Gravity
 import android.view.Surface
@@ -73,6 +76,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private val cvCadence = AdaptiveCvCadenceController()
     private lateinit var statusView: TextView
     private lateinit var diagnosticsPanel: LinearLayout
+    private lateinit var detectionOverlay: DetectionOverlayView
     private lateinit var collapseButton: Button
     private lateinit var expandDiagnosticsButton: Button
     private var diagnosticsCollapsed = false
@@ -279,9 +283,14 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             )
         }
         videoSurfaceView = surfaceView
+        detectionOverlay = DetectionOverlayView(this).apply { fitCenter = true }
         val root = FrameLayout(this).apply {
             if (selectedVideoUri != null) setBackgroundColor(Color.BLACK)
             addView(surfaceView, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ))
+            addView(detectionOverlay, FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT,
             ))
@@ -336,9 +345,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 permissionRequest.launch(Manifest.permission.CAMERA)
             }
         }
-        // USB has its own detailed UVC diagnostics panel inside UvcCaptureFragment.
-        // Do not stack the generic AI diagnostics panel over it.
-        if (startWithUsb) diagnosticsPanel.visibility = View.GONE
+        // Keep the Activity-owned diagnostics panel common to CameraX, file and UVC.
 
         setContentView(root)
 
@@ -358,23 +365,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         return VulkanYuvPreprocessor.attachPresentationSurface(surface, width, height)
     }
 
-    /**
-     * UVC capture descriptors do not carry orientation metadata. When the source
-     * aspect orientation differs from the active display, rotate the presentation
-     * by a quarter turn; keep source geometry untouched for AI/tracker coordinates.
-     * CameraX and MediaCodec retain their explicit per-frame rotation metadata.
-     */
-    private fun resolvePresentationRotation(frame: VideoFrame): Int {
-        val sourceRotation = ((frame.rotationDegrees % 360) + 360) % 360
-        if (frame.pixelFormat != PixelFormat.YUYV || sourceRotation != 0) return sourceRotation
-        val surfaceWidth = activePresentationWidth
-        val surfaceHeight = activePresentationHeight
-        if (surfaceWidth <= 0 || surfaceHeight <= 0 || frame.width <= 0 || frame.height <= 0) return 0
-        val sourceLandscape = frame.width > frame.height
-        val displayLandscape = surfaceWidth > surfaceHeight
-        return if (sourceLandscape != displayLandscape) 90 else 0
-    }
-
+    /** Uses source-provided rotation metadata; never infer orientation from aspect ratio. */
     /** Receives a display lease forwarded by the UVC fragment's source router. */
     internal fun offerExternalDisplayFrame(frame: VideoFrame) = offerDisplayFrame(frame)
 
@@ -400,7 +391,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                         y.buffer,y.buffer.position(),y.buffer.limit(),y.rowStride,y.pixelStride,
                                         u.buffer,u.buffer.position(),u.buffer.limit(),u.rowStride,u.pixelStride,
                                         v.buffer,v.buffer.position(),v.buffer.limit(),v.rowStride,v.pixelStride,
-                                        frame.width,frame.height,resolvePresentationRotation(frame),
+                                        frame.width,frame.height,frame.rotationDegrees,
                                         frame.colorStandard,frame.fullRange,
                                     )
                                 } else "FAIL | YUV420 frame must contain three planes"
@@ -584,6 +575,20 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     val dropped = processorStats?.replacedFrames ?: 0L
                     val submitted = processorStats?.submittedFrames ?: 0L
                     val detections = result.detections
+                    val overlayDetections = if (detections.isNotEmpty()) detections
+                        else if (result.detectorExecuted) result.yoloCandidates else emptyList()
+                    runOnUiThread {
+                        detectionOverlay.setDetections(
+                            detections = overlayDetections,
+                            sourceWidth = result.sourceWidth,
+                            sourceHeight = result.sourceHeight,
+                            rotationDegrees = result.sourceRotationDegrees,
+                        )
+                        AppFileLogger.log(this@CameraAiTestActivity, "cv_overlay_applied",
+                            "seq=$receivedFrames;pts_ns=${result.frameTimestampNs};boxes=${overlayDetections.size};" +
+                                "tracks=${detections.size};rotation=${result.sourceRotationDegrees};" +
+                                "frame=${result.sourceWidth}x${result.sourceHeight}")
+                    }
                     val candidateTrace = result.yoloCandidates.joinToString("|") { d ->
                         "${d.classId},${d.confidence},${d.box.left},${d.box.top},${d.box.right},${d.box.bottom}"
                     }
@@ -1023,3 +1028,77 @@ private fun Long?.toMillisOrNA(): String =
 
 private fun Double.formatOrNA(): String =
     if (isNaN()) "n/a" else "%.1f".format(Locale.US, this)
+
+
+/** Maps source-space detections onto the same aspect-fit viewport as Vulkan presentation. */
+private class DetectionOverlayView(context: Context) : View(context) {
+    private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.GREEN
+        style = Paint.Style.STROKE
+        strokeWidth = 3f * resources.displayMetrics.density
+    }
+    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textSize = 12f * resources.displayMetrics.density
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    private val labelBackgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xCC00A000.toInt()
+        style = Paint.Style.FILL
+    }
+    private var detections: List<Detection> = emptyList()
+    private var sourceWidth = 0
+    private var sourceHeight = 0
+    private var rotationDegrees = 0
+    var fitCenter: Boolean = true
+
+    fun setDetections(detections: List<Detection>, sourceWidth: Int, sourceHeight: Int, rotationDegrees: Int) {
+        this.detections = detections
+        this.sourceWidth = sourceWidth
+        this.sourceHeight = sourceHeight
+        this.rotationDegrees = ((rotationDegrees % 360) + 360) % 360
+        invalidate()
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        if (sourceWidth <= 0 || sourceHeight <= 0 || width <= 0 || height <= 0) return
+        val rotated = rotationDegrees == 90 || rotationDegrees == 270
+        val frameWidth = (if (rotated) sourceHeight else sourceWidth).toFloat()
+        val frameHeight = (if (rotated) sourceWidth else sourceHeight).toFloat()
+        val scale = if (fitCenter) minOf(width / frameWidth, height / frameHeight)
+            else maxOf(width / frameWidth, height / frameHeight)
+        val offsetX = (width - frameWidth * scale) / 2f
+        val offsetY = (height - frameHeight * scale) / 2f
+
+        detections.forEach { detection ->
+            val box = detection.box
+            val mapped = when (rotationDegrees) {
+                90 -> floatArrayOf(1f - box.bottom, box.left, 1f - box.top, box.right)
+                180 -> floatArrayOf(1f - box.right, 1f - box.bottom, 1f - box.left, 1f - box.top)
+                270 -> floatArrayOf(box.top, 1f - box.right, box.bottom, 1f - box.left)
+                else -> floatArrayOf(box.left, box.top, box.right, box.bottom)
+            }
+            val left = offsetX + mapped[0] * frameWidth * scale
+            val top = offsetY + mapped[1] * frameHeight * scale
+            val right = offsetX + mapped[2] * frameWidth * scale
+            val bottom = offsetY + mapped[3] * frameHeight * scale
+            if (right <= left || bottom <= top) return@forEach
+            canvas.drawRect(RectF(left, top, right, bottom), boxPaint)
+            val icon = when (detection.canonicalClassId) {
+                0 -> "👤"
+                1 -> "🚲"
+                2 -> "🚗"
+                else -> "•"
+            }
+            val label = icon + (detection.trackId?.let { " #$it" } ?: "")
+            val textWidth = labelPaint.measureText(label)
+            val textHeight = labelPaint.textSize
+            val badgeLeft = left.coerceAtMost((width - textWidth - 10f).coerceAtLeast(0f))
+            val badgeTop = top.coerceAtMost((height - textHeight - 6f).coerceAtLeast(0f))
+            val badge = RectF(badgeLeft, badgeTop, badgeLeft + textWidth + 10f, badgeTop + textHeight + 6f)
+            canvas.drawRoundRect(badge, 5f, 5f, labelBackgroundPaint)
+            canvas.drawText(label, badgeLeft + 5f, badgeTop + textHeight + 1f, labelPaint)
+        }
+    }
+}
