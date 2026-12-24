@@ -107,7 +107,8 @@ struct Runtime {
     VkPhysicalDevice physical=VK_NULL_HANDLE;
     VkPhysicalDeviceMemoryProperties memory{};
     VkDevice device=VK_NULL_HANDLE;
-    VkQueue queue=VK_NULL_HANDLE; // queue 0: existing YUV/GMC compute work
+    VkQueue queue=VK_NULL_HANDLE; // queue 0: serialized temporal GMC compute context
+    VkQueue preprocessQueue=VK_NULL_HANDLE; // queue 1 when exposed: independent YOLO tensor preprocessing
     VkQueue presentationQueue=VK_NULL_HANDLE;
     uint32_t presentationQueueFamily=UINT32_MAX;
     std::vector<PresentationQueueCandidate> presentationQueueCandidates;
@@ -1023,13 +1024,15 @@ bool init(Runtime* r) {
     vr=vkCreateDevice(r->physical,&di,nullptr,&r->device);
     if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDevice",vr);return false;}
     vkGetDeviceQueue(r->device,r->queueFamily,0,&r->queue);
-    // Reserve every GRAPHICS family so an Android Surface can select a family
-    // with present support after it becomes available. Queue 0 remains the
-    // compute/GMC queue; queue 1 is preferred for presentation in that family.
+    r->preprocessQueue=r->queue;
+    if(r->queueCount>1) vkGetDeviceQueue(r->device,r->queueFamily,1,&r->preprocessQueue);
+    // Queue 0 owns temporal GMC; queue 1 is reserved for independent YOLO
+    // preprocessing when the physical device exposes a second queue. Presentation
+    // candidates use queue 0 so they never consume the dedicated preprocessing queue.
     r->presentationQueueCandidates.clear();
     for(size_t i=0;i<requestedFamilies.size();i++) {
         const uint32_t family=requestedFamilies[i];
-        const uint32_t queueIndex=(family==r->queueFamily && requestedCounts[i]>1)?1u:0u;
+        const uint32_t queueIndex=0u;
         VkQueue candidateQueue=VK_NULL_HANDLE;
         vkGetDeviceQueue(r->device,family,queueIndex,&candidateQueue);
         if(candidateQueue) r->presentationQueueCandidates.push_back({family,candidateQueue});
@@ -1836,7 +1839,8 @@ bool dispatchResources(Runtime* r,Buffer& input,Buffer& output,VkDescriptorSet d
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO}; submit.commandBufferCount=1; submit.pCommandBuffers=&command;
     {
         std::lock_guard<std::mutex> queueLock(r->queueSubmitMutex);
-        vr=vkQueueSubmit(r->queue,1,&submit,fence);
+        VkQueue submitQueue=slot?r->preprocessQueue:r->queue;
+        vr=vkQueueSubmit(submitQueue,1,&submit,fence);
     }
     if(vr!=VK_SUCCESS){
         error=vkError("vkQueueSubmit(preprocess)",vr);
@@ -3523,7 +3527,10 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
     { std::lock_guard<std::mutex> runtimeLock(gMutex); r=gRuntime; }
     if(!r)return env->NewStringUTF("gpuTimestamp=runtime-not-created");
     std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
-    const std::string timing=r->lastGmcGpuTimings;
+    const std::string timing=r->lastGmcGpuTimings+
+        ";computeQueueCount="+std::to_string(r->queueCount)+
+        ";gmcQueueIndex=0;yoloQueueIndex="+(r->queueCount>1?std::string("1"):std::string("0"))+
+        ";gmcYoloSeparateVkQueues="+(r->queueCount>1?std::string("yes"):std::string("no"));
     return env->NewStringUTF(timing.c_str());
 }
 
