@@ -78,7 +78,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private var diagnosticsCollapsed = false
     private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var frameProcessor: SharedAiPipeline? = null
-    private val sharedVideoFrameRouter = sharedVideoFrameRouter
     private val displayFrameSlot = LatestVideoFrameSlot()
     private val presentationExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val presentationDrainScheduled = AtomicBoolean(false)
