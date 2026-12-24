@@ -269,7 +269,7 @@ bool hasDeviceExtension(VkPhysicalDevice physical,const char* name) {
 }
 
 bool ensureBuffer(Runtime* r,Buffer* b,VkDeviceSize needed,VkBufferUsageFlags extraUsage);
-bool flush(Runtime* r,Buffer& b);
+bool flush(Runtime* r,Buffer& b,std::string* errorOut=nullptr);
 
 void destroyPresentationFrameResources(Runtime* r) {
     if(!r || !r->device) return;
@@ -722,7 +722,7 @@ bool createBuffer(Runtime* r,Buffer* b,VkDeviceSize size,VkBufferUsageFlags extr
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.size=size; bi.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|extraUsage; bi.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
     VkResult vr=vkCreateBuffer(r->device,&bi,nullptr,&b->handle);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateBuffer",vr);return false;}
+    if(vr!=VK_SUCCESS){error=vkError("vkCreateBuffer",vr);return false;}
     VkMemoryRequirements req{}; vkGetBufferMemoryRequirements(r->device,b->handle,&req);
     uint32_t selected=UINT32_MAX; int best=-1;
     for(uint32_t i=0;i<r->memory.memoryTypeCount;i++){
@@ -732,18 +732,18 @@ bool createBuffer(Runtime* r,Buffer* b,VkDeviceSize size,VkBufferUsageFlags extr
         int score=(f&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT?100:0)+(f&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT?10:0);
         if(score>best){best=score;selected=i;}
     }
-    if(selected==UINT32_MAX){r->error="No host-visible Vulkan memory type";return false;}
+    if(selected==UINT32_MAX){error="No host-visible Vulkan memory type";return false;}
     VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     ai.allocationSize=req.size; ai.memoryTypeIndex=selected;
     vr=vkAllocateMemory(r->device,&ai,nullptr,&b->memory);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkAllocateMemory",vr);return false;}
+    if(vr!=VK_SUCCESS){error=vkError("vkAllocateMemory",vr);return false;}
     b->allocation=req.size; b->size=size;
     auto flags=r->memory.memoryTypes[selected].propertyFlags;
     b->coherent=(flags&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)!=0;
     vr=vkBindBufferMemory(r->device,b->handle,b->memory,0);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkBindBufferMemory",vr);return false;}
+    if(vr!=VK_SUCCESS){error=vkError("vkBindBufferMemory",vr);return false;}
     vr=vkMapMemory(r->device,b->memory,0,VK_WHOLE_SIZE,0,&b->mapped);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkMapMemory",vr);return false;}
+    if(vr!=VK_SUCCESS){error=vkError("vkMapMemory",vr);return false;}
     return true;
 }
 bool ensureBuffer(Runtime* r,Buffer* b,VkDeviceSize needed,VkBufferUsageFlags extraUsage=0,std::string* errorOut=nullptr) {
@@ -1127,14 +1127,14 @@ bool flush(Runtime* r,Buffer& b,std::string* errorOut=nullptr) {
     if(b.coherent)return true;
     VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE}; range.memory=b.memory; range.offset=0; range.size=VK_WHOLE_SIZE;
     VkResult vr=vkFlushMappedMemoryRanges(r->device,1,&range);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkFlushMappedMemoryRanges",vr);return false;} return true;
+    if(vr!=VK_SUCCESS){error=vkError("vkFlushMappedMemoryRanges",vr);return false;} return true;
 }
 bool invalidate(Runtime* r,Buffer& b,std::string* errorOut=nullptr) {
     std::string& error=errorOut?*errorOut:r->error;
     if(b.coherent)return true;
     VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE}; range.memory=b.memory; range.offset=0; range.size=VK_WHOLE_SIZE;
     VkResult vr=vkInvalidateMappedMemoryRanges(r->device,1,&range);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkInvalidateMappedMemoryRanges",vr);return false;} return true;
+    if(vr!=VK_SUCCESS){error=vkError("vkInvalidateMappedMemoryRanges",vr);return false;} return true;
 }
 struct GmcHalfParams { int32_t width,height,rowStride,pixelStride,halfWidth,halfHeight,dstOffset; };
 struct GmcCornerParams { int32_t width,height,stride,srcOffset; };
@@ -1152,8 +1152,7 @@ static_assert(sizeof(GmcHalfParams)==28 && sizeof(GmcCornerParams)==16 && sizeof
 
 bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     int width,int height,int rowStride,int pixelStride,JNIEnv* env,int* selectedCount,jfloatArray flowOutput) {
-    if(!initGmc(r))return false;
-    r->error.clear();
+    r->gmcError.clear();
     const auto hostStart=std::chrono::steady_clock::now();
     auto hostBuffersReady=hostStart, hostInputReady=hostStart, hostDescriptorsReady=hostStart;
     auto hostCommandStart=hostStart, hostCommandEnded=hostStart;
@@ -1162,14 +1161,14 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     if(!luma||width<6||height<6||(pixelStride!=1&&pixelStride!=2)||
        uint64_t(width)*uint64_t(pixelStride)>uint64_t(rowStride)||halfWidth<3||halfHeight<3||
        uint64_t(halfWidth)*uint64_t(halfHeight)>2000000ull) {
-        r->error="Invalid GMC luma dimensions or frame exceeds 2M half-resolution pixels"; return false;
+        r->gmcError="Invalid GMC luma dimensions or frame exceeds 2M half-resolution pixels"; return false;
     }
     const size_t required=size_t(height-1)*size_t(rowStride)+size_t(width-1)*size_t(pixelStride)+1u;
     const size_t copyBytes=pixelStride==2?size_t(height)*size_t(rowStride):required;
     if(inputBytes<required||copyBytes>inputBytes||copyBytes>UINT32_MAX){
-        r->error="GMC luma plane bounds or allocation overflow";return false;
+        r->gmcError="GMC luma plane bounds or allocation overflow";return false;
     }
-    if(!flowOutput||env->GetArrayLength(flowOutput)<2000){r->error="GMC flow output must contain at least 2000 floats";return false;}
+    if(!flowOutput||env->GetArrayLength(flowOutput)<2000){r->gmcError="GMC flow output must contain at least 2000 floats";return false;}
 
     int widths[4]={halfWidth,0,0,0},heights[4]={halfHeight,0,0,0},offsets[4]={0,0,0,0};
     int levels=1;
@@ -1181,23 +1180,23 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     }
     size_t totalPixels=0;
     for(int i=0;i<levels;i++){
-        if(totalPixels>INT32_MAX){r->error="GMC pyramid offset overflow";return false;}
+        if(totalPixels>INT32_MAX){r->gmcError="GMC pyramid offset overflow";return false;}
         offsets[i]=static_cast<int>(totalPixels);
         totalPixels+=size_t(widths[i])*size_t(heights[i]);
     }
-    if(totalPixels>SIZE_MAX/sizeof(uint32_t)){r->error="GMC pyramid allocation overflow";return false;}
+    if(totalPixels>SIZE_MAX/sizeof(uint32_t)){r->gmcError="GMC pyramid allocation overflow";return false;}
     const size_t pixels=size_t(halfWidth)*size_t(halfHeight);
     const int previousSlot=r->gmcPreviousSlot;
     const int slot=previousSlot<0?0:1-previousSlot;
-    if(!ensureBuffer(r,&r->gmcLuma,copyBytes)||
-       !ensureBuffer(r,&r->gmcScores,pixels*sizeof(uint32_t))||
-       !ensureBuffer(r,&r->gmcMaximum,sizeof(uint32_t))||
-       !ensureBuffer(r,&r->gmcCandidates,32768u*sizeof(uint32_t)*2u,VK_BUFFER_USAGE_TRANSFER_DST_BIT)||
-       !ensureBuffer(r,&r->gmcCandidateCount,sizeof(uint32_t),VK_BUFFER_USAGE_TRANSFER_DST_BIT)||
-       !ensureBuffer(r,&r->gmcPyramid[slot],((totalPixels+3u)&~size_t(3u))*sizeof(uint32_t))||
-       !ensureBuffer(r,&r->gmcGradients[slot],totalPixels*sizeof(uint32_t))||
-       !ensureBuffer(r,&r->gmcPoints[slot],128u*2u*sizeof(float))||
-       !ensureBuffer(r,&r->gmcFlow,400u*9u*sizeof(float),VK_BUFFER_USAGE_TRANSFER_DST_BIT))return false;
+    if(!ensureBuffer(r,&r->gmcLuma,copyBytes,0,&r->gmcError)||
+       !ensureBuffer(r,&r->gmcScores,pixels*sizeof(uint32_t),0,&r->gmcError)||
+       !ensureBuffer(r,&r->gmcMaximum,sizeof(uint32_t),0,&r->gmcError)||
+       !ensureBuffer(r,&r->gmcCandidates,32768u*sizeof(uint32_t)*2u,VK_BUFFER_USAGE_TRANSFER_DST_BIT,&r->gmcError)||
+       !ensureBuffer(r,&r->gmcCandidateCount,sizeof(uint32_t),VK_BUFFER_USAGE_TRANSFER_DST_BIT,&r->gmcError)||
+       !ensureBuffer(r,&r->gmcPyramid[slot],((totalPixels+3u)&~size_t(3u))*sizeof(uint32_t),0,&r->gmcError)||
+       !ensureBuffer(r,&r->gmcGradients[slot],totalPixels*sizeof(uint32_t),0,&r->gmcError)||
+       !ensureBuffer(r,&r->gmcPoints[slot],128u*2u*sizeof(float),0,&r->gmcError)||
+       !ensureBuffer(r,&r->gmcFlow,400u*9u*sizeof(float),VK_BUFFER_USAGE_TRANSFER_DST_BIT,&r->gmcError))return false;
     hostBuffersReady=std::chrono::steady_clock::now();
 
     const char* lkSkipReason = !flowOutput ? "flow_output_missing" :
@@ -1214,12 +1213,12 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
                 runLk=false; lkSkipReason="pyramid_dimensions_changed";
             }
         }
-        if(runLk&&!ensureBuffer(r,&r->gmcPoints[previousSlot],128u*2u*sizeof(float)))return false;
+        if(runLk&&!ensureBuffer(r,&r->gmcPoints[previousSlot],128u*2u*sizeof(float),0,&r->gmcError))return false;
     }
 
     std::memcpy(r->gmcLuma.mapped,luma,copyBytes);
     *static_cast<uint32_t*>(r->gmcMaximum.mapped)=0u;
-    if(!flush(r,r->gmcLuma)||!flush(r,r->gmcMaximum))return false;
+    if(!flush(r,r->gmcLuma,&r->gmcError)||!flush(r,r->gmcMaximum,&r->gmcError))return false;
     hostInputReady=std::chrono::steady_clock::now();
 
     Buffer& pyramid=r->gmcPyramid[slot];
@@ -1263,15 +1262,15 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     hostDescriptorsReady=std::chrono::steady_clock::now();
 
     VkResult vr=vkWaitForFences(r->device,1,&r->gmcFence,VK_TRUE,UINT64_MAX);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkWaitForFences(GMC)",vr);return false;}
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkWaitForFences(GMC)",vr);return false;}
     vr=vkResetFences(r->device,1,&r->gmcFence);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkResetFences(GMC)",vr);return false;}
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkResetFences(GMC)",vr);return false;}
     vr=vkResetCommandBuffer(r->gmcCommand,0);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkResetCommandBuffer(GMC)",vr);return false;}
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkResetCommandBuffer(GMC)",vr);return false;}
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     vr=vkBeginCommandBuffer(r->gmcCommand,&begin);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkBeginCommandBuffer(GMC)",vr);return false;}
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkBeginCommandBuffer(GMC)",vr);return false;}
     hostCommandStart=std::chrono::steady_clock::now();
 
     VkBufferMemoryBarrier hostBarriers[2]{};
@@ -1518,16 +1517,16 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     hostRead.buffer=r->gmcFlow.handle; hostRead.offset=0; hostRead.size=r->gmcFlow.size;
     if(runLk) vkCmdPipelineBarrier(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,1,&hostRead,0,nullptr);
     vr=vkEndCommandBuffer(r->gmcCommand);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkEndCommandBuffer(GMC)",vr);return false;}
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkEndCommandBuffer(GMC)",vr);return false;}
     hostCommandEnded=std::chrono::steady_clock::now();
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO}; submit.commandBufferCount=1; submit.pCommandBuffers=&r->gmcCommand;
     {
         std::lock_guard<std::mutex> queueLock(r->queueSubmitMutex);
         vr=vkQueueSubmit(r->queue,1,&submit,r->gmcFence);
     }
-    if(vr!=VK_SUCCESS){r->error=vkError("vkQueueSubmit(GMC)",vr);return false;}
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkQueueSubmit(GMC)",vr);return false;}
     vr=vkWaitForFences(r->device,1,&r->gmcFence,VK_TRUE,UINT64_MAX);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkWaitForFences(GMC compute)",vr);return false;}
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkWaitForFences(GMC compute)",vr);return false;}
     hostFenceSignaled=std::chrono::steady_clock::now();
     if(r->gmcTimestampPool){
         uint64_t timestamps[9]{};
@@ -1574,7 +1573,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
            << ",total:" << hostMs(hostStart,hostQueryReadback);
       r->lastGmcGpuTimings += host.str();
     }
-    if(runLk&&!invalidate(r,r->gmcFlow))return false;
+    if(runLk&&!invalidate(r,r->gmcFlow,&r->gmcError))return false;
     int validFlowCount=0;
     std::array<jfloat,3600> flowValues{};
     if(runLk){
