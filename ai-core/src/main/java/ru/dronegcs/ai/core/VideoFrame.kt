@@ -19,7 +19,7 @@ interface VideoFrame : AutoCloseable {
     val receivedAtNs: Long get() = 0L
     /** Clockwise rotation needed to display the source frame upright. */
     val rotationDegrees: Int get() = 0
-    /** 0 = BT.601, 1 = BT.709; unknown sources retain the documented BT.601 fallback. */
+    /** 0 = BT.601, 1 = BT.709, 2 = source standard/transfer unsupported by the SDR shader. */
     val colorStandard: Int get() = 0
     /** True for full-range YCbCr; false for limited range. */
     val fullRange: Boolean get() = false
