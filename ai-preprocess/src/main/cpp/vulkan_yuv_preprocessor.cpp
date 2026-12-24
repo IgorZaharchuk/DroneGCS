@@ -3177,6 +3177,7 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
         const std::string report="FAIL | "+vkError("vkAcquireNextImageKHR(video)",vr);
         invalidatePresentationSwapchain(r); return report;
     }
+    const bool acquireSuboptimal=vr==VK_SUBOPTIMAL_KHR;
     if(imageIndex>=r->presentationFrames.size()) {
         invalidatePresentationSwapchain(r); return "FAIL | Acquired swapchain image index is out of range";
     }
@@ -3273,7 +3274,7 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
         std::lock_guard<std::mutex> queueLock(r->queueSubmitMutex);
         vr=vkQueuePresentKHR(presentQueue,&presentInfo);
     }
-    if(vr==VK_ERROR_OUT_OF_DATE_KHR || vr==VK_SUBOPTIMAL_KHR) {
+    if(vr==VK_ERROR_OUT_OF_DATE_KHR || vr==VK_SUBOPTIMAL_KHR || acquireSuboptimal) {
         invalidatePresentationSwapchain(r); return "RECREATE_REQUIRED | Swapchain needs recreation";
     }
     if(vr==VK_ERROR_SURFACE_LOST_KHR) {
@@ -3372,6 +3373,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePresentClearFrame(JNI
         invalidatePresentationSwapchain(r);
         return env->NewStringUTF(report.c_str());
     }
+    const bool acquireSuboptimal=vr==VK_SUBOPTIMAL_KHR;
     if(imageIndex>=r->presentationFrames.size()) {
         invalidatePresentationSwapchain(r);
         return env->NewStringUTF("FAIL | Acquired swapchain image index is out of range");
@@ -3441,7 +3443,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePresentClearFrame(JNI
         std::lock_guard<std::mutex> queueLock(r->queueSubmitMutex);
         vr=vkQueuePresentKHR(presentQueue,&presentInfo);
     }
-    if(vr==VK_ERROR_OUT_OF_DATE_KHR || vr==VK_SUBOPTIMAL_KHR) {
+    if(vr==VK_ERROR_OUT_OF_DATE_KHR || vr==VK_SUBOPTIMAL_KHR || acquireSuboptimal) {
         invalidatePresentationSwapchain(r);
         return env->NewStringUTF("RECREATE_REQUIRED | Swapchain needs recreation");
     }
