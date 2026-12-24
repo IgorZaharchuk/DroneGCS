@@ -249,3 +249,43 @@ Add cross-domain tests for:
 - shutdown with GPU, HTP and I/O operations outstanding.
 
 Do not implement all future subsystems in this PR. This change establishes the extension contracts and safety boundaries; concrete segmentation, obstacle-avoidance and MAVLink feature implementations remain separate work items with their own validation.
+
+
+## Scheduler overhead budget and self-observability
+
+The worker runtime is part of the latency-critical product path and must not become a bottleneck. More workers, abstractions or queue hops are not automatically improvements. Every scheduling boundary must justify its cost with measured end-to-end benefit.
+
+### Runtime design constraints
+
+- Use a small, fixed set of long-lived workers per execution domain; never create a thread, coroutine dispatcher or executor task per frame as a default strategy.
+- Use bounded preallocated queues/rings and reusable task envelopes. Avoid per-frame object graphs, large payload copies, blocking allocation and unbounded coroutine/channel buffering.
+- Pass frame data and large outputs by owned buffer lease/handle, not by copying payloads between workers. Keep metadata messages compact and immutable.
+- Keep scheduling decisions local to the relevant queue/domain. No global scheduler mutex on the frame hot path and no single global FIFO.
+- Use event-driven wakeups (condition variables/semaphores/platform primitives); no busy polling or spin loops in idle workers.
+- Resolve dependency completion by direct continuation/enqueue or bounded ready queues, not by repeatedly scanning all tasks.
+- Never hold scheduler/resource locks while waiting for GPU fences, HTP completion, file I/O, network I/O or MAVLink acknowledgements.
+- Avoid excessive queue hops: fuse tiny adjacent CPU operations when a separate stage adds more overhead than overlap benefit. Keep stages separate when they enable real overlap, isolation or independent cadence.
+- Worker count and queue depth are measured configuration, not assumptions. Do not oversubscribe Snapdragon CPU cores or starve Android/MediaCodec/USB/UI threads.
+- Backpressure must be explicit. Drop/replace stale not-yet-started best-effort work at defined boundaries; do not silently discard ordered tracker, control or protocol state transitions.
+
+### Performance budget and acceptance
+
+Instrument scheduler overhead separately from task execution:
+- enqueue-to-start wait, dispatch/continuation cost, dependency-ready delay and wakeup latency;
+- queue depth/high-water mark, rejected/replaced/expired tasks and worker idle/busy ratio;
+- lock wait/hold time and resource-lease wait;
+- context-switch/CPU utilization where available;
+- per-stage execution time and end-to-end capture/measurement-to-result age.
+
+Measure instrumentation overhead itself; production tracing should use low-cost counters/rolling aggregates, with detailed traces sampled or enabled for diagnostics.
+
+Before adding a worker or queue boundary, compare the same workload with and without that boundary. Accept it only when end-to-end p50/p95 age, sustainable throughput, isolation or deadline reliability improves enough to justify its CPU/memory/synchronization cost. A lower isolated stage time is insufficient.
+
+Initial engineering guardrails (to be confirmed or tightened from device baseline, not treated as achieved results):
+- scheduler bookkeeping and handoff should remain below 1 ms p95 per frame/task-chain on the Fold 7 under representative load;
+- no steady-state busy-waiting;
+- no unbounded queue growth or per-frame thread creation;
+- scheduler overhead should consume only a small fraction of one CPU core at target operating cadence;
+- no material regression in capture-to-result p50/p95 age, tracking continuity, MAVLink heartbeat/command latency or thermal behavior.
+
+If a proposed abstraction cannot meet its budget, simplify it, fuse stages or remove the extra handoff. The scheduler must optimize useful work, not maximize worker count or architectural complexity.
