@@ -2511,3 +2511,22 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - CI/build: не запускались.
 - Физическая проверка Galaxy Z Fold 7: отложена до готовности всех четырёх источников на Vulkan.
 - PR #22 остаётся Draft/unmerged; `main` не изменён.
+
+
+## 2026-12-24 — Согласование Vulkan roadmap с решением о раннем удалении GLES
+
+**Branch:** `feature/unified-vulkan-video`, PR #22 Draft; `main` unchanged.
+
+- Обновлён `docs/unified-vulkan-video.md` (commit `ece4e45221113f4f334ffabd9d957ccb0819a6ae`): удалено противоречивое требование сохранять GLES до готовности Vulkan.
+- Зафиксировано, что GLES/GLSurfaceView и CameraX PreviewView не являются fallback и могут быть удалены заранее; временное отсутствие изображения допустимо.
+- Исправлен порядок реализации: сначала подключить Android Surface и полноценный acquire/submit/present к production Vulkan device, затем общий frame graph и миграция MediaCodec, CameraX, UVC YUYV и UVC MJPEG.
+- Добавлен актуальный аудит: production runtime уже включает Android surface extensions, swapchain extension и резервирует до двух COMPUTE+GRAPHICS очередей, но пока не создаёт Surface/swapchain и не выполняет acquire/render/present. Отдельный probe по-прежнему создаёт собственные instance/device и не является renderer.
+- Уточнено, что router/leases уже существуют, однако общей Vulkan display+AI frame graph ещё нет; UVC MJPEG decode также не реализован.
+- Следующий технический шаг — определить lifecycle production Surface в реальном UI и передать его в тот же Vulkan runtime до его инициализации; проверить present support выбранного queue family для конкретного Surface. Нельзя считать заранее выбранную graphics+compute очередь автоматически present-capable.
+- Не заявлять zero-copy: bounded staging/upload остаётся допустимым первым путём.
+
+### Validation
+- Implemented: только документация и аудит; runtime код этим коммитом не менялся.
+- CI/build: не запускались.
+- Physical Galaxy Z Fold 7 verification: не выполнялась и остаётся отложенной до миграции всех четырёх источников.
+- PR #22 остаётся Draft/unmerged; `main` не изменён.
