@@ -52,6 +52,60 @@ class LatestFrameProcessorTest {
     }
 
     @Test
+    fun carriesRouterSequenceThroughClassicInferenceResult() {
+        val completed = CountDownLatch(1)
+        val sequence = AtomicReference<Long>()
+        val detector = object : Detector {
+            override val backendName = "sequence-test"
+            override fun initialize() = Unit
+            override fun detect(frame: VideoFrame) =
+                InferenceResult(frame.timestampNs, 1L, 2L, emptyList())
+            override fun close() = Unit
+        }
+        val processor = LatestFrameProcessor(
+            detector = detector,
+            onResult = { result ->
+                sequence.set(result.frameSequenceNumber)
+                completed.countDown()
+            },
+        )
+        val router = VideoFrameRouter()
+        val subscription = router.subscribe(processor::submit)
+
+        router.publish(FakeFrame(123L))
+
+        assertTrue(completed.await(2, TimeUnit.SECONDS))
+        assertEquals(1L, sequence.get())
+        subscription.close()
+        router.close()
+        processor.close()
+    }
+
+    @Test
+    fun rejectsDetectorResultWithMismatchedFrameTimestamp() {
+        val failed = CountDownLatch(1)
+        val resultDelivered = java.util.concurrent.atomic.AtomicBoolean(false)
+        val detector = object : Detector {
+            override val backendName = "timestamp-test"
+            override fun initialize() = Unit
+            override fun detect(frame: VideoFrame) =
+                InferenceResult(frame.timestampNs + 1L, 1L, 2L, emptyList())
+            override fun close() = Unit
+        }
+        val processor = LatestFrameProcessor(
+            detector = detector,
+            onResult = { resultDelivered.set(true) },
+            onError = { failed.countDown() },
+        )
+
+        processor.submit(FakeFrame(456L))
+
+        assertTrue(failed.await(2, TimeUnit.SECONDS))
+        assertTrue(!resultDelivered.get())
+        processor.close()
+    }
+
+    @Test
     fun appliesNeuralInferenceGateOnlyToCadencedDetectors() {
         val flags = Collections.synchronizedList(mutableListOf<Boolean>())
         val firstResult = CountDownLatch(1)
