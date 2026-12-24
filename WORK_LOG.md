@@ -2419,3 +2419,19 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - CI/build: Android CI для актуальной серии изменений ещё выполняется/ожидает; успешная сборка и прохождение unit tests пока не подтверждены.
 - Physical Galaxy Z Fold 7 verification: не выполнялась по согласованному условию — только после полной миграции всех источников.
 - PR #22 остаётся Draft/unmerged; main не изменён.
+
+
+## 2026-12-24 — Fix UVC AI report compile failure
+
+**Branch:** `feature/unified-vulkan-video`, PR #22 Draft; `main` unchanged.
+
+- CI run #1566 (`51653528203`), HEAD `706ca1c01d711456edae4bf73e49e3371238ed45`: AI core, preprocessing and YOLO unit-test step passed; Release APK build failed at `:testlab:compileReleaseKotlin`.
+- Exact compiler errors in `UvcCaptureHostActivity.kt:1150`: an accidental concatenation assigned `latestAiReport` and then referenced an undeclared `overlayState`, producing unresolved-reference and syntax errors.
+- Fixed the UI result callback to assign `latestAiReport = text` and then update `aiStatsText.text` once. No overlay state is fabricated or appended.
+- Fix committed as `112ec3ae5254f51b1b0ba222a1c3c1c58cd8336f`.
+
+### Validation
+- Implemented: Kotlin source fix committed.
+- CI: run #1566 remains failed for the previous commit; a fresh run for this fix is required. No successful APK build is claimed yet.
+- Physical Galaxy Z Fold 7 verification: not performed; remains deferred until all video sources use the unified Vulkan path.
+- PR #22 remains Draft/unmerged; `main` unchanged.
