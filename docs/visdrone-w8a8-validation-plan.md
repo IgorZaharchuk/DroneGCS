@@ -50,7 +50,7 @@ The quantized exporter must:
 - Preserve both outputs: raw detections `[1,14,21504]` for 1024 and spatial stride-8 NCHW P3. Verify output semantics/order against the FP32 graph using deterministic inputs.
 - Explicitly record whether the model input and both outputs are float or quantized. Do not infer W8A8 from an INT8 filename or weight dtype alone.
 - Reject unsupported, missing, per-axis or per-tensor quantization metadata rather than silently assuming scale/zero-point values.
-- Preserve the existing RGB NCHW input range and YUYV/YUV preprocessing parity. If the HTP graph accepts float input while quantizing internal ops, document that exact contract; if it requires INT8 input, implement and test the exact quantize/dequantize boundary without adding Bitmap/NV21 copies.
+- Preserve the existing RGB NCHW input range and YUYV/YUV preprocessing parity. If the HTP graph accepts float input while quantizing internal ops, document that exact contract; if it requires INT8 input, implement and test the exact quantize/dequantize boundary without adding Bitmap or intermediate image copies.
 
 The manifest must include at least: profile ID, input size, source checkpoint SHA-256, model SHA-256, calibration manifest SHA-256, toolchain versions, input tensor contract, detection tensor contract, P3 tensor contract, quantization metadata, and export timestamp.
 
@@ -60,7 +60,7 @@ The manifest must include at least: profile ID, input size, source checkpoint SH
 - Capture the delegate/partition diagnostic that proves the intended graph operations are delegated to HTP. Record unsupported operations and partition boundaries; do not accept a model merely because session initialization returned success.
 - For every measured inference, record backend identity, HTP execution status, delegate partition evidence, model SHA-256 and profile ID.
 - A CPU execution or CPU partition used for model inference is a FAIL. Vulkan preprocessing/GMC and the Rust tracker remain separate stages and are not HTP inference.
-- Preserve the active path: YUYV or CameraX YUV → Vulkan preprocessing/GMC → HTP → decode/NMS → P3 sampling → shared Rust tracker. No Bitmap, NV21 detour, CPU model inference or Production-only fork.
+- Preserve the active path: YUYV or CameraX YUV → Vulkan preprocessing/GMC → HTP → decode/NMS → P3 sampling → shared Rust tracker. No Bitmap conversion, CPU model inference or Production-only fork.
 
 ## Paired quality evaluation
 
