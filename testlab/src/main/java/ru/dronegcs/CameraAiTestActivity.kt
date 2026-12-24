@@ -419,7 +419,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                     val packed = planes[0]
                                     VulkanYuvPreprocessor.presentYuyvFrame(
                                         packed.buffer,packed.buffer.position(),packed.buffer.limit(),packed.rowStride,
-                                        frame.width,frame.height,resolvePresentationRotation(frame),
+                                        frame.width,frame.height,frame.rotationDegrees,
                                         frame.colorStandard,frame.fullRange,
                                     )
                                 } else "FAIL | YUYV frame must contain one packed plane"
@@ -688,7 +688,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 }
             },
             onError = { error ->
-                AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_ai_stopped", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
+                AppFileLogger.log(this@CameraAiTestActivity, "${activeSourceId()}_ai_stopped", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
                 runOnUiThread {
                     detectionOverlay.setDetections(emptyList(), 0, 0, 0)
                     statusView.text = "${activeSourceLabel()} VisDrone / HTP / Vulkan stopped: ${error.message}\nRestart the capture source to reinitialize the same hardware path."
