@@ -2141,3 +2141,95 @@ Validation:
 - Implemented: committed to PR #18 feature branch; `main` unchanged, PR #18 remains Draft/unmerged.
 - CI passed: pending a new Actions run for the latest head.
 - Physical-device verified: no; repeat the same intersection video test on Fold 7 and compare `detector_forced`, `detector_skips`, and actual detector FPS.
+
+## 2026-12-24 — unify USB detection overlay presentation (in progress)
+
+Implemented on `feature/unified-capture-diagnostics`:
+- USB detection badges now use the same canonical category pictograms and track-ID presentation as the camera/video overlay.
+- Source-class labels and confidence remain available in diagnostics rather than being painted over the live preview.
+- No model, class mapping, inference cadence, GMC, tracker, or frame-format path was changed.
+
+Validation:
+- Implemented: yes, USB overlay renderer updated.
+- CI passed: not yet checked for this branch commit.
+- Physical-device verified: no.
+- Remaining in this workstream: consolidate source-specific and common diagnostics into one panel, and route USB frames/results through the Activity-owned shared AI pipeline.
+
+
+## 2026-12-24 — shared capture pipeline and unified diagnostics follow-up
+
+Additional implementation:
+- USB permission, disconnect, and format-retry states are forwarded into the shared panel's USB source section; the existing Retry action remains available.
+- The common diagnostics content is scrollable so common and source-specific details remain on the same screen without covering the entire preview.
+- Source labels in AI lifecycle/result logging now distinguish `usb_uvc`, `phone_camera`, and `video_file`.
+- USB capture FPS is counted at the Activity bridge, and the common pipeline's cadence gate remains the only gate before submission.
+
+Validation:
+- Implemented: yes, source changes committed.
+- CI passed: pending.
+- Physical-device verified: no.
+
+## 2026-12-24 — unified Test Lab capture screen and Activity-owned AI pipeline
+
+Implemented on `feature/unified-capture-diagnostics`:
+- USB UVC fragment is now a source adapter: it owns USB permission/capture lifecycle, bounded YUYV buffer copies, and USB-specific capture telemetry only.
+- Removed the fragment-owned `VisDroneDetector`, `SharedAiPipeline`, cadence controller, detection overlay, and diagnostics panel.
+- Raw YUYV frames are submitted to `CameraAiTestActivity`'s single `SharedAiPipeline`; that same pipeline instance is used by CameraX and video-file sources on the active screen.
+- The Activity-owned cadence gate is the only AI admission gate for all three sources. Rejected USB frames are closed immediately; accepted frames are transferred to the shared processor.
+- The Activity's single detection overlay now renders USB, CameraX, and video results. USB uses stretch-to-preview mapping because the UVC preview is configured to fill the complete preview bounds with aspect-ratio adjustment disabled.
+- The single diagnostics panel now has common AI/runtime metrics plus a source section. USB reports device VID/PID, transport/negotiated mode, resolution, capture FPS, frame intervals/gaps, callback overhead, CPU and battery temperature, and buffer/gate counts. CameraX reports negotiated preview/analysis mode and Camera2 sensor metadata. Video reports file name, MediaCodec YUV path, PTS, decoder progress, playback position, cadence skips, and stale drops.
+- USB permission/disconnect/format-retry state is forwarded to the source section; the existing Retry action is retained. The common panel also owns model import, source switching, and diagnostics copy.
+- `frameProcessor` is volatile because the USB callback thread, CameraX analyzer, and video decoder executor read the Activity-owned reference.
+- Common AI result and lifecycle logs now use source IDs `usb_uvc`, `phone_camera`, and `video_file`; USB capture count is recorded independently from AI admission/submission.
+
+Validation:
+- Implemented: committed to PR #20 branch; static source inspection confirms one `SharedAiPipeline` construction site in `CameraAiTestActivity`, no USB-fragment pipeline construction, one visible diagnostics panel, and one visible detection overlay.
+- CI passed: no GitHub Actions run or check-run exists for the latest head; no CI pass is claimed.
+- Build: not run locally; this environment could not resolve github.com to clone the repository.
+- Physical-device verified: no. Fold 7 test is still required for USB frame delivery, overlay alignment, panel updates, USB reconnect/retry, and thermal/runtime stability.
+
+Lifecycle and final source-section refinements:
+- USB capture callbacks are detached before the Activity resets/closes the shared pipeline on UVC fragment teardown.
+- USB detach/reconnect recreates the Activity-owned pipeline after close completion so tracker history from the disconnected stream is not silently carried into a new USB session.
+- Activity shutdown marks the source inactive and removes the UVC fragment before closing the shared pipeline, avoiding a callback/close race.
+- CameraX source metadata is refreshed in the source section as live capture results arrive; video source diagnostics include decoder progress and current PTS/playback position.
+- USB capture callback count is sampled before buffer acquisition, so capture FPS is not understated when a bounded buffer slot is unavailable.
+
+Validation remains:
+- CI: no workflow/check-run exists for the current PR head; not passed.
+- Build: not run locally because GitHub could not be resolved from this environment.
+- Fold 7: not tested.
+
+## 2026-12-24 — PR #20 CI compile failure and correction
+
+GitHub Actions run 1510 failed in `:testlab:compileReleaseKotlin` with these source errors:
+- `CameraAiTestActivity.kt:281`: missing `android.widget.ScrollView` import.
+- `UvcCaptureHostActivity.kt:545-549`: missing declarations for the USB source timestamp diagnostics state (`invalidSourceTimestampCount`, `nonMonotonicSourceTimestampCount`, `lastSourceTimestampNs`).
+
+Corrections committed to the same PR branch:
+- Added the ScrollView import used by the unified diagnostics panel.
+- Added atomic counters and timestamp state to the UVC capture fragment; this is diagnostics-only and does not alter frame admission or inference cadence.
+
+The next CI run must confirm the fix; no successful build is claimed yet.
+
+
+## 2026-12-24 — restore strict source-specific diagnostics separation (PR #20)
+
+Implemented on `feature/unified-capture-diagnostics`:
+- The common AI panel no longer displays source-only capture FPS, sensor/analyzer timing, video PTS/decode timing, Camera2 metadata, or source mode labels. Those belong to the active source section.
+- USB raw YUYV callback now increments the Activity capture counter used by common FPS sampling; the old preview-data callback is not the active Test Lab raw-AI path.
+- CameraX capture mode and Camera2 sensor metadata remain in the CameraX section only. Video decoder/PTS/playback data remain in the video-file section only. USB UVC transport, frame cadence, callback, and USB device data remain in the USB section only.
+- Common AI FPS sampling now primes its counter/time baseline on the first result, avoiding a misleading first sample calculated over the Activity uptime.
+- Uninitialized pipeline counters are no longer rendered as real zero values; they show `initializing` until a processor exists.
+
+Validation:
+- Implemented: committed to PR #20 branch; source-level changes only.
+- CI/build: pending a new GitHub Actions run; no build pass claimed.
+- Physical-device verification: not performed; Fold 7 USB, CameraX, and video source checks remain required.
+
+
+Follow-up correction:
+- The first-result FPS baseline and common frame-age fallback were tightened so every source uses its arrival timestamp when a hardware/PTS clock cannot be compared directly to the monotonic inference clock.
+- Common frame age renders an explicit unavailable marker only if the result has no arrival timestamp; it no longer prints floating-point `NaN`.
+- Final source-separation commit: `98cd2d1a1a89c57c58dced97c14fb508711f06d7`.
+- GitHub Actions lookup for this exact head returned no pull-request workflow runs. CI/build remains unverified; no success is claimed.
