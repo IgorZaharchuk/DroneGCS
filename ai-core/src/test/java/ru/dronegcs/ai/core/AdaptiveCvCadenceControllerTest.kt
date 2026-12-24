@@ -67,7 +67,7 @@ class AdaptiveCvCadenceControllerTest {
     }
 
     @Test
-    fun yoloCandidateWithoutTrackForcesImmediateReacquisition() {
+    fun unmatchedYoloCandidateDoesNotForceImmediateReacquisition() {
         val cadence = AdaptiveCvCadenceController()
         val carOnly = mapOf(0 to setOf(10L))
         cadence.onTrackingResult(1_000_000_000L, carOnly)
@@ -82,8 +82,9 @@ class AdaptiveCvCadenceControllerTest {
             detectorExecuted = true,
             yoloCandidateClassIds = setOf(0, 1),
         )
-        assertFalse(cadence.isStableTracking())
-        assertTrue(cadence.shouldRunDetector(3_100_000_000L))
+        assertTrue(cadence.isStableTracking())
+        assertFalse(cadence.shouldRunDetector(3_100_000_000L))
+        assertTrue(cadence.diagnosticsSnapshot(3_100_000_000L).contains("untracked_yolo_candidate_classes=1"))
     }
 
     @Test
