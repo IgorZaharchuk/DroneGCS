@@ -2,6 +2,14 @@ name: Android CI
 
 on:
   workflow_dispatch:
+  push:
+    branches: [feature/unified-vulkan-video]
+    paths:
+      - "ai-core/**"
+      - "ai-preprocess/**"
+      - "ai-backend-litert/**"
+      - "testlab/src/main/java/ru/dronegcs/CameraAiTestActivity.kt"
+      - ".github/workflows/android.yml"
 
 permissions:
   contents: read
