@@ -296,7 +296,7 @@ contents = """package com.jiangdg.uvc;
 
 import java.nio.ByteBuffer;
 
-/** Original UVC transport frame. The ByteBuffer is valid only during onFrame. */
+/** Decoded UVC frame. MJPEG transport is decoded to packed YUYV before onFrame; the ByteBuffer is callback-scoped. */
 public interface IRawFrameCallback {
     int FORMAT_YUYV = 0;
 
