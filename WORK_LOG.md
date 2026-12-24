@@ -2455,3 +2455,11 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - CI: не запускался для этой записи.
 - Физическая проверка Galaxy Z Fold 7: не выполнялась; по согласованному условию отложена до готовности всех четырёх источников на Vulkan.
 - PR #22 остаётся Draft/unmerged; `main` не изменён.
+
+### 2026-12-24 — Подготовка общего Vulkan runtime к presentation
+
+- Изменён production `vulkan_yuv_preprocessor.cpp`: Vulkan instance теперь запрашивает `VK_KHR_surface` и `VK_KHR_android_surface`; инициализация проверяет доступность расширений.
+- Выбор GPU/очереди ограничен семейством с `COMPUTE + GRAPHICS` и поддержкой `VK_KHR_swapchain`; расширение включается при создании того же `VkDevice`, который использует YUV/GMC.
+- Это только подготовительный шаг к единому runtime. Surface, проверка present support для конкретного Android Surface, swapchain и реальный вывод кадров ещё не подключены; старый qualify-only probe пока остаётся отдельным.
+- Следующий шаг: передать Surface в уже созданный runtime и создать swapchain на его instance/device; после этого удалить отдельное создание Vulkan instance/device из probe.
+- Реализация: commit `e220e667a2eb79e8a0fde1423b0d636417cbaccb`. CI и физическая проверка Fold 7 — не подтверждены.
