@@ -10,6 +10,7 @@ import ru.dronegcs.AppFileLogger
 import ru.dronegcs.ai.core.FramePlane
 import ru.dronegcs.ai.core.PixelFormat
 import ru.dronegcs.ai.core.VideoFrame
+import ru.dronegcs.ai.core.VideoColorMetadata
 import ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor
 import java.nio.ByteBuffer
 import android.provider.OpenableColumns
@@ -75,6 +76,9 @@ internal class VirtualVideoSource(
         AppFileLogger.log(appContext, "video_file_source_opened",
             "name=$sourceName; uri_scheme=${sourceUri.scheme ?: "unknown"}; width=$sourceWidth; height=$sourceHeight; " +
                 "mime=${format.getString(MediaFormat.KEY_MIME)}; rotation_degrees=$sourceRotationDegrees; fps=${frameRate ?: "n/a"}; " +
+                "color_standard=${VideoColorMetadata.fromMediaFormat(format).standard}; " +
+                "full_range=${VideoColorMetadata.fromMediaFormat(format).fullRange}; " +
+                "color_metadata=${VideoColorMetadata.fromMediaFormat(format).source}; " +
                 "duration_ms=${durationUs?.div(1000L) ?: "n/a"}; pixel_format=YUV_420_888; decoder=${decoder.name}")
     }
 
@@ -124,6 +128,8 @@ internal class VirtualVideoSource(
                                         "frame_id=$decodedFrames; pts_us=${info.presentationTimeUs}; " +
                                             "image_crop=${crop.left},${crop.top},${crop.right},${crop.bottom}; " +
                                             "size=${frame.width}x${frame.height}; format=YUV_420_888; " +
+                                            "color_standard=${frame.colorStandard}; full_range=${frame.fullRange}; " +
+                                            "color_metadata=${frame.colorMetadataSource}; " +
                                             "plane_strides=$planeStrides; " +
                                             "pts_delta_us=${if (lastOutputPtsUs >= 0L) info.presentationTimeUs - lastOutputPtsUs else -1L}; " +
                                             "y_direct=${planes[0].buffer.isDirect};u_direct=${planes[1].buffer.isDirect};v_direct=${planes[2].buffer.isDirect}; " +
@@ -183,12 +189,24 @@ internal class VirtualVideoSource(
         val v = copyPlane(image.planes[2], crop.left / 2, crop.top / 2, frameWidth / 2, frameHeight / 2)
         conversionWallNs += SystemClock.elapsedRealtimeNanos() - copyStartedNs
         val timestamp = presentationTimeUs * 1_000L
+        val dataspaceMetadata = VideoColorMetadata.fromAndroidDataSpace(
+            if (android.os.Build.VERSION.SDK_INT >= 33) image.dataSpace else 0,
+            "media_codec_dataspace_unavailable",
+        )
+        val colorMetadata = if (dataspaceMetadata.source == "media_codec_dataspace_unavailable") {
+            VideoColorMetadata.fromMediaFormat(format)
+        } else {
+            dataspaceMetadata
+        }
         return object : VideoFrame {
             override val width = frameWidth
             override val height = frameHeight
             override val pixelFormat = PixelFormat.YUV_420_888
             override val timestampNs = timestamp
             override val rotationDegrees = sourceRotationDegrees
+            override val colorStandard = colorMetadata.standard
+            override val fullRange = colorMetadata.fullRange
+            override val colorMetadataSource = colorMetadata.source
             override val receivedAtNs = SystemClock.elapsedRealtimeNanos()
             override val planes = listOf(
                 FramePlane(y, frameWidth, 1),
