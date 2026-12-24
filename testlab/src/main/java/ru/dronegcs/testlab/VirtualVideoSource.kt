@@ -30,6 +30,7 @@ internal class VirtualVideoSource(
     private val trackIndex: Int
     private val format: MediaFormat
     private var decoder: MediaCodec
+    private var decodedOutputFormat: MediaFormat? = null
     private var inputEos = false
     private var outputEos = false
     private var lastOutputPtsUs = -1L
@@ -106,7 +107,10 @@ internal class VirtualVideoSource(
             val outputIndex = decoder.dequeueOutputBuffer(info, 10_000)
             when {
                 outputIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> continue
-                outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> continue
+                outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                    decodedOutputFormat = decoder.outputFormat
+                    continue
+                }
                 outputIndex >= 0 -> {
                     var frame: VideoFrame? = null
                     try {
@@ -194,7 +198,7 @@ internal class VirtualVideoSource(
             "media_codec_dataspace_unavailable",
         )
         val colorMetadata = if (dataspaceMetadata.source == "media_codec_dataspace_unavailable") {
-            VideoColorMetadata.fromMediaFormat(format)
+            VideoColorMetadata.fromMediaFormat(decodedOutputFormat ?: format)
         } else {
             dataspaceMetadata
         }
@@ -300,6 +304,7 @@ internal class VirtualVideoSource(
         extractor.seekTo(startPositionUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
         inputEos = false
         outputEos = false
+        decodedOutputFormat = null
         decoder = createDecoder()
     }
 
