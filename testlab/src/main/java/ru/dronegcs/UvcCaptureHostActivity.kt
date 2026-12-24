@@ -615,7 +615,8 @@ class UvcCaptureFragment : CameraFragment() {
                 (activity as? UvcCaptureHostActivity)?.let {
                     AppFileLogger.log(it, "uvc_first_frame",
                         "size=${width}x${height}; transport_request=$requestedFormat; decoded_format=YUYV; " +
-                            "decode_path=libuvc_native_mjpeg_to_yuyv_when_mjpeg; bytes=$actualBytes")
+                            "decode_path=libuvc_native_mjpeg_to_yuyv_when_mjpeg; bytes=$actualBytes; " +
+                            "color_standard=BT601; full_range=false; color_metadata=uvc_dataspace_unavailable_bt601_limited_assumption")
                 }
                 updateStatus("UVC $requestedFormat transport active; native output YUYV; shared Vulkan display + AI path enabled")
                 mainHandler.post { if (isAdded) refreshSupportedModes() }
@@ -629,6 +630,7 @@ class UvcCaptureFragment : CameraFragment() {
                     AppFileLogger.log(
                         it, "uvc_capture_metrics",
                         "frames=$receivedCount; size=${width}x${height}; transport_request=$requestedFormat; decoded_format=YUYV; bytes=$actualBytes; " +
+                            "color_standard=BT601; full_range=false; color_metadata=uvc_dataspace_unavailable_bt601_limited_assumption; " +
                             "long_gaps=$longFrameGaps; worst_interval_ms=%.1f; callback_overhead_ms=%.2f".format(
                                 Locale.US, worstFrameIntervalMs, worstCallbackOverheadMs
                             )
