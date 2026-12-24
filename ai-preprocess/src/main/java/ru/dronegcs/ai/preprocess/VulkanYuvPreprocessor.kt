@@ -26,6 +26,48 @@ object VulkanYuvPreprocessor {
         if (NativeYuvPreprocessor.available) nativeDetachPresentationSurface()
     }
 
+    /**
+     * Uploads YUV_420_888 planes into the bounded native storage buffer and draws
+     * the frame through the production Vulkan swapchain. Plane positions/limits
+     * are explicit because JNI direct-buffer addresses point at buffer base.
+     */
+    fun presentYuv420Frame(
+        yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
+        uBuffer: ByteBuffer, uPosition: Int, uLimit: Int, uRowStride: Int, uPixelStride: Int,
+        vBuffer: ByteBuffer, vPosition: Int, vLimit: Int, vRowStride: Int, vPixelStride: Int,
+        width: Int, height: Int, colorStandard: Int = 0, fullRange: Boolean = false,
+    ): String = if (NativeYuvPreprocessor.available &&
+        listOf(yBuffer, uBuffer, vBuffer).all { it.isDirect }) {
+        nativePresentYuv420Frame(
+            yBuffer,yPosition,yLimit,yRowStride,yPixelStride,
+            uBuffer,uPosition,uLimit,uRowStride,uPixelStride,
+            vBuffer,vPosition,vLimit,vRowStride,vPixelStride,
+            width,height,colorStandard,if (fullRange) 1 else 0,
+        )
+    } else "UNAVAILABLE | Vulkan runtime or direct YUV420 buffers unavailable"
+
+    /** Uploads packed Y0-U-Y1-V bytes and draws the frame through the same Vulkan path. */
+    fun presentYuyvFrame(
+        input: ByteBuffer, position: Int, limit: Int, rowStride: Int,
+        width: Int, height: Int, colorStandard: Int = 0, fullRange: Boolean = false,
+    ): String = if (NativeYuvPreprocessor.available && input.isDirect) {
+        nativePresentYuyvFrame(
+            input,position,limit,rowStride,width,height,colorStandard,if (fullRange) 1 else 0,
+        )
+    } else "UNAVAILABLE | Vulkan runtime or direct YUYV buffer unavailable"
+
+    private external fun nativePresentYuv420Frame(
+        yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
+        uBuffer: ByteBuffer, uPosition: Int, uLimit: Int, uRowStride: Int, uPixelStride: Int,
+        vBuffer: ByteBuffer, vPosition: Int, vLimit: Int, vRowStride: Int, vPixelStride: Int,
+        width: Int, height: Int, colorStandard: Int, fullRange: Int,
+    ): String
+
+    private external fun nativePresentYuyvFrame(
+        input: ByteBuffer, position: Int, limit: Int, rowStride: Int,
+        width: Int, height: Int, colorStandard: Int, fullRange: Int,
+    ): String
+
     /** Exercises the production acquire -> clear-render -> submit -> present path. */
     fun presentClearFrame(): String =
         if (NativeYuvPreprocessor.available) nativePresentClearFrame()
