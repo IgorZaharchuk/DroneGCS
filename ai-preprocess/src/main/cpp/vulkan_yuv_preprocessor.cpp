@@ -95,6 +95,7 @@ struct Runtime {
     // Presentation has independent command/swapchain ownership. These locks are deliberately
     // narrower than gMutex so frame submission does not wait behind HTP/GMC host work.
     std::mutex presentationMutex;
+    std::mutex gmcMutex;
     // Vulkan requires external host synchronization for each VkQueue. Keep submit/present
     // calls short and serialized even when compute and presentation use separate queues.
     std::mutex queueSubmitMutex;
@@ -160,6 +161,7 @@ struct Runtime {
     uint32_t gmcTimestampValidBits=0;
     double gmcTimestampPeriodNs=0.0;
     std::string lastGmcGpuTimings="gpuTimestamp=not-run";
+    std::string gmcError;
     std::string error;
     ~Runtime() {
         if(device) {
@@ -715,7 +717,8 @@ bool recreatePresentationSurface(Runtime* r) {
     return true;
 }
 
-bool createBuffer(Runtime* r,Buffer* b,VkDeviceSize size,VkBufferUsageFlags extraUsage=0) {
+bool createBuffer(Runtime* r,Buffer* b,VkDeviceSize size,VkBufferUsageFlags extraUsage=0,std::string* errorOut=nullptr) {
+    std::string& error=errorOut?*errorOut:r->error;
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.size=size; bi.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|extraUsage; bi.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
     VkResult vr=vkCreateBuffer(r->device,&bi,nullptr,&b->handle);
@@ -743,14 +746,14 @@ bool createBuffer(Runtime* r,Buffer* b,VkDeviceSize size,VkBufferUsageFlags extr
     if(vr!=VK_SUCCESS){r->error=vkError("vkMapMemory",vr);return false;}
     return true;
 }
-bool ensureBuffer(Runtime* r,Buffer* b,VkDeviceSize needed,VkBufferUsageFlags extraUsage=0) {
+bool ensureBuffer(Runtime* r,Buffer* b,VkDeviceSize needed,VkBufferUsageFlags extraUsage=0,std::string* errorOut=nullptr) {
     if(b->handle && b->size>=needed) return true;
     if(b->mapped && b->memory) vkUnmapMemory(r->device,b->memory);
     if(b->handle) vkDestroyBuffer(r->device,b->handle,nullptr);
     if(b->memory) vkFreeMemory(r->device,b->memory,nullptr);
     *b=Buffer{};
     VkDeviceSize capacity=(std::max<VkDeviceSize>(65536,needed)+3u)&~VkDeviceSize(3u);
-    return createBuffer(r,b,capacity,extraUsage);
+    return createBuffer(r,b,capacity,extraUsage,errorOut);
 }
 void updateDescriptors(Runtime* r) {
     VkDescriptorBufferInfo infos[2]={{r->input.handle,0,r->input.size},{r->output.handle,0,r->output.size}};
@@ -1119,13 +1122,15 @@ Runtime* runtimeForInitialSurface(ANativeWindow** window) {
     gRuntime=r;
     return r;
 }
-bool flush(Runtime* r,Buffer& b) {
+bool flush(Runtime* r,Buffer& b,std::string* errorOut=nullptr) {
+    std::string& error=errorOut?*errorOut:r->error;
     if(b.coherent)return true;
     VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE}; range.memory=b.memory; range.offset=0; range.size=VK_WHOLE_SIZE;
     VkResult vr=vkFlushMappedMemoryRanges(r->device,1,&range);
     if(vr!=VK_SUCCESS){r->error=vkError("vkFlushMappedMemoryRanges",vr);return false;} return true;
 }
-bool invalidate(Runtime* r,Buffer& b) {
+bool invalidate(Runtime* r,Buffer& b,std::string* errorOut=nullptr) {
+    std::string& error=errorOut?*errorOut:r->error;
     if(b.coherent)return true;
     VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE}; range.memory=b.memory; range.offset=0; range.size=VK_WHOLE_SIZE;
     VkResult vr=vkInvalidateMappedMemoryRanges(r->device,1,&range);
