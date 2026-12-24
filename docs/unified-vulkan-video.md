@@ -236,3 +236,13 @@ This section is an implementation contract only. It does not claim that upload, 
 The shared core now contains `LatestVideoFrameSlot`, a one-entry ownership handoff for a future display subscriber. `offer(frame)` replaces and closes an older pending lease without waiting for rendering; `takeLatest()` transfers ownership to the renderer; `close()` releases an unconsumed pending lease. Offers after close are rejected and the incoming lease is closed. The slot creates no threads, timers or queues beyond this single pending frame.
 
 The slot is not yet registered with the activity's frame router. Doing so before a native upload consumer exists would pin CameraX ImageProxy buffers with no consumer and risk exhausting the camera analysis pool. The display subscriber must be added together with a real upload/draw path, and must retain the lease until native source-plane reads are complete. Unit tests cover replacement, transfer, close and rejected offers; they have not yet been executed.
+
+
+## Vulkan video sampling shader foundation (2026-12-24)
+
+Two GLSL shader sources are now part of the native build:
+
+- `vulkan_video.vert` generates a fullscreen triangle from `gl_VertexIndex`; no vertex buffer or CPU geometry upload is needed.
+- `vulkan_video.frag` reads byte-packed source data from a storage buffer. It supports YUV_420_888 with independent Y/U/V row and pixel strides, and packed YUYV with Y0-U-Y1-V byte ordering. It also has explicit BT.601/BT.709 and limited/full-range controls.
+
+CMake compiles both shaders for Vulkan 1.0 and embeds their SPIR-V into generated headers. This is only shader/build plumbing: the production runtime does not yet create the graphics pipeline, upload source frames, bind the shader, draw, or subscribe to the shared frame router. The swapchain path remains clear-only. Source color metadata must be carried before adapters can select matrix/range reliably.
