@@ -2226,3 +2226,10 @@ Validation:
 - Implemented: committed to PR #20 branch; source-level changes only.
 - CI/build: pending a new GitHub Actions run; no build pass claimed.
 - Physical-device verification: not performed; Fold 7 USB, CameraX, and video source checks remain required.
+
+
+Follow-up correction:
+- The first-result FPS baseline and common frame-age fallback were tightened so every source uses its arrival timestamp when a hardware/PTS clock cannot be compared directly to the monotonic inference clock.
+- Common frame age renders an explicit unavailable marker only if the result has no arrival timestamp; it no longer prints floating-point `NaN`.
+- Final source-separation commit: `98cd2d1a1a89c57c58dced97c14fb508711f06d7`.
+- GitHub Actions lookup for this exact head returned no pull-request workflow runs. CI/build remains unverified; no success is claimed.
