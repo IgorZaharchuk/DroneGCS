@@ -47,6 +47,17 @@ uses source PTS independently of the AI submission cadence.
 ## GMC and tracking
 
 - GPU GMC performs corner selection and pyramidal Lucas-Kanade optical flow.
+- GMC and YOLO tensor preprocessing are dispatched from separate single-thread
+  workers for the same retained frame. GMC remains ordered across frames to
+  preserve its temporal pyramid/point history; YOLO uses independent slot-owned
+  command resources.
+- GMC submits on Vulkan compute queue 0. YOLO preprocessing uses queue 1 when
+  the selected queue family exposes it; a one-queue device falls back explicitly
+  to queue 0. Queue host calls are synchronized briefly, while each stage waits
+  on its own fence.
+- Per-frame Vulkan timestamp queries report the GMC and YOLO GPU intervals and
+  their measured overlap. Separate workers or queue handles are not treated as
+  proof of overlap; a positive GPU overlap measurement is required.
 - The active experimental selection target is 128 points / 128 flow records.
 - CPU receives compact flow records for Rust similarity estimation and tracking;
   it does not receive a full luma frame for a CPU GMC fallback.
