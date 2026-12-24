@@ -179,6 +179,10 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Request sync validation before SurfaceView callbacks can lazily create VkInstance.
+        val validationRequest = VulkanYuvPreprocessor.requestSynchronizationValidation()
+        AppFileLogger.log(this,"vulkan_sync_validation_request",validationRequest,
+            if(validationRequest.startsWith("REQUESTED |")) "INFO" else "WARN")
         selectedVideoUri = intent.data
         val startWithUsb = intent.getBooleanExtra(UvcCaptureHostActivity.EXTRA_SOURCE_USB, false)
         AppFileLogger.beginTrackHistorySession(this)
