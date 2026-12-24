@@ -48,6 +48,7 @@ import ru.dronegcs.ai.core.SharedAiPipeline
 import ru.dronegcs.ai.core.PixelFormat
 import ru.dronegcs.ai.core.VideoFrame
 import ru.dronegcs.ai.core.VideoFrameRouter
+import ru.dronegcs.ai.core.VideoColorMetadata
 import java.nio.ByteBuffer
 
 private const val USB_VIDEO_CLASS = 0x0E
@@ -1317,6 +1318,9 @@ private class UvcYuyvVideoFrame(
 ) : VideoFrame {
     private val released = AtomicBoolean(false)
     override val pixelFormat: PixelFormat = PixelFormat.YUYV
+    override val colorStandard: Int = VideoColorMetadata.BT601
+    override val fullRange: Boolean = false
+    override val colorMetadataSource: String = "uvc_dataspace_unavailable_bt601_limited_assumption"
     override val planes: List<FramePlane> = listOf(
         FramePlane(buffer, rowStride = width * 2, pixelStride = 2)
     )
