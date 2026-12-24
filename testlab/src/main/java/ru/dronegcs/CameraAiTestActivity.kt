@@ -520,11 +520,11 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     lastUpdateMs = now
                     val inferenceMs =
                         (result.inferenceCompletedNs - result.inferenceStartedNs) / 1_000_000.0
-                    val frameAgeMs = when (cameraTimestampSource) {
-                        "REALTIME" -> (result.inferenceCompletedNs - result.frameTimestampNs).coerceAtLeast(0L) / 1_000_000.0
-                        "VIDEO_PTS", "UVC_CALLBACK" -> if (result.frameReceivedNs > 0L)
+                    val frameAgeMs = when {
+                        cameraTimestampSource == "REALTIME" ->
+                            (result.inferenceCompletedNs - result.frameTimestampNs).coerceAtLeast(0L) / 1_000_000.0
+                        result.frameReceivedNs > 0L ->
                             (result.inferenceCompletedNs - result.frameReceivedNs).coerceAtLeast(0L) / 1_000_000.0
-                            else Double.NaN
                         else -> Double.NaN
                     }
                     val queueWaitMs = if (result.frameReceivedNs > 0L && result.inferenceStartedNs >= result.frameReceivedNs)
@@ -619,7 +619,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                         }
                         statusView.text =
                             "COMMON AI PIPELINE\n" +
-                            "AI: %.1f FPS | frame age: %.1f ms\n".format(fps, frameAgeMs) +
+                            "AI: %.1f FPS | frame age: %s ms\n".format(fps, frameAgeMs.formatOrNA()) +
                             "AI submitted: $submitted | replaced: $dropped\n" +
                             "Inference: %.1f ms\n".format(aiWorkMs) +
                             "Tracks: ${detections.size} | YOLO boxes: ${result.yoloCandidates.size}\n$previewText\n" +
