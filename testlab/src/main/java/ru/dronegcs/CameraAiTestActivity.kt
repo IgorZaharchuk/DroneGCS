@@ -21,7 +21,6 @@ import android.graphics.Typeface
 import android.view.Gravity
 import android.view.Surface
 import android.view.SurfaceHolder
-import android.view.Surface
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewGroup
