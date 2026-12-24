@@ -1741,7 +1741,7 @@ bool dispatchResources(Runtime* r,Buffer& input,Buffer& output,VkDescriptorSet d
     }
     if(slot) {
         std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);
-        if(slot->state!=PreprocessSlotState::FILLING){error="Preprocess slot transition FILLING->IN_FLIGHT rejected";return false;}
+        if(slot->state!=PreprocessSlotState::FILLING){error="Preprocess slot transition FILLING->IN_FLIGHT rejected";slot->state=PreprocessSlotState::FAILED;return false;}
         slot->state=PreprocessSlotState::IN_FLIGHT;
     }
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO}; submit.commandBufferCount=1; submit.pCommandBuffers=&command;
