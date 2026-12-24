@@ -2087,3 +2087,18 @@ Validation status:
 - Physical-device verification: not yet performed for CSV creation/content/archive inclusion.
 - PR #18 remains Draft and unmerged; `main` unchanged.
 
+
+
+## 2026-12-24 — compact category icons and cadence/GMC diagnostics
+
+Implemented on `feature/testlab-video-file-source` (PR #18):
+- Detection overlay draws a compact canonical-category pictogram plus track ID instead of the full source-class label and confidence. Category icons represent person, light vehicle, and road vehicle; source class names and confidence remain in diagnostics.
+- The existing canonical mapping already groups VisDrone `pedestrian` and `people` into `PERSON`; source taxonomy and model labels are unchanged.
+- Adaptive cadence counts detector runs, interval skips, and forced runs; diagnostics include the last detector decision and the latest reason tracking returned to search/reacquisition mode. These values are attached to each inference result and flow into the existing live logs/ZIP.
+- GMC diagnostics independently count valid flags in the 128 output slots, finite flow pairs, and non-zero flow pairs, alongside the native returned pair count. This distinguishes the native return count from the number of populated/usable output records.
+- Preserved model, HTP/Vulkan path, 128-point GMC configuration, tracker association and cadence thresholds. No Production source-set changes.
+
+Validation:
+- Implemented: yes, in PR #18.
+- CI passed: pending a new GitHub Actions run for this commit.
+- Physical-device verified: no; requires a new Test Lab APK and repeat of the same intersection clip.
