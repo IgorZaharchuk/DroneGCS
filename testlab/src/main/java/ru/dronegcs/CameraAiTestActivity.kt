@@ -6,7 +6,6 @@ import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
-import android.util.Range
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -17,10 +16,7 @@ import android.net.Uri
 import android.content.res.Configuration
 import android.os.SystemClock
 import android.util.Size
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.RectF
 import android.graphics.Typeface
 import android.view.Gravity
 import android.view.Surface
@@ -39,22 +35,17 @@ import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
-import androidx.camera.core.Preview
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
 import ru.dronegcs.ai.backend.litert.VisDroneDetector
-import ru.dronegcs.ai.core.Detection
 import ru.dronegcs.ai.core.AdaptiveCvCadenceController
 import ru.dronegcs.ai.core.FramePlane
 import ru.dronegcs.ai.core.SharedAiPipeline
-import ru.dronegcs.ai.core.SharedVideoFrame
 import ru.dronegcs.ai.core.PixelFormat
 import ru.dronegcs.ai.core.VideoFrame
 import ru.dronegcs.testlab.VirtualVideoSource
-import ru.dronegcs.testlab.VideoFileGlView
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.Locale
@@ -64,11 +55,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Temporary phone-camera input for validating real YOLO inference independently
- * from the HDMI/UVC path. Preview and analysis remain separate CameraX use cases.
+ * from the HDMI/UVC path. CameraX ImageAnalysis is the sole camera use case.
  */
 class CameraAiTestActivity : UvcCaptureHostActivity() {
-    private lateinit var previewView: PreviewView
-    private lateinit var videoFileView: VideoFileGlView
     private var selectedVideoUri: Uri? = null
     @Volatile private var fileSourceActive = false
     @Volatile private var detectorReady = false
@@ -79,12 +68,10 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private lateinit var diagnosticsPanel: LinearLayout
     private lateinit var collapseButton: Button
     private lateinit var expandDiagnosticsButton: Button
-    private lateinit var detectionOverlay: DetectionOverlayView
     private var diagnosticsCollapsed = false
     private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var frameProcessor: SharedAiPipeline? = null
     private var cameraProvider: ProcessCameraProvider? = null
-    private var cameraPreviewUseCase: Preview? = null
     private var cameraAnalysisUseCase: ImageAnalysis? = null
     private var cameraSensorOrientation = 0
     private var receivedFrames = 0L
@@ -138,22 +125,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         AppFileLogger.beginTrackHistorySession(this)
         AppFileLogger.log(this, "capture_ai_lifecycle", "state=created; source=${if (selectedVideoUri == null) "phone_camera" else "video_file"}; model=VisDrone-10-class")
 
-        previewView = PreviewView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-            )
-            scaleType = PreviewView.ScaleType.FILL_CENTER
-        }
-        videoFileView = VideoFileGlView(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                Gravity.CENTER,
-            )
-            setBackgroundColor(Color.BLACK)
-            visibility = if (selectedVideoUri == null) View.GONE else View.VISIBLE
-        }
+        // Video display is intentionally disabled until the unified Vulkan path is complete.
         statusView = TextView(this).apply {
             text = "Phone camera AI test\nImport the verified VisDrone model from the Test Lab home screen…"
             setTextColor(Color.WHITE)
@@ -227,7 +199,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 setMargins(8, (64 * resources.displayMetrics.density).toInt(), 8, 0)
             }
         }
-        detectionOverlay = DetectionOverlayView(this).apply { fitCenter = selectedVideoUri != null }
         expandDiagnosticsButton = Button(this).apply {
             text = "DIAG"
             textSize = 10f
@@ -239,10 +210,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         }
         val root = FrameLayout(this).apply {
             if (selectedVideoUri != null) setBackgroundColor(Color.BLACK)
-            addView(previewView)
-            addView(videoFileView)
             addView(FrameLayout(this@CameraAiTestActivity).apply { id = cameraContainerId; visibility = if (startWithUsb) View.VISIBLE else View.GONE })
-            addView(detectionOverlay)
             addView(diagnosticsPanel)
             addView(expandDiagnosticsButton, FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -283,13 +251,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
 
         val videoUri = selectedVideoUri
         if (startWithUsb) {
-            previewView.visibility = View.GONE
-            videoFileView.visibility = View.GONE
-            detectionOverlay.visibility = View.GONE
             startUvcCapture()
         } else if (videoUri != null) {
-            previewView.visibility = View.GONE
-            videoFileView.visibility = View.VISIBLE
             startVideoFile(videoUri)
         } else if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
@@ -304,7 +267,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private fun replaceCaptureSource(uri: Uri?, useUsb: Boolean = false) {
         fileSourceActive = false
         stopUvcCapture()
-        if (::videoFileView.isInitialized) { videoFileView.clearFrame(); videoFileView.onPause() }
         cameraProvider?.unbindAll()
         val processor = frameProcessor
         frameProcessor = null
@@ -459,24 +421,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                 cameraToAnalyzerMs.formatOrNA(), analyzerToPreprocessMs.formatOrNA(), preprocessToInferenceMs.formatOrNA())
                         AppFileLogger.log(this@CameraAiTestActivity, "capture_ai_metrics", metrics)
                     }
-                    val overlayDetections = if (detections.isNotEmpty()) detections
-                        else if (result.detectorExecuted) result.yoloCandidates else emptyList()
                     runOnUiThread {
-                        detectionOverlay.setDetections(
-                            detections = overlayDetections,
-                            sourceWidth = result.sourceWidth,
-                            sourceHeight = result.sourceHeight,
-                            rotationDegrees = result.sourceRotationDegrees,
-                        )
-                        AppFileLogger.log(this@CameraAiTestActivity, "cv_overlay_applied",
-                            "seq=$receivedFrames;pts_ns=${result.frameTimestampNs};boxes=${overlayDetections.size};" +
-                                "tracks=${detections.size};yolo_candidates=${result.yoloCandidates.size};" +
-                                "width=${result.sourceWidth};height=${result.sourceHeight};rotation=${result.sourceRotationDegrees}")
-                    }
-                    val previewText = overlayDetections.take(5).joinToString(", ") {
-                        "${it.label} ${(it.confidence * 100).toInt()}%"
-                    }.ifEmpty { "none" }
-                    runOnUiThread {
+                        statusView.text =                    runOnUiThread {
                         statusView.text =
                             "${if (selectedVideoUri == null) "Phone camera AI test" else "Video file AI test"}\n" +
                             "Capture: %.1f FPS | AI: %.1f FPS\n".format(captureFps, fps) +
@@ -496,7 +442,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                             "Frame: ${result.sourceWidth}×${result.sourceHeight} | rotation=${result.sourceRotationDegrees}°\n" +
                             "$cameraModeDiagnostics\n" +
                             "VisDrone / HTP: %.1f ms\n".format(inferenceMs) +
-                            "Tracks: ${detections.size} | YOLO boxes: ${result.yoloCandidates.size}\n$previewText\n" +
+                            "Tracks: ${detections.size} | YOLO boxes: ${result.yoloCandidates.size}\n" +
                             (result.diagnostics ?: "No backend diagnostics") + "\n" +
                             camera2SensorDiagnostics + "\n\n" +
                             deviceDiagnostics.snapshot()
@@ -506,7 +452,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             onError = { error ->
                 AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_ai_stopped", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
                 runOnUiThread {
-                    detectionOverlay.setDetections(emptyList(), 0, 0, 0)
                     statusView.text = "VisDrone / HTP / Vulkan stopped: ${error.message}\nRestart the phone-camera test to reinitialize the same hardware path."
                 }
             },
@@ -524,10 +469,10 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         if (detectorReady) beginVideoPlayback(uri)
     }
 
-    /** Start display and paced YUV decoding only after the persistent HTP/GPU session is ready. */
+    /** Start paced YUV decoding only after the persistent HTP/GPU session is ready. */
     private fun beginVideoPlayback(uri: Uri) {
         if (!fileSourceActive || !detectorReady || !videoPlaybackStarted.compareAndSet(false, true)) return
-        AppFileLogger.log(this, "video_file_common_capture_start", "source=${uri.lastPathSegment}; display=CameraAiTestActivity; ai_processor=LatestFrameProcessor; cadence=adaptive")
+        AppFileLogger.log(this, "video_file_common_capture_start", "source=${uri.lastPathSegment}; display=DISABLED; ai_processor=LatestFrameProcessor; cadence=adaptive")
         fileSourceExecutor.execute {
             try {
                 VirtualVideoSource(this, uri).use { source ->
@@ -565,23 +510,14 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                             frame.close()
                             continue
                         }
-                        // One decoded source frame, independently leased to display and AI.
-                        val sharedFrame = SharedVideoFrame.wrap(frame)
-                        val displayLease = sharedFrame.acquire()
+                        // Display is intentionally offline during the unified Vulkan migration.
                         val processor = frameProcessor
-                        val aiLease = if (processor?.shouldAcceptFrame(ptsNs) == true) {
-                            sharedFrame.acquire()
-                        } else {
-                            null
-                        }
-                        sharedFrame.close()
-
-                        videoFileView.setFrame(displayLease)
                         captureFrameCount.incrementAndGet()
-                        if (aiLease != null && processor != null) {
-                            processor.submitAccepted(aiLease)
+                        if (processor?.shouldAcceptFrame(ptsNs) == true) {
+                            processor.submitAccepted(frame)
                             submitted++
                         } else {
+                            frame.close()
                             aiCadenceSkipped++
                         }
                         if (selected % 120L == 0L) {
@@ -658,51 +594,41 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     )
                     .build()
 
-                val previewBuilder = Preview.Builder()
+                val analysisBuilder = ImageAnalysis.Builder()
                     .setResolutionSelector(fullHdSelector)
+                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
                     .setTargetRotation(displayRotation)
-                Camera2Interop.Extender(previewBuilder).setSessionCaptureCallback(
-                    object : CameraCaptureSession.CaptureCallback() {
-                        override fun onCaptureCompleted(
-                            session: CameraCaptureSession,
-                            request: CaptureRequest,
-                            result: TotalCaptureResult,
-                        ) {
-                            val sensorTimestampNs = result.get(CaptureResult.SENSOR_TIMESTAMP)
-                            if (sensorTimestampNs != null) {
-                                val metadata = CaptureMetadata(
-                                    exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME),
-                                    frameDurationNs = result.get(CaptureResult.SENSOR_FRAME_DURATION),
-                                    rollingShutterSkewNs = result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW),
-                                    pipelineDepth = result.get(CaptureResult.REQUEST_PIPELINE_DEPTH)?.toInt(),
-                                )
-                                synchronized(captureMetadataLock) {
-                                    captureMetadataByTimestamp[sensorTimestampNs] = metadata
-                                    while (captureMetadataByTimestamp.size > 180) {
-                                        captureMetadataByTimestamp.pollFirstEntry()
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+
+                Camera2Interop.Extender(analysisBuilder)
+                    .setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, requestedFpsRange)
+                    .setSessionCaptureCallback(
+                        object : CameraCaptureSession.CaptureCallback() {
+                            override fun onCaptureCompleted(
+                                session: CameraCaptureSession,
+                                request: CaptureRequest,
+                                result: TotalCaptureResult,
+                            ) {
+                                val sensorTimestampNs = result.get(CaptureResult.SENSOR_TIMESTAMP)
+                                if (sensorTimestampNs != null) {
+                                    val metadata = CaptureMetadata(
+                                        exposureNs = result.get(CaptureResult.SENSOR_EXPOSURE_TIME),
+                                        frameDurationNs = result.get(CaptureResult.SENSOR_FRAME_DURATION),
+                                        rollingShutterSkewNs = result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW),
+                                        pipelineDepth = result.get(CaptureResult.REQUEST_PIPELINE_DEPTH)?.toInt(),
+                                    )
+                                    synchronized(captureMetadataLock) {
+                                        captureMetadataByTimestamp[sensorTimestampNs] = metadata
+                                        while (captureMetadataByTimestamp.size > 180) {
+                                            captureMetadataByTimestamp.pollFirstEntry()
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                )
-                requestedFpsRange.let(previewBuilder::setTargetFrameRate)
-                val preview = previewBuilder.build().also {
-                    it.surfaceProvider = previewView.surfaceProvider
-                }
-                val analysisBuilder = ImageAnalysis.Builder()
-                    .setResolutionSelector(fullHdSelector)
-                    // Keep native three-plane YUV_420_888 buffers without an intermediate packed image.
-                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
-                    // Match analysis rotation to PreviewView. Vulkan rotates YUV on-GPU;
-                    // GMC/tracker coordinates are mapped back to the sensor frame.
-                    .setTargetRotation(displayRotation)
-                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                // ImageAnalysis.Builder has no target-FPS API. The Preview use case
-                // requests the session frame rate; ImageAnalysis receives frames from
-                // that same camera session and keeps only the latest pending frame.
+                    )
+
                 val analysis = analysisBuilder.build()
-                cameraPreviewUseCase = preview
                 cameraAnalysisUseCase = analysis
 
                 createAiProcessor()
@@ -761,7 +687,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                 "ERROR",
                             )
                             runOnUiThread {
-                                detectionOverlay.setDetections(emptyList(), 0, 0, 0)
                                 statusView.text = "Camera YUV_420_888 frame acquisition failed: ${error.message}"
                             }
                         }
@@ -771,48 +696,23 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 lastUpdateMs = SystemClock.elapsedRealtime()
                 lastCount = receivedFrames
                 lastCaptureCount = captureFrameCount.get()
-                previewView.post {
-                    try {
-                        // The display may rotate while CameraX is being initialized.
-                        // Read the settled rotation after PreviewView has been laid out.
-                        val bindRotation = previewView.display?.rotation ?: displayRotation
-                        preview.targetRotation = bindRotation
-                        analysis.targetRotation = bindRotation
-                        cameraDisplayRotationDegrees = relativeCameraRotation(
-                            cameraSensorOrientation,
-                            surfaceRotationDegrees(bindRotation),
-                        )
-                        bindCameraUseCases(
-                            provider = provider,
-                            preview = preview,
-                            analysis = analysis,
-                            unbindAll = true,
-                        )
-                        val actualPreviewSize = preview.resolutionInfo?.resolution
-                            ?: error("CameraX did not report the negotiated Preview resolution")
-                        val actualAnalysisSize = analysis.resolutionInfo?.resolution
-                            ?: error("CameraX did not report the negotiated Analysis resolution")
-                        check(actualPreviewSize.width > 0 && actualPreviewSize.height > 0 &&
-                            actualAnalysisSize.width > 0 && actualAnalysisSize.height > 0) {
-                            "CameraX returned an invalid negotiated resolution"
-                        }
-                        cameraModeDiagnostics =
-                            "Preview=$actualPreviewSize | Analysis=$actualAnalysisSize | " +
-                                "viewport=${previewView.width}×${previewView.height} FILL_CENTER | " +
-                                "AE FPS=$requestedFpsRange | rotation=$cameraDisplayRotationDegrees°"
-                        AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_mode",
-                            "preview=$actualPreviewSize; analysis=$actualAnalysisSize; " +
-                                "viewport=${previewView.width}x${previewView.height}; ae_fps=$requestedFpsRange; " +
-                                "timestamp_source=$cameraTimestampSource; rotation=$cameraDisplayRotationDegrees")
-                        statusView.text =
-                            "Phone camera AI test\nVerified VisDrone model missing or HTP initialization failed. Import it from the Test Lab home screen.\n" +
-                            "Requested 1920×1080; negotiated Preview=$actualPreviewSize, " +
-                            "Analysis=$actualAnalysisSize; AE FPS range=$requestedFpsRange."
-                    } catch (error: Exception) {
-                        AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_bind_failed",
-                            "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
-                        statusView.text = "Camera bind failed: ${error.message}"
+                try {
+                    analysis.targetRotation = displayRotation
+                    cameraDisplayRotationDegrees = relativeCameraRotation(cameraSensorOrientation, displayRotationDegrees)
+                    provider.unbindAll()
+                    provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, analysis)
+                    val actualAnalysisSize = analysis.resolutionInfo?.resolution
+                        ?: error("CameraX did not report the negotiated Analysis resolution")
+                    check(actualAnalysisSize.width > 0 && actualAnalysisSize.height > 0) {
+                        "CameraX returned an invalid negotiated resolution"
                     }
+                    cameraModeDiagnostics = "Analysis=$actualAnalysisSize | AE FPS=$requestedFpsRange | rotation=$cameraDisplayRotationDegrees°"
+                    AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_mode",
+                        "analysis=$actualAnalysisSize; ae_fps=$requestedFpsRange; timestamp_source=$cameraTimestampSource; rotation=$cameraDisplayRotationDegrees")
+                    statusView.text = "Phone camera AI test — display disabled during Vulkan migration\nAnalysis=$actualAnalysisSize; AE FPS range=$requestedFpsRange."
+                } catch (error: Exception) {
+                    AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_bind_failed", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
+                    statusView.text = "Camera bind failed: ${error.message}"
                 }
             } catch (error: Exception) {
                 AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_start_failed", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
@@ -823,62 +723,23 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (selectedVideoUri != null) {
-            // The GL renderer recomputes its centered FIT_CENTER viewport after layout changes.
-            // DetectionOverlayView uses the same source dimensions and rotation.
-            videoFileView.post {
-                videoFileView.requestRender()
-                detectionOverlay.requestLayout()
-                detectionOverlay.invalidate()
-                AppFileLogger.log(this, "video_file_display_rotation",
-                    "orientation=" + newConfig.orientation + "; viewport=" + videoFileView.width + "x" + videoFileView.height)
-            }
-            return
-        }
+        if (selectedVideoUri != null) return
         val provider = cameraProvider ?: return
-        val preview = cameraPreviewUseCase ?: return
         val analysis = cameraAnalysisUseCase ?: return
         @Suppress("DEPRECATION")
-        val rotation = previewView.display?.rotation ?: windowManager.defaultDisplay.rotation
-        previewView.post {
-            try {
-                preview.targetRotation = rotation
-                analysis.targetRotation = rotation
-                bindCameraUseCases(
-                    provider = provider,
-                    preview = preview,
-                    analysis = analysis,
-                    unbindAll = false,
-                )
-                val rotationDegrees = surfaceRotationDegrees(rotation)
-                cameraDisplayRotationDegrees = relativeCameraRotation(cameraSensorOrientation, rotationDegrees)
-                cameraModeDiagnostics =
-                    "Preview=${preview.resolutionInfo?.resolution} | Analysis=${analysis.resolutionInfo?.resolution} | " +
-                        "viewport=${previewView.width}×${previewView.height} FILL_CENTER | rotation=$cameraDisplayRotationDegrees°"
-                AppFileLogger.log(this, "phone_camera_rotation",
-                    "display_rotation=$rotationDegrees; sensor_orientation=$cameraSensorOrientation; " +
-                        "frame_rotation=$cameraDisplayRotationDegrees; viewport=${previewView.width}x${previewView.height}")
-            } catch (error: Exception) {
-                AppFileLogger.log(this, "phone_camera_rotation_failed",
-                    "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
-                runOnUiThread {
-                    statusView.text = "Camera rotation update failed: ${error.message}"
-                }
-            }
+        val rotation = windowManager.defaultDisplay.rotation
+        try {
+            analysis.targetRotation = rotation
+            provider.unbind(analysis)
+            provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, analysis)
+            val rotationDegrees = surfaceRotationDegrees(rotation)
+            cameraDisplayRotationDegrees = relativeCameraRotation(cameraSensorOrientation, rotationDegrees)
+            cameraModeDiagnostics = "Analysis=${analysis.resolutionInfo?.resolution} | rotation=$cameraDisplayRotationDegrees°"
+            AppFileLogger.log(this, "phone_camera_rotation", "display_rotation=$rotationDegrees; sensor_orientation=$cameraSensorOrientation; frame_rotation=$cameraDisplayRotationDegrees")
+        } catch (error: Exception) {
+            AppFileLogger.log(this, "phone_camera_rotation_failed", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
+            statusView.text = "Camera rotation update failed: ${error.message}"
         }
-    }
-
-    private fun bindCameraUseCases(
-        provider: ProcessCameraProvider,
-        preview: Preview,
-        analysis: ImageAnalysis,
-        unbindAll: Boolean,
-    ) {
-        // Match the previously validated independent Preview/Analysis binding.
-        // A shared ViewPort can alter crop geometry and chroma alignment for the
-        // direct YUV 4:2:0 GPU input path.
-        if (unbindAll) provider.unbindAll() else provider.unbind(preview, analysis)
-        provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
     }
 
     private fun surfaceRotationDegrees(rotation: Int): Int = when (rotation) {
@@ -892,22 +753,10 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private fun relativeCameraRotation(sensorOrientation: Int, displayRotationDegrees: Int): Int =
         ((sensorOrientation - displayRotationDegrees) % 360 + 360) % 360
 
-    override fun onResume() {
-        super.onResume()
-        if (::videoFileView.isInitialized) videoFileView.onResume()
-    }
-
-    override fun onPause() {
-        if (::videoFileView.isInitialized) videoFileView.onPause()
-        super.onPause()
-    }
-
     override fun onDestroy() {
         fileSourceActive = false
-        if (::videoFileView.isInitialized) videoFileView.onPause()
         fileSourceExecutor.shutdownNow()
-        AppFileLogger.log(this, "capture_ai_lifecycle", "state=destroyed; source=${if (selectedVideoUri == null) "phone_camera" else "video_file"}; captured_frames=${captureFrameCount.get()}; ai_frames=$receivedFrames")
-        cameraPreviewUseCase = null
+        AppFileLogger.log(this, "capture_ai_lifecycle", "state=destroyed; source=" + (if (selectedVideoUri == null) "phone_camera" else "video_file") + "; captured_frames=" + captureFrameCount.get() + "; ai_frames=" + receivedFrames)
         cameraAnalysisUseCase = null
         cameraProvider?.unbindAll()
         frameProcessor?.close()
@@ -959,101 +808,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             if (released.compareAndSet(false, true)) image.close()
         }
     }
-}
-
-/** Draws source-frame detections in the same center-cropped space as PreviewView. */
-private class DetectionOverlayView(context: android.content.Context) : View(context) {
-    private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.GREEN
-        style = Paint.Style.STROKE
-        strokeWidth = 3f * resources.displayMetrics.density
-    }
-    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        textSize = 12f * resources.displayMetrics.density
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-    }
-    private val labelBackgroundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xCC00A000.toInt()
-        style = Paint.Style.FILL
-    }
-    private var detections: List<Detection> = emptyList()
-    private var sourceWidth = 0
-    private var sourceHeight = 0
-    private var rotationDegrees = 0
-    var fitCenter: Boolean = false
-
-    fun setDetections(
-        detections: List<Detection>,
-        sourceWidth: Int,
-        sourceHeight: Int,
-        rotationDegrees: Int,
-    ) {
-        this.detections = detections
-        this.sourceWidth = sourceWidth
-        this.sourceHeight = sourceHeight
-        this.rotationDegrees = ((rotationDegrees % 360) + 360) % 360
-        invalidate()
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        if (sourceWidth <= 0 || sourceHeight <= 0 || width <= 0 || height <= 0) return
-
-        val rotated = rotationDegrees == 90 || rotationDegrees == 270
-        val frameWidth = if (rotated) sourceHeight.toFloat() else sourceWidth.toFloat()
-        val frameHeight = if (rotated) sourceWidth.toFloat() else sourceHeight.toFloat()
-        // PreviewView.ScaleType.FILL_CENTER: scale uniformly, then crop the excess.
-        // CameraX PreviewView uses FILL_CENTER; the file renderer uses centered FIT_CENTER.
-        val scale = if (fitCenter) minOf(width / frameWidth, height / frameHeight)
-            else maxOf(width / frameWidth, height / frameHeight)
-        val offsetX = (width - frameWidth * scale) / 2f
-        val offsetY = (height - frameHeight * scale) / 2f
-
-        detections.forEach { detection ->
-            val box = detection.box
-            // Detector/GMC operate in the sensor's native unrotated coordinates.
-            // Rotate only the overlay coordinates to match PreviewView's display transform.
-            val displayBox = when (rotationDegrees) {
-                90 -> floatArrayOf(1f - box.bottom, box.left, 1f - box.top, box.right)
-                180 -> floatArrayOf(1f - box.right, 1f - box.bottom, 1f - box.left, 1f - box.top)
-                270 -> floatArrayOf(box.top, 1f - box.right, box.bottom, 1f - box.left)
-                else -> floatArrayOf(box.left, box.top, box.right, box.bottom)
-            }
-            val left = offsetX + displayBox[0] * frameWidth * scale
-            val top = offsetY + displayBox[1] * frameHeight * scale
-            val right = offsetX + displayBox[2] * frameWidth * scale
-            val bottom = offsetY + displayBox[3] * frameHeight * scale
-            if (right <= left || bottom <= top) return@forEach
-
-            val rect = RectF(left, top, right, bottom)
-            canvas.drawRect(rect, boxPaint)
-
-            // Compact category pictogram + track ID; source class names/confidence
-            // remain in diagnostics, not on the crowded live preview.
-            val categoryIcon = when (detection.canonicalClassId) {
-                0 -> "👤" // person (pedestrian + people)
-                1 -> "🚲" // light vehicle
-                2 -> "🚗" // road vehicle
-                else -> "•"
-            }
-            val trackSuffix = detection.trackId?.let { " #$it" }.orEmpty()
-            val label = categoryIcon + trackSuffix
-            val textWidth = labelPaint.measureText(label)
-            val textHeight = labelPaint.textSize
-            val badgeLeft = left.coerceAtMost((width - textWidth - 10f).coerceAtLeast(0f))
-            val badgeTop = top.coerceAtMost((height - textHeight - 6f).coerceAtLeast(0f))
-            val badgeRect = RectF(
-                badgeLeft,
-                badgeTop,
-                badgeLeft + textWidth + 10f,
-                badgeTop + textHeight + 6f,
-            )
-            canvas.drawRoundRect(badgeRect, 5f, 5f, labelBackgroundPaint)
-            canvas.drawText(label, badgeLeft + 5f, badgeTop + textHeight + 1f, labelPaint)
-        }
-    }
-
 }
 
 private fun Long?.toMillisOrNA(): String =
