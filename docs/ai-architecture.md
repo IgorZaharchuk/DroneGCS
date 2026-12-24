@@ -16,10 +16,11 @@ The active Test Lab pipeline accepts only:
 - UVC raw packed YUYV 4:2:2, retained in a direct buffer; or
 - CameraX / MediaCodec YUV_420_888 as three independently-strided planes.
 
-There is no NV21 AI input, repack, preprocessing, or HTP fallback path.
-NV21 is not an intermediate format in the DroneGCS AI pipeline. Any pixel
-format emitted internally by a third-party UVC preview implementation remains
-outside the AI frame contract.
+There is no NV21 input on either active AI source path, no NV21 repack,
+preprocessing, or HTP path. The generic PixelFormat/Yuv420Reader utility still
+recognizes NV21 for compatibility and tests; active CameraX, file, and UVC AI
+adapters do not emit it. NV21 may still exist inside third-party AUSBC preview
+internals, outside the AI frame contract.
 
 For accepted frames:
 
