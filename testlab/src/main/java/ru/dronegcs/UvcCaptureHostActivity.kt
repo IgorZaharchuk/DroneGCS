@@ -896,12 +896,12 @@ class UvcCaptureFragment : CameraFragment() {
     }
 
     override fun clear() {
-        (activity as? UvcCaptureHostActivity)?.let { host ->
-            AppFileLogger.log(host, "uvc_fragment_lifecycle", "state=cleared; captured_frames=${frameCount.get()}; ai_pipeline=activity_owned")
-            host.onUvcSourceStopped()
-        }
+        val host = activity as? UvcCaptureHostActivity
+        host?.let { AppFileLogger.log(it, "uvc_fragment_lifecycle", "state=cleared; captured_frames=${frameCount.get()}; ai_pipeline=activity_owned") }
+        // Stop new callbacks before the Activity closes/recreates its shared pipeline.
         (getCurrentCamera() as? CameraUVC)?.setRawFrameCallback(null)
         removePreviewDataCallBack(previewCallback)
+        host?.onUvcSourceStopped()
         super.clear()
     }
 
