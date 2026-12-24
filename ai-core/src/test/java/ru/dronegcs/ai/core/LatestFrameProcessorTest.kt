@@ -89,6 +89,58 @@ class LatestFrameProcessorTest {
     }
 
     @Test
+    fun serializesDetectorAndTrackerFrameTransactions() {
+        val firstStarted = CountDownLatch(1)
+        val releaseFirst = CountDownLatch(1)
+        val secondStarted = CountDownLatch(1)
+        val bothCompleted = CountDownLatch(2)
+        val active = java.util.concurrent.atomic.AtomicInteger(0)
+        val maxActive = java.util.concurrent.atomic.AtomicInteger(0)
+        val detector = object : CadencedDetector {
+            override val backendName = "serial-cv-test"
+            override fun initialize() = Unit
+            override fun detect(frame: VideoFrame, runNeuralInference: Boolean): InferenceResult {
+                val now = active.incrementAndGet()
+                maxActive.updateAndGet { previous -> maxOf(previous, now) }
+                try {
+                    if (frame.timestampNs == 1L) {
+                        firstStarted.countDown()
+                        check(releaseFirst.await(2, TimeUnit.SECONDS))
+                    } else {
+                        secondStarted.countDown()
+                    }
+                    return InferenceResult(
+                        frameTimestampNs = frame.timestampNs,
+                        inferenceStartedNs = 1L,
+                        inferenceCompletedNs = 2L,
+                        detections = emptyList(),
+                        detectorExecuted = runNeuralInference,
+                    )
+                } finally {
+                    active.decrementAndGet()
+                }
+            }
+            override fun close() = Unit
+        }
+        val processor = LatestFrameProcessor(
+            detector = detector,
+            onResult = { bothCompleted.countDown() },
+            shouldRunNeuralInference = { it.timestampNs == 1L },
+        )
+
+        processor.submit(FakeFrame(1L))
+        assertTrue(firstStarted.await(2, TimeUnit.SECONDS))
+        processor.submit(FakeFrame(2L))
+        assertTrue(!secondStarted.await(100, TimeUnit.MILLISECONDS))
+        releaseFirst.countDown()
+
+        assertTrue(secondStarted.await(2, TimeUnit.SECONDS))
+        assertTrue(bothCompleted.await(2, TimeUnit.SECONDS))
+        processor.close()
+        assertEquals(1, maxActive.get())
+    }
+
+    @Test
     fun invokesCloseCallbackWhenProcessorWasAlreadyClosed() {
         val initialized = CountDownLatch(1)
         val detectorClosed = CountDownLatch(1)
