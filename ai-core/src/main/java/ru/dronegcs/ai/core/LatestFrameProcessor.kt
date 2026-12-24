@@ -5,6 +5,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.ArrayDeque
+import java.util.Locale
 
 /**
  * Bounded latest-frame consumer.
@@ -533,7 +534,7 @@ private class RollingPipelineMetrics(
             val sorted=frameAgesMs.sorted()
             sorted[(kotlin.math.ceil(sorted.size*0.95).toInt()-1).coerceIn(0,sorted.lastIndex)]
         }
-        "pipelineThroughputFps=%.2f;p95FrameAgeMs=%.2f;preprocessOccupancyPct=%.1f;inferenceOccupancyPct=%.1f".format(
+        String.format(Locale.US,"pipelineThroughputFps=%.2f;p95FrameAgeMs=%.2f;preprocessOccupancyPct=%.1f;inferenceOccupancyPct=%.1f",
             throughput,p95,preprocessPct,inferencePct,
         )
     }
