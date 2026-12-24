@@ -45,6 +45,7 @@ import ru.dronegcs.ai.backend.litert.VisDroneDetector
 import ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor
 import ru.dronegcs.ai.core.AdaptiveCvCadenceController
 import ru.dronegcs.ai.core.FramePlane
+import ru.dronegcs.ai.core.LatestVideoFrameSlot
 import ru.dronegcs.ai.core.SharedAiPipeline
 import ru.dronegcs.ai.core.PixelFormat
 import ru.dronegcs.ai.core.VideoFrame
@@ -76,6 +77,13 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var frameProcessor: SharedAiPipeline? = null
     private val videoFrameRouter = VideoFrameRouter()
+    private val displayFrameSlot = LatestVideoFrameSlot()
+    private val presentationExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val presentationDrainScheduled = AtomicBoolean(false)
+    private var displayFrameSubscription: AutoCloseable? = null
+    private val displayPresentedFrames = java.util.concurrent.atomic.AtomicLong(0L)
+    private val displayDroppedFrames = java.util.concurrent.atomic.AtomicLong(0L)
+    private val displayFailedFrames = java.util.concurrent.atomic.AtomicLong(0L)
     private var aiFrameSubscription: AutoCloseable? = null
     private var videoSurfaceView: SurfaceView? = null
     private val videoSurfaceCallback = object : SurfaceHolder.Callback {
@@ -290,6 +298,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         })
         setContentView(root)
 
+        displayFrameSubscription = videoFrameRouter.subscribe { frame -> offerDisplayFrame(frame) }
+
         val videoUri = selectedVideoUri
         if (startWithUsb) {
             startUvcCapture()
@@ -304,6 +314,77 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         }
     }
 
+
+    /** Receives a display lease forwarded by the UVC fragment's source router. */
+    internal fun offerExternalDisplayFrame(frame: VideoFrame) = offerDisplayFrame(frame)
+
+    private fun offerDisplayFrame(frame: VideoFrame) {
+        if (displayFrameSlot.offer(frame)) schedulePresentationDrain()
+    }
+
+    private fun schedulePresentationDrain() {
+        if (!presentationDrainScheduled.compareAndSet(false, true)) return
+        try {
+            presentationExecutor.execute {
+                try {
+                    while (true) {
+                        val frame = displayFrameSlot.takeLatest() ?: break
+                        try {
+                            val planes = frame.planes
+                            val report = when (frame.pixelFormat) {
+                                PixelFormat.YUV_420_888 -> if (planes.size == 3) {
+                                    val y = planes[0]
+                                    val u = planes[1]
+                                    val v = planes[2]
+                                    VulkanYuvPreprocessor.presentYuv420Frame(
+                                        y.buffer,y.buffer.position(),y.buffer.limit(),y.rowStride,y.pixelStride,
+                                        u.buffer,u.buffer.position(),u.buffer.limit(),u.rowStride,u.pixelStride,
+                                        v.buffer,v.buffer.position(),v.buffer.limit(),v.rowStride,v.pixelStride,
+                                        frame.width,frame.height,frame.rotationDegrees,
+                                    )
+                                } else "FAIL | YUV420 frame must contain three planes"
+                                PixelFormat.YUYV -> if (planes.size == 1) {
+                                    val packed = planes[0]
+                                    VulkanYuvPreprocessor.presentYuyvFrame(
+                                        packed.buffer,packed.buffer.position(),packed.buffer.limit(),packed.rowStride,
+                                        frame.width,frame.height,frame.rotationDegrees,
+                                    )
+                                } else "FAIL | YUYV frame must contain one packed plane"
+                            }
+                            when {
+                                report.startsWith("PRESENTED") -> displayPresentedFrames.incrementAndGet()
+                                report.startsWith("DROPPED") || report.startsWith("NOT_READY") ||
+                                    report.startsWith("RECREATE_REQUIRED") -> displayDroppedFrames.incrementAndGet()
+                                else -> {
+                                    val failures = displayFailedFrames.incrementAndGet()
+                                    if (failures == 1L || failures % 120L == 0L) {
+                                        AppFileLogger.log(this@CameraAiTestActivity,"vulkan_video_present",report,"ERROR")
+                                    }
+                                }
+                            }
+                            val total = displayPresentedFrames.get() + displayDroppedFrames.get() + displayFailedFrames.get()
+                            if (total == 1L || total % 120L == 0L) {
+                                AppFileLogger.log(this@CameraAiTestActivity,"vulkan_video_flow",
+                                    "presented=${displayPresentedFrames.get()}; dropped=${displayDroppedFrames.get()}; failed=${displayFailedFrames.get()}; pending=${displayFrameSlot.hasPending}")
+                            }
+                        } catch (error: Throwable) {
+                            displayFailedFrames.incrementAndGet()
+                            AppFileLogger.log(this@CameraAiTestActivity,"vulkan_video_present_exception",
+                                "${error.javaClass.simpleName}: ${error.message}","ERROR")
+                        } finally {
+                            frame.close()
+                        }
+                    }
+                } finally {
+                    presentationDrainScheduled.set(false)
+                    if (displayFrameSlot.hasPending) schedulePresentationDrain()
+                }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            presentationDrainScheduled.set(false)
+            displayFrameSlot.close()
+        }
+    }
 
     private fun replaceCaptureSource(uri: Uri?, useUsb: Boolean = false) {
         fileSourceActive = false
@@ -803,6 +884,10 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             runCatching { VulkanYuvPreprocessor.detachPresentationSurface() }
             AppFileLogger.log(this, "vulkan_surface_detach", "activityDestroyed")
         }
+        displayFrameSubscription?.close()
+        displayFrameSubscription = null
+        displayFrameSlot.close()
+        presentationExecutor.shutdown()
         aiFrameSubscription?.close()
         aiFrameSubscription = null
         videoFrameRouter.close()
