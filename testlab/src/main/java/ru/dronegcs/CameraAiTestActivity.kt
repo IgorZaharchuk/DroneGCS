@@ -50,6 +50,7 @@ import ru.dronegcs.ai.core.Detection
 import ru.dronegcs.ai.core.AdaptiveCvCadenceController
 import ru.dronegcs.ai.core.FramePlane
 import ru.dronegcs.ai.core.SharedAiPipeline
+import ru.dronegcs.ai.core.SharedVideoFrame
 import ru.dronegcs.ai.core.PixelFormat
 import ru.dronegcs.ai.core.VideoFrame
 import ru.dronegcs.testlab.VirtualVideoSource
@@ -303,7 +304,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private fun replaceCaptureSource(uri: Uri?, useUsb: Boolean = false) {
         fileSourceActive = false
         stopUvcCapture()
-        if (::videoFileView.isInitialized) videoFileView.onPause()
+        if (::videoFileView.isInitialized) { videoFileView.clearFrame(); videoFileView.onPause() }
         cameraProvider?.unbindAll()
         val processor = frameProcessor
         frameProcessor = null
@@ -564,14 +565,24 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                             frame.close()
                             continue
                         }
-                        videoFileView.setFrame(frame)
+                        // One decoded source frame, independently leased to display and AI.
+                        val sharedFrame = SharedVideoFrame.wrap(frame)
+                        val displayLease = sharedFrame.acquire()
+                        val processor = frameProcessor
+                        val aiLease = if (processor?.shouldAcceptFrame(ptsNs) == true) {
+                            sharedFrame.acquire()
+                        } else {
+                            null
+                        }
+                        sharedFrame.close()
+
+                        videoFileView.setFrame(displayLease)
                         captureFrameCount.incrementAndGet()
-                        if (frameProcessor?.shouldAcceptFrame(ptsNs) == true) {
-                            frameProcessor?.submitAccepted(frame) ?: frame.close()
+                        if (aiLease != null && processor != null) {
+                            processor.submitAccepted(aiLease)
                             submitted++
                         } else {
                             aiCadenceSkipped++
-                            frame.close()
                         }
                         if (selected % 120L == 0L) {
                             AppFileLogger.log(this, "video_file_common_capture_progress",
