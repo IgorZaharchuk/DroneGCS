@@ -288,7 +288,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             startUvcCapture()
         } else if (videoUri != null) {
             previewView.visibility = View.GONE
-            videoView.visibility = View.VISIBLE
+            videoFileView.visibility = View.VISIBLE
             startVideoFile(videoUri)
         } else if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
@@ -809,8 +809,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         if (selectedVideoUri != null) {
-            // VideoView is backed by a SurfaceView. Re-measure it and the overlay
-            // after Fold posture/orientation changes so both keep the same FIT_CENTER transform.
+            // The GL renderer recomputes its centered FIT_CENTER viewport after layout changes.
+            // DetectionOverlayView uses the same source dimensions and rotation.
             videoFileView.post {
                 videoFileView.requestRender()
                 detectionOverlay.requestLayout()
@@ -889,7 +889,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
 
     override fun onDestroy() {
         fileSourceActive = false
-        if (::videoView.isInitialized) videoView.stopPlayback()
+        if (::videoFileView.isInitialized) videoFileView.onPause()
         fileSourceExecutor.shutdownNow()
         AppFileLogger.log(this, "capture_ai_lifecycle", "state=destroyed; source=${if (selectedVideoUri == null) "phone_camera" else "video_file"}; captured_frames=${captureFrameCount.get()}; ai_frames=$receivedFrames")
         cameraPreviewUseCase = null
@@ -989,7 +989,7 @@ private class DetectionOverlayView(context: android.content.Context) : View(cont
         val frameWidth = if (rotated) sourceHeight.toFloat() else sourceWidth.toFloat()
         val frameHeight = if (rotated) sourceWidth.toFloat() else sourceHeight.toFloat()
         // PreviewView.ScaleType.FILL_CENTER: scale uniformly, then crop the excess.
-        // CameraX PreviewView uses FILL_CENTER; VideoView letterboxes with FIT_CENTER.
+        // CameraX PreviewView uses FILL_CENTER; the file renderer uses centered FIT_CENTER.
         val scale = if (fitCenter) minOf(width / frameWidth, height / frameHeight)
             else maxOf(width / frameWidth, height / frameHeight)
         val offsetX = (width - frameWidth * scale) / 2f
