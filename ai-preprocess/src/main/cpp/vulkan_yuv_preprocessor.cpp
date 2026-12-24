@@ -3004,6 +3004,272 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAttachPresentationSur
     return env->NewStringUTF(report.c_str());
 }
 
+
+namespace {
+bool getDirectPlane(JNIEnv* env,jobject buffer,jint position,jint limit,jint rowStride,jint pixelStride,
+                    int width,int height,const uint8_t** data,size_t* byteCount,std::string* error) {
+    if(!buffer || width<=0 || height<=0 || rowStride<=0 || pixelStride<=0 ||
+       position<0 || limit<position) {
+        *error="Invalid direct-buffer plane metadata"; return false;
+    }
+    const jlong capacity=env->GetDirectBufferCapacity(buffer);
+    auto* base=static_cast<const uint8_t*>(env->GetDirectBufferAddress(buffer));
+    if(!base || capacity<0 || static_cast<jlong>(limit)>capacity) {
+        *error="Plane must be a direct ByteBuffer with a valid limit"; return false;
+    }
+    const uint64_t rowBytes=uint64_t(width-1)*uint64_t(pixelStride)+1u;
+    if(rowBytes>uint64_t(rowStride)) {
+        *error="Plane rowStride is smaller than its pixel layout"; return false;
+    }
+    const uint64_t required=uint64_t(height-1)*uint64_t(rowStride)+rowBytes;
+    const uint64_t available=uint64_t(limit-position);
+    if(required>available || required>SIZE_MAX) {
+        *error="Plane limit does not cover the requested frame"; return false;
+    }
+    *data=base+position;
+    *byteCount=static_cast<size_t>(required);
+    return true;
+}
+
+std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStride,int yPixel,
+                              const uint8_t* u,size_t uBytes,int uStride,int uPixel,
+                              const uint8_t* v,size_t vBytes,int vStride,int vPixel,
+                              const uint8_t* packed,size_t packedBytes,int packedStride,
+                              int width,int height,bool packedYuyv,int colorStandard,int fullRange) {
+    constexpr VkDeviceSize kMaxVideoUploadBytes=16u*1024u*1024u;
+    if(!r) return "NOT_READY | Vulkan runtime is not initialized";
+    if(width<=0 || height<=0 || width>8192 || height>8192 ||
+       (colorStandard!=0 && colorStandard!=1) || (fullRange!=0 && fullRange!=1)) {
+        return "FAIL | Invalid video dimensions or color metadata";
+    }
+    if(packedYuyv) {
+        if(!packed || (width&1) || packedStride<width*2 ||
+           uint64_t(height-1)*uint64_t(packedStride)+uint64_t(width)*2u>packedBytes) {
+            return "FAIL | Invalid packed YUYV layout";
+        }
+    } else {
+        const int chromaWidth=(width+1)/2, chromaHeight=(height+1)/2;
+        if(!y || !u || !v || yStride<=0 || yPixel<=0 || uStride<=0 || uPixel<=0 ||
+           vStride<=0 || vPixel<=0 ||
+           uint64_t(width-1)*uint64_t(yPixel)+1u>uint64_t(yStride) ||
+           uint64_t(chromaWidth-1)*uint64_t(uPixel)+1u>uint64_t(uStride) ||
+           uint64_t(chromaWidth-1)*uint64_t(vPixel)+1u>uint64_t(vStride) ||
+           uint64Bytes_t(0)) {
+            return "FAIL | Invalid YUV420 plane layout";
+        }
+        const uint64_t requiredY=uint64_t(height-1)*uint64_t(yStride)+uint64_t(width-1)*uint64_t(yPixel)+1u;
+        const uint64_t requiredU=uint64_t(chromaHeight-1)*uint64_t(uStride)+uint64_t(chromaWidth-1)*uint64_t(uPixel)+1u;
+        const uint64_t requiredV=uint64_t(chromaHeight-1)*uint64_t(vStride)+uint64_t(chromaWidth-1)*uint64_t(vPixel)+1u;
+        if(requiredY>yBytes || requiredU>uBytes || requiredV>vBytes) {
+            return "FAIL | YUV420 plane data is shorter than its declared layout";
+        }
+    }
+    uint64_t yOffset=0,uOffset=0,vOffset=0,totalBytes=0;
+    if(packedYuyv) {
+        totalBytes=packedBytes;
+    } else {
+        yOffset=0;
+        uOffset=(uint64_t(yBytes)+3u)&~uint64_t(3u);
+        vOffset=(uOffset+uint64_t(uBytes)+3u)&~uint64_t(3u);
+        totalBytes=vOffset+uint64_t(vBytes);
+    }
+    if(totalBytes==0 || totalBytes>kMaxVideoUploadBytes ||
+       totalBytes>r->physical /* placeholder */) {
+        return "FAIL | Video upload exceeds the bounded staging capacity";
+    }
+    VkPhysicalDeviceProperties properties{};
+    vkGetPhysicalDeviceProperties(r->physical,&properties);
+    if(totalBytes>properties.limits.maxStorageBufferRange) {
+        return "FAIL | Video upload exceeds maxStorageBufferRange";
+    }
+    const VkBuffer previousBuffer=r->presentationSource.handle;
+    if(!ensureBuffer(r,&r->presentationSource,static_cast<VkDeviceSize>(totalBytes),0))
+        return "FAIL | "+r->error;
+    if(r->presentationSource.size>properties.limits.maxStorageBufferRange) {
+        return "FAIL | Allocated video storage buffer exceeds maxStorageBufferRange";
+    }
+    if(previousBuffer!=r->presentationSource.handle) {
+        VkDescriptorBufferInfo bufferInfo{r->presentationSource.handle,0,r->presentationSource.size};
+        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        write.dstSet=r->presentationDescriptorSet; write.dstBinding=0; write.descriptorCount=1;
+        write.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; write.pBufferInfo=&bufferInfo;
+        vkUpdateDescriptorSets(r->device,1,&write,0,nullptr);
+    }
+    auto* destination=static_cast<uint8_t*>(r->presentationSource.mapped);
+    if(packedYuyv) {
+        std::memcpy(destination,packed,static_cast<size_t>(totalBytes));
+    } else {
+        std::memcpy(destination+yOffset,y,yBytes);
+        std::memcpy(destination+uOffset,u,uBytes);
+        std::memcpy(destination+vOffset,v,vBytes);
+    }
+    const size_t padded=(static_cast<size_t>(totalBytes)+3u)&~size_t(3u);
+    if(padded>static_cast<size_t>(totalBytes))
+        std::memset(destination+totalBytes,0,padded-static_cast<size_t>(totalBytes));
+    if(!flush(r,r->presentationSource)) return "FAIL | "+r->error;
+
+    if(!r->presentationSwapchain || r->presentationFrames.empty() ||
+       !r->presentationImageAvailable || !r->presentationFence)
+        return "NOT_READY | Presentation swapchain/resources are not ready";
+    VkResult vr=vkWaitForFences(r->device,1,&r->presentationFence,VK_TRUE,0);
+    if(vr==VK_TIMEOUT) return "DROPPED | Previous presentation submission is still in flight";
+    if(vr!=VK_SUCCESS) {
+        const std::string report="FAIL | "+vkError("vkWaitForFences(video)",vr);
+        invalidatePresentationSwapchain(r); return report;
+    }
+    uint32_t imageIndex=0;
+    vr=vkAcquireNextImageKHR(r->device,r->presentationSwapchain,0,
+        r->presentationImageAvailable,VK_NULL_HANDLE,&imageIndex);
+    if(vr==VK_NOT_READY || vr==VK_TIMEOUT) return "DROPPED | No swapchain image immediately available";
+    if(vr==VK_ERROR_OUT_OF_DATE_KHR) {
+        invalidatePresentationSwapchain(r); return "RECREATE_REQUIRED | Swapchain is out of date";
+    }
+    if(vr!=VK_SUCCESS && vr!=VK_SUBOPTIMAL_KHR) {
+        const std::string report="FAIL | "+vkError("vkAcquireNextImageKHR(video)",vr);
+        invalidatePresentationSwapchain(r); return report;
+    }
+    if(imageIndex>=r->presentationFrames.size()) {
+        invalidatePresentationSwapchain(r); return "FAIL | Acquired swapchain image index is out of range";
+    }
+    auto& frame=r->presentationFrames[imageIndex];
+    VkCommandBufferBeginInfo beginInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    beginInfo.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vr=vkResetCommandBuffer(frame.command,0);
+    if(vr==VK_SUCCESS) vr=vkBeginCommandBuffer(frame.command,&beginInfo);
+    if(vr!=VK_SUCCESS) {
+        const std::string report="FAIL | "+vkError("begin video command buffer",vr);
+        invalidatePresentationSwapchain(r); return report;
+    }
+    VkBufferMemoryBarrier sourceReady{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+    sourceReady.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT;
+    sourceReady.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
+    sourceReady.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+    sourceReady.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+    sourceReady.buffer=r->presentationSource.handle;
+    sourceReady.offset=0; sourceReady.size=r->presentationSource.size;
+    vkCmdPipelineBarrier(frame.command,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        0,0,nullptr,1,&sourceReady,0,nullptr);
+
+    VkClearValue clear{};
+    clear.color.float32[0]=0.015f; clear.color.float32[1]=0.02f;
+    clear.color.float32[2]=0.03f; clear.color.float32[3]=1.0f;
+    VkRenderPassBeginInfo renderInfo{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+    renderInfo.renderPass=r->presentationRenderPass; renderInfo.framebuffer=frame.framebuffer;
+    renderInfo.renderArea.offset={0,0}; renderInfo.renderArea.extent=r->presentationExtent;
+    renderInfo.clearValueCount=1; renderInfo.pClearValues=&clear;
+    vkCmdBeginRenderPass(frame.command,&renderInfo,VK_SUBPASS_CONTENTS_INLINE);
+    vkCmdBindPipeline(frame.command,VK_PIPELINE_BIND_POINT_GRAPHICS,r->presentationPipeline);
+    vkCmdBindDescriptorSets(frame.command,VK_PIPELINE_BIND_POINT_GRAPHICS,r->presentationPipelineLayout,
+        0,1,&r->presentationDescriptorSet,0,nullptr);
+    PresentationParams params{};
+    params.width=width; params.height=height;
+    params.yStride=yStride; params.yPixelStride=yPixel;
+    params.uStride=uStride; params.uPixelStride=uPixel;
+    params.vStride=vStride; params.vPixelStride=vPixel;
+    params.yOffset=static_cast<int32_t>(yOffset);
+    params.uOffset=static_cast<int32_t>(uOffset);
+    params.vOffset=static_cast<int32_t>(vOffset);
+    params.packedStride=packedStride; params.packedOffset=0;
+    params.packedYuyv=packedYuyv?1:0;
+    params.colorStandard=colorStandard; params.fullRange=fullRange;
+    vkCmdPushConstants(frame.command,r->presentationPipelineLayout,VK_SHADER_STAGE_FRAGMENT_BIT,
+        0,sizeof(params),&params);
+    VkViewport viewport{0.0f,0.0f,static_cast<float>(r->presentationExtent.width),
+        static_cast<float>(r->presentationExtent.height),0.0f,1.0f};
+    VkRect2D scissor{{0,0},r->presentationExtent};
+    vkCmdSetViewport(frame.command,0,1,&viewport);
+    vkCmdSetScissor(frame.command,0,1,&scissor);
+    vkCmdDraw(frame.command,3,1,0,0);
+    vkCmdEndRenderPass(frame.command);
+    vr=vkEndCommandBuffer(frame.command);
+    if(vr!=VK_SUCCESS) {
+        const std::string report="FAIL | "+vkError("vkEndCommandBuffer(video)",vr);
+        invalidatePresentationSwapchain(r); return report;
+    }
+    VkPipelineStageFlags waitStage=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    submit.waitSemaphoreCount=1; submit.pWaitSemaphores=&r->presentationImageAvailable;
+    submit.pWaitDstStageMask=&waitStage; submit.commandBufferCount=1;
+    submit.pCommandBuffers=&frame.command; submit.signalSemaphoreCount=1;
+    submit.pSignalSemaphores=&frame.renderFinished;
+    VkQueue presentQueue=r->presentationQueue?r->presentationQueue:r->queue;
+    vr=vkResetFences(r->device,1,&r->presentationFence);
+    if(vr!=VK_SUCCESS) {
+        const std::string report="FAIL | "+vkError("vkResetFences(video)",vr);
+        invalidatePresentationSwapchain(r); return report;
+    }
+    {
+        std::lock_guard<std::mutex> queueLock(r->queueSubmitMutex);
+        vr=vkQueueSubmit(presentQueue,1,&submit,r->presentationFence);
+    }
+    if(vr!=VK_SUCCESS) {
+        const std::string report="FAIL | "+vkError("vkQueueSubmit(video)",vr);
+        invalidatePresentationSwapchain(r); return report;
+    }
+    VkPresentInfoKHR presentInfo{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+    presentInfo.waitSemaphoreCount=1; presentInfo.pWaitSemaphores=&frame.renderFinished;
+    presentInfo.swapchainCount=1; presentInfo.pSwapchains=&r->presentationSwapchain;
+    presentInfo.pImageIndices=&imageIndex;
+    {
+        std::lock_guard<std::mutex> queueLock(r->queueSubmitMutex);
+        vr=vkQueuePresentKHR(presentQueue,&presentInfo);
+    }
+    if(vr==VK_ERROR_OUT_OF_DATE_KHR || vr==VK_SUBOPTIMAL_KHR) {
+        invalidatePresentationSwapchain(r); return "RECREATE_REQUIRED | Swapchain needs recreation";
+    }
+    if(vr!=VK_SUCCESS) {
+        const std::string report="FAIL | "+vkError("vkQueuePresentKHR(video)",vr);
+        invalidatePresentationSwapchain(r); return report;
+    }
+    return "PRESENTED | Vulkan source upload and fullscreen draw submitted";
+}
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePresentYuv420Frame(
+    JNIEnv* env,jobject,jobject yBuffer,jint yPosition,jint yLimit,jint yStride,jint yPixel,
+    jobject uBuffer,jint uPosition,jint uLimit,jint uStride,jint uPixel,
+    jobject vBuffer,jint vPosition,jint vLimit,jint vStride,jint vPixel,
+    jint width,jint height,jint colorStandard,jint fullRange) {
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=gRuntime;
+    if(!r) return env->NewStringUTF("NOT_READY | Vulkan runtime is not initialized");
+    std::lock_guard<std::mutex> presentationLock(r->presentationMutex);
+    const int chromaWidth=(width+1)/2,chromaHeight=(height+1)/2;
+    const uint8_t *y=nullptr,*u=nullptr,*v=nullptr;
+    size_t yBytes=0,uBytes=0,vBytes=0;
+    std::string error;
+    if(!getDirectPlane(env,yBuffer,yPosition,yLimit,yStride,yPixel,width,height,&y,&yBytes,&error) ||
+       !getDirectPlane(env,uBuffer,uPosition,uLimit,uStride,uPixel,chromaWidth,chromaHeight,&u,&uBytes,&error) ||
+       !getDirectPlane(env,vBuffer,vPosition,vLimit,vStride,vPixel,chromaWidth,chromaHeight,&v,&vBytes,&error))
+        return env->NewStringUTF(("FAIL | "+error).c_str());
+    const std::string result=presentVideoFrame(r,y,yBytes,yStride,yPixel,u,uBytes,uStride,uPixel,
+        v,vBytes,vStride,vPixel,nullptr,0,0,width,height,false,colorStandard,fullRange);
+    return env->NewStringUTF(result.c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePresentYuyvFrame(
+    JNIEnv* env,jobject,jobject input,jint position,jint limit,jint rowStride,
+    jint width,jint height,jint colorStandard,jint fullRange) {
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=gRuntime;
+    if(!r) return env->NewStringUTF("NOT_READY | Vulkan runtime is not initialized");
+    std::lock_guard<std::mutex> presentationLock(r->presentationMutex);
+    if(!input || position<0 || limit<position || width<=0 || (width&1) || height<=0 ||
+       rowStride<width*2) return env->NewStringUTF("FAIL | Invalid packed YUYV metadata");
+    const jlong capacity=env->GetDirectBufferCapacity(input);
+    auto* base=static_cast<const uint8_t*>(env->GetDirectBufferAddress(input));
+    if(!base || capacity<0 || static_cast<jlong>(limit)>capacity)
+        return env->NewStringUTF("FAIL | YUYV input must be a direct ByteBuffer with a valid limit");
+    const uint64_t required=uint64_t(height-1)*uint64_t(rowStride)+uint64_t(width)*2u;
+    if(required>uint64_t(limit-position) || required>SIZE_MAX)
+        return env->NewStringUTF("FAIL | YUYV input limit does not cover the frame");
+    const std::string result=presentVideoFrame(r,nullptr,0,0,0,nullptr,0,0,0,nullptr,0,0,0,
+        base+position,static_cast<size_t>(required),rowStride,width,height,true,colorStandard,fullRange);
+    return env->NewStringUTF(result.c_str());
+}
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePresentClearFrame(JNIEnv* env,jobject) {
     std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
