@@ -257,9 +257,14 @@ bool hasDeviceExtension(VkPhysicalDevice physical,const char* name) {
 }
 
 bool ensureBuffer(Runtime* r,Buffer* b,VkDeviceSize needed,VkBufferUsageFlags extraUsage);
+bool flush(Runtime* r,Buffer& b);
 
 void destroyPresentationFrameResources(Runtime* r) {
     if(!r || !r->device) return;
+    if(r->presentationPipeline) {
+        vkDestroyPipeline(r->device,r->presentationPipeline,nullptr);
+        r->presentationPipeline=VK_NULL_HANDLE;
+    }
     for(auto& frame:r->presentationFrames) {
         if(frame.framebuffer) vkDestroyFramebuffer(r->device,frame.framebuffer,nullptr);
         if(frame.view) vkDestroyImageView(r->device,frame.view,nullptr);
