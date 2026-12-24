@@ -2371,3 +2371,27 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - CI/build: не запускались для этого решения.
 - Физическая проверка Galaxy Z Fold 7: отложена до завершения миграции всех четырёх источников.
 - PR #22 остаётся Draft/unmerged; `main` не изменён.
+
+
+## 2026-12-24 — Удаление GLES renderer и CameraX Preview
+
+**Branch:** `feature/unified-vulkan-video`, PR #22 Draft; `main` unchanged.
+
+### Implemented
+- Удалён `VideoFileGlView`: приложение больше не содержит собственного `GLSurfaceView`/GLES2 renderer для MediaCodec playback.
+- Из `CameraAiTestActivity` удалены `PreviewView`, CameraX `Preview` use case и связанный detection overlay. CameraX продолжает захват через единственный `ImageAnalysis` use case; YUV кадры по-прежнему поступают в существующий AI pipeline.
+- Camera2 capture metadata callback и запрос AE FPS перенесены на конфигурацию `ImageAnalysis`; отдельная Preview session больше не создаётся.
+- MediaCodec file source продолжает paced decode, но больше не создаёт display lease и передаёт кадр только AI при принятии cadence; пропущенный кадр закрывается.
+- Удалена зависимость `androidx.camera:camera-view` из Test Lab.
+- Отображение для CameraX и video file временно отключено намеренно. Это не Vulkan renderer и не завершённый общий видеотракт.
+
+### Остаток миграции
+- UVC в `UvcCaptureHostActivity` пока использует AUSBC `RenderMode.NORMAL` с `AspectRatioTextureView`; это не GLES/OpenGL render mode, но отдельное UVC preview surface ещё не объединено с общим Vulkan frame path.
+- Vulkan presentation пока остаётся qualification probe: полноценного acquire/draw/present loop и подключения всех четырёх источников ещё нет.
+- `SharedVideoFrame` primitive сохранён для последующего общего владения кадром; текущие display call sites удалены.
+
+### Validation
+- Implemented: изменения исходников и Gradle dependency записаны в этой ветке.
+- CI/build: не запускались после этих изменений; успешная сборка не заявляется.
+- Physical Galaxy Z Fold 7 verification: не выполнялась и остаётся отложенной до полной миграции всех источников.
+- PR #22 остаётся Draft/unmerged; `main` не изменён.
