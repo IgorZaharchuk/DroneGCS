@@ -3080,6 +3080,15 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
     if(totalBytes>properties.limits.maxStorageBufferRange) {
         return "FAIL | Video upload exceeds maxStorageBufferRange";
     }
+    if(!r->presentationSwapchain || r->presentationFrames.empty() ||
+       !r->presentationImageAvailable || !r->presentationFence)
+        return "NOT_READY | Presentation swapchain/resources are not ready";
+    VkResult vr=vkWaitForFences(r->device,1,&r->presentationFence,VK_TRUE,0);
+    if(vr==VK_TIMEOUT) return "DROPPED | Previous presentation submission is still in flight";
+    if(vr!=VK_SUCCESS) {
+        const std::string report="FAIL | "+vkError("vkWaitForFences(video)",vr);
+        invalidatePresentationSwapchain(r); return report;
+    }
     const VkBuffer previousBuffer=r->presentationSource.handle;
     if(!ensureBuffer(r,&r->presentationSource,static_cast<VkDeviceSize>(totalBytes),0))
         return "FAIL | "+r->error;
@@ -3106,15 +3115,6 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
         std::memset(destination+totalBytes,0,padded-static_cast<size_t>(totalBytes));
     if(!flush(r,r->presentationSource)) return "FAIL | "+r->error;
 
-    if(!r->presentationSwapchain || r->presentationFrames.empty() ||
-       !r->presentationImageAvailable || !r->presentationFence)
-        return "NOT_READY | Presentation swapchain/resources are not ready";
-    VkResult vr=vkWaitForFences(r->device,1,&r->presentationFence,VK_TRUE,0);
-    if(vr==VK_TIMEOUT) return "DROPPED | Previous presentation submission is still in flight";
-    if(vr!=VK_SUCCESS) {
-        const std::string report="FAIL | "+vkError("vkWaitForFences(video)",vr);
-        invalidatePresentationSwapchain(r); return report;
-    }
     uint32_t imageIndex=0;
     vr=vkAcquireNextImageKHR(r->device,r->presentationSwapchain,0,
         r->presentationImageAvailable,VK_NULL_HANDLE,&imageIndex);
@@ -3233,6 +3233,8 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePresentYuv420Frame(
     Runtime* r=gRuntime;
     if(!r) return env->NewStringUTF("NOT_READY | Vulkan runtime is not initialized");
     std::lock_guard<std::mutex> presentationLock(r->presentationMutex);
+    if(width<=0 || height<=0 || width>8192 || height>8192)
+        return env->NewStringUTF("FAIL | Invalid YUV420 dimensions");
     const int chromaWidth=(width+1)/2,chromaHeight=(height+1)/2;
     const uint8_t *y=nullptr,*u=nullptr,*v=nullptr;
     size_t yBytes=0,uBytes=0,vBytes=0;
@@ -3254,7 +3256,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePresentYuyvFrame(
     Runtime* r=gRuntime;
     if(!r) return env->NewStringUTF("NOT_READY | Vulkan runtime is not initialized");
     std::lock_guard<std::mutex> presentationLock(r->presentationMutex);
-    if(!input || position<0 || limit<position || width<=0 || (width&1) || height<=0 ||
+    if(!input || position<0 || limit<position || width<=0 || width>8192 || (width&1) || height<=0 || height>8192 ||
        rowStride<width*2) return env->NewStringUTF("FAIL | Invalid packed YUYV metadata");
     const jlong capacity=env->GetDirectBufferCapacity(input);
     auto* base=static_cast<const uint8_t*>(env->GetDirectBufferAddress(input));
