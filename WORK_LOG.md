@@ -2492,3 +2492,22 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - CI/build: не подтверждены.
 - Physical Galaxy Z Fold 7 verification: не выполнялась.
 - PR #22 остаётся Draft/unmerged; `main` не изменён.
+
+
+## 2026-12-24 — Приоритет: завершить единый Vulkan-видеотракт
+
+**Branch:** `feature/unified-vulkan-video`, PR #22 Draft; `main` unchanged.
+
+- По последнему решению пользователя временное чередование YOLO/HTP и GMC/tracker откладывается. Сейчас не расширяем AI scheduler и не меняем алгоритм VisDrone.
+- Главный приоритет — довести видео до работающего общего Vulkan пути для всех источников: MediaCodec/video file, CameraX, UVC YUYV и UVC MJPEG.
+- GLES/GLSurfaceView и CameraX PreviewView не возвращать даже как временный fallback. Пользователь допускает временное отсутствие картинки до завершения общего Vulkan renderer.
+- Следующая последовательность реализации: (1) полноценный Vulkan acquire/render/present lifecycle на существующем Android Surface; (2) вывод общего YUV/YUYV кадра через Vulkan без CPU RGB/Bitmap; (3) подключить единый frame ownership/router к display и AI; (4) адаптировать MediaCodec, CameraX, UVC YUYV; (5) реализовать реальный UVC MJPEG decode→общий frame; (6) закрыть resize/recreate/lifecycle и только затем проводить сквозную проверку.
+- Не считать текущий `VulkanPresentationProbe` готовым renderer: он создаёт отдельные instance/device/swapchain и не acquire/render/present кадры. Следующая реализация должна устранить этот разрыв и не оставлять отдельный probe runtime в финальном пути.
+- Не заявлять zero-copy для AHardwareBuffer до подтверждённого import, synchronization и lifetime на устройстве. Допустимый первый рабочий путь — bounded upload/staging без CPU RGB-конверсии.
+- AI scheduling, включая разнесение тяжёлых YOLO и GMC операций во времени, вернётся после того, как все источники и отображение будут на едином Vulkan тракте.
+
+### Validation
+- Это запись о смене текущего приоритета; нового runtime-кода этим изменением не заявляется.
+- CI/build: не запускались.
+- Физическая проверка Galaxy Z Fold 7: отложена до готовности всех четырёх источников на Vulkan.
+- PR #22 остаётся Draft/unmerged; `main` не изменён.
