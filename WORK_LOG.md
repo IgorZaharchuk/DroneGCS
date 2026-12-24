@@ -2530,3 +2530,28 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - CI/build: не запускались.
 - Physical Galaxy Z Fold 7 verification: не выполнялась и остаётся отложенной до миграции всех четырёх источников.
 - PR #22 остаётся Draft/unmerged; `main` не изменён.
+
+
+## 2026-12-24 — Передача полного source cadence в общий frame router
+
+**Branch:** `feature/unified-vulkan-video`, PR #22 Draft; `main` unchanged.
+
+### Implemented
+- CameraX ImageAnalysis больше не отбрасывает кадры по AI cadence до публикации. Каждый полученный ImageProxy оборачивается в VideoFrame и передаётся в общий VideoFrameRouter.
+- MediaCodec video-file source публикует каждый paced decoded frame; source-level вызов `shouldAcceptFrame` удалён.
+- UVC raw YUYV callback копирует каждый callback frame в bounded Kotlin-owned buffer pool и публикует его в VideoFrameRouter. Native callback memory не переживает callback.
+- AI cadence перенесён на AI subscriber router: он вызывает `shouldAcceptFrame(timestampNs)`, передаёт принятый lease в LatestFrameProcessor и закрывает пропущенный lease.
+- Обновлён `docs/unified-vulkan-video.md`: зафиксировано, что router теперь получает source cadence, а Vulkan display subscriber ещё не подключён.
+- Детектор/GMC алгоритмы и их частоты не менялись; это перенос точки фильтрации, чтобы будущий display consumer не терял кадры вместе с AI.
+
+### Не реализовано
+- Vulkan presentation Surface/swapchain/acquire/render/present.
+- Display subscriber и Vulkan frame upload/import.
+- UVC MJPEG decode-to-common-frame.
+- Общий source graph пока не выводит видео на экран; изменение только подготавливает корректный fan-out.
+
+### Validation
+- Implemented: изменения CameraX/file/UVC source routing и AI subscriber committed; docs updated.
+- CI/build: для текущего HEAD успешный запуск не подтверждён; проверка workflow не вернула run для последнего commit. Не заявлять compile success.
+- Physical Galaxy Z Fold 7 verification: не выполнялась и остаётся отложенной до завершения всех четырёх источников.
+- PR #22 остаётся Draft/unmerged; `main` не изменён.
