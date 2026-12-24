@@ -45,6 +45,7 @@ import ru.dronegcs.ai.core.FramePlane
 import ru.dronegcs.ai.core.SharedAiPipeline
 import ru.dronegcs.ai.core.PixelFormat
 import ru.dronegcs.ai.core.VideoFrame
+import ru.dronegcs.ai.core.VideoFrameRouter
 import ru.dronegcs.testlab.VirtualVideoSource
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -71,6 +72,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private var diagnosticsCollapsed = false
     private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var frameProcessor: SharedAiPipeline? = null
+    private val videoFrameRouter = VideoFrameRouter()
+    private var aiFrameSubscription: AutoCloseable? = null
     private var cameraProvider: ProcessCameraProvider? = null
     private var cameraAnalysisUseCase: ImageAnalysis? = null
     private var cameraSensorOrientation = 0
@@ -270,6 +273,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         cameraProvider?.unbindAll()
         val processor = frameProcessor
         frameProcessor = null
+        aiFrameSubscription?.close()
+        aiFrameSubscription = null
         val launchReplacement = {
             val intent = Intent(this, CameraAiTestActivity::class.java)
             if (uri != null) intent.setData(uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -306,7 +311,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         if (frameProcessor != null) return
         cvCadence.reset()
         val modelFile = VisDroneModelStore.modelFile(this@CameraAiTestActivity)
-        frameProcessor = SharedAiPipeline(
+        val pipeline = SharedAiPipeline(
             detector = VisDroneDetector(
                 modelPath = modelFile.absolutePath,
                 nativeLibraryDir = applicationInfo.nativeLibraryDir,
@@ -456,6 +461,9 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             },
             stopOnError = true,
         )
+        frameProcessor = pipeline
+        aiFrameSubscription?.close()
+        aiFrameSubscription = videoFrameRouter.subscribe { pipeline.submitAccepted(it) }
     }
 
     private fun startVideoFile(uri: Uri) {
@@ -513,7 +521,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                         val processor = frameProcessor
                         captureFrameCount.incrementAndGet()
                         if (processor?.shouldAcceptFrame(ptsNs) == true) {
-                            processor.submitAccepted(frame)
+                            videoFrameRouter.publish(frame)
                             submitted++
                         } else {
                             frame.close()
@@ -658,7 +666,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                         "y_row_stride=${planes.getOrNull(0)?.rowStride}; rotation=${image.imageInfo.rotationDegrees}"
                                 )
                             }
-                            processor.submitAccepted(frame)
+                            videoFrameRouter.publish(frame)
                             val submitted = submittedFrameCount.incrementAndGet()
                             if (captured % 120L == 0L) {
                                 val detail = "captured=$captured; acquired=${acquiredFrameCount.get()}; " +
@@ -676,6 +684,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                         } catch (error: Throwable) {
                             rejectedFrameCount.incrementAndGet()
                             image.close()
+                            aiFrameSubscription?.close()
+                            aiFrameSubscription = null
                             processor.close()
                             frameProcessor = null
                             AppFileLogger.log(
@@ -757,6 +767,9 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         fileSourceExecutor.shutdownNow()
         AppFileLogger.log(this, "capture_ai_lifecycle", "state=destroyed; source=" + (if (selectedVideoUri == null) "phone_camera" else "video_file") + "; captured_frames=" + captureFrameCount.get() + "; ai_frames=" + receivedFrames)
         cameraAnalysisUseCase = null
+        aiFrameSubscription?.close()
+        aiFrameSubscription = null
+        videoFrameRouter.close()
         cameraProvider?.unbindAll()
         frameProcessor?.close()
         frameProcessor = null
