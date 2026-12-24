@@ -67,3 +67,13 @@ The same translation unit has one global `gMutex` (around line 183). JNI entry p
 ## First decision
 
 Do not immediately parallelize multiple GMC frames. First make per-submission resource ownership explicit and measure native mutex wait separately. The likely safe first win is overlapping one frame's HTP execution with the next frame's ordered GMC work, not concurrent mutation of the GMC history chain.
+
+
+## Instrumentation now present on the work branch
+
+The first measurement-only implementation adds:
+- `nativeMutexWaitMs` and `nativeMutexHoldMs` to GMC timing and reduced-copy HTP reports.
+- Separate host timings for `queue_submit` and `fence_wait`, while retaining the existing `submit_fence_wait` aggregate for compatibility.
+- `gpuTimestampMs.total` from the first to last GMC GPU timestamp, alongside the existing per-stage GPU timings.
+
+This should let the next device log distinguish (a) waiting to enter the global native mutex, (b) time spent in `vkQueueSubmit`, (c) actual host wait for the fence, and (d) GPU timestamp span. It does not yet make submissions asynchronous.
