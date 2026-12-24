@@ -2867,3 +2867,17 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Do not claim automatic present-capable device/family selection or queue-level overlap. Correctly supporting alternate present families requires creating/requesting their queues at device creation and using a presentation command pool plus appropriate swapchain sharing, or moving device selection until a Surface is available. This is a structural change and should be implemented as a coherent unit, not a local fallback that reuses an unrequested queue.
 - No code changes to native queue selection were made in this audit because the current runtime's device/resource ownership makes a safe fallback a broader initialization change.
 - Android/NDK build, validation layers, CI and physical-device tests were not run.
+
+
+## 2026-12-25 — Reserve and select Surface-present-capable graphics queues
+
+### Implemented in native Vulkan runtime
+- During logical-device creation, keep the selected COMPUTE+GRAPHICS family and request its existing compute queue count (up to two), plus queue 0 from every other GRAPHICS-capable family on that same physical device.
+- Store the requested graphics queue handles as presentation candidates. At Android Surface attach/recovery, query `vkGetPhysicalDeviceSurfaceSupportKHR` for each candidate and prefer the compute family when it also supports present; otherwise select the first graphics family that does.
+- Bind the presentation command pool to the selected presentation family. The compute/GMC command pool and queue remain bound to the original compute family. Swapchain images are only rendered/presented on the selected presentation family; the host-written presentation upload buffer is not used by compute.
+- A single queue in the compute family remains supported; if it is also present-capable, it is selected. If no requested GRAPHICS family on the selected physical device supports the Surface, attach returns an explicit failure.
+
+### Scope and limitations
+- This removes the old assumption that the COMPUTE+GRAPHICS family itself must support presentation, and allows a distinct graphics/present family on the already-selected physical device.
+- It does not yet retry a different physical device if the selected device has no present-capable graphics family. Doing that correctly requires Surface-aware physical-device selection before logical-device creation (or deferred runtime/device initialization); it is not safe to swap physical devices after compute/GMC resources have been created.
+- Queue-family selection and resource wiring were verified by source inspection only. No Android/NDK build, Vulkan validation-layer run, CI, or Fold 7 test was performed.
