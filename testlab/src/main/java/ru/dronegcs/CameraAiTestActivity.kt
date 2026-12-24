@@ -1012,19 +1012,28 @@ private class DetectionOverlayView(context: android.content.Context) : View(cont
             val rect = RectF(left, top, right, bottom)
             canvas.drawRect(rect, boxPaint)
 
+            // Compact category pictogram + track ID; source class names/confidence
+            // remain in diagnostics, not on the crowded live preview.
+            val categoryIcon = when (detection.canonicalClassId) {
+                0 -> "👤" // person (pedestrian + people)
+                1 -> "🚲" // light vehicle
+                2 -> "🚗" // road vehicle
+                else -> "•"
+            }
             val trackSuffix = detection.trackId?.let { " #$it" }.orEmpty()
-            val label = "${detection.label} ${(detection.confidence * 100).toInt()}%$trackSuffix"
+            val label = categoryIcon + trackSuffix
             val textWidth = labelPaint.measureText(label)
             val textHeight = labelPaint.textSize
-            val labelTop = (top - textHeight - 8f).coerceAtLeast(0f)
-            canvas.drawRect(
-                left,
-                labelTop,
-                left + textWidth + 12f,
-                labelTop + textHeight + 8f,
-                labelBackgroundPaint,
+            val badgeLeft = left.coerceAtMost((width - textWidth - 10f).coerceAtLeast(0f))
+            val badgeTop = top.coerceAtMost((height - textHeight - 6f).coerceAtLeast(0f))
+            val badgeRect = RectF(
+                badgeLeft,
+                badgeTop,
+                badgeLeft + textWidth + 10f,
+                badgeTop + textHeight + 6f,
             )
-            canvas.drawText(label, left + 6f, labelTop + textHeight + 2f, labelPaint)
+            canvas.drawRoundRect(badgeRect, 5f, 5f, labelBackgroundPaint)
+            canvas.drawText(label, badgeLeft + 5f, badgeTop + textHeight + 1f, labelPaint)
         }
     }
 
