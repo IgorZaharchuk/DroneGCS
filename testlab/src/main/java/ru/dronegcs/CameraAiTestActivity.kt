@@ -52,6 +52,7 @@ import ru.dronegcs.ai.core.SharedAiPipeline
 import ru.dronegcs.ai.core.PixelFormat
 import ru.dronegcs.ai.core.VideoFrame
 import ru.dronegcs.ai.core.VideoFrameRouter
+import ru.dronegcs.ai.core.VideoColorMetadata
 import ru.dronegcs.testlab.VirtualVideoSource
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
