@@ -2839,3 +2839,17 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Source-level check confirms neither YUV420 hot-path adapter creates a temporary list for direct-buffer validation.
 - Android/NDK build, unit tests, CI and physical-device validation were not run in this step.
 - Changes remain on `feature/unified-vulkan-video`; PR #22 remains Draft and `main` is unchanged.
+
+
+## 2026-12-25 — Vulkan queue and presentation synchronization audit
+
+### Source-level findings
+- Confirmed the runtime creates queue 0 for existing YUV/GMC compute work and reserves queue 1 from the same COMPUTE+GRAPHICS family when that family exposes at least two queues. Presentation falls back to queue 0 on single-queue families; two handles do not prove physical overlap.
+- Confirmed presentation frame resources are torn down after `vkDeviceWaitIdle`; teardown destroys the acquire semaphore, presentation fence, and every per-swapchain-image render-finished semaphore. This prevents a signaled acquire semaphore from being reused after an aborted acquired-frame path once swapchain invalidation completes.
+- Confirmed the per-frame upload buffer is guarded by a non-blocking poll of the presentation fence before overwrite/reallocation. Queue submit/present host calls are externally synchronized by `queueSubmitMutex`; presentation lifecycle is serialized by `presentationMutex`.
+- Confirmed the current device/family is selected before an Android Surface is attached. At attach/recovery, `vkGetPhysicalDeviceSurfaceSupportKHR` checks only that already-selected family; unsupported present returns a hard failure. There is no physical-device or queue-family reselection, and swapchain images currently use EXCLUSIVE sharing for that single family.
+
+### Decision / remaining work
+- Do not claim automatic present-capable device/family selection or queue-level overlap. Correctly supporting alternate present families requires creating/requesting their queues at device creation and using a presentation command pool plus appropriate swapchain sharing, or moving device selection until a Surface is available. This is a structural change and should be implemented as a coherent unit, not a local fallback that reuses an unrequested queue.
+- No code changes to native queue selection were made in this audit because the current runtime's device/resource ownership makes a safe fallback a broader initialization change.
+- Android/NDK build, validation layers, CI and physical-device tests were not run.
