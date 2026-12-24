@@ -2463,3 +2463,19 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Это только подготовительный шаг к единому runtime. Surface, проверка present support для конкретного Android Surface, swapchain и реальный вывод кадров ещё не подключены; старый qualify-only probe пока остаётся отдельным.
 - Следующий шаг: передать Surface в уже созданный runtime и создать swapchain на его instance/device; после этого удалить отдельное создание Vulkan instance/device из probe.
 - Реализация: commit `e220e667a2eb79e8a0fde1423b0d636417cbaccb`. CI и физическая проверка Fold 7 — не подтверждены.
+
+
+## 2026-12-24 — Разделение Vulkan queue для compute и presentation
+
+**Branch:** `feature/unified-vulkan-video`, PR #22 Draft; `main` unchanged.
+
+- Production Vulkan device теперь запрашивает до двух очередей из выбранного семейства COMPUTE+GRAPHICS: queue 0 остаётся для существующих YUV/GMC compute операций, queue 1 резервируется для будущего presentation.
+- Если GPU предоставляет только одну очередь в этом семействе, runtime сохраняет совместимость и явно использует ту же очередь для presentation; queue-level overlap на таком устройстве не гарантируется.
+- Это убирает архитектурное требование отправлять presentation в ту же очередь, что и compute, когда драйвер предоставляет вторую очередь. Это ещё не реализует параллельный submit/present: Surface, проверка present support, отдельные command resources и lifecycle swapchain пока не подключены.
+- Глобальный `gMutex`, общий compute command buffer/fence и синхронные ожидания текущего YUV/GMC пути пока сохраняются. Они будут разделены по владению ресурсами при подключении presentation; преждевременно снимать mutex нельзя — сейчас compute buffers и descriptors общие.
+
+### Validation
+- Implemented: резервирование queue 1 при наличии; compute остаётся на queue 0.
+- CI/build: не подтверждены для этого commit.
+- Physical Galaxy Z Fold 7 verification: не выполнялась.
+- PR #22 остаётся Draft/unmerged; `main` не изменён.
