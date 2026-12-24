@@ -334,6 +334,66 @@ object VulkanYuvPreprocessor {
         modelPath: String, nativeLibraryDir: String, inputSize: Int, vtcmSizeMb: Int,
     ): String
 
+    /** Prepares one frame into a bounded Vulkan slot; null means both slots are currently owned. */
+    fun prepareReducedCopyYuyvHtp(
+        input: ByteBuffer, inputOffset: Int, inputLimit: Int, rowStride: Int,
+        width: Int, height: Int, rotationDegrees: Int, inputSize: Int,
+        timestampNs: Long, sequenceNumber: Long, padValue: Float = 114f / 255f,
+    ): Long? {
+        require(input.isDirect) { "YUYV input must be a direct ByteBuffer" }
+        val status = nativePrepareReducedCopyYuyvHtp(input,inputOffset,inputLimit,rowStride,width,height,
+            rotationDegrees,inputSize,padValue,timestampNs,sequenceNumber)
+        return parsePreparedSlotStatus(status)
+    }
+
+    fun prepareReducedCopyYuv420Htp(
+        yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
+        uBuffer: ByteBuffer, uPosition: Int, uLimit: Int, uRowStride: Int, uPixelStride: Int,
+        vBuffer: ByteBuffer, vPosition: Int, vLimit: Int, vRowStride: Int, vPixelStride: Int,
+        width: Int, height: Int, rotationDegrees: Int, inputSize: Int,
+        timestampNs: Long, sequenceNumber: Long, padValue: Float = 114f / 255f,
+    ): Long? {
+        require(yBuffer.isDirect && uBuffer.isDirect && vBuffer.isDirect) { "YUV420 planes must be direct ByteBuffers" }
+        val status = nativePrepareReducedCopyYuv420Htp(
+            yBuffer,yPosition,yLimit,yRowStride,yPixelStride,
+            uBuffer,uPosition,uLimit,uRowStride,uPixelStride,
+            vBuffer,vPosition,vLimit,vRowStride,vPixelStride,
+            width,height,rotationDegrees,inputSize,padValue,timestampNs,sequenceNumber,
+        )
+        return parsePreparedSlotStatus(status)
+    }
+
+    private fun parsePreparedSlotStatus(status: String): Long? = when {
+        status.startsWith("NO_SLOT | ") -> null
+        status.startsWith("READY | token=") -> status.substringAfter("READY | token=").toLong()
+        else -> error(status)
+    }
+
+    /** Consumes a READY slot, copies its tensor once to FastRPC, frees the slot, then runs HTP. */
+    fun runPreparedReducedCopyHtp(token: Long, timestampNs: Long, sequenceNumber: Long, output: FloatArray): String =
+        nativeRunPreparedReducedCopyHtp(token,timestampNs,sequenceNumber,output)
+
+    fun releasePreparedPreprocessSlot(token: Long): Boolean =
+        NativeYuvPreprocessor.available && nativeReleasePreparedPreprocessSlot(token)
+    private external fun nativePrepareReducedCopyYuyvHtp(
+        input: ByteBuffer, inputOffset: Int, inputLimit: Int, rowStride: Int,
+        width: Int, height: Int, rotationDegrees: Int, inputSize: Int, padValue: Float,
+        timestampNs: Long, sequenceNumber: Long,
+    ): String
+
+    private external fun nativePrepareReducedCopyYuv420Htp(
+        yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
+        uBuffer: ByteBuffer, uPosition: Int, uLimit: Int, uRowStride: Int, uPixelStride: Int,
+        vBuffer: ByteBuffer, vPosition: Int, vLimit: Int, vRowStride: Int, vPixelStride: Int,
+        width: Int, height: Int, rotationDegrees: Int, inputSize: Int, padValue: Float,
+        timestampNs: Long, sequenceNumber: Long,
+    ): String
+
+    private external fun nativeRunPreparedReducedCopyHtp(
+        token: Long, timestampNs: Long, sequenceNumber: Long, output: FloatArray,
+    ): String
+
+    private external fun nativeReleasePreparedPreprocessSlot(token: Long): Boolean
     private external fun nativeSampleP3Features(
         points: FloatArray, features: FloatArray,
     ): String
