@@ -1167,6 +1167,45 @@ Runtime* runtime() {
     if(!init(r)){delete r;return nullptr;}
     gRuntime=r; return r;
 }
+PreprocessSlot* findPreprocessSlotLocked(Runtime* r,uint64_t token) {
+    if(!r||token==0)return nullptr;
+    for(auto& slot:r->preprocessSlots)if(slot.token==token)return &slot;
+    return nullptr;
+}
+uint64_t reservePreprocessSlot(Runtime* r,int64_t timestampNs,int64_t sequenceNumber,PreprocessSlot** selected) {
+    if(selected)*selected=nullptr;
+    if(!r||!selected)return 0;
+    std::lock_guard<std::mutex> lock(r->preprocessSlotsMutex);
+    for(auto& slot:r->preprocessSlots) {
+        if(slot.state!=PreprocessSlotState::FREE)continue;
+        uint64_t token=r->nextPreparedToken++;
+        if(token==0||token>static_cast<uint64_t>(INT64_MAX)){r->nextPreparedToken=2;token=1;}
+        slot.state=PreprocessSlotState::FILLING;
+        slot.token=token;
+        slot.timestampNs=timestampNs;
+        slot.sequenceNumber=sequenceNumber;
+        slot.error.clear();
+        *selected=&slot;
+        return token;
+    }
+    return 0;
+}
+void releaseFillingPreprocessSlot(Runtime* r,uint64_t token) {
+    if(!r||token==0)return;
+    std::lock_guard<std::mutex> lock(r->preprocessSlotsMutex);
+    PreprocessSlot* slot=findPreprocessSlotLocked(r,token);
+    if(!slot||slot->state!=PreprocessSlotState::FILLING)return;
+    slot->state=PreprocessSlotState::FREE;slot->token=0;slot->timestampNs=0;slot->sequenceNumber=0;
+}
+bool releaseReadyPreprocessSlot(Runtime* r,uint64_t token) {
+    if(!r||token==0)return false;
+    std::lock_guard<std::mutex> lock(r->preprocessSlotsMutex);
+    PreprocessSlot* slot=findPreprocessSlotLocked(r,token);
+    if(!slot)return true; // idempotent close after the HTP consumer already released it.
+    if(slot->state!=PreprocessSlotState::READY)return false;
+    slot->state=PreprocessSlotState::FREE;slot->token=0;slot->timestampNs=0;slot->sequenceNumber=0;
+    return true;
+}
 Runtime* runtimeForInitialSurface(ANativeWindow** window) {
     if(gRuntime || !window || !*window) return gRuntime;
     Runtime* r=new Runtime();
