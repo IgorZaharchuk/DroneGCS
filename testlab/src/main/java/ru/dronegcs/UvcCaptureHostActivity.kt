@@ -52,6 +52,7 @@ import ru.dronegcs.ai.core.FramePlane
 import ru.dronegcs.ai.core.SharedAiPipeline
 import ru.dronegcs.ai.core.PixelFormat
 import ru.dronegcs.ai.core.VideoFrame
+import ru.dronegcs.ai.core.VideoFrameRouter
 import java.nio.ByteBuffer
 
 private const val USB_VIDEO_CLASS = 0x0E
@@ -492,6 +493,8 @@ class UvcCaptureFragment : CameraFragment() {
     private lateinit var copyDiagnosticsButton: Button
     private var latestAiReport = "USB AI: waiting for frames…"
     @Volatile private var aiFrameProcessor: SharedAiPipeline? = null
+    private val videoFrameRouter = VideoFrameRouter()
+    private var aiFrameSubscription: AutoCloseable? = null
     @Volatile private var aiModelGeneration = 0
     private var aiClosePending = false
     private var aiStartPending = false
@@ -639,7 +642,7 @@ class UvcCaptureFragment : CameraFragment() {
                         cvBufferAcquireFailedCount.incrementAndGet()
                     } else {
                         cvSubmittedCount.incrementAndGet()
-                        processor.submitAccepted(frame)
+                        videoFrameRouter.publish(frame)
                     }
                 } else {
                     cvGateRejectedCount.incrementAndGet()
@@ -1076,6 +1079,7 @@ class UvcCaptureFragment : CameraFragment() {
         (getCurrentCamera() as? CameraUVC)?.setRawFrameCallback(null)
         removePreviewDataCallBack(previewCallback)
         stopUsbAiProcessor()
+        videoFrameRouter.close()
         super.clear()
     }
 
@@ -1164,7 +1168,7 @@ class UvcCaptureFragment : CameraFragment() {
         ) { stage ->
             AppFileLogger.log(requireContext(), "uvc_ai_initialization_stage", "generation=$generation; $stage")
         }
-        aiFrameProcessor = SharedAiPipeline(
+        val pipeline = SharedAiPipeline(
             detector = detector,
             cadence = cvCadence,
             onResult = { result ->
@@ -1323,6 +1327,9 @@ class UvcCaptureFragment : CameraFragment() {
                 if (run) yoloGateRunCount.incrementAndGet() else yoloGateSkipCount.incrementAndGet()
             },
         )
+        aiFrameProcessor = pipeline
+        aiFrameSubscription?.close()
+        aiFrameSubscription = videoFrameRouter.subscribe { pipeline.submitAccepted(it) }
     }
 
     private fun copyDiagnosticsReport() {
@@ -1342,6 +1349,8 @@ class UvcCaptureFragment : CameraFragment() {
 
     private fun stopUsbAiProcessor() {
         aiStartPending = false
+        aiFrameSubscription?.close()
+        aiFrameSubscription = null
         val processor = aiFrameProcessor
         aiFrameProcessor = null
         if (processor != null && !aiClosePending) {
