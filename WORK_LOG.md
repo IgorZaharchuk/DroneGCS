@@ -2948,3 +2948,10 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - The shared-router correction is committed on this PR branch; a fresh Android CI run is required before claiming it compiles.
 - Physical Galaxy Z Fold 7 verification: not performed.
 - PR #22 remains Draft/unmerged; main unchanged.
+
+## 2026-12-25 — Refresh unified video implementation status
+
+- Updated the opening status snapshot in docs/unified-vulkan-video.md to reflect the implementation now present in source: one shared router across CameraX/MediaCodec/UVC, latest-frame display handoff, production Vulkan upload/draw/present, UVC MJPEG native decode, and Surface/swapchain recovery paths.
+- Explicitly documented the remaining limits: no AHardwareBuffer/zero-copy claim, UVC range is assumed limited because the descriptor does not report it, surface/recovery behavior is not physically verified, and Fold 7 validation remains outstanding.
+- Android CI #1590 continues validating the shared-router code correction; this documentation-only commit does not change compiled sources.
+- PR #22 remains Draft/unmerged; main unchanged.
