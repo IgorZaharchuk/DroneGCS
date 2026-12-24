@@ -14,10 +14,7 @@ import java.util.concurrent.atomic.AtomicLong
  * LatestFrameProcessor); this router never creates a worker or an unbounded queue.
  */
 class VideoFrameRouter : AutoCloseable {
-    private data class Subscriber(
-        val id: Long,
-        val onFrame: (VideoFrame) -> Unit,
-    )
+    private data class Subscriber(val onFrame: (VideoFrame) -> Unit)
 
     data class DispatchResult(
         val subscribers: Int,
@@ -40,7 +37,7 @@ class VideoFrameRouter : AutoCloseable {
         val id = nextId.getAndIncrement()
         synchronized(lock) {
             check(!closed) { "VideoFrameRouter is closed" }
-            subscribers[id] = Subscriber(id, onFrame)
+            subscribers[id] = Subscriber(onFrame)
         }
         return Subscription(this, id)
     }
@@ -51,11 +48,11 @@ class VideoFrameRouter : AutoCloseable {
      */
     fun publish(frame: VideoFrame): DispatchResult {
         val targets = synchronized(lock) {
-            if (closed) {
-                frame.close()
-                return DispatchResult(0, 0, 0)
-            }
-            subscribers.values.toList()
+            if (closed) null else subscribers.values.toList()
+        }
+        if (targets == null) {
+            frame.close()
+            return DispatchResult(0, 0, 0)
         }
         publishedFrames.incrementAndGet()
         if (targets.isEmpty()) {
@@ -74,10 +71,11 @@ class VideoFrameRouter : AutoCloseable {
                     subscriber.onFrame(lease)
                     delivered++
                     deliveredLeases.incrementAndGet()
-                } catch (_: Throwable) {
+                } catch (error: Throwable) {
                     lease.close()
                     failed++
                     failedDeliveries.incrementAndGet()
+                    if (error is Error) throw error
                 }
             }
         } finally {
