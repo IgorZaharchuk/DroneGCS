@@ -283,7 +283,10 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 setMargins(8, (64 * resources.displayMetrics.density).toInt(), 8, 0)
             }
         }
-        detectionOverlay = DetectionOverlayView(this).apply { fitCenter = selectedVideoUri != null }
+        detectionOverlay = DetectionOverlayView(this).apply {
+            fitCenter = selectedVideoUri != null
+            stretchToBounds = startWithUsb
+        }
         expandDiagnosticsButton = Button(this).apply {
             text = "DIAG"
             textSize = 10f
@@ -404,6 +407,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
 
 
     internal override fun submitUvcFrame(frame: VideoFrame, arrivalTimeNs: Long): Boolean {
+        captureFrameCount.incrementAndGet()
         val processor = frameProcessor
         if (processor == null) {
             frame.close()
@@ -435,6 +439,12 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private fun createAiProcessor() {
         if (frameProcessor != null) return
         cvCadence.reset()
+        if (!VisDroneModelStore.hasW8a8Model(this)) {
+            detectorReady = false
+            statusView.text = "VisDrone W8A8 package missing. Import the verified W8A8 model from this diagnostics panel; FP32 remains reference-only."
+            AppFileLogger.log(this, "capture_ai_init_rejected", "source=$captureSourceId; reason=W8A8 model package missing", "WARN")
+            return
+        }
         val modelFile = VisDroneModelStore.modelFile(this@CameraAiTestActivity)
         frameProcessor = SharedAiPipeline(
             detector = VisDroneDetector(
@@ -533,7 +543,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                             "${d.box.left},${d.box.top},${d.box.right},${d.box.bottom},history=${d.sourceClassHistory.joinToString(",")}"
                     }
                     AppFileLogger.log(this@CameraAiTestActivity, "cv_frame_result",
-                        "seq=$receivedFrames;source=${if (selectedVideoUri == null) "phone_camera" else "video_file"};" +
+                        "seq=$receivedFrames;source=$captureSourceId;" +
                             "pts_ns=${result.frameTimestampNs};received_ns=${result.frameReceivedNs};" +
                             "inference_start_ns=${result.inferenceStartedNs};inference_end_ns=${result.inferenceCompletedNs};" +
                             "detector_executed=${result.detectorExecuted};width=${result.sourceWidth};height=${result.sourceHeight};" +
@@ -571,6 +581,9 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                         "${it.label} ${(it.confidence * 100).toInt()}%"
                     }.ifEmpty { "none" }
                     runOnUiThread {
+                        if (captureSourceId != "usb_uvc") {
+                            sourceStatusView.text = cameraModeDiagnostics + "\n" + camera2SensorDiagnostics
+                        }
                         statusView.text =
                             "COMMON AI PIPELINE · $captureSourceId\n" +
                             "Capture: %.1f FPS | AI: %.1f FPS\n".format(captureFps, fps) +
@@ -616,6 +629,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         cameraTimestampSource = "VIDEO_PTS"
         cameraModeDiagnostics = "Video file source · MediaCodec YUV_420_888"
         camera2SensorDiagnostics = "Camera2 sensor metadata: not applicable to file source"
+        sourceStatusView.text = cameraModeDiagnostics + "\n" + camera2SensorDiagnostics
         statusView.text = "Video file AI test\nInitializing VisDrone / Vulkan / HTP before playback…"
         createAiProcessor()
         if (detectorReady) beginVideoPlayback(uri)
@@ -894,6 +908,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                             "Preview=$actualPreviewSize | Analysis=$actualAnalysisSize | " +
                                 "viewport=${previewView.width}×${previewView.height} FILL_CENTER | " +
                                 "AE FPS=$requestedFpsRange | rotation=$cameraDisplayRotationDegrees°"
+                        sourceStatusView.text = cameraModeDiagnostics + "\n" + camera2SensorDiagnostics
                         AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_mode",
                             "preview=$actualPreviewSize; analysis=$actualAnalysisSize; " +
                                 "viewport=${previewView.width}x${previewView.height}; ae_fps=$requestedFpsRange; " +
@@ -991,7 +1006,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         fileSourceActive = false
         if (::videoView.isInitialized) videoView.stopPlayback()
         fileSourceExecutor.shutdownNow()
-        AppFileLogger.log(this, "capture_ai_lifecycle", "state=destroyed; source=${if (selectedVideoUri == null) "phone_camera" else "video_file"}; captured_frames=${captureFrameCount.get()}; ai_frames=$receivedFrames")
+        AppFileLogger.log(this, "capture_ai_lifecycle", "state=destroyed; source=$captureSourceId; captured_frames=${captureFrameCount.get()}; ai_frames=$receivedFrames")
         cameraPreviewUseCase = null
         cameraAnalysisUseCase = null
         cameraProvider?.unbindAll()
@@ -1067,6 +1082,7 @@ private class DetectionOverlayView(context: android.content.Context) : View(cont
     private var sourceHeight = 0
     private var rotationDegrees = 0
     var fitCenter: Boolean = false
+    var stretchToBounds: Boolean = false
 
     fun setDetections(
         detections: List<Detection>,
@@ -1092,8 +1108,10 @@ private class DetectionOverlayView(context: android.content.Context) : View(cont
         // CameraX PreviewView uses FILL_CENTER; VideoView letterboxes with FIT_CENTER.
         val scale = if (fitCenter) minOf(width / frameWidth, height / frameHeight)
             else maxOf(width / frameWidth, height / frameHeight)
-        val offsetX = (width - frameWidth * scale) / 2f
-        val offsetY = (height - frameHeight * scale) / 2f
+        val scaleX = if (stretchToBounds) width / frameWidth else scale
+        val scaleY = if (stretchToBounds) height / frameHeight else scale
+        val offsetX = if (stretchToBounds) 0f else (width - frameWidth * scale) / 2f
+        val offsetY = if (stretchToBounds) 0f else (height - frameHeight * scale) / 2f
 
         detections.forEach { detection ->
             val box = detection.box
@@ -1105,10 +1123,10 @@ private class DetectionOverlayView(context: android.content.Context) : View(cont
                 270 -> floatArrayOf(box.top, 1f - box.right, box.bottom, 1f - box.left)
                 else -> floatArrayOf(box.left, box.top, box.right, box.bottom)
             }
-            val left = offsetX + displayBox[0] * frameWidth * scale
-            val top = offsetY + displayBox[1] * frameHeight * scale
-            val right = offsetX + displayBox[2] * frameWidth * scale
-            val bottom = offsetY + displayBox[3] * frameHeight * scale
+            val left = offsetX + displayBox[0] * frameWidth * scaleX
+            val top = offsetY + displayBox[1] * frameHeight * scaleY
+            val right = offsetX + displayBox[2] * frameWidth * scaleX
+            val bottom = offsetY + displayBox[3] * frameHeight * scaleY
             if (right <= left || bottom <= top) return@forEach
 
             val rect = RectF(left, top, right, bottom)
