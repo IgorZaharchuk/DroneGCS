@@ -3037,3 +3037,26 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Verified in source: every compute/presentation `vkQueueSubmit` and `vkQueuePresentKHR` is protected by `queueSubmitMutex`; device-idle presentation teardown/recreation holds that mutex; GMC command recording has no references to the preprocessing command buffer/fence; GMC and preprocessing error strings are separate; HTP releases `preprocessMutex` before synchronous HTP `Run()`.
 - Important limitation: these changes remove native lock/resource serialization between GMC and HTP, but do not add a dedicated GMC worker or change Kotlin scheduling. Actual overlap requires independent caller threads and has not been measured. The next implementation step remains two preallocated preprocessing slots so frame N+1 can preprocess while frame N is in HTP inference.
 - The current Android CI runs were triggered before the latest null-guard and presentation Runtime-lookup fixes. A fresh run is required for the exact latest source.
+
+
+## 2026-12-25 — Two-slot Vulkan preprocessing and pipelined VisDrone inference
+
+### Implemented
+- Added two bounded preprocessing slots to the production Vulkan Runtime. Each slot owns its own VkCommandPool, VkCommandBuffer, VkFence, VkDescriptorSet, mapped input buffer and mapped output tensor buffer. Command pools and descriptor sets are no longer shared between the two frame-preparation operations.
+- Added explicit slot states and checked transitions: FREE -> FILLING -> IN_FLIGHT -> READY -> READING -> FREE. Failed Vulkan command/fence paths poison the affected slot rather than reusing uncertain resources. Prepared tokens bind the slot to the exact source PTS and sequence number.
+- Added YUYV and YUV_420_888 slot-preparation JNI APIs. HTP consumption verifies token, PTS and sequence; it copies the prepared tensor once into the FastRPC input, releases the slot immediately after that copy, and only then calls synchronous LiteRT HTP Run(). The NPU can therefore remain busy while the other Vulkan slot is prepared.
+- GMC retains one serialized execution context with its own command pool/command buffer/fence and mutex. Its small result is copied into a per-frame Kotlin FloatArray before the next GMC invocation; no second GMC buffer set was added.
+- No second Vulkan queue was introduced. Compute and GMC use the existing queue, with queueSubmitMutex covering only host submit calls. Fence waits occur outside that submit lock. Runtime lifetime is protected separately.
+- Converted VisDroneDetector from one synchronized detect() transaction to PipelinedDetector: the existing preprocess executor performs GMC plus optional Vulkan tensor preparation; the existing inference executor consumes the prepared slot, runs HTP, decodes, samples P3 and updates the Rust tracker.
+- Applied the existing detector cadence callback to PipelinedDetector preprocessing. GMC still runs on accepted CV frames even when YOLO is skipped or a preprocessing slot is unavailable; those frames still reach the tracker with their per-frame GMC result.
+- LatestFrameProcessor now drops newer source frames before preprocessing while a prepared GMC frame is waiting for inference. It no longer replaces an already-preprocessed frame, because doing so would advance GMC history without delivering the corresponding warp to the tracker. Source-side latest-frame replacement remains bounded.
+- Non-fatal HTP preparation/inference, decode and P3 failures are reported in diagnostics while the tracker still receives the current GMC update. GMC input failure resets GMC history and schedules tracker reset on the serialized inference stage.
+- Added rolling performance diagnostics: completed-result throughput, p95 frame age, preprocess-stage occupancy and inference-stage occupancy. Per-frame VisDrone diagnostics also retain preprocess, GMC, HTP, decode, P3 and tracker durations.
+- Added Test Lab-only opt-in for VK_LAYER_KHRONOS_validation with VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT. The request is made before SurfaceView creation. Runtime checks whether the layer and required extensions are exposed; it reports ACTIVE_SYNC or an explicit unavailable/fallback status instead of assuming the layer is installed. Validation warnings/errors are collected and appended to inference diagnostics for the shared Test Lab archive.
+
+### Validation status
+- Implemented on feature/unified-vulkan-video. PR #22 remains Draft and unmerged; main unchanged.
+- The previous Android CI #516798 passed before the two-slot/pipelined/validation changes and does not validate this implementation. A fresh Android CI run is required.
+- Static source checks confirm JNI declarations match Kotlin APIs, two independent slot resources exist, slot PTS/sequence is verified, and the slot is released before synchronous HTP Run().
+- Vulkan synchronization validation is requested by Test Lab but is only ACTIVE if the Android Vulkan loader exposes VK_LAYER_KHRONOS_validation plus the required extensions. Device availability has not been confirmed.
+- Galaxy Z Fold 7 physical verification has not been performed. No overlap, throughput, p95 or validation-layer result is claimed as device-measured.
