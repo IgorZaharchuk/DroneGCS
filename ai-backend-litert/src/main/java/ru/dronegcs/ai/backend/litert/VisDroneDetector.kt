@@ -329,6 +329,7 @@ class VisDroneDetector(
         val trackerStartedNs = SystemClock.elapsedRealtimeNanos()
         val tracked = requireNotNull(tracker).update(
             ptsNs = frame.timestampNs,
+            sequenceNumber = frame.sequenceNumber,
             frameWidth = frame.width,
             frameHeight = frame.height,
             detections = trackerCandidates,
@@ -411,6 +412,7 @@ class VisDroneDetector(
             gmcMotionMagnitudePx = gmcMotionMagnitudePx,
             yoloCandidates = yoloCandidates,
             frameTimestampNs = frame.timestampNs,
+            frameSequenceNumber = frame.sequenceNumber,
             inferenceStartedNs = inferenceStartedNs,
             inferenceCompletedNs = completedNs,
             detections = detections,
