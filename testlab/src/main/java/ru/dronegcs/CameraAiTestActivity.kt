@@ -440,15 +440,16 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             frame.close()
             return false
         }
-        if (!processor.shouldAcceptFrame(arrivalTimeNs)) {
-            rejectedFrameCount.incrementAndGet()
-            frame.close()
-            return false
-        }
         return try {
-            processor.submitAccepted(frame)
-            submittedFrameCount.incrementAndGet()
-            true
+            if (!processor.shouldAcceptFrame(arrivalTimeNs)) {
+                rejectedFrameCount.incrementAndGet()
+                frame.close()
+                false
+            } else {
+                processor.submitAccepted(frame)
+                submittedFrameCount.incrementAndGet()
+                true
+            }
         } catch (error: Throwable) {
             frame.close()
             AppFileLogger.log(this, "uvc_shared_pipeline_submit_failed",
