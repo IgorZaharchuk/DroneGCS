@@ -229,3 +229,10 @@ The presentation render pass currently only clears swapchain images. Actual vide
 UVC MJPEG is not a direct input to this YUV upload path. It must first be decoded into the common VideoFrame contract, then use the same display and AI subscribers. Until that adapter exists, do not claim MJPEG migration.
 
 This section is an implementation contract only. It does not claim that upload, conversion shaders, display subscription, or on-device presentation have been implemented.
+
+
+## Bounded latest-frame handoff
+
+The shared core now contains `LatestVideoFrameSlot`, a one-entry ownership handoff for a future display subscriber. `offer(frame)` replaces and closes an older pending lease without waiting for rendering; `takeLatest()` transfers ownership to the renderer; `close()` releases an unconsumed pending lease. Offers after close are rejected and the incoming lease is closed. The slot creates no threads, timers or queues beyond this single pending frame.
+
+The slot is not yet registered with the activity's frame router. Doing so before a native upload consumer exists would pin CameraX ImageProxy buffers with no consumer and risk exhausting the camera analysis pool. The display subscriber must be added together with a real upload/draw path, and must retain the lease until native source-plane reads are complete. Unit tests cover replacement, transfer, close and rejected offers; they have not yet been executed.
