@@ -49,15 +49,17 @@ The scheduler must expose queue depth, replaced/dropped frames, worker latency, 
 
 ## Implementation sequence
 
-1. Audit existing Vulkan runtime and preprocessing contracts; add Android surface/swapchain capability without changing CameraX or UVC capture.
-2. Replace the temporary GLES file renderer with Vulkan presentation and validate file playback.
-3. Add UVC YUYV adapter, retaining current raw callback and bounded buffers.
-4. Add MJPEG decode path and prove format negotiation, actual decoder selection and performance.
-5. Add CameraX adapter; evaluate AHardwareBuffer import and synchronization.
-6. Evaluate MediaCodec HardwareBuffer/Image output to avoid unnecessary copies.
-7. Fuse display and AI preprocessing only if correctness and latency measurements support it.
-8. Add bounded multi-task scheduler and independent detector/tracker cadence, then run mixed-load tests.
-9. Remove legacy render paths only after CI and physical-device acceptance.
+1. Complete the real Vulkan presentation runtime on the Android Surface: attach the Surface to the existing production Vulkan device, validate present support for that exact Surface, and implement swapchain create/recreate/destroy, image acquire, command submission, synchronization and present.
+2. Connect actual source frames to Vulkan presentation using bounded upload/staging first; do not insert CPU RGB/Bitmap conversion. Keep source metadata and buffer lifetime valid until GPU completion.
+3. Complete the shared frame graph and reference-counted ownership so display and AI consume the same source frame without competing closes or duplicate decode/capture.
+4. Migrate MediaCodec video-file frames to that graph and present them through Vulkan.
+5. Migrate CameraX YUV_420_888 frames; remove any PreviewView dependency and preserve ImageProxy lifetime until all consumers release their leases.
+6. Migrate UVC YUYV into the same Vulkan frame path, retaining bounded capture buffers.
+7. Implement a real UVC MJPEG decode-to-common-frame path. Verify negotiated transport format instead of assuming that an MJPEG request means MJPEG callbacks.
+8. Close surface loss/recreation, resize, rotation, color range, stride, backpressure and shutdown behavior for every source.
+9. Only after all four sources and display share the Vulkan path, return to detector/tracker scheduling and mixed-load measurements.
+
+GLES/GLSurfaceView and CameraX PreviewView are not fallbacks. They may be removed before the Vulkan renderer is ready; temporary loss of on-screen video is explicitly acceptable. Do not retain or restore a parallel renderer merely to preserve an intermediate display. Physical-device validation is intentionally deferred until all four source adapters are migrated.
 
 ## Acceptance measurements
 
@@ -77,22 +79,23 @@ This work changes video transport and scheduling only. It must not bypass ArduPi
 
 ## Existing-code audit (2026-12-24)
 
-The current native Vulkan runtime is a compute runtime, not a presentation runtime:
+The production native Vulkan runtime has since been prepared for presentation, but it is not yet a renderer:
 
-- It creates a Vulkan 1.0 instance without enabling Android surface extensions.
-- Physical-device selection prefers a compute-only queue family; the selected device queue is created for compute work.
-- No `VK_KHR_android_surface`, `VK_KHR_surface` or `VK_KHR_swapchain` enablement, Android surface creation, surface capability query or swapchain lifecycle exists in this runtime.
-- The YUV preprocessor reports whether the Android HardwareBuffer external-memory extension is advertised, but the inspected path does not call `vkGetAndroidHardwareBufferPropertiesANDROID` or import a camera/decoder HardwareBuffer into a Vulkan image.
-- Existing Vulkan preprocessing uploads source plane data and produces the CHW FP32 path; it is not currently a shared display+AI pass.
-- PR #21's file renderer is GLES2 and remains a temporary display baseline.
+- It enables `VK_KHR_surface` and `VK_KHR_android_surface` on its Vulkan instance and enables `VK_KHR_swapchain` on the same production device.
+- Physical-device selection requires a queue family with both COMPUTE and GRAPHICS capabilities and the swapchain extension. The runtime requests up to two queues from that family; queue 0 remains the existing YUV/GMC queue and queue 1 is reserved for presentation when available.
+- The production runtime still does not receive an Android Surface, query present support for that Surface, create a swapchain, acquire images, submit presentation work or call `vkQueuePresentKHR`.
+- `VulkanPresentationProbe` still creates a separate instance/device and a qualification swapchain. It does not acquire, render or present frames and must not be treated as the production renderer.
+- The YUV preprocessor still uses its existing source-plane upload/compute path. No CameraX or MediaCodec AHardwareBuffer import into a Vulkan image has been implemented.
+- The GLES file renderer and CameraX PreviewView have been removed from the current branch; display is intentionally unavailable while the Vulkan path is being completed.
 
 Consequences for implementation:
 
 1. Do not extend the compute-only singleton in place in a way that changes queue selection or synchronization for the existing HTP/GMC path.
 2. Introduce a presentation-capable runtime with graphics+compute and present support, or deliberately design a shared device with explicit queue-family ownership and independent command pools.
-3. Validate extension availability and surface support before creating the device; presentation queue support is surface-specific.
-4. Keep current compute preprocessing stable while the Vulkan presentation proof is developed.
-5. Treat the advertised AHardwareBuffer extension as capability discovery only, not proof of import support.
+3. Validate extension availability before device creation and validate present support against the actual Android Surface before creating the swapchain.
+4. Attach presentation to the existing production Vulkan device where queue-family compatibility permits; do not leave the standalone qualification probe as a second permanent GPU runtime.
+5. Keep existing compute preprocessing and its resource ownership correct while introducing independent presentation command resources and synchronization.
+6. Treat the advertised AHardwareBuffer extension as capability discovery only, not proof of import support.
 
 ## End-to-end unified frame pipeline (agreed target, 2026-12-24)
 
@@ -134,7 +137,7 @@ Use a small number of execution domains and bounded queues. Capture must never w
 
 ### Cutover requirement
 
-The final video path has one Vulkan presentation and preprocessing backend for file, CameraX and UVC. GLES is not a fallback or parallel renderer in the target. Replace it only as part of the working Vulkan cutover so the application does not lose live video. No separate Vulkan test screen is required; the user will validate with real video sources and the existing diagnostics. This target does not claim that the renderer/adapters are already implemented.
+The final video path has one Vulkan presentation and preprocessing backend for MediaCodec file, CameraX, UVC YUYV and UVC MJPEG. GLES/GLSurfaceView and CameraX PreviewView are not fallbacks or parallel renderers and may be removed before Vulkan presentation is ready; temporary loss of displayed video is acceptable. No separate Vulkan test screen is required. Validation will use the real sources and existing diagnostics only after all four adapters are migrated. This target does not claim that the renderer/adapters are already implemented.
 
 
 ## Source-code boundary audit (2026-12-24, current PR #22 head)
@@ -151,10 +154,26 @@ The current code has an existing source-independent `VideoFrame` contract and ad
 ### Implementation consequences
 
 1. Introduce a multi-consumer frame lease/ownership contract before sharing any source buffer between Vulkan presentation and AI. Preserve the existing `VideoFrame` adapter contract while migrating callers; do not make a single `close()` release a buffer still in use by another consumer.
-2. Implement a real Vulkan presentation runtime (surface lifecycle, swapchain recreation, acquire, GPU upload/import, draw/convert, present and synchronization) before changing source display paths. Keep it separate from the current compute runtime initially.
+2. Implement the real Vulkan presentation runtime on the existing production Vulkan device (surface lifecycle, swapchain recreation, acquire, GPU upload/import, draw/convert, present and synchronization). The standalone qualification probe is temporary and must not remain as a second presentation device/runtime.
 3. Migrate video-file display first because it already has one MediaCodec decode and a single shared source frame. Its current CPU plane copy is a separate optimization; do not claim zero-copy until MediaCodec Image/AHardwareBuffer import and synchronization are implemented and measured.
 4. Migrate CameraX Preview + Analysis as one source adapter so the preview is not left on PreviewView while AI uses a separate path. Preserve CameraX timestamp, crop, rotation and plane-stride semantics.
 5. For UVC, keep MJPEG and YUYV negotiation. The current raw AI adapter is YUYV-only; MJPEG requires an explicit decoded-frame adapter before it can share the Vulkan/AI path. Retain the bounded raw callback pool and add consumer leases rather than unbounded copies.
-6. Do not remove GLES or alter the active capture paths until the replacement renders live frames and source lifecycle/resize/rotation behavior is verified. No separate Vulkan test UI is needed.
+6. GLES/GLSurfaceView and PreviewView are already removed by decision; do not restore them as fallbacks. Temporary lack of display is accepted until the Vulkan frame path is complete. No separate Vulkan test UI is needed.
 
 This section records source inspection only. No runtime code, CI result, or physical-device validation is claimed.
+
+
+## Superseding implementation status (2026-12-24)
+
+This section supersedes stale source-boundary statements above where they conflict with the current PR #22 head.
+
+- `VideoFrameRouter` and reference-counted `SharedVideoFrame` leases exist. CameraX, MediaCodec file and UVC raw YUYV currently submit through the common router to the AI consumer; this is not yet a shared Vulkan display/AI frame graph.
+- The MediaCodec file source currently has no display consumer. CameraX PreviewView/Preview use case and the GLES file renderer have been removed; no replacement display path is active.
+- UVC capture remains on AUSBC offscreen capture. The raw AI adapter accepts packed YUYV. MJPEG decode into the common frame contract is not implemented; do not report MJPEG as migrated.
+- The production Vulkan compute runtime enables Android surface instance extensions and swapchain device extension, selects a COMPUTE+GRAPHICS queue family, and reserves a second queue when available. It still has no Android Surface attachment, swapchain, acquire, presentation command submission or present call.
+- The standalone `VulkanPresentationProbe` creates a separate Vulkan instance/device and a swapchain solely for qualification. It must be integrated into or replaced by the production runtime; it is not a renderer.
+- Existing compute resources still share a global mutex, command buffer and fence with synchronous waits. Queue reservation alone does not establish concurrent presentation/compute execution.
+- No AHardwareBuffer import, source-to-display Vulkan conversion, MJPEG decode adapter or complete all-source presentation lifecycle is implemented.
+- The agreed first viable upload path may use a bounded staging pool. Do not claim zero-copy until import, synchronization, buffer lifetime and device behavior are proven.
+
+The current implementation priority is presentation on the production Vulkan device, then actual shared-frame display, then MediaCodec, CameraX, UVC YUYV and UVC MJPEG migration. AI scheduler changes remain deferred.
