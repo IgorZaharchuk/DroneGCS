@@ -16,6 +16,10 @@ import ru.dronegcs.ai.yolo.VisDroneYolo26Profile
 import ru.dronegcs.ai.yolo.YoloOutputTensor
 import java.io.File
 import java.security.MessageDigest
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -37,6 +41,21 @@ class VisDroneDetector(
     private var detectionCoordinatesNormalized = false
     private val decoder = VisDroneYolo26Profile.createDecoder()
     private val trackerLock = Any()
+    // GMC keeps its temporal state on one ordered worker. YOLO Vulkan preparation
+    // uses a different worker so both independent command buffers can be submitted
+    // without one host thread waiting for the other's fence.
+    private val gmcExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "dronegcs-gmc-submit").apply { isDaemon = true }
+    }
+    private val yoloPreprocessExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "dronegcs-yolo-vulkan").apply { isDaemon = true }
+    }
+    private data class GmcTaskResult(val validCount: Int, val wallMs: Double)
+    private data class ParallelPreprocessResult(
+        val gmc: GmcTaskResult,
+        val slotToken: Long?,
+        val prepareFailure: String?,
+    )
     // Detection tensor is consumed only by the single inference executor.
     private val detectionOutput = FloatArray(
         VisDroneYolo26Profile.DETECTION_ATTRIBUTES * VisDroneYolo26Profile.DETECTION_CANDIDATES,
@@ -180,48 +199,15 @@ class VisDroneDetector(
             size = VisDroneYolo26Profile.INPUT_SIZE,
         )
         val gmcFlow = FloatArray(400 * 5)
-        val gmcStartedNs = SystemClock.elapsedRealtimeNanos()
-        var slotToken: Long? = null
-        var prepareFailure: String? = null
-        var gmcFailure: String? = null
-        var resetTrackerBeforeUpdate = false
-        var inputProbe = "inputFormat=${frame.pixelFormat}"
-        val gmcValidCount = try { when (frame.pixelFormat) {
+        val inputProbe = when (frame.pixelFormat) {
             PixelFormat.YUYV -> {
                 val plane = frame.planes.singleOrNull()
                     ?: error("Packed YUYV frame must contain exactly one plane")
                 require(plane.pixelStride == 2 && plane.buffer.isDirect) {
                     "YUYV frame must use a direct buffer with pixelStride=2"
                 }
-                val count = VulkanYuvPreprocessor.processGmcFrameYuyvDirect(
-                    input = plane.buffer,
-                    offset = plane.buffer.position(),
-                    limit = plane.buffer.limit(),
-                    rowStride = plane.rowStride,
-                    width = frame.width,
-                    height = frame.height,
-                    flowOutput = gmcFlow,
-                )
-                check(count >= 0) { "GPU YUYV GMC failed" }
-                inputProbe = "inputFormat=YUYV;direct=${plane.buffer.isDirect};position=${plane.buffer.position()};limit=${plane.buffer.limit()};rowStride=${plane.rowStride};crop=${crop.left},${crop.top},${crop.width},${crop.height};rotation=${frame.rotationDegrees};ptsNs=${frame.timestampNs};receivedNs=${frame.receivedAtNs}"
-                if (runNeuralInference) {
-                    val inputOffset = plane.buffer.position() + crop.yuyvByteOffset(plane.rowStride)
-                    slotToken = runCatching { VulkanYuvPreprocessor.prepareReducedCopyYuyvHtp(
-                        input = plane.buffer,
-                        inputOffset = inputOffset,
-                        inputLimit = plane.buffer.limit(),
-                        rowStride = plane.rowStride,
-                        width = crop.width,
-                        height = crop.height,
-                        rotationDegrees = frame.rotationDegrees,
-                        inputSize = VisDroneYolo26Profile.INPUT_SIZE,
-                        timestampNs = frame.timestampNs,
-                        sequenceNumber = frame.sequenceNumber,
-                    ) }.onFailure { prepareFailure = it.message ?: it.javaClass.simpleName }.getOrNull()
-                }
-                count
+                "inputFormat=YUYV;direct=${plane.buffer.isDirect};position=${plane.buffer.position()};limit=${plane.buffer.limit()};rowStride=${plane.rowStride};crop=${crop.left},${crop.top},${crop.width},${crop.height};rotation=${frame.rotationDegrees};ptsNs=${frame.timestampNs};receivedNs=${frame.receivedAtNs}"
             }
-
             PixelFormat.YUV_420_888 -> {
                 require(frame.planes.size == 3) { "YUV_420_888 frame must contain Y, U and V planes" }
                 val y = frame.planes[0]
@@ -231,59 +217,42 @@ class VisDroneDetector(
                 require(listOf(y, u, v).all { it.buffer.isDirect }) {
                     "YUV_420_888 planes must be direct ByteBuffers"
                 }
-                val count = VulkanYuvPreprocessor.processGmcFrameDirect(
-                    luma = y.buffer,
-                    offset = y.buffer.position(),
-                    limit = y.buffer.limit(),
-                    rowStride = y.rowStride,
-                    width = frame.width,
-                    height = frame.height,
-                    flowOutput = gmcFlow,
-                )
-                check(count >= 0) { "GPU YUV420 GMC failed" }
-                inputProbe = "yuvInput=direct:${y.buffer.isDirect},${u.buffer.isDirect},${v.buffer.isDirect};positions=${y.buffer.position()},${u.buffer.position()},${v.buffer.position()};limits=${y.buffer.limit()},${u.buffer.limit()},${v.buffer.limit()};strides=${y.rowStride}/${y.pixelStride},${u.rowStride}/${u.pixelStride},${v.rowStride}/${v.pixelStride};crop=${crop.left},${crop.top},${crop.width},${crop.height};rotation=${frame.rotationDegrees};ptsNs=${frame.timestampNs};receivedNs=${frame.receivedAtNs}"
-                if (runNeuralInference) {
-                    slotToken = runCatching { VulkanYuvPreprocessor.prepareReducedCopyYuv420Htp(
-                        yBuffer = y.buffer,
-                        yPosition = y.buffer.position() + crop.yPlaneByteOffset(y.rowStride, y.pixelStride),
-                        yLimit = y.buffer.limit(),
-                        yRowStride = y.rowStride,
-                        yPixelStride = y.pixelStride,
-                        uBuffer = u.buffer,
-                        uPosition = u.buffer.position() + crop.chromaPlaneByteOffset(u.rowStride, u.pixelStride),
-                        uLimit = u.buffer.limit(),
-                        uRowStride = u.rowStride,
-                        uPixelStride = u.pixelStride,
-                        vBuffer = v.buffer,
-                        vPosition = v.buffer.position() + crop.chromaPlaneByteOffset(v.rowStride, v.pixelStride),
-                        vLimit = v.buffer.limit(),
-                        vRowStride = v.rowStride,
-                        vPixelStride = v.pixelStride,
-                        width = crop.width,
-                        height = crop.height,
-                        rotationDegrees = frame.rotationDegrees,
-                        inputSize = VisDroneYolo26Profile.INPUT_SIZE,
-                        timestampNs = frame.timestampNs,
-                        sequenceNumber = frame.sequenceNumber,
-                    ) }.onFailure { prepareFailure = it.message ?: it.javaClass.simpleName }.getOrNull()
-                }
-                count
+                "yuvInput=direct:${y.buffer.isDirect},${u.buffer.isDirect},${v.buffer.isDirect};positions=${y.buffer.position()},${u.buffer.position()},${v.buffer.position()};limits=${y.buffer.limit()},${u.buffer.limit()},${v.buffer.limit()};strides=${y.rowStride}/${y.pixelStride},${u.rowStride}/${u.pixelStride},${v.rowStride}/${v.pixelStride};crop=${crop.left},${crop.top},${crop.width},${crop.height};rotation=${frame.rotationDegrees};ptsNs=${frame.timestampNs};receivedNs=${frame.receivedAtNs}"
             }
-        } } catch (error: Throwable) {
-            VulkanYuvPreprocessor.resetGmcHistory()
-            resetTrackerBeforeUpdate = true
-            gmcFailure = error.message ?: error.javaClass.simpleName
-            gmcFlow.fill(0f)
-            0
         }
-        val gmcWallMs = (SystemClock.elapsedRealtimeNanos() - gmcStartedNs) / 1_000_000.0
-        val gmcTiming = VulkanYuvPreprocessor.gmcTimingInfo()
+
+        val parallel = try {
+            runParallelPreprocess(frame, crop, runNeuralInference, gmcFlow)
+        } catch (error: Throwable) {
+            VulkanYuvPreprocessor.resetGmcHistory()
+            gmcFlow.fill(0f)
+            return PreparedFrame(
+                frameTimestampNs = frame.timestampNs,
+                frameSequenceNumber = frame.sequenceNumber,
+                frameReceivedNs = frame.receivedAtNs,
+                sourceWidth = frame.width,
+                sourceHeight = frame.height,
+                sourceRotationDegrees = frame.rotationDegrees,
+                preprocessStartedNs = preprocessStartedNs,
+                preprocessCompletedNs = SystemClock.elapsedRealtimeNanos(),
+                crop = crop,
+                gmcFlowRows = gmcFlow,
+                gmcValidCount = 0,
+                gmcWallMs = 0.0,
+                gmcTiming = VulkanYuvPreprocessor.gmcTimingInfo(),
+                resetTrackerBeforeUpdate = true,
+                slotToken = null,
+                detectorRequested = runNeuralInference,
+                prepareReport = "FAIL | GMC reset: ${error.message ?: error.javaClass.simpleName}",
+                inputProbe = inputProbe,
+            )
+        }
+
         val prepareReport = when {
-            gmcFailure != null -> "FAIL | GMC reset: $gmcFailure"
             !runNeuralInference -> "SKIPPED | detector cadence"
-            prepareFailure != null -> "FAIL | Vulkan preprocessing: $prepareFailure"
-            slotToken == null -> "SKIPPED | no free Vulkan preprocessing slot"
-            else -> "READY | preparedSlotToken=$slotToken"
+            parallel.prepareFailure != null -> "FAIL | Vulkan preprocessing: ${parallel.prepareFailure}"
+            parallel.slotToken == null -> "SKIPPED | no free Vulkan preprocessing slot"
+            else -> "READY | preparedSlotToken=${parallel.slotToken}"
         }
         val preprocessCompletedNs = SystemClock.elapsedRealtimeNanos()
         return PreparedFrame(
@@ -297,15 +266,129 @@ class VisDroneDetector(
             preprocessCompletedNs = preprocessCompletedNs,
             crop = crop,
             gmcFlowRows = gmcFlow,
-            gmcValidCount = gmcValidCount,
-            gmcWallMs = gmcWallMs,
-            gmcTiming = gmcTiming,
-            resetTrackerBeforeUpdate = resetTrackerBeforeUpdate,
-            slotToken = slotToken,
+            gmcValidCount = parallel.gmc.validCount,
+            gmcWallMs = parallel.gmc.wallMs,
+            gmcTiming = VulkanYuvPreprocessor.gmcTimingInfo(),
+            resetTrackerBeforeUpdate = false,
+            slotToken = parallel.slotToken,
             detectorRequested = runNeuralInference,
             prepareReport = prepareReport,
             inputProbe = inputProbe,
         )
+    }
+
+    private fun runParallelPreprocess(
+        frame: VideoFrame,
+        crop: SourcePixelCrop,
+        runNeuralInference: Boolean,
+        gmcFlow: FloatArray,
+    ): ParallelPreprocessResult {
+        val gmcFuture = gmcExecutor.submit<GmcTaskResult> {
+            val startedNs = SystemClock.elapsedRealtimeNanos()
+            val count = runGmc(frame, gmcFlow)
+            GmcTaskResult(count, (SystemClock.elapsedRealtimeNanos() - startedNs) / 1_000_000.0)
+        }
+        val yoloFuture: Future<Long?>? = if (runNeuralInference) {
+            yoloPreprocessExecutor.submit<Long?> { prepareYoloTensor(frame, crop) }
+        } else null
+
+        var gmcResult: GmcTaskResult? = null
+        var gmcFailure: Throwable? = null
+        try {
+            gmcResult = gmcFuture.get()
+        } catch (error: Throwable) {
+            gmcFailure = (error as? ExecutionException)?.cause ?: error
+        }
+
+        var slotToken: Long? = null
+        var prepareFailure: String? = null
+        if (yoloFuture != null) {
+            try {
+                slotToken = yoloFuture.get()
+            } catch (error: Throwable) {
+                val cause = (error as? ExecutionException)?.cause ?: error
+                prepareFailure = cause.message ?: cause.javaClass.simpleName
+            }
+        }
+
+        if (gmcFailure != null) throw gmcFailure
+        val completedGmc = requireNotNull(gmcResult) { "GMC task completed without a result" }
+        check(completedGmc.validCount >= 0) { "GPU GMC failed" }
+        return ParallelPreprocessResult(completedGmc, slotToken, prepareFailure)
+    }
+
+    private fun runGmc(frame: VideoFrame, flowOutput: FloatArray): Int = when (frame.pixelFormat) {
+        PixelFormat.YUYV -> {
+            val plane = frame.planes.single()
+            VulkanYuvPreprocessor.processGmcFrameYuyvDirect(
+                input = plane.buffer,
+                offset = plane.buffer.position(),
+                limit = plane.buffer.limit(),
+                rowStride = plane.rowStride,
+                width = frame.width,
+                height = frame.height,
+                flowOutput = flowOutput,
+            )
+        }
+        PixelFormat.YUV_420_888 -> {
+            val y = frame.planes[0]
+            VulkanYuvPreprocessor.processGmcFrameDirect(
+                luma = y.buffer,
+                offset = y.buffer.position(),
+                limit = y.buffer.limit(),
+                rowStride = y.rowStride,
+                width = frame.width,
+                height = frame.height,
+                flowOutput = flowOutput,
+            )
+        }
+    }
+
+    private fun prepareYoloTensor(frame: VideoFrame, crop: SourcePixelCrop): Long? = when (frame.pixelFormat) {
+        PixelFormat.YUYV -> {
+            val plane = frame.planes.single()
+            val inputOffset = plane.buffer.position() + crop.yuyvByteOffset(plane.rowStride)
+            VulkanYuvPreprocessor.prepareReducedCopyYuyvHtp(
+                input = plane.buffer,
+                inputOffset = inputOffset,
+                inputLimit = plane.buffer.limit(),
+                rowStride = plane.rowStride,
+                width = crop.width,
+                height = crop.height,
+                rotationDegrees = frame.rotationDegrees,
+                inputSize = VisDroneYolo26Profile.INPUT_SIZE,
+                timestampNs = frame.timestampNs,
+                sequenceNumber = frame.sequenceNumber,
+            )
+        }
+        PixelFormat.YUV_420_888 -> {
+            val y = frame.planes[0]
+            val u = frame.planes[1]
+            val v = frame.planes[2]
+            VulkanYuvPreprocessor.prepareReducedCopyYuv420Htp(
+                yBuffer = y.buffer,
+                yPosition = y.buffer.position() + crop.yPlaneByteOffset(y.rowStride, y.pixelStride),
+                yLimit = y.buffer.limit(),
+                yRowStride = y.rowStride,
+                yPixelStride = y.pixelStride,
+                uBuffer = u.buffer,
+                uPosition = u.buffer.position() + crop.chromaPlaneByteOffset(u.rowStride, u.pixelStride),
+                uLimit = u.buffer.limit(),
+                uRowStride = u.rowStride,
+                uPixelStride = u.pixelStride,
+                vBuffer = v.buffer,
+                vPosition = v.buffer.position() + crop.chromaPlaneByteOffset(v.rowStride, v.pixelStride),
+                vLimit = v.buffer.limit(),
+                vRowStride = v.rowStride,
+                vPixelStride = v.pixelStride,
+                width = crop.width,
+                height = crop.height,
+                rotationDegrees = frame.rotationDegrees,
+                inputSize = VisDroneYolo26Profile.INPUT_SIZE,
+                timestampNs = frame.timestampNs,
+                sequenceNumber = frame.sequenceNumber,
+            )
+        }
     }
 
     override fun detectPrepared(frame: PreparedAiFrame): InferenceResult {
@@ -488,6 +571,14 @@ class VisDroneDetector(
         synchronized(trackerLock) {
             tracker?.close()
             tracker = null
+        }
+        gmcExecutor.shutdown()
+        yoloPreprocessExecutor.shutdown()
+        check(gmcExecutor.awaitTermination(30, TimeUnit.SECONDS)) {
+            "GMC Vulkan worker did not stop before native shutdown"
+        }
+        check(yoloPreprocessExecutor.awaitTermination(30, TimeUnit.SECONDS)) {
+            "YOLO Vulkan worker did not stop before native shutdown"
         }
         VulkanYuvPreprocessor.resetGmcHistory()
         VulkanYuvPreprocessor.shutdown()
