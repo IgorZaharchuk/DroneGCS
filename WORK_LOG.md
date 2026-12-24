@@ -3088,3 +3088,18 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - The overlay is refreshed for every AI result, not throttled by the 500 ms diagnostics text refresh.
 - The UVC fragment root is transparent so its capture-only host does not obscure the Vulkan SurfaceView.
 - Remaining: validate the display rotation direction and overlay alignment on device for CameraX, file and UVC; verify USB source switching/reconnect with the shared Activity pipeline.
+
+
+## 2026-12-25 — concurrent GMC and YOLO Vulkan stages
+### Implemented
+- Split the frame preprocessing orchestration into dedicated single-thread GMC and YOLO Vulkan workers. Both tasks are launched for the same retained source frame before either result is joined; the frame lease is not released until both tasks complete.
+- GMC remains serialized across frames to preserve its temporal pyramid/point history. YOLO preprocessing remains independently serialized and uses the existing two-slot ownership state machine. PTS and router sequence validation are unchanged.
+- The Vulkan device now requests up to two queues from the selected COMPUTE+GRAPHICS family. GMC submits on queue index 0; YOLO slot preprocessing submits on queue index 1 when the device exposes it. Devices exposing only one queue use an explicit same-queue fallback. Presentation candidates use queue index 0 and do not consume the YOLO queue.
+- queueSubmitMutex still protects host access to Vulkan queue submission/presentation calls; it is not held while either stage waits on its own fence.
+- Added per-slot YOLO timestamp queries and retained GMC GPU timestamps. The per-frame diagnostics now report queue separation, GMC/YOLO GPU intervals, measured overlap duration, and whether overlap was actually detected. Timestamp values are consumed/reset per frame to avoid stale reports.
+- If GMC fails after YOLO has reserved a prepared slot, the slot is explicitly released before the tracker reset path returns.
+### Validation status
+- Implemented in source on feature/unified-vulkan-video; PR #22 remains Draft and unmerged; main unchanged.
+- Static source checks confirm separate worker submission/join, independent queue selection where available, per-slot timestamp query creation/readback, and explicit one-queue fallback.
+- Android compilation, native build, unit tests and CI have not yet validated this exact source state. No compile pass is claimed.
+- No Galaxy Z Fold 7 physical-device run has been performed. Actual GPU overlap is not claimed until diagnostics show gmcYoloGpuOverlapDetected=yes on the device.
