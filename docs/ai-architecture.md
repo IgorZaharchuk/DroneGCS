@@ -39,9 +39,10 @@ For accepted frames:
    Test Lab diagnostic ZIP.
 
 The active UVC path is raw YUYV -> Vulkan -> FastRPC HTP. The active CameraX
-and video-file paths use YUV_420_888 -> Vulkan -> FastRPC HTP. The file display
-and AI decoder are currently separate playback/decode components; this is a
-known implementation detail and does not change the AI pixel-format contract.
+and video-file paths use YUV_420_888 -> Vulkan -> FastRPC HTP. Video files are
+decoded once by MediaCodec; the same decoded YUV frames feed the GPU display
+renderer and, at the adaptive AI cadence, the inference pipeline. Display pacing
+uses source PTS independently of the AI submission cadence.
 
 ## GMC and tracking
 
