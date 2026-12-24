@@ -3103,3 +3103,8 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Static source checks confirm separate worker submission/join, independent queue selection where available, per-slot timestamp query creation/readback, and explicit one-queue fallback.
 - Android compilation, native build, unit tests and CI have not yet validated this exact source state. No compile pass is claimed.
 - No Galaxy Z Fold 7 physical-device run has been performed. Actual GPU overlap is not claimed until diagnostics show gmcYoloGpuOverlapDetected=yes on the device.
+
+
+### GPU timestamp validity guard
+- Added explicit per-stage query-result validity flags. A zero-valued hardware timestamp is no longer mistaken for an unavailable query; overlap is calculated only when both GMC and YOLO query reads succeeded for the current frame.
+- This is a source-level instrumentation correction; it still requires Android native compilation and Fold 7 runtime confirmation.
