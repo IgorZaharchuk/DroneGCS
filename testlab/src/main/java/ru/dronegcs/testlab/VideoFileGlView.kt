@@ -32,8 +32,16 @@ internal class VideoFileGlView(context: Context) : GLSurfaceView(context) {
             "Video renderer requires YUV_420_888, got ${frame.pixelFormat}"
         }
         require(frame.planes.size == 3) { "Video renderer requires three YUV planes" }
-        videoRenderer.setFrame(frame)
-        requestRender()
+        // Frame ownership transfers to the renderer. Queue the swap on the GL
+        // thread so the previous lease is never closed while a draw is reading it.
+        queueEvent {
+            videoRenderer.setFrame(frame)
+            requestRender()
+        }
+    }
+
+    fun clearFrame() {
+        queueEvent { videoRenderer.clearFrame() }
     }
 
     private class Renderer : GLSurfaceView.Renderer {
@@ -58,7 +66,15 @@ internal class VideoFileGlView(context: Context) : GLSurfaceView(context) {
         ))
 
         fun setFrame(frame: VideoFrame) {
+            val previous = latestFrame
             latestFrame = frame
+            previous?.close()
+        }
+
+        fun clearFrame() {
+            val previous = latestFrame
+            latestFrame = null
+            previous?.close()
         }
 
         override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
