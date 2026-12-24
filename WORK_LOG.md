@@ -2182,3 +2182,30 @@ Validation:
 - CI passed: pending; no build or test result is claimed.
 - Physical-device verified: no; renderer orientation, colors, pacing, overlay alignment, and lifecycle need Fold 7 playback validation.
 - `main` unchanged; PR #21 remains Draft and unmerged.
+
+## 2026-12-24 — unified Vulkan video and multitasking architecture started
+
+**Branch:** `feature/unified-vulkan-video`, based on PR #21 head `f64a38d52e9f6f2f743a0a3c572dc2640b47b2af`. PR #21 remains Draft/unmerged; `main` unchanged.
+
+### Implemented
+- Added `docs/unified-vulkan-video.md` defining one Vulkan presentation/compute backend for file, CameraX and UVC inputs.
+- Added roadmap milestones 2A/2B for Vulkan presentation, UVC YUYV + MJPEG retention, CameraX/MediaCodec HardwareBuffer evaluation, shared preprocessing, bounded concurrent workers and multi-task scheduling.
+- Explicitly retained MJPEG as a first-class UVC format; hardware JPEG decode is conditional on actual availability and measured benefit.
+- Defined independent capture, presentation, detector, GMC/tracker, telemetry and logging work with bounded latest-frame queues. Initial cadence targets remain detector 5–10 Hz and GMC/tracker 15–20 Hz, subject to device measurements.
+
+### Not implemented yet
+- No Vulkan Android surface/swapchain or presentation renderer has been added.
+- The current video-file renderer in PR #21 is still GLES2; current compute Vulkan runtime is not yet a presentation backend.
+- CameraX and UVC capture code has not been rewritten.
+- No MJPEG hardware decoder capability has been confirmed on Fold 7.
+- No fused display+CHW compute pass, AHardwareBuffer import path or multi-task scheduler has been implemented.
+
+### Validation
+- Implemented: architecture and roadmap documentation committed on `feature/unified-vulkan-video`.
+- CI passed: not yet run for this branch.
+- Physical Galaxy Z Fold 7 verified: no.
+- Performance regression status: unknown until implementation and equivalent device benchmarks.
+
+### Next engineering step
+Audit Vulkan instance/device extensions, queue families, surface creation, swapchain lifecycle, shader/build pipeline and existing YUYV/YUV420 preprocessing. Then implement the smallest Vulkan presentation proof for file playback before adapting CameraX or UVC. Preserve both UVC formats and current capture paths until the new adapters pass parity and performance tests.
+
