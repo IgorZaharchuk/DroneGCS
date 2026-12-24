@@ -30,6 +30,16 @@ class VideoColorMetadataTest {
     }
 
     @Test
+    fun rejectsBt4706SystemBgInsteadOfTreatingItAsBt601() {
+        val metadata = VideoColorMetadata.fromUvcColorMatching(
+            primaries = 5,
+            transfer = 5,
+            matrix = 5,
+        )
+        assertEquals(VideoColorMetadata.UNSUPPORTED, metadata.standard)
+    }
+
+    @Test
     fun rejectsPqTransferInsteadOfTreatingItAsSdr() {
         val metadata = VideoColorMetadata.fromUvcColorMatching(
             primaries = 1,
