@@ -135,3 +135,26 @@ Use a small number of execution domains and bounded queues. Capture must never w
 ### Cutover requirement
 
 The final video path has one Vulkan presentation and preprocessing backend for file, CameraX and UVC. GLES is not a fallback or parallel renderer in the target. Replace it only as part of the working Vulkan cutover so the application does not lose live video. No separate Vulkan test screen is required; the user will validate with real video sources and the existing diagnostics. This target does not claim that the renderer/adapters are already implemented.
+
+
+## Source-code boundary audit (2026-12-24, current PR #22 head)
+
+The current code has an existing source-independent `VideoFrame` contract and adaptive AI submission path, but it is not yet the agreed shared display/AI frame graph:
+
+- `VideoFrame` exposes dimensions, pixel format, timestamp, rotation and plane buffers. It has no GPU image/buffer handle, color metadata, crop metadata, sequence/source identity, or explicit multi-consumer retain/release API. Its current `close()` contract transfers a single lifetime to the AI processor.
+- `SharedAiPipeline` already centralizes detector cadence and owns `LatestFrameProcessor`. The latter uses bounded latest-frame replacement, but currently creates separate serial preprocess and inference executors for pipelined detectors. Do not add per-feature workers on top of this; scheduling consolidation must be deliberate and measured.
+- **Video file:** `VirtualVideoSource` decodes once with MediaCodec and exposes YUV_420_888, but copies each Image plane into direct buffers before releasing the codec output. The same VideoFrame is sent to `VideoFileGlView` and AI today, but the renderer is GLES2. A future shared Vulkan consumer needs reference-counted frame ownership so display and AI completion cannot race buffer recycling.
+- **CameraX:** `CameraAiTestActivity` binds separate CameraX Preview and ImageAnalysis use cases. Preview is displayed by `PreviewView`; only ImageAnalysis frames enter the AI pipeline. The `CameraXVideoFrame` wraps ImageProxy planes and closes the ImageProxy when the AI worker finishes. A unified Vulkan path must replace both PreviewView display and ImageAnalysis ownership without double-closing or holding CameraX buffers indefinitely.
+- **UVC:** the fragment requests MJPEG first and retries YUYV when no frames arrive. The raw AI callback explicitly accepts only YUYV; MJPEG is currently handled by the AUSBC preview path, not by the shared AI/display frame contract. YUYV frames use a bounded three-buffer direct pool and a single-owner `VideoFrame`. The negotiated format must be observed rather than inferred from the request.
+- **Vulkan:** `VulkanPresentationProbe` only qualifies a Surface and creates/releases a swapchain. It has no frame acquire, command submission, rendering, or present loop. Existing compute Vulkan preprocessing is a separate runtime and must not be destabilized during presentation bring-up.
+
+### Implementation consequences
+
+1. Introduce a multi-consumer frame lease/ownership contract before sharing any source buffer between Vulkan presentation and AI. Preserve the existing `VideoFrame` adapter contract while migrating callers; do not make a single `close()` release a buffer still in use by another consumer.
+2. Implement a real Vulkan presentation runtime (surface lifecycle, swapchain recreation, acquire, GPU upload/import, draw/convert, present and synchronization) before changing source display paths. Keep it separate from the current compute runtime initially.
+3. Migrate video-file display first because it already has one MediaCodec decode and a single shared source frame. Its current CPU plane copy is a separate optimization; do not claim zero-copy until MediaCodec Image/AHardwareBuffer import and synchronization are implemented and measured.
+4. Migrate CameraX Preview + Analysis as one source adapter so the preview is not left on PreviewView while AI uses a separate path. Preserve CameraX timestamp, crop, rotation and plane-stride semantics.
+5. For UVC, keep MJPEG and YUYV negotiation. The current raw AI adapter is YUYV-only; MJPEG requires an explicit decoded-frame adapter before it can share the Vulkan/AI path. Retain the bounded raw callback pool and add consumer leases rather than unbounded copies.
+6. Do not remove GLES or alter the active capture paths until the replacement renders live frames and source lifecycle/resize/rotation behavior is verified. No separate Vulkan test UI is needed.
+
+This section records source inspection only. No runtime code, CI result, or physical-device validation is claimed.
