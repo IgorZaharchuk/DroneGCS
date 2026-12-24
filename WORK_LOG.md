@@ -2682,3 +2682,22 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Добавлены unit tests, но они не запускались: нет доступного build runner в текущем GitHub-инструментарии, CI workflows остаются manual.
 - Android build/CI не подтверждены; Fold 7 физически не проверялся.
 - PR #22 Draft/unmerged; `main` unchanged.
+
+
+## 2026-12-24 — Vulkan video sampling shader foundation
+
+### Implemented
+- Added a fullscreen-triangle vertex shader; it requires no vertex buffer or CPU-side geometry upload.
+- Added a fragment shader that reads source bytes from a storage buffer and supports both independently-strided YUV_420_888 planes and packed YUYV (Y0-U-Y1-V).
+- The fragment shader exposes BT.601/BT.709 and limited/full-range selection explicitly rather than silently assuming one color matrix/range.
+- Added CMake shader compilation and SPIR-V embedding for both shaders on the existing native Vulkan build target.
+
+### Not yet implemented
+- The shaders are compiled into generated headers but are not yet instantiated as a graphics pipeline or bound to the swapchain render pass.
+- No bounded presentation staging buffer, JNI frame-upload entry point, GPU draw call, or display subscriber has been added in this step. The current clear-only presentation behavior is unchanged.
+- The source frame contract still needs explicit color metadata before adapters can select BT.601/BT.709 and range correctly. Until then, a future JNI entry point must require an explicit choice or use a documented source-specific default.
+
+### Validation
+- Source/CMake edits committed; no local Android/NDK build or shader compiler run was available through the current GitHub connector.
+- CI was not dispatched; Fold 7 was not tested.
+- PR #22 remains Draft/unmerged; `main` unchanged.
