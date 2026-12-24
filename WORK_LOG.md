@@ -2176,3 +2176,19 @@ Validation:
 **Not verified**
 - No native compile result for this commit yet.
 - No physical Fold 7 test; new timing fields have not yet been observed in a device ZIP/log.
+
+
+### 2026-12-24 — Split Vulkan submit, fence and GPU timings (Phase A, step 2)
+
+**Implemented**
+- Added separate `queue_submit` and `fence_wait` host timings around GMC `vkQueueSubmit` and `vkWaitForFences`; retained the existing `submit_fence_wait` aggregate for compatibility.
+- Added `gpuTimestampMs.total` (first-to-last GPU timestamp) while retaining per-stage GPU timings.
+- Documented the new timing fields in `docs/vulkan-async-gmc-pipeline.md`.
+- Commit: `c39fcbd61938866a9643a113793723fc85657d38` (followed by documentation commit below).
+
+**CI passed**
+- No CI result for the updated work-branch head has been observed yet.
+
+**Not verified**
+- No native compile result for the updated head yet.
+- No physical Fold 7 log has confirmed the new timing fields.
