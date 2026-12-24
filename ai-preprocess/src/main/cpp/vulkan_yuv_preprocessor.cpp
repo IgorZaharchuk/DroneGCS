@@ -3562,7 +3562,9 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInfo(JNIEnv* env,jobj
         }
         s=std::string("READY | ")+p.deviceName+" | Vulkan YUV compute | persistent mapped buffers | CHW FP32 readback | VK_ANDROID_external_memory_android_hardware_buffer="+(ahwbInterop?"yes":"no")+
             " | VK_EXT_external_memory_dma_buf="+(dmaBufInterop?"yes":"no")+
-            " | VK_KHR_external_memory_fd="+(externalMemoryFd?"yes":"no")+\n            " | validation="+r->validationStatus+" | validationErrors="+std::to_string(r->validationErrorCount.load(std::memory_order_relaxed))+\n            " | validationWarnings="+std::to_string(r->validationWarningCount.load(std::memory_order_relaxed));
+            " | VK_KHR_external_memory_fd="+(externalMemoryFd?"yes":"no")+
+            " | validation="+r->validationStatus+" | validationErrors="+std::to_string(r->validationErrorCount.load(std::memory_order_relaxed))+
+            " | validationWarnings="+std::to_string(r->validationWarningCount.load(std::memory_order_relaxed));
     }
     return env->NewStringUTF(s.c_str());
 }
