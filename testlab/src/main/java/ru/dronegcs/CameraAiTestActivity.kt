@@ -646,52 +646,52 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     val captured = captureFrameCount.incrementAndGet()
                     val processor = frameProcessor
                     try {
-                            val crop = image.cropRect
-                            val planes = image.planes
-                            val frame = CameraXVideoFrame(image)
-                            acquiredFrameCount.incrementAndGet()
-                            if (captured <= 3L) {
-                                AppFileLogger.log(
-                                    this@CameraAiTestActivity,
-                                    "phone_camera_frame_geometry",
-                                    "image=${image.width}x${image.height}; crop=${crop.left},${crop.top},${crop.right},${crop.bottom}; " +
-                                        "planes=${planes.size}; y_pixel_stride=${planes.getOrNull(0)?.pixelStride}; " +
-                                        "y_row_stride=${planes.getOrNull(0)?.rowStride}; rotation=${image.imageInfo.rotationDegrees}"
-                                )
-                            }
-                            videoFrameRouter.publish(frame)
-                            val submitted = submittedFrameCount.incrementAndGet()
-                            if (captured % 120L == 0L) {
-                                val detail = "captured=$captured; acquired=${acquiredFrameCount.get()}; " +
-                                    "submitted=$submitted; rejected=${rejectedFrameCount.get()}; " +
-                                    "processor_submitted=${processor?.submittedFrames ?: 0}; replaced=${processor?.replacedFrames ?: 0}; " +
-                                    "ai_results=$receivedFrames; stage=$detectorInitializationStage"
-                                AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_frame_flow", detail)
-                                runOnUiThread {
-                                    if (receivedFrames == 0L) {
-                                        statusView.text = "Phone camera AI test\n$detectorInitializationStage\n" +
-                                            "$cameraModeDiagnostics\n" + detail.replace("; ", "\n")
-                                    }
-                                }
-                            }
-                        } catch (error: Throwable) {
-                            rejectedFrameCount.incrementAndGet()
-                            image.close()
-                            aiFrameSubscription?.close()
-                            aiFrameSubscription = null
-                            processor?.close()
-                            if (frameProcessor === processor) frameProcessor = null
+                        val crop = image.cropRect
+                        val planes = image.planes
+                        val frame = CameraXVideoFrame(image)
+                        acquiredFrameCount.incrementAndGet()
+                        if (captured <= 3L) {
                             AppFileLogger.log(
                                 this@CameraAiTestActivity,
-                                "phone_camera_frame_acquire_failed",
-                                "error=${error.javaClass.simpleName}: ${error.message}; captured=$captured; " +
-                                    "acquired=${acquiredFrameCount.get()}; rejected=${rejectedFrameCount.get()}",
-                                "ERROR",
+                                "phone_camera_frame_geometry",
+                                "image=${image.width}x${image.height}; crop=${crop.left},${crop.top},${crop.right},${crop.bottom}; " +
+                                    "planes=${planes.size}; y_pixel_stride=${planes.getOrNull(0)?.pixelStride}; " +
+                                    "y_row_stride=${planes.getOrNull(0)?.rowStride}; rotation=${image.imageInfo.rotationDegrees}"
                             )
+                        }
+                        videoFrameRouter.publish(frame)
+                        val submitted = submittedFrameCount.incrementAndGet()
+                        if (captured % 120L == 0L) {
+                            val detail = "captured=$captured; acquired=${acquiredFrameCount.get()}; " +
+                                "submitted=$submitted; rejected=${rejectedFrameCount.get()}; " +
+                                "processor_submitted=${processor?.submittedFrames ?: 0}; replaced=${processor?.replacedFrames ?: 0}; " +
+                                "ai_results=$receivedFrames; stage=$detectorInitializationStage"
+                            AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_frame_flow", detail)
                             runOnUiThread {
-                                statusView.text = "Camera YUV_420_888 frame acquisition failed: ${error.message}"
+                                if (receivedFrames == 0L) {
+                                    statusView.text = "Phone camera AI test\n$detectorInitializationStage\n" +
+                                        "$cameraModeDiagnostics\n" + detail.replace("; ", "\n")
+                                }
                             }
                         }
+                    } catch (error: Throwable) {
+                        rejectedFrameCount.incrementAndGet()
+                        image.close()
+                        aiFrameSubscription?.close()
+                        aiFrameSubscription = null
+                        processor?.close()
+                        if (frameProcessor === processor) frameProcessor = null
+                        AppFileLogger.log(
+                            this@CameraAiTestActivity,
+                            "phone_camera_frame_acquire_failed",
+                            "error=${error.javaClass.simpleName}: ${error.message}; captured=$captured; " +
+                                "acquired=${acquiredFrameCount.get()}; rejected=${rejectedFrameCount.get()}",
+                            "ERROR",
+                        )
+                        runOnUiThread {
+                            statusView.text = "Camera YUV_420_888 frame acquisition failed: ${error.message}"
+                        }
+                    }
                 }
 
                 lastUpdateMs = SystemClock.elapsedRealtime()
