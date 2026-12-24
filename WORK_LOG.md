@@ -2827,3 +2827,15 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Found and fixed a real generator mismatch: the color metadata patch expected tab-indented callback code, while the preceding raw-callback patch emits space-indented code. The color patch now matches the exact emitted callback body, so the ordered preparation pipeline no longer stops at that anchor.
 - Fixed `patch_uvc_raw_callback.py` idempotency: it now recognizes the complete inserted block before counting the original anchor, preventing duplicate members/methods if the patch is re-applied to an already patched source tree.
 - The current validation is a remote source-anchor audit only. A clean checkout could not be cloned into this execution environment (DNS/network resolution for github.com is unavailable), and the GitHub connection does not expose a workflow-dispatch action. Therefore the patch scripts have not been executed against a clean filesystem and no NDK/Gradle compilation is claimed.
+
+
+## 2026-12-25 — Remove per-frame collection allocations from YUV420 adapters
+
+### Implemented
+- Replaced both YUV420 direct-buffer checks in `VulkanYuvPreprocessor.kt` with direct boolean checks on Y, U and V buffers.
+- Removed temporary `listOf(...)` allocation and collection traversal from the Vulkan display upload adapter and the reduced-copy HTP YUV420 adapter. JNI signatures, plane positions/limits, strides and ownership remain unchanged.
+
+### Validation
+- Source-level check confirms neither YUV420 hot-path adapter creates a temporary list for direct-buffer validation.
+- Android/NDK build, unit tests, CI and physical-device validation were not run in this step.
+- Changes remain on `feature/unified-vulkan-video`; PR #22 remains Draft and `main` is unchanged.
