@@ -978,15 +978,38 @@ bool init(Runtime* r) {
     cpi.stage=stage; cpi.layout=r->pipelineLayout;
     vr=vkCreateComputePipelines(r->device,VK_NULL_HANDLE,1,&cpi,nullptr,&r->pipeline);
     if(vr!=VK_SUCCESS){r->error=vkError("vkCreateComputePipelines",vr);return false;}
-    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,2};
+    // One legacy descriptor set plus one independent set per bounded preprocessing slot.
+    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,6};
     VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    dpi.maxSets=1; dpi.poolSizeCount=1; dpi.pPoolSizes=&ps;
+    dpi.maxSets=3; dpi.poolSizeCount=1; dpi.pPoolSizes=&ps;
     vr=vkCreateDescriptorPool(r->device,&dpi,nullptr,&r->descriptorPool);
     if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDescriptorPool",vr);return false;}
+    VkDescriptorSetLayout setLayouts[3]={r->descriptorLayout,r->descriptorLayout,r->descriptorLayout};
+    VkDescriptorSet allocatedSets[3]{};
     VkDescriptorSetAllocateInfo dsi{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    dsi.descriptorPool=r->descriptorPool; dsi.descriptorSetCount=1; dsi.pSetLayouts=&r->descriptorLayout;
-    vr=vkAllocateDescriptorSets(r->device,&dsi,&r->descriptorSet);
+    dsi.descriptorPool=r->descriptorPool; dsi.descriptorSetCount=3; dsi.pSetLayouts=setLayouts;
+    vr=vkAllocateDescriptorSets(r->device,&dsi,allocatedSets);
     if(vr!=VK_SUCCESS){r->error=vkError("vkAllocateDescriptorSets",vr);return false;}
+    r->descriptorSet=allocatedSets[0];
+    for(uint32_t i=0;i<2;i++) {
+        auto& slot=r->preprocessSlots[i];
+        slot.descriptorSet=allocatedSets[i+1];
+        VkCommandPoolCreateInfo slotPoolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+        slotPoolInfo.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+        slotPoolInfo.queueFamilyIndex=r->queueFamily;
+        vr=vkCreateCommandPool(r->device,&slotPoolInfo,nullptr,&slot.commandPool);
+        if(vr!=VK_SUCCESS){r->error=vkError("vkCreateCommandPool(preprocess slot)",vr);return false;}
+        VkCommandBufferAllocateInfo slotCommandInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        slotCommandInfo.commandPool=slot.commandPool;
+        slotCommandInfo.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        slotCommandInfo.commandBufferCount=1;
+        vr=vkAllocateCommandBuffers(r->device,&slotCommandInfo,&slot.command);
+        if(vr!=VK_SUCCESS){r->error=vkError("vkAllocateCommandBuffers(preprocess slot)",vr);return false;}
+        VkFenceCreateInfo slotFenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        slotFenceInfo.flags=VK_FENCE_CREATE_SIGNALED_BIT;
+        vr=vkCreateFence(r->device,&slotFenceInfo,nullptr,&slot.fence);
+        if(vr!=VK_SUCCESS){r->error=vkError("vkCreateFence(preprocess slot)",vr);return false;}
+    }
 
     return true;
     return true;
