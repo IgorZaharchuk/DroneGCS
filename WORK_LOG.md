@@ -2216,3 +2216,28 @@ Audit Vulkan instance/device extensions, queue families, surface creation, swapc
 - Existing Vulkan preprocessing and CHW path must remain stable while a separate presentation-capable runtime is introduced.
 - Audit documented in `docs/unified-vulkan-video.md`. This is source inspection only; no build/CI/device result.
 
+## 2026-12-24 — Android Vulkan surface/swapchain qualification slice
+
+**Branch:** `feature/unified-vulkan-video`.
+
+### Implemented
+- Added `VulkanPresentationProbe` Kotlin API accepting an Android `Surface`.
+- Added native Android Vulkan qualification path: enables `VK_KHR_surface` + `VK_KHR_android_surface`, creates `VkSurfaceKHR`, finds a graphics queue with present support and `VK_KHR_swapchain`, queries formats/capabilities/FIFO mode, creates and releases a swapchain.
+- Added the native source to the existing `dronegcs_yuv_preprocess` library. Existing compute runtime source and JNI contracts were not modified.
+- The probe reports capability/creation diagnostics; it does not yet submit rendering commands and is not wired as the active video renderer.
+
+### Not implemented
+- No Vulkan draw/compute-to-swapchain rendering loop, image acquisition/presentation, resize/recreate loop or frame pacing yet.
+- Existing GLES2 file renderer remains active.
+- CameraX/UVC capture paths are unchanged; YUYV and MJPEG handling are not yet modified.
+- No MJPEG hardware decoder or CameraX/MediaCodec AHardwareBuffer import has been implemented.
+- Multi-task scheduler and bounded worker queues remain roadmap work.
+
+### Validation
+- Source changes committed; Android NDK/CMake compilation and CI are pending.
+- Runtime Surface/swapchain qualification on Galaxy Z Fold 7 has not been run.
+- Performance is unknown; no renderer has been replaced and no regression is claimed.
+
+### Next step
+- Run Android build/CI on this branch, fix compile/integration issues, then add a small Vulkan clear/present loop and lifecycle/resize handling before adapting video frames. Do not remove GLES until Vulkan presentation is device-verified and measured.
+
