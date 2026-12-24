@@ -2786,3 +2786,22 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 ### Validation
 - Static source checks verified frame contract/lease propagation, CameraX and MediaCodec metadata extraction, decoder output-format updates, UVC fallback provenance, display argument propagation, and native rejection of unsupported standards.
 - Added a SharedVideoFrame unit test for metadata propagation; tests have not been executed. Android/NDK build, lint, CI and physical device validation have not been run.
+
+
+## 2026-12-25 — Parse UVC color matching descriptors for the selected stream
+
+### Root cause and native parser
+- The pinned AUSBC/libuvc source defined UVC descriptor subtype `UVC_VS_COLORFORMAT (0x0D)` but explicitly left it unsupported in `uvc_parse_vs`. The selected UVC format therefore lost its colorimetry before it reached Test Lab.
+- Added a reproducible `scripts/patch_uvc_color_metadata.py` patch, invoked by `scripts/prepare_uvc.sh` after the raw-frame callback patch. It adds color-matching fields to `uvc_format_desc_t` and parses the descriptor's three defined bytes: `bColorPrimaries`, `bTransferCharacteristics`, and `bMatrixCoefficients`.
+- The parser associates the descriptor with the immediately preceding format descriptor. After UVC PROBE negotiation, `UVCPreview` resolves the selected streaming interface and format index and retains those descriptor values for the active stream.
+
+### Frame callback and mapping
+- Extended the raw decoded-YUYV JNI callback with the three raw UVC color-matching values; `-1` means the descriptor was absent.
+- Test Lab maps recognized BT.709 and SMPTE 170M/BT.601 matrix/primaries/transfer combinations into the shared frame color contract. Unspecified fields remain visible in provenance. Conflicting or unsupported values (including PQ transfer) are marked `UNSUPPORTED`, which the SDR Vulkan path rejects.
+- The UVC color-matching descriptor contains no full/limited quantization-range field. The current UVC adapter therefore retains `fullRange=false` only as a clearly labeled limited-range assumption; raw descriptor values and the assumption are logged on first frame and in periodic capture diagnostics.
+- Added pure mapper tests for BT.709, BT.601/SMPTE 170M, PQ rejection, inconsistent metadata, and absent descriptors.
+
+### Validation status
+- Static source checks passed for build-script integration, descriptor parsing, selected-format lookup, extended JNI signature, Kotlin propagation, diagnostic provenance, and bounded frame-pool handoff.
+- Confirmed against the pinned upstream source that the format struct is zero-initialized, the color descriptor parser switch previously skipped subtype 0x0D, and the negotiated stream control carries both interface and format indices.
+- Tests have not been executed. Native compilation, Android build, CI, and Fold 7/Walksnail validation remain outstanding.
