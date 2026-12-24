@@ -26,6 +26,9 @@ interface PipelinedDetector : Detector {
     /** Returns null when no staging slot is free; the source frame is still caller-owned. */
     fun preprocess(frame: VideoFrame): PreparedAiFrame?
 
+    /** Cadenced variant; implementations may omit the expensive detector tensor when false. */
+    fun preprocess(frame: VideoFrame, runNeuralInference: Boolean): PreparedAiFrame? = preprocess(frame)
+
     fun detectPrepared(frame: PreparedAiFrame): InferenceResult
 
     override fun detect(frame: VideoFrame): InferenceResult {
