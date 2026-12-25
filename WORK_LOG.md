@@ -3490,3 +3490,16 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Implemented on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` unchanged.
 - Static source/guard and Android CI validation are pending.
 - Physical Fold 7 visual verification and measured GMC/YOLO GPU overlap remain pending. The existing diagnostic reports separate queues but currently measures zero GPU overlap; this change does not claim that overlap is fixed.
+
+
+## 2026-12-25 — correct displayed image rotation direction
+
+### Implemented
+- Corrected the actual presentation rotation passed by the shared video presentation drain to the Vulkan YUV420/YUYV display shader: surface rotation is now composed in the same direction (addition), not inverse direction (subtraction).
+- For the reported source rotation 0° and Surface rotation 90° case, the shader now receives 90° instead of 270°. This changes the rendered image itself, not only diagnostic text. The same resolver feeds the detection overlay so image and overlay geometry remain aligned.
+- Updated rotation unit tests for 90°/270° direction and source-angle composition. AI/source frame metadata, capture, viewport geometry calculation, queue assignment, VisDrone, GMC, HTP, Rust tracker and detector cadence are unchanged.
+
+### Validation status
+- Implemented on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` unchanged.
+- Unit tests and Android CI: pending.
+- Physical Galaxy Z Fold 7 visual verification: pending; the next live video-file/UVC/CameraX run must confirm the image is upright and correctly fitted.
