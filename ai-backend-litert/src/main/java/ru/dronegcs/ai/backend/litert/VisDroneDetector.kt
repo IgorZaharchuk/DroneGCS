@@ -3,7 +3,9 @@ package ru.dronegcs.ai.backend.litert
 import android.os.SystemClock
 import org.json.JSONObject
 import ru.dronegcs.ai.core.Detection
-import ru.dronegcs.ai.core.CadencedDetector
+import ru.dronegcs.ai.core.DelegatingPreparedAiFrame
+import ru.dronegcs.ai.core.PipelinedDetector
+import ru.dronegcs.ai.core.PreparedAiFrame
 import ru.dronegcs.ai.core.InferenceResult
 import ru.dronegcs.ai.core.NormalizedBox
 import ru.dronegcs.ai.core.PixelFormat
@@ -15,6 +17,11 @@ import ru.dronegcs.ai.yolo.VisDroneYolo26Profile
 import ru.dronegcs.ai.yolo.YoloOutputTensor
 import java.io.File
 import java.security.MessageDigest
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Shared VisDrone YOLO26s backend. Test Lab supplies a privately imported model
@@ -22,23 +29,38 @@ import java.security.MessageDigest
  *
  * The active frame path stays packed YUYV or CameraX YUV420 -> Vulkan CHW FP32
  * -> persistent FastRPC HTP -> YOLO decode/NMS -> sampled spatial P3 -> Rust tracker.
- * No Bitmap, NV21 conversion, CPU inference, or COCO fallback is used.
+ * No Bitmap conversion, CPU inference, or COCO fallback is used.
  */
 class VisDroneDetector(
     private val modelPath: String,
     private val nativeLibraryDir: String,
     private val onInitializationStage: (String) -> Unit = {},
-) : CadencedDetector {
-    private var closed = false
-    private var initialized = false
+) : PipelinedDetector {
+    @Volatile private var closed = false
+    @Volatile private var initialized = false
     private var tracker: UltralyticsTrackerSession? = null
     private var detectionCoordinatesNormalized = false
     private val decoder = VisDroneYolo26Profile.createDecoder()
-    // Reuse large per-frame buffers; HTP and GMC are serialized by LatestFrameProcessor.
+    private val trackerLock = Any()
+    // GMC keeps its temporal state on one ordered worker. YOLO Vulkan preparation
+    // uses a different worker so both independent command buffers can be submitted
+    // without one host thread waiting for the other's fence.
+    private val gmcExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "dronegcs-gmc-submit").apply { isDaemon = true }
+    }
+    private val yoloPreprocessExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "dronegcs-yolo-vulkan").apply { isDaemon = true }
+    }
+    private data class GmcTaskResult(val validCount: Int, val wallMs: Double)
+    private data class ParallelPreprocessResult(
+        val gmc: GmcTaskResult,
+        val slotToken: Long?,
+        val prepareFailure: String?,
+    )
+    // Detection tensor is consumed only by the single inference executor.
     private val detectionOutput = FloatArray(
         VisDroneYolo26Profile.DETECTION_ATTRIBUTES * VisDroneYolo26Profile.DETECTION_CANDIDATES,
     )
-    private val gmcFlowRows = FloatArray(400 * 5)
 
     override val backendName: String =
         "VisDrone YOLO26s W8A8 / adaptive 5-10 Hz HTP + 15-20 Hz Vulkan GMC/Rust tracker"
@@ -66,6 +88,8 @@ class VisDroneDetector(
             initialized = true
             onInitializationStage(report)
         } catch (error: Throwable) {
+            gmcExecutor.shutdown()
+            yoloPreprocessExecutor.shutdown()
             VulkanYuvPreprocessor.shutdown()
             throw error
         }
@@ -133,123 +157,293 @@ class VisDroneDetector(
         return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
 
-    @Synchronized
-    override fun detect(frame: VideoFrame, runNeuralInference: Boolean): InferenceResult {
+    private inner class PreparedFrame(
+        override val frameTimestampNs: Long,
+        override val frameSequenceNumber: Long,
+        override val frameReceivedNs: Long,
+        override val sourceWidth: Int,
+        override val sourceHeight: Int,
+        override val sourceRotationDegrees: Int,
+        override val preprocessStartedNs: Long,
+        override val preprocessCompletedNs: Long,
+        val crop: SourcePixelCrop,
+        val gmcFlowRows: FloatArray,
+        val gmcValidCount: Int,
+        val gmcWallMs: Double,
+        val gmcTiming: String,
+        val resetTrackerBeforeUpdate: Boolean,
+        val slotToken: Long?,
+        val detectorRequested: Boolean,
+        val prepareReport: String,
+        val inputProbe: String,
+    ) : PreparedAiFrame {
+        private val released = AtomicBoolean(false)
+        override fun close() {
+            if (released.compareAndSet(false, true) && slotToken != null) {
+                check(VulkanYuvPreprocessor.releasePreparedPreprocessSlot(slotToken)) {
+                    "Prepared Vulkan slot $slotToken was not in a releasable state"
+                }
+            }
+        }
+    }
+
+    override fun preprocess(frame: VideoFrame): PreparedAiFrame = preprocess(frame, runNeuralInference = true)
+
+    /**
+     * GMC and YOLO tensor preparation are submitted concurrently to dedicated workers.
+     * Each native stage owns independent Vulkan execution resources and waits only on its own fence.
+     * A READY slot owns its output until detectPrepared consumes it or latest-frame replacement closes it.
+     */
+    override fun preprocess(frame: VideoFrame, runNeuralInference: Boolean): PreparedAiFrame {
         check(initialized && !closed) { "VisDrone detector is not initialized" }
-        val inferenceStartedNs = SystemClock.elapsedRealtimeNanos()
+        val preprocessStartedNs = SystemClock.elapsedRealtimeNanos()
         val crop = SourcePixelCrop.bottomCenteredSquare(
             sourceWidth = frame.width,
             sourceHeight = frame.height,
             size = VisDroneYolo26Profile.INPUT_SIZE,
         )
-        val output = detectionOutput
-        val gmcFlow = gmcFlowRows
-        gmcFlow.fill(0f)
-
-        var gmcWallMs = 0.0
-        var htpWallMs = 0.0
-        val gmcValidCount: Int
-        var htpReport = "SKIPPED | detector cadence"
-        when (frame.pixelFormat) {
+        val gmcFlow = FloatArray(400 * 5)
+        val inputProbe = when (frame.pixelFormat) {
             PixelFormat.YUYV -> {
                 val plane = frame.planes.singleOrNull()
                     ?: error("Packed YUYV frame must contain exactly one plane")
                 require(plane.pixelStride == 2 && plane.buffer.isDirect) {
                     "YUYV frame must use a direct buffer with pixelStride=2"
                 }
-                val gmcStartedNs = SystemClock.elapsedRealtimeNanos()
-                gmcValidCount = VulkanYuvPreprocessor.processGmcFrameYuyvDirect(
-                    input = plane.buffer,
-                    offset = plane.buffer.position(),
-                    limit = plane.buffer.limit(),
-                    rowStride = plane.rowStride,
-                    width = frame.width,
-                    height = frame.height,
-                    flowOutput = gmcFlow,
-                )
-                check(gmcValidCount >= 0) { "GPU YUYV GMC failed" }
-                gmcWallMs = (SystemClock.elapsedRealtimeNanos() - gmcStartedNs) / 1_000_000.0
-                if (runNeuralInference) {
-                    val inputOffset = plane.buffer.position() + crop.yuyvByteOffset(plane.rowStride)
-                    val htpStartedNs = SystemClock.elapsedRealtimeNanos()
-                    htpReport = VulkanYuvPreprocessor.runReducedCopyYuyvHtp(
-                        input = plane.buffer,
-                        inputOffset = inputOffset,
-                        inputLimit = plane.buffer.limit(),
-                        rowStride = plane.rowStride,
-                        width = crop.width,
-                        height = crop.height,
-                        rotationDegrees = frame.rotationDegrees,
-                        outputSize = VisDroneYolo26Profile.INPUT_SIZE,
-                        output = output,
-                    )
-                    htpWallMs = (SystemClock.elapsedRealtimeNanos() - htpStartedNs) / 1_000_000.0
-                }
+                "inputFormat=YUYV;direct=${plane.buffer.isDirect};position=${plane.buffer.position()};limit=${plane.buffer.limit()};rowStride=${plane.rowStride};crop=${crop.left},${crop.top},${crop.width},${crop.height};rotation=${frame.rotationDegrees};ptsNs=${frame.timestampNs};receivedNs=${frame.receivedAtNs}"
             }
-
             PixelFormat.YUV_420_888 -> {
-                require(frame.planes.size == 3) {
-                    "YUV_420_888 frame must contain Y, U and V planes"
-                }
+                require(frame.planes.size == 3) { "YUV_420_888 frame must contain Y, U and V planes" }
                 val y = frame.planes[0]
                 val u = frame.planes[1]
                 val v = frame.planes[2]
-                require(y.pixelStride == 1) {
-                    "YUV_420_888 luma plane must have pixelStride=1 for GPU GMC"
-                }
+                require(y.pixelStride == 1) { "YUV_420_888 luma plane must have pixelStride=1 for GPU GMC" }
                 require(listOf(y, u, v).all { it.buffer.isDirect }) {
                     "YUV_420_888 planes must be direct ByteBuffers"
                 }
-                val gmcStartedNs = SystemClock.elapsedRealtimeNanos()
-                gmcValidCount = VulkanYuvPreprocessor.processGmcFrameDirect(
-                    luma = y.buffer,
-                    offset = y.buffer.position(),
-                    limit = y.buffer.limit(),
-                    rowStride = y.rowStride,
-                    width = frame.width,
-                    height = frame.height,
-                    flowOutput = gmcFlow,
-                )
-                check(gmcValidCount >= 0) { "GPU YUV420 GMC failed" }
-                gmcWallMs = (SystemClock.elapsedRealtimeNanos() - gmcStartedNs) / 1_000_000.0
-                if (runNeuralInference) {
-                    val htpStartedNs = SystemClock.elapsedRealtimeNanos()
-                    htpReport = VulkanYuvPreprocessor.runReducedCopyYuv420Htp(
-                        yBuffer = y.buffer,
-                        yPosition = y.buffer.position() + crop.yPlaneByteOffset(y.rowStride, y.pixelStride),
-                        yLimit = y.buffer.limit(),
-                        yRowStride = y.rowStride,
-                        yPixelStride = y.pixelStride,
-                        uBuffer = u.buffer,
-                        uPosition = u.buffer.position() + crop.chromaPlaneByteOffset(u.rowStride, u.pixelStride),
-                        uLimit = u.buffer.limit(),
-                        uRowStride = u.rowStride,
-                        uPixelStride = u.pixelStride,
-                        vBuffer = v.buffer,
-                        vPosition = v.buffer.position() + crop.chromaPlaneByteOffset(v.rowStride, v.pixelStride),
-                        vLimit = v.buffer.limit(),
-                        vRowStride = v.rowStride,
-                        vPixelStride = v.pixelStride,
-                        width = crop.width,
-                        height = crop.height,
-                        rotationDegrees = frame.rotationDegrees,
-                        outputSize = VisDroneYolo26Profile.INPUT_SIZE,
-                        output = output,
-                    )
-                    htpWallMs = (SystemClock.elapsedRealtimeNanos() - htpStartedNs) / 1_000_000.0
-                }
+                "yuvInput=direct:${y.buffer.isDirect},${u.buffer.isDirect},${v.buffer.isDirect};positions=${y.buffer.position()},${u.buffer.position()},${v.buffer.position()};limits=${y.buffer.limit()},${u.buffer.limit()},${v.buffer.limit()};strides=${y.rowStride}/${y.pixelStride},${u.rowStride}/${u.pixelStride},${v.rowStride}/${v.pixelStride};crop=${crop.left},${crop.top},${crop.width},${crop.height};rotation=${frame.rotationDegrees};ptsNs=${frame.timestampNs};receivedNs=${frame.receivedAtNs}"
             }
+        }
 
-            PixelFormat.NV21 -> error(
-                "NV21 is not part of the active VisDrone Test Lab path; use packed YUYV or YUV_420_888",
+        val parallel = try {
+            runParallelPreprocess(frame, crop, runNeuralInference, gmcFlow)
+        } catch (error: Throwable) {
+            VulkanYuvPreprocessor.resetGmcHistory()
+            gmcFlow.fill(0f)
+            return PreparedFrame(
+                frameTimestampNs = frame.timestampNs,
+                frameSequenceNumber = frame.sequenceNumber,
+                frameReceivedNs = frame.receivedAtNs,
+                sourceWidth = frame.width,
+                sourceHeight = frame.height,
+                sourceRotationDegrees = frame.rotationDegrees,
+                preprocessStartedNs = preprocessStartedNs,
+                preprocessCompletedNs = SystemClock.elapsedRealtimeNanos(),
+                crop = crop,
+                gmcFlowRows = gmcFlow,
+                gmcValidCount = 0,
+                gmcWallMs = 0.0,
+                gmcTiming = VulkanYuvPreprocessor.gmcTimingInfo(),
+                resetTrackerBeforeUpdate = true,
+                slotToken = null,
+                detectorRequested = runNeuralInference,
+                prepareReport = "FAIL | GMC reset: ${error.message ?: error.javaClass.simpleName}",
+                inputProbe = inputProbe,
             )
         }
+
+        val prepareReport = when {
+            !runNeuralInference -> "SKIPPED | detector cadence"
+            parallel.prepareFailure != null -> "FAIL | Vulkan preprocessing: ${parallel.prepareFailure}"
+            parallel.slotToken == null -> "SKIPPED | no free Vulkan preprocessing slot"
+            else -> "READY | preparedSlotToken=${parallel.slotToken}"
+        }
+        val preprocessCompletedNs = SystemClock.elapsedRealtimeNanos()
+        return PreparedFrame(
+            frameTimestampNs = frame.timestampNs,
+            frameSequenceNumber = frame.sequenceNumber,
+            frameReceivedNs = frame.receivedAtNs,
+            sourceWidth = frame.width,
+            sourceHeight = frame.height,
+            sourceRotationDegrees = frame.rotationDegrees,
+            preprocessStartedNs = preprocessStartedNs,
+            preprocessCompletedNs = preprocessCompletedNs,
+            crop = crop,
+            gmcFlowRows = gmcFlow,
+            gmcValidCount = parallel.gmc.validCount,
+            gmcWallMs = parallel.gmc.wallMs,
+            gmcTiming = VulkanYuvPreprocessor.gmcTimingInfo(),
+            resetTrackerBeforeUpdate = false,
+            slotToken = parallel.slotToken,
+            detectorRequested = runNeuralInference,
+            prepareReport = prepareReport,
+            inputProbe = inputProbe,
+        )
+    }
+
+    private fun runParallelPreprocess(
+        frame: VideoFrame,
+        crop: SourcePixelCrop,
+        runNeuralInference: Boolean,
+        gmcFlow: FloatArray,
+    ): ParallelPreprocessResult {
+        val gmcFuture = gmcExecutor.submit<GmcTaskResult> {
+            val startedNs = SystemClock.elapsedRealtimeNanos()
+            val count = runGmc(frame, gmcFlow)
+            GmcTaskResult(count, (SystemClock.elapsedRealtimeNanos() - startedNs) / 1_000_000.0)
+        }
+        var yoloSubmissionFailure: Throwable? = null
+        val yoloFuture: Future<Long?>? = if (runNeuralInference) {
+            try {
+                yoloPreprocessExecutor.submit<Long?> { prepareYoloTensor(frame, crop) }
+            } catch (error: Throwable) {
+                yoloSubmissionFailure = error
+                null
+            }
+        } else null
+
+        var gmcResult: GmcTaskResult? = null
+        var gmcFailure: Throwable? = null
+        try {
+            gmcResult = gmcFuture.get()
+        } catch (error: Throwable) {
+            gmcFailure = (error as? ExecutionException)?.cause ?: error
+        }
+
+        var slotToken: Long? = null
+        var prepareFailure: String? = yoloSubmissionFailure?.let {
+            it.message ?: it.javaClass.simpleName
+        }
+        if (yoloFuture != null) {
+            try {
+                slotToken = yoloFuture.get()
+            } catch (error: Throwable) {
+                val cause = (error as? ExecutionException)?.cause ?: error
+                prepareFailure = cause.message ?: cause.javaClass.simpleName
+            }
+        }
+
+        if (gmcFailure != null) {
+            slotToken?.let { VulkanYuvPreprocessor.releasePreparedPreprocessSlot(it) }
+            throw gmcFailure
+        }
+        val completedGmc = requireNotNull(gmcResult) { "GMC task completed without a result" }
+        if (completedGmc.validCount < 0) {
+            slotToken?.let { VulkanYuvPreprocessor.releasePreparedPreprocessSlot(it) }
+            error("GPU GMC failed")
+        }
+        return ParallelPreprocessResult(completedGmc, slotToken, prepareFailure)
+    }
+
+    private fun runGmc(frame: VideoFrame, flowOutput: FloatArray): Int = when (frame.pixelFormat) {
+        PixelFormat.YUYV -> {
+            val plane = frame.planes.single()
+            VulkanYuvPreprocessor.processGmcFrameYuyvDirect(
+                input = plane.buffer,
+                offset = plane.buffer.position(),
+                limit = plane.buffer.limit(),
+                rowStride = plane.rowStride,
+                width = frame.width,
+                height = frame.height,
+                flowOutput = flowOutput,
+            )
+        }
+        PixelFormat.YUV_420_888 -> {
+            val y = frame.planes[0]
+            VulkanYuvPreprocessor.processGmcFrameDirect(
+                luma = y.buffer,
+                offset = y.buffer.position(),
+                limit = y.buffer.limit(),
+                rowStride = y.rowStride,
+                width = frame.width,
+                height = frame.height,
+                flowOutput = flowOutput,
+            )
+        }
+    }
+
+    private fun prepareYoloTensor(frame: VideoFrame, crop: SourcePixelCrop): Long? = when (frame.pixelFormat) {
+        PixelFormat.YUYV -> {
+            val plane = frame.planes.single()
+            val inputOffset = plane.buffer.position() + crop.yuyvByteOffset(plane.rowStride)
+            VulkanYuvPreprocessor.prepareReducedCopyYuyvHtp(
+                input = plane.buffer,
+                inputOffset = inputOffset,
+                inputLimit = plane.buffer.limit(),
+                rowStride = plane.rowStride,
+                width = crop.width,
+                height = crop.height,
+                rotationDegrees = frame.rotationDegrees,
+                inputSize = VisDroneYolo26Profile.INPUT_SIZE,
+                timestampNs = frame.timestampNs,
+                sequenceNumber = frame.sequenceNumber,
+            )
+        }
+        PixelFormat.YUV_420_888 -> {
+            val y = frame.planes[0]
+            val u = frame.planes[1]
+            val v = frame.planes[2]
+            VulkanYuvPreprocessor.prepareReducedCopyYuv420Htp(
+                yBuffer = y.buffer,
+                yPosition = y.buffer.position() + crop.yPlaneByteOffset(y.rowStride, y.pixelStride),
+                yLimit = y.buffer.limit(),
+                yRowStride = y.rowStride,
+                yPixelStride = y.pixelStride,
+                uBuffer = u.buffer,
+                uPosition = u.buffer.position() + crop.chromaPlaneByteOffset(u.rowStride, u.pixelStride),
+                uLimit = u.buffer.limit(),
+                uRowStride = u.rowStride,
+                uPixelStride = u.pixelStride,
+                vBuffer = v.buffer,
+                vPosition = v.buffer.position() + crop.chromaPlaneByteOffset(v.rowStride, v.pixelStride),
+                vLimit = v.buffer.limit(),
+                vRowStride = v.rowStride,
+                vPixelStride = v.pixelStride,
+                width = crop.width,
+                height = crop.height,
+                rotationDegrees = frame.rotationDegrees,
+                inputSize = VisDroneYolo26Profile.INPUT_SIZE,
+                timestampNs = frame.timestampNs,
+                sequenceNumber = frame.sequenceNumber,
+            )
+        }
+    }
+
+    override fun detectPrepared(frame: PreparedAiFrame): InferenceResult {
+        check(initialized && !closed) { "VisDrone detector is not initialized" }
+        var unwrappedFrame = frame
+        while (unwrappedFrame is DelegatingPreparedAiFrame) {
+            unwrappedFrame = unwrappedFrame.delegate
+        }
+        val prepared = unwrappedFrame as? PreparedFrame
+            ?: error("Unexpected prepared frame type: ${frame::class.java.name}")
+        check(prepared.frameSequenceNumber == frame.frameSequenceNumber) {
+            "Prepared-frame wrapper sequence ${frame.frameSequenceNumber} does not match payload sequence ${prepared.frameSequenceNumber}"
+        }
+        val inferenceStartedNs = SystemClock.elapsedRealtimeNanos()
+        val output = detectionOutput
+        var htpWallMs = 0.0
+        var htpReport = prepared.prepareReport
+        var detectorExecuted = false
+        if (prepared.slotToken != null) {
+            val htpStartedNs = SystemClock.elapsedRealtimeNanos()
+            htpReport = runCatching {
+                VulkanYuvPreprocessor.runPreparedReducedCopyHtp(
+                    token = prepared.slotToken,
+                    timestampNs = prepared.frameTimestampNs,
+                    sequenceNumber = prepared.frameSequenceNumber,
+                    output = output,
+                )
+            }.getOrElse { "FAIL | HTP inference: ${it.message ?: it.javaClass.simpleName}" }
+            htpWallMs = (SystemClock.elapsedRealtimeNanos() - htpStartedNs) / 1_000_000.0
+            detectorExecuted = htpReport.startsWith("PASS | ")
+        }
+        val gmcFlow = prepared.gmcFlowRows
         var motionMagnitudeSum = 0.0
         var motionMagnitudeCount = 0
         var gmcOutputValidFlags = 0
         var gmcFinitePairs = 0
         var gmcNonZeroPairs = 0
-        // Count sparse output flags independently from the native return value.
         for (index in 0 until minOf(128, gmcFlow.size / 5)) {
             val base = index * 5
             if (gmcFlow[base + 4] > 0.5f) {
@@ -271,154 +465,119 @@ class VisDroneDetector(
         val gmcMotionMagnitudePx = if (motionMagnitudeCount > 0) {
             (motionMagnitudeSum / motionMagnitudeCount).toFloat()
         } else 0f
-        if (runNeuralInference) {
-            check(htpReport.startsWith("PASS | ")) { "VisDrone HTP inference failed: $htpReport" }
-        }
         val decodeStartedNs = SystemClock.elapsedRealtimeNanos()
-        val decoded = if (runNeuralInference) {
-            if (detectionCoordinatesNormalized) {
-                VisDroneYolo26Profile.restoreNormalizedDetectionCoordinates(output)
-            }
-            val outputTensor = YoloOutputTensor(
-                shape = intArrayOf(
-                    1,
-                    VisDroneYolo26Profile.DETECTION_ATTRIBUTES,
-                    VisDroneYolo26Profile.DETECTION_CANDIDATES,
-                ),
-                values = output,
-            )
-            VisDroneYolo26Profile.validateDetectionOutput(outputTensor)
-            decoder.decodeProfiled(
-                output = outputTensor,
-                transform = VisDroneYolo26Profile.cropTransform(),
-            )
-        } else {
-            null
-        }
+        var decodeReport = "SKIPPED"
+        val decoded = if (detectorExecuted) {
+            runCatching {
+                if (detectionCoordinatesNormalized) VisDroneYolo26Profile.restoreNormalizedDetectionCoordinates(output)
+                val outputTensor = YoloOutputTensor(
+                    shape = intArrayOf(1,VisDroneYolo26Profile.DETECTION_ATTRIBUTES,VisDroneYolo26Profile.DETECTION_CANDIDATES),
+                    values = output,
+                )
+                VisDroneYolo26Profile.validateDetectionOutput(outputTensor)
+                decoder.decodeProfiled(output = outputTensor,transform = VisDroneYolo26Profile.cropTransform())
+            }.onSuccess { decodeReport = "PASS" }
+                .onFailure { decodeReport = "FAIL | decode: ${it.message ?: it.javaClass.simpleName}" }
+                .getOrNull()
+        } else null
         val decodeWallMs = (SystemClock.elapsedRealtimeNanos() - decodeStartedNs) / 1_000_000.0
         val p3StartedNs = SystemClock.elapsedRealtimeNanos()
-        val detectorCandidates = decoded?.trackerCandidates.orEmpty()
-        val p3Points = VisDroneYolo26Profile.p3SamplePoints(detectorCandidates)
-        val p3Descriptors = if (detectorCandidates.isEmpty()) {
+        val decodedCandidates = decoded?.trackerCandidates.orEmpty()
+        val p3Points = VisDroneYolo26Profile.p3SamplePoints(decodedCandidates)
+        var p3Report = "SKIPPED"
+        val p3Descriptors = if (decodedCandidates.isEmpty()) {
             FloatArray(0)
         } else {
-            FloatArray(
-                detectorCandidates.size *
-                    VisDroneYolo26Profile.DESCRIPTOR_VALUES_PER_DETECTION,
-            ).also { features ->
-                val sampleReport = VulkanYuvPreprocessor.sampleP3Features(p3Points, features)
-                check(sampleReport.startsWith("PASS | ")) {
-                    "VisDrone P3 sampling failed: $sampleReport"
-                }
-            }
+            val features = FloatArray(decodedCandidates.size * VisDroneYolo26Profile.DESCRIPTOR_VALUES_PER_DETECTION)
+            p3Report = runCatching { VulkanYuvPreprocessor.sampleP3Features(p3Points,features) }
+                .getOrElse { "FAIL | P3 sampling: ${it.message ?: it.javaClass.simpleName}" }
+            if (p3Report.startsWith("PASS | ")) features else FloatArray(0)
         }
-
         val p3WallMs = (SystemClock.elapsedRealtimeNanos() - p3StartedNs) / 1_000_000.0
-        // Decoder boxes are crop-local. The tracker receives full-source normalized
-        // boxes, while P3 sample points remain in the model's 128x128 grid.
+        val detectorCandidates = if (decodedCandidates.isEmpty() || p3Report.startsWith("PASS | ")) decodedCandidates else emptyList()
         val trackerCandidates = detectorCandidates.map {
-            it.copy(box = crop.toSource(it.box, frame.rotationDegrees))
+            it.copy(box = prepared.crop.toSource(it.box,prepared.sourceRotationDegrees))
         }
         val recoveryCandidates = decoded?.recoveryCandidates.orEmpty().map {
-            it.copy(box = crop.toSource(it.box, frame.rotationDegrees))
+            it.copy(box = prepared.crop.toSource(it.box,prepared.sourceRotationDegrees))
         }
         val yoloCandidates = trackerCandidates + recoveryCandidates
         val trackerStartedNs = SystemClock.elapsedRealtimeNanos()
-        val tracked = requireNotNull(tracker).update(
-            ptsNs = frame.timestampNs,
-            frameWidth = frame.width,
-            frameHeight = frame.height,
-            detections = trackerCandidates,
-            recoveryCandidates = recoveryCandidates,
-            p3Descriptors = p3Descriptors,
-            gmcFlowRows = gmcFlow,
-            classGroupIds = VisDroneLabels.canonicalGroupIds,
-        )
+        val tracked = synchronized(trackerLock) {
+            if (prepared.resetTrackerBeforeUpdate) requireNotNull(tracker).reset()
+            requireNotNull(tracker).update(
+                ptsNs = prepared.frameTimestampNs,
+                sequenceNumber = prepared.frameSequenceNumber,
+                frameWidth = prepared.sourceWidth,
+                frameHeight = prepared.sourceHeight,
+                detections = trackerCandidates,
+                recoveryCandidates = recoveryCandidates,
+                p3Descriptors = p3Descriptors,
+                gmcFlowRows = gmcFlow,
+                classGroupIds = VisDroneLabels.canonicalGroupIds,
+            )
+        }
         val trackerWallMs = (SystemClock.elapsedRealtimeNanos() - trackerStartedNs) / 1_000_000.0
         val resultMappingStartedNs = SystemClock.elapsedRealtimeNanos()
         val detections = tracked.mapNotNull { hit ->
             val sourceDetection = trackerCandidates.getOrNull(hit.detectionIndex)
-            val sourceClassId = hit.sourceClassId
-                ?: hit.sourceClassHistory.lastOrNull()
-                ?: sourceDetection?.classId
+            val sourceClassId = hit.sourceClassId ?: hit.sourceClassHistory.lastOrNull() ?: sourceDetection?.classId
                 ?: return@mapNotNull null
-            val label = VisDroneLabels.names.getOrNull(sourceClassId)
-                ?: return@mapNotNull null
+            val label = VisDroneLabels.names.getOrNull(sourceClassId) ?: return@mapNotNull null
             if (!hit.confidence.isFinite()) return@mapNotNull null
             val box = runCatching {
                 NormalizedBox(
-                    (hit.left / frame.width).coerceIn(0f, 1f),
-                    (hit.top / frame.height).coerceIn(0f, 1f),
-                    (hit.right / frame.width).coerceIn(0f, 1f),
-                    (hit.bottom / frame.height).coerceIn(0f, 1f),
+                    (hit.left / prepared.sourceWidth).coerceIn(0f,1f),
+                    (hit.top / prepared.sourceHeight).coerceIn(0f,1f),
+                    (hit.right / prepared.sourceWidth).coerceIn(0f,1f),
+                    (hit.bottom / prepared.sourceHeight).coerceIn(0f,1f),
                 )
             }.getOrNull() ?: return@mapNotNull null
-            Detection(
-                classId = sourceClassId,
-                label = label,
-                confidence = hit.confidence,
-                box = box,
-                trackId = hit.trackId,
-                canonicalClassId = hit.canonicalClassId,
-                sourceClassHistory = hit.sourceClassHistory,
-            )
+            Detection(classId=sourceClassId,label=label,confidence=hit.confidence,box=box,trackId=hit.trackId,
+                canonicalClassId=hit.canonicalClassId,sourceClassHistory=hit.sourceClassHistory)
         }
         val completedNs = SystemClock.elapsedRealtimeNanos()
-        val resultMappingWallMs = (completedNs - resultMappingStartedNs) / 1_000_000.0
-        val processingWallMs = (completedNs - inferenceStartedNs) / 1_000_000.0
-        val captureToResultMs = if (frame.receivedAtNs > 0L && completedNs >= frame.receivedAtNs) {
-            (completedNs - frame.receivedAtNs) / 1_000_000.0
-        } else Double.NaN
-        val queueWaitMs = if (frame.receivedAtNs > 0L && inferenceStartedNs >= frame.receivedAtNs) {
-            (inferenceStartedNs - frame.receivedAtNs) / 1_000_000.0
-        } else Double.NaN
-        val yuvInputProbe = if (frame.pixelFormat == PixelFormat.YUV_420_888) {
-            val y = frame.planes[0]
-            val u = frame.planes[1]
-            val v = frame.planes[2]
-            "yuvInput=direct:${y.buffer.isDirect},${u.buffer.isDirect},${v.buffer.isDirect}" +
-                ";positions=${y.buffer.position()},${u.buffer.position()},${v.buffer.position()}" +
-                ";limits=${y.buffer.limit()},${u.buffer.limit()},${v.buffer.limit()}" +
-                ";strides=${y.rowStride}/${y.pixelStride},${u.rowStride}/${u.pixelStride},${v.rowStride}/${v.pixelStride}" +
-                ";crop=${crop.left},${crop.top},${crop.width},${crop.height}" +
-                ";rotation=${frame.rotationDegrees};ptsNs=${frame.timestampNs};receivedNs=${frame.receivedAtNs}"
-        } else "inputFormat=${frame.pixelFormat}"
+        val resultMappingWallMs = (completedNs-resultMappingStartedNs)/1_000_000.0
+        val preprocessWallMs = (prepared.preprocessCompletedNs-prepared.preprocessStartedNs)/1_000_000.0
+        val pipelineWallMs = (completedNs-prepared.preprocessStartedNs)/1_000_000.0
+        val inferenceWallMs = (completedNs-inferenceStartedNs)/1_000_000.0
+        val captureToResultMs = if(prepared.frameReceivedNs>0L&&completedNs>=prepared.frameReceivedNs)
+            (completedNs-prepared.frameReceivedNs)/1_000_000.0 else Double.NaN
+        val preprocessQueueWaitMs = if(prepared.frameReceivedNs>0L&&prepared.preprocessStartedNs>=prepared.frameReceivedNs)
+            (prepared.preprocessStartedNs-prepared.frameReceivedNs)/1_000_000.0 else Double.NaN
+        val inferenceQueueWaitMs = if(prepared.preprocessCompletedNs>0L&&inferenceStartedNs>=prepared.preprocessCompletedNs)
+            (inferenceStartedNs-prepared.preprocessCompletedNs)/1_000_000.0 else Double.NaN
         val diagnostics = buildString {
-            append("$yuvInputProbe;")
-            append("pipelineMs=%.2f;captureToResultMs=%.2f;queueWaitMs=%.2f;gmcWallMs=%.2f;htpWallMs=%.2f;decodeWallMs=%.2f;p3WallMs=%.2f;trackerWallMs=%.2f;resultMapMs=%.2f;".format(
-                processingWallMs, captureToResultMs, queueWaitMs, gmcWallMs, htpWallMs,
-                decodeWallMs, p3WallMs, trackerWallMs, resultMappingWallMs,
+            append(prepared.inputProbe).append(';')
+            append("pipelineMs=%.2f;preprocessMs=%.2f;inferenceMs=%.2f;captureToResultMs=%.2f;preprocessQueueWaitMs=%.2f;inferenceQueueWaitMs=%.2f;gmcWallMs=%.2f;htpWallMs=%.2f;decodeWallMs=%.2f;p3WallMs=%.2f;trackerWallMs=%.2f;resultMapMs=%.2f;".format(
+                pipelineWallMs,preprocessWallMs,inferenceWallMs,captureToResultMs,preprocessQueueWaitMs,inferenceQueueWaitMs,
+                prepared.gmcWallMs,htpWallMs,decodeWallMs,p3WallMs,trackerWallMs,resultMappingWallMs,
             ))
-            append(htpReport)
-            append("; detectorExecuted=$runNeuralInference; decoderCandidates=${decoded?.candidatesScanned ?: 0}")
-            append("; aboveFloor=${decoded?.candidatesAboveThreshold ?: 0}")
-            append("; trackerCandidates=${decoded?.trackerCandidates?.size ?: 0}")
-            append("; recoveryCandidates=${decoded?.recoveryCandidates?.size ?: 0}")
-            append("; p3Channels=${VisDroneYolo26Profile.P3_CHANNELS}")
-            append("; p3Descriptors=${p3Descriptors.size}")
-            append("; gmcNativeReturnedPairs=$gmcValidCount; gmcOutputValidFlags=$gmcOutputValidFlags; gmcFinitePairs=$gmcFinitePairs; gmcNonZeroPairs=$gmcNonZeroPairs; gmcOutputSlots=128; gmcMotionMeanPx=%.2f".format(gmcMotionMagnitudePx))
-            append("; gmcGpuStages=")
-            append(VulkanYuvPreprocessor.gmcTimingInfo())
-            append("; decodeStagesMs=%.2f".format(
-                (decoded?.scoreScanMs ?: 0.0) + (decoded?.boxMapMs ?: 0.0) + (decoded?.nmsMs ?: 0.0),
-            ))
+            append(htpReport).append(";decode=$decodeReport;p3=$p3Report")
+            append(";detectorRequested=${prepared.detectorRequested};detectorExecuted=$detectorExecuted;decoderCandidates=${decoded?.candidatesScanned ?: 0}")
+            append(";aboveFloor=${decoded?.candidatesAboveThreshold ?: 0};trackerCandidates=${decoded?.trackerCandidates?.size ?: 0};recoveryCandidates=${decoded?.recoveryCandidates?.size ?: 0}")
+            append(";p3Channels=${VisDroneYolo26Profile.P3_CHANNELS};p3Descriptors=${p3Descriptors.size}")
+            append(";gmcNativeReturnedPairs=${prepared.gmcValidCount};gmcOutputValidFlags=$gmcOutputValidFlags;gmcFinitePairs=$gmcFinitePairs;gmcNonZeroPairs=$gmcNonZeroPairs;gmcOutputSlots=128;gmcMotionMeanPx=%.2f".format(gmcMotionMagnitudePx))
+            append(";gpuParallelFrameSequence=${prepared.frameSequenceNumber};gmcYoloDispatch=concurrent-workers;gmcGpuStages=${prepared.gmcTiming}")
+            append(";vulkanSyncValidation=${VulkanYuvPreprocessor.validationReport()}")
+            append(";decodeStagesMs=%.2f".format((decoded?.scoreScanMs ?: 0.0)+(decoded?.boxMapMs ?: 0.0)+(decoded?.nmsMs ?: 0.0)))
         }
         return InferenceResult(
-            detectorExecuted = runNeuralInference,
+            detectorExecuted = detectorExecuted,
             gmcMotionMagnitudePx = gmcMotionMagnitudePx,
             yoloCandidates = yoloCandidates,
-            frameTimestampNs = frame.timestampNs,
+            frameTimestampNs = prepared.frameTimestampNs,
+            frameSequenceNumber = prepared.frameSequenceNumber,
             inferenceStartedNs = inferenceStartedNs,
             inferenceCompletedNs = completedNs,
             detections = detections,
-            sourceWidth = frame.width,
-            sourceHeight = frame.height,
+            sourceWidth = prepared.sourceWidth,
+            sourceHeight = prepared.sourceHeight,
             diagnostics = diagnostics,
-            sourceRotationDegrees = frame.rotationDegrees,
-            frameReceivedNs = frame.receivedAtNs,
+            sourceRotationDegrees = prepared.sourceRotationDegrees,
+            frameReceivedNs = prepared.frameReceivedNs,
         )
     }
-
     /**
      * Reset temporal state between independent Test Lab video scenarios while
      * keeping the expensive persistent HTP session alive.
@@ -426,7 +585,7 @@ class VisDroneDetector(
     @Synchronized
     fun resetTrackingState() {
         check(initialized && !closed) { "VisDrone detector is not initialized" }
-        requireNotNull(tracker).reset()
+        synchronized(trackerLock) { requireNotNull(tracker).reset() }
         VulkanYuvPreprocessor.resetGmcHistory()
     }
 
@@ -435,8 +594,18 @@ class VisDroneDetector(
         if (closed) return
         closed = true
         initialized = false
-        tracker?.close()
-        tracker = null
+        synchronized(trackerLock) {
+            tracker?.close()
+            tracker = null
+        }
+        gmcExecutor.shutdown()
+        yoloPreprocessExecutor.shutdown()
+        check(gmcExecutor.awaitTermination(30, TimeUnit.SECONDS)) {
+            "GMC Vulkan worker did not stop before native shutdown"
+        }
+        check(yoloPreprocessExecutor.awaitTermination(30, TimeUnit.SECONDS)) {
+            "YOLO Vulkan worker did not stop before native shutdown"
+        }
         VulkanYuvPreprocessor.resetGmcHistory()
         VulkanYuvPreprocessor.shutdown()
     }

@@ -2,13 +2,6 @@ name: VisDrone ONNX inspection
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - feature/testlab-production-parity
-    paths:
-      - "testlab/scripts/inspect_visdrone_onnx.py"
-      - "testlab/scripts/test_inspect_visdrone_onnx.py"
-      - ".github/workflows/visdrone-model-inspection.yml"
 
 permissions:
   contents: read

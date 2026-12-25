@@ -68,9 +68,9 @@ See [video input detection and negotiation](video-input.md) for current behavior
 - [ ] Measure perception quality, track continuity, command latency, thermal stability, link health and safe pilot takeover across repeatable scenarios.
 - [ ] Treat obstacle/free-space output as advisory input to the guidance layer, not as a replacement for ArduPilot's flight-critical safety systems. Unknown space is not certified free space.
 
-Primary AI qualification hardware is Samsung Galaxy Z Fold 7 (SM-F966B, Snapdragon 8 Elite / Adreno 830, Android 17); Galaxy S21+ (Exynos 2100) is secondary compatibility hardware, not the performance baseline. Latest on-device UVC measurements on the Fold 7: 1920x1080 NV21, observed capture 36.1 FPS despite a negotiated 60 FPS interval, AI 21.8 FPS, HTP run 39.56 ms, detector E2E 46.86 ms and callback-to-result age 59.9 ms. A separate Camera2 run reached 61.3 capture / 45.5 AI FPS but reported 105.1 ms frame age, mostly sensor-to-analyzer delay. These are different workloads and must not be compared as if equivalent. Full stage breakdown and limitations are in [AI engine architecture](ai-architecture.md).
+Primary AI qualification hardware is Samsung Galaxy Z Fold 7 (SM-F966B, Snapdragon 8 Elite / Adreno 830, Android 17); Galaxy S21+ (Exynos 2100) is secondary compatibility hardware, not the performance baseline. Latest on-device UVC measurements on the Fold 7: 1920x1080 raw YUYV, observed capture 36.1 FPS despite a negotiated 60 FPS interval, AI 21.8 FPS, HTP run 39.56 ms, detector E2E 46.86 ms and callback-to-result age 59.9 ms. A separate Camera2 run reached 61.3 capture / 45.5 AI FPS but reported 105.1 ms frame age, mostly sensor-to-analyzer delay. These are different workloads and must not be compared as if equivalent. Full stage breakdown and limitations are in [AI engine architecture](ai-architecture.md).
 
-The current fixed replay asset is the [Testvideo GitHub release](https://github.com/IgorZaharchuk/DroneGCS/releases/tag/Testvideo). Test Lab downloads and verifies the pinned MP4, decodes it with Android MediaCodec, and feeds NV21 frames through YOLO26n FP32/W8A8 comparison profiles, P3 sampling, Rust tracking and GPU GMC. The benchmark measures replay throughput and stage latency; it does not pace frames at the clip's nominal frame rate or establish live capture latency or moving-UAV tracking quality. See [AI engine architecture](ai-architecture.md) for the exact path and limitations.
+The current fixed replay asset is the [Testvideo GitHub release](https://github.com/IgorZaharchuk/DroneGCS/releases/tag/Testvideo). Test Lab downloads and verifies the pinned MP4, decodes it with Android MediaCodec, and decodes YUV_420_888 frames once and shares each decoded frame between the centered GPU display renderer and the VisDrone AI pipeline (Vulkan preprocessing, HTP inference, P3 sampling, Rust tracking and GPU GMC). The benchmark measures replay throughput and stage latency; it does not pace frames at the clip's nominal frame rate or establish live capture latency or moving-UAV tracking quality. See [AI engine architecture](ai-architecture.md) for the exact path and limitations.
 
 ## Safety boundary and non-goals
 - The phone is an intelligent ground-station/perception/guidance companion, not a replacement flight controller or an autonomous motor controller.
@@ -80,3 +80,30 @@ The current fixed replay asset is the [Testvideo GitHub release](https://github.
 - Phone-side guidance is permitted only through the guarded MAVLink Guided interface and only while explicitly authorized and confirmed.
 - Video, target tracking, app or MAVLink failure must lead to a defined safe handover/stop behavior and must not bypass ArduPilot failsafes.
 - Do not assume monocular video provides reliable metric depth or that unobserved/unknown space is obstacle-free.
+
+## Milestone 2A — unified Vulkan video backend and concurrent pipeline
+
+- [ ] Replace the temporary GLES video-file renderer with a Vulkan presentation backend; do not merge or remove the current path until parity and performance are demonstrated.
+- [ ] Add Android Vulkan presentation support (Android surface, swapchain, present queue, resize/recreate and lifecycle handling) alongside the existing compute backend.
+- [ ] Define source adapters for CameraX YUV_420_888, UVC YUYV, UVC MJPEG and MediaCodec-decoded frames. Preserve each source's native capture/ownership contract until a measured better path is proven.
+- [ ] Keep both UVC transport formats: prefer raw YUYV when it meets throughput/latency goals; retain MJPEG and select hardware JPEG decode when available, otherwise a measured supported decoder path.
+- [ ] Evaluate AHardwareBuffer import for CameraX and MediaCodec outputs; do not claim zero-copy until import, synchronization, lifetime and performance are verified on Galaxy Z Fold 7.
+- [ ] Build shared Vulkan transforms for crop, rotation, scaling, color conversion, presentation and AI input. Evaluate one compute pass producing display output and CHW FP32; retain separate passes if a fused pass regresses latency or correctness.
+- [ ] Introduce bounded, latest-frame queues and independent workers for capture, presentation, detector, GMC/tracker, telemetry and logging. Capture and presentation must never wait for inference; detector cadence and tracker cadence remain independently configurable.
+- [ ] Add explicit frame ownership/release, fence/semaphore synchronization, back-pressure/drop counters and source-switch/lifecycle tests.
+- [ ] Benchmark each source independently and concurrently: capture FPS, displayed FPS, detector/tracker FPS, frame age, per-stage latency, CPU/GPU/HTP utilization, memory bandwidth, thermal state and dropped/replaced frames.
+- [ ] Keep the existing GLES/file and current CameraX/UVC paths available until the Vulkan path passes CI and device validation without performance regression.
+
+**Exit criteria:** one Vulkan presentation/compute backend serves file, CameraX and UVC sources; YUYV and MJPEG both work; concurrency is bounded and observable; no source is slower or less stable than its accepted baseline on the Fold 7.
+
+## Milestone 2B — multi-task scheduling and resource arbitration
+
+- [ ] Implement a shared scheduler with independent cadence controls and latest-frame semantics for display, detector, GMC/tracker, telemetry and diagnostics.
+- [ ] Prioritize capture and display deadlines over detector work; allow detector frames to be skipped/replaced instead of accumulating stale work.
+- [ ] Keep GMC/tracker updates independent from detector inference so tracks can advance between detections; re-detect based on cadence and track quality.
+- [ ] Add CPU/GPU/HTP admission control and thermal-aware quality/cadence adaptation without blocking the capture thread.
+- [ ] Ensure logging and ZIP export consume snapshots asynchronously and never stall video or AI workers.
+- [ ] Add deterministic concurrency tests for queue bounds, cancellation, frame lifetime, source changes, worker shutdown/restart and overload behavior.
+
+**Dependency:** start the scheduler interfaces and concurrency tests in parallel with Vulkan backend work, but integrate them only through explicit frame/ownership contracts.
+

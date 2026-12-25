@@ -22,12 +22,6 @@ object NativeYuvPreprocessor {
         useNeon: Boolean,
     ): Boolean
 
-    external fun processNv21(
-        input: ByteArray, inputOffset: Int, inputLimit: Int, rowStride: Int,
-        width: Int, height: Int, rotationDegrees: Int,
-        output: FloatArray, targetWidth: Int, targetHeight: Int, padValue: Float,
-        useNeon: Boolean,
-    ): Boolean
-
+    /** Reports whether the three-plane YUV native implementation has its NEON kernel. */
     external fun neonAvailable(): Boolean
 }

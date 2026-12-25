@@ -52,6 +52,60 @@ class LatestFrameProcessorTest {
     }
 
     @Test
+    fun carriesRouterSequenceThroughClassicInferenceResult() {
+        val completed = CountDownLatch(1)
+        val sequence = AtomicReference<Long>()
+        val detector = object : Detector {
+            override val backendName = "sequence-test"
+            override fun initialize() = Unit
+            override fun detect(frame: VideoFrame) =
+                InferenceResult(frame.timestampNs, 1L, 2L, emptyList())
+            override fun close() = Unit
+        }
+        val processor = LatestFrameProcessor(
+            detector = detector,
+            onResult = { result ->
+                sequence.set(result.frameSequenceNumber)
+                completed.countDown()
+            },
+        )
+        val router = VideoFrameRouter()
+        val subscription = router.subscribe(processor::submit)
+
+        router.publish(FakeFrame(123L))
+
+        assertTrue(completed.await(2, TimeUnit.SECONDS))
+        assertEquals(1L, sequence.get())
+        subscription.close()
+        router.close()
+        processor.close()
+    }
+
+    @Test
+    fun rejectsDetectorResultWithMismatchedFrameTimestamp() {
+        val failed = CountDownLatch(1)
+        val resultDelivered = java.util.concurrent.atomic.AtomicBoolean(false)
+        val detector = object : Detector {
+            override val backendName = "timestamp-test"
+            override fun initialize() = Unit
+            override fun detect(frame: VideoFrame) =
+                InferenceResult(frame.timestampNs + 1L, 1L, 2L, emptyList())
+            override fun close() = Unit
+        }
+        val processor = LatestFrameProcessor(
+            detector = detector,
+            onResult = { resultDelivered.set(true) },
+            onError = { failed.countDown() },
+        )
+
+        processor.submit(FakeFrame(456L))
+
+        assertTrue(failed.await(2, TimeUnit.SECONDS))
+        assertTrue(!resultDelivered.get())
+        processor.close()
+    }
+
+    @Test
     fun appliesNeuralInferenceGateOnlyToCadencedDetectors() {
         val flags = Collections.synchronizedList(mutableListOf<Boolean>())
         val firstResult = CountDownLatch(1)
@@ -86,6 +140,58 @@ class LatestFrameProcessorTest {
         assertTrue(secondResult.await(2, TimeUnit.SECONDS))
         processor.close()
         assertEquals(listOf(false, true), flags.toList())
+    }
+
+    @Test
+    fun serializesDetectorAndTrackerFrameTransactions() {
+        val firstStarted = CountDownLatch(1)
+        val releaseFirst = CountDownLatch(1)
+        val secondStarted = CountDownLatch(1)
+        val bothCompleted = CountDownLatch(2)
+        val active = java.util.concurrent.atomic.AtomicInteger(0)
+        val maxActive = java.util.concurrent.atomic.AtomicInteger(0)
+        val detector = object : CadencedDetector {
+            override val backendName = "serial-cv-test"
+            override fun initialize() = Unit
+            override fun detect(frame: VideoFrame, runNeuralInference: Boolean): InferenceResult {
+                val now = active.incrementAndGet()
+                maxActive.updateAndGet { previous -> maxOf(previous, now) }
+                try {
+                    if (frame.timestampNs == 1L) {
+                        firstStarted.countDown()
+                        check(releaseFirst.await(2, TimeUnit.SECONDS))
+                    } else {
+                        secondStarted.countDown()
+                    }
+                    return InferenceResult(
+                        frameTimestampNs = frame.timestampNs,
+                        inferenceStartedNs = 1L,
+                        inferenceCompletedNs = 2L,
+                        detections = emptyList(),
+                        detectorExecuted = runNeuralInference,
+                    )
+                } finally {
+                    active.decrementAndGet()
+                }
+            }
+            override fun close() = Unit
+        }
+        val processor = LatestFrameProcessor(
+            detector = detector,
+            onResult = { bothCompleted.countDown() },
+            shouldRunNeuralInference = { it.timestampNs == 1L },
+        )
+
+        processor.submit(FakeFrame(1L))
+        assertTrue(firstStarted.await(2, TimeUnit.SECONDS))
+        processor.submit(FakeFrame(2L))
+        assertTrue(!secondStarted.await(100, TimeUnit.MILLISECONDS))
+        releaseFirst.countDown()
+
+        assertTrue(secondStarted.await(2, TimeUnit.SECONDS))
+        assertTrue(bothCompleted.await(2, TimeUnit.SECONDS))
+        processor.close()
+        assertEquals(1, maxActive.get())
     }
 
     @Test
@@ -190,10 +296,163 @@ class LatestFrameProcessorTest {
         processor.close()
     }
 
+    @Test
+    fun reportsThroughputFrameAgeAndIndependentStageOccupancy() {
+        val completed = CountDownLatch(1)
+        val diagnostics = AtomicReference<String>()
+        val detector = object : PipelinedDetector {
+            override val backendName = "pipeline-metrics-test"
+            override fun initialize() = Unit
+            override fun preprocess(frame: VideoFrame): PreparedAiFrame =
+                FakePreparedFrame(frame.timestampNs, frame.timestampNs)
+            override fun detectPrepared(frame: PreparedAiFrame) = InferenceResult(
+                frameTimestampNs = frame.frameTimestampNs,
+                inferenceStartedNs = frame.frameTimestampNs + 50_000_000L,
+                inferenceCompletedNs = frame.frameTimestampNs + 200_000_000L,
+                detections = emptyList(),
+                frameReceivedNs = frame.frameReceivedNs,
+            )
+            override fun close() = Unit
+        }
+        val processor = LatestFrameProcessor(
+            detector = detector,
+            onResult = { result -> diagnostics.set(result.diagnostics); completed.countDown() },
+        )
+        processor.submit(FakeFrame(1_000_000_000L))
+        assertTrue(completed.await(2, TimeUnit.SECONDS))
+        processor.close()
+        val report = requireNotNull(diagnostics.get())
+        assertTrue(report.contains("pipelineThroughputFps="))
+        assertTrue(report.contains("p95FrameAgeMs=200.00"))
+        assertTrue(report.contains("preprocessOccupancyPct="))
+        assertTrue(report.contains("inferenceOccupancyPct="))
+    }
+    @Test
+    fun dropsSourceFramesBeforeGmcWhenAPreparedFrameIsWaitingForInference() {
+        val preprocessCalls = Collections.synchronizedList(mutableListOf<Long>())
+        val inferenceCalls = Collections.synchronizedList(mutableListOf<Long>())
+        val firstInferenceStarted = CountDownLatch(1)
+        val secondPreprocessReturning = CountDownLatch(1)
+        val releaseFirstInference = CountDownLatch(1)
+        val results = CountDownLatch(2)
+        val detector = object : PipelinedDetector {
+            override val backendName = "temporal-pipeline-test"
+            override fun initialize() = Unit
+            override fun preprocess(frame: VideoFrame): PreparedAiFrame {
+                preprocessCalls += frame.timestampNs
+                if (frame.timestampNs == 2L) secondPreprocessReturning.countDown()
+                return FakePreparedFrame(frame.timestampNs)
+            }
+            override fun detectPrepared(frame: PreparedAiFrame): InferenceResult {
+                inferenceCalls += frame.frameTimestampNs
+                if (frame.frameTimestampNs == 1L) {
+                    firstInferenceStarted.countDown()
+                    check(releaseFirstInference.await(2, TimeUnit.SECONDS))
+                }
+                results.countDown()
+                return InferenceResult(frame.frameTimestampNs, 1L, 2L, emptyList())
+            }
+            override fun close() = Unit
+        }
+        val processor = LatestFrameProcessor(detector, onResult = {})
+        processor.submit(FakeFrame(1L))
+        assertTrue(firstInferenceStarted.await(2, TimeUnit.SECONDS))
+        processor.submit(FakeFrame(2L))
+        assertTrue(secondPreprocessReturning.await(2, TimeUnit.SECONDS))
+        val skipped = FakeFrame(3L)
+        processor.submit(skipped)
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+        while (!skipped.closed && System.nanoTime() < deadline) Thread.yield()
+        assertTrue(skipped.closed)
+        assertEquals(listOf(1L, 2L), preprocessCalls.toList())
+        releaseFirstInference.countDown()
+        assertTrue(results.await(2, TimeUnit.SECONDS))
+        processor.close()
+        assertEquals(listOf(1L, 2L), inferenceCalls.toList())
+    }
+    @Test
+    fun preservesSequenceThroughDelegatingPreparedFrame() {
+        val completed = CountDownLatch(1)
+        val deliveredSequence = AtomicReference<Long>()
+        val detector = object : PipelinedDetector {
+            override val backendName = "prepared-wrapper-sequence-test"
+            override fun initialize() = Unit
+            override fun preprocess(frame: VideoFrame): PreparedAiFrame =
+                FakePreparedFrame(frame.timestampNs, frame.receivedAtNs, frame.sequenceNumber)
+            override fun detectPrepared(frame: PreparedAiFrame): InferenceResult {
+                check(frame is DelegatingPreparedAiFrame)
+                assertEquals(frame.frameSequenceNumber, frame.delegate.frameSequenceNumber)
+                deliveredSequence.set(frame.frameSequenceNumber)
+                return InferenceResult(
+                    frameTimestampNs = frame.frameTimestampNs,
+                    inferenceStartedNs = 1L,
+                    inferenceCompletedNs = 2L,
+                    detections = emptyList(),
+                    frameSequenceNumber = frame.frameSequenceNumber,
+                )
+            }
+            override fun close() = Unit
+        }
+        val processor = LatestFrameProcessor(
+            detector = detector,
+            onResult = { completed.countDown() },
+        )
+        val router = VideoFrameRouter()
+        val subscription = router.subscribe(processor::submit)
+
+        router.publish(FakeFrame(789L))
+
+        assertTrue(completed.await(2, TimeUnit.SECONDS))
+        assertEquals(1L, deliveredSequence.get())
+        subscription.close()
+        router.close()
+        processor.close()
+    }
+
+    @Test
+    fun appliesNeuralInferenceGateToPipelinedDetectors() {
+        val flags = Collections.synchronizedList(mutableListOf<Boolean>())
+        val completed = CountDownLatch(2)
+        val firstResult = CountDownLatch(1)
+        val detector = object : PipelinedDetector {
+            override val backendName = "cadenced-pipeline-test"
+            override fun initialize() = Unit
+            override fun preprocess(frame: VideoFrame): PreparedAiFrame =
+                FakePreparedFrame(frame.timestampNs)
+            override fun preprocess(frame: VideoFrame, runNeuralInference: Boolean): PreparedAiFrame {
+                flags += runNeuralInference
+                return FakePreparedFrame(frame.timestampNs)
+            }
+            override fun detectPrepared(frame: PreparedAiFrame) = InferenceResult(
+                frameTimestampNs = frame.frameTimestampNs,
+                inferenceStartedNs = 1L,
+                inferenceCompletedNs = 2L,
+                detections = emptyList(),
+            )
+            override fun close() = Unit
+        }
+        val processor = LatestFrameProcessor(
+            detector = detector,
+            onResult = { result ->
+                if (result.frameTimestampNs == 1L) firstResult.countDown()
+                completed.countDown()
+            },
+            shouldRunNeuralInference = { it.timestampNs % 2L == 0L },
+        )
+
+        processor.submit(FakeFrame(1L))
+        assertTrue(firstResult.await(2, TimeUnit.SECONDS))
+        processor.submit(FakeFrame(2L))
+
+        assertTrue(completed.await(2, TimeUnit.SECONDS))
+        processor.close()
+        assertEquals(listOf(false, true), flags.toList())
+    }
     private class FakePreparedFrame(
         override val frameTimestampNs: Long,
+        override val frameReceivedNs: Long = 0L,
+        override val frameSequenceNumber: Long = 0L,
     ) : PreparedAiFrame {
-        override val frameReceivedNs = 0L
         override val sourceWidth = 2
         override val sourceHeight = 2
         override val sourceRotationDegrees = 0
@@ -238,8 +497,12 @@ class LatestFrameProcessorTest {
     ) : VideoFrame {
         override val width = 2
         override val height = 2
-        override val pixelFormat = PixelFormat.NV21
-        override val planes = listOf(FramePlane(ByteBuffer.allocate(6), 2, 1))
+        override val pixelFormat = PixelFormat.YUV_420_888
+        override val planes = listOf(
+            FramePlane(ByteBuffer.allocate(4), 2, 1),
+            FramePlane(ByteBuffer.allocate(1), 1, 1),
+            FramePlane(ByteBuffer.allocate(1), 1, 1),
+        )
         @Volatile var closed = false
             private set
         override fun close() {

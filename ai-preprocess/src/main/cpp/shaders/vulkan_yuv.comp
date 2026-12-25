@@ -3,10 +3,6 @@ layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
 layout(set = 0, binding = 0, std430) readonly buffer InputBytes { uint words[]; } src;
 layout(set = 0, binding = 1, std430) buffer OutputTensor { uint words[]; } dst;
-void writeByte(int index, uint value) {
-    atomicOr(dst.words[index >> 2], (value & 255u) << uint((index & 3) * 8));
-}
-
 layout(push_constant) uniform Params {
     int width; int height;
     int yStride; int yPixel;
@@ -16,10 +12,9 @@ layout(push_constant) uniform Params {
     int targetWidth; int targetHeight;
     int resizedWidth; int resizedHeight;
     int left; int top;
-    int rotation; int nv21;
-    int nv21Stride; int nv21Offset;
+    int rotation; int packedYuyv;
+    int packedStride; int packedOffset;
     float pad;
-    int outputNv21;
 } p;
 
 float byteAt(int index) {
@@ -44,25 +39,15 @@ vec3 readYuv(ivec2 a, ivec2 b, ivec2 c, ivec2 d, float wx, float wy) {
         byteAt(p.yOffset+c.y*p.yStride+c.x*p.yPixel),
         byteAt(p.yOffset+d.y*p.yStride+d.x*p.yPixel),wx,wy);
     float u0,u1,u2,u3,v0,v1,v2,v3;
-    if (p.nv21 == 2) {
-        int ia=p.nv21Offset+a.y*p.nv21Stride+(a.x & ~1)*2;
-        int ib=p.nv21Offset+b.y*p.nv21Stride+(b.x & ~1)*2;
-        int ic=p.nv21Offset+c.y*p.nv21Stride+(c.x & ~1)*2;
-        int id=p.nv21Offset+d.y*p.nv21Stride+(d.x & ~1)*2;
+    if (p.packedYuyv != 0) {
+        int ia=p.packedOffset+a.y*p.packedStride+(a.x & ~1)*2;
+        int ib=p.packedOffset+b.y*p.packedStride+(b.x & ~1)*2;
+        int ic=p.packedOffset+c.y*p.packedStride+(c.x & ~1)*2;
+        int id=p.packedOffset+d.y*p.packedStride+(d.x & ~1)*2;
         u0=byteAt(ia+1); v0=byteAt(ia+3);
         u1=byteAt(ib+1); v1=byteAt(ib+3);
         u2=byteAt(ic+1); v2=byteAt(ic+3);
         u3=byteAt(id+1); v3=byteAt(id+3);
-    } else if (p.nv21 == 1) {
-        int base=p.nv21Offset+p.height*p.nv21Stride;
-        int ia=base+(a.y/2)*p.nv21Stride+(a.x & ~1);
-        int ib=base+(b.y/2)*p.nv21Stride+(b.x & ~1);
-        int ic=base+(c.y/2)*p.nv21Stride+(c.x & ~1);
-        int id=base+(d.y/2)*p.nv21Stride+(d.x & ~1);
-        v0=byteAt(ia); u0=byteAt(ia+1);
-        v1=byteAt(ib); u1=byteAt(ib+1);
-        v2=byteAt(ic); u2=byteAt(ic+1);
-        v3=byteAt(id); u3=byteAt(id+1);
     } else {
         u0=byteAt(p.uOffset+(a.y/2)*p.uStride+(a.x/2)*p.uPixel);
         u1=byteAt(p.uOffset+(b.y/2)*p.uStride+(b.x/2)*p.uPixel);
@@ -80,39 +65,6 @@ void main() {
     if(q.x>=p.targetWidth || q.y>=p.targetHeight) return;
     int outIndex=q.y*p.targetWidth+q.x;
     int plane=p.targetWidth*p.targetHeight;
-    if (p.outputNv21 != 0) {
-        if ((p.width & 3) == 0) {
-            // One invocation writes one aligned 4-byte word for luma and, on
-            // even rows, one aligned word containing two VU chroma pairs.
-            if ((q.x & 3) != 0) return;
-            uint y0 = uint(byteAt(p.yOffset + q.y*p.yStride + q.x*p.yPixel));
-            uint y1 = uint(byteAt(p.yOffset + q.y*p.yStride + (q.x+1)*p.yPixel));
-            uint y2 = uint(byteAt(p.yOffset + q.y*p.yStride + (q.x+2)*p.yPixel));
-            uint y3 = uint(byteAt(p.yOffset + q.y*p.yStride + (q.x+3)*p.yPixel));
-            dst.words[(q.y*p.width+q.x)>>2] = y0 | (y1<<8) | (y2<<16) | (y3<<24);
-            if ((q.y & 1) == 0) {
-                int chroma = plane + (q.y / 2) * p.width + q.x;
-                int cx = q.x / 2;
-                int cy = q.y / 2;
-                uint v0 = uint(byteAt(p.vOffset + cy*p.vStride + cx*p.vPixel));
-                uint u0 = uint(byteAt(p.uOffset + cy*p.uStride + cx*p.uPixel));
-                uint v1 = uint(byteAt(p.vOffset + cy*p.vStride + (cx+1)*p.vPixel));
-                uint u1 = uint(byteAt(p.uOffset + cy*p.uStride + (cx+1)*p.uPixel));
-                dst.words[chroma>>2] = v0 | (u0<<8) | (v1<<16) | (u1<<24);
-            }
-        } else {
-            uint yValue = uint(byteAt(p.yOffset + q.y*p.yStride + q.x*p.yPixel));
-            writeByte(outIndex, yValue);
-            if ((q.x & 1) == 0 && (q.y & 1) == 0) {
-                int chroma = plane + (q.y / 2) * p.width + q.x;
-                uint uValue = uint(byteAt(p.uOffset + (q.y / 2)*p.uStride + (q.x / 2)*p.uPixel));
-                uint vValue = uint(byteAt(p.vOffset + (q.y / 2)*p.vStride + (q.x / 2)*p.vPixel));
-                writeByte(chroma, vValue);
-                writeByte(chroma + 1, uValue);
-            }
-        }
-        return;
-    }
     if(q.x<p.left || q.x>=p.left+p.resizedWidth || q.y<p.top || q.y>=p.top+p.resizedHeight) {
         dst.words[outIndex]=floatBitsToUint(p.pad);
         dst.words[plane+outIndex]=floatBitsToUint(p.pad);

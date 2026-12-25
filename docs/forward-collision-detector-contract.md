@@ -85,7 +85,7 @@ The manifest must declare:
 - pixel format conversion and colorimetry assumptions;
 - buffer ownership/lifetime and synchronization boundary.
 
-For the UVC fast path, preserve raw YUYV → Vulkan preprocessing → HTP where supported. Do not introduce Bitmap, an NV21 detour, an avoidable full-resolution crop copy, or an unbounded frame queue. Apply central/trajectory-aware ROI during existing preprocessing, not as a second inference. The full preview remains independent.
+For the UVC fast path, preserve raw YUYV → Vulkan preprocessing → HTP where supported. Do not introduce Bitmap conversion, an avoidable full-resolution crop copy, or an unbounded frame queue. Apply central/trajectory-aware ROI during existing preprocessing, not as a second inference. The full preview remains independent.
 
 Compare 1280 and 960 profiles on the same holdout; 640 is diagnostic only unless measurements justify otherwise. ROI is accepted only if end-to-end frame age/cost improves without unacceptable loss of tiny/thin obstacle recall or target continuity.
 

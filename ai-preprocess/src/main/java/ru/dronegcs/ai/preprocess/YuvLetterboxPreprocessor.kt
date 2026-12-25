@@ -6,8 +6,8 @@ import kotlin.math.roundToInt
 
 /**
  * Fused YUV -> RGB -> resize/letterbox path.
- * Native acceleration supports direct YUV_420_888 planes and array-backed NV21.
- * Both native paths retain the bounds-checked Kotlin implementation as fallback.
+ * Native acceleration supports direct YUV_420_888 planes.
+ * The bounds-checked Kotlin implementation handles packed YUYV and fallback cases.
  */
 class YuvLetterboxPreprocessor(
     private val reader: Yuv420Reader = Yuv420Reader(),
@@ -58,21 +58,6 @@ class YuvLetterboxPreprocessor(
                         frame.width, frame.height, rotation, output, targetWidth, targetHeight, padValue,
                     )
                 } else false
-                PixelFormat.NV21 -> {
-                    val plane = frame.planes[0]; val buffer = plane.buffer
-                    when {
-                        buffer.isDirect -> VulkanYuvPreprocessor.processNv21Direct(
-                            buffer, buffer.position(), buffer.limit(), plane.rowStride,
-                            frame.width, frame.height, rotation, output, targetWidth, targetHeight, padValue,
-                        )
-                        buffer.hasArray() -> VulkanYuvPreprocessor.processNv21(
-                            buffer.array(), buffer.arrayOffset() + buffer.position(),
-                            buffer.arrayOffset() + buffer.limit(), plane.rowStride,
-                            frame.width, frame.height, rotation, output, targetWidth, targetHeight, padValue,
-                        )
-                        else -> false
-                    }
-                }
                 PixelFormat.YUYV -> false
             }
         } else false
@@ -92,18 +77,6 @@ class YuvLetterboxPreprocessor(
                     useNeon = NativeYuvPreprocessor.neonAvailable(),
                 )
             } else false
-            PixelFormat.NV21 -> {
-                val plane = frame.planes[0]
-                val buffer = plane.buffer
-                if (buffer.hasArray()) {
-                    NativeYuvPreprocessor.processNv21(
-                        buffer.array(), buffer.arrayOffset() + buffer.position(),
-                        buffer.arrayOffset() + buffer.limit(), plane.rowStride,
-                        frame.width, frame.height, rotation, output, targetWidth, targetHeight, padValue,
-                        useNeon = NativeYuvPreprocessor.neonAvailable(),
-                    )
-                } else false
-            }
             PixelFormat.YUYV -> false
         }
 

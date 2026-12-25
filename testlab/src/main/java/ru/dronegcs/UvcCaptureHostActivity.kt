@@ -27,9 +27,6 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.ScrollView
 import android.widget.Toast
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import androidx.fragment.app.FragmentActivity
@@ -38,20 +35,18 @@ import com.jiangdg.ausbc.MultiCameraClient
 import com.jiangdg.ausbc.base.CameraFragment
 import com.jiangdg.ausbc.camera.CameraUVC
 import com.jiangdg.ausbc.callback.ICameraStateCallBack
-import com.jiangdg.ausbc.callback.IPreviewDataCallBack
 import com.jiangdg.uvc.IRawFrameCallback
 import com.jiangdg.ausbc.camera.bean.CameraRequest
-import com.jiangdg.ausbc.widget.AspectRatioTextureView
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.ArrayDeque
 import java.util.Locale
-import ru.dronegcs.ai.backend.litert.VisDroneDetector
 import ru.dronegcs.ai.core.AdaptiveCvCadenceController
 import ru.dronegcs.ai.core.FramePlane
-import ru.dronegcs.ai.core.SharedAiPipeline
 import ru.dronegcs.ai.core.PixelFormat
 import ru.dronegcs.ai.core.VideoFrame
+import ru.dronegcs.ai.core.VideoFrameRouter
+import ru.dronegcs.ai.core.VideoColorMetadata
 import java.nio.ByteBuffer
 
 private const val USB_VIDEO_CLASS = 0x0E
@@ -66,6 +61,13 @@ private fun isUvcVideoDevice(device: UsbDevice): Boolean {
 }
 
 open class UvcCaptureHostActivity : FragmentActivity() {
+    internal open fun onUvcDiagnosticsSnapshot(report: String) = Unit
+    internal open fun onUvcFrameCaptured() = Unit
+    internal open fun onUvcSourceStarted() = Unit
+    internal open fun onUvcSourceStopped() = Unit
+
+    /** One frame fan-out shared by CameraX, MediaCodec and UVC source adapters. */
+    internal val sharedVideoFrameRouter = VideoFrameRouter()
     protected lateinit var statusText: TextView
     protected lateinit var retryButton: Button
     protected lateinit var statusOverlay: LinearLayout
@@ -455,6 +457,7 @@ open class UvcCaptureHostActivity : FragmentActivity() {
     }
 
     override fun onDestroy() {
+        sharedVideoFrameRouter.close()
         AppFileLogger.log(this, "uvc_activity_lifecycle", "state=destroyed; active_device_id=$activeUsbDeviceId")
         invalidatePendingCameraWork()
         if (permissionReceiverRegistered) {
@@ -482,19 +485,12 @@ open class UvcCaptureHostActivity : FragmentActivity() {
 }
 
 class UvcCaptureFragment : CameraFragment() {
-    private lateinit var previewContainer: FrameLayout
     private lateinit var statusText: TextView
     private lateinit var frameStatsText: TextView
     private lateinit var deviceInfoText: TextView
     private lateinit var modesText: TextView
     private lateinit var aiStatsText: TextView
-    private lateinit var detectionOverlay: UvcDetectionOverlayView
-    private lateinit var copyDiagnosticsButton: Button
     private var latestAiReport = "USB AI: waiting for frames…"
-    @Volatile private var aiFrameProcessor: SharedAiPipeline? = null
-    @Volatile private var aiModelGeneration = 0
-    private var aiClosePending = false
-    private var aiStartPending = false
     private val aiResultCount = AtomicLong(0)
     private val aiDetectorResultCount = AtomicLong(0)
     private val cvGateAcceptedCount = AtomicLong(0)
@@ -520,7 +516,6 @@ class UvcCaptureFragment : CameraFragment() {
     private val cvCadence = AdaptiveCvCadenceController()
     @Volatile private var aiLastResultAtMs = 0L
     @Volatile private var aiLastResultCount = 0L
-    private lateinit var previewView: AspectRatioTextureView
 
     private val modelImportLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null && isAdded) {
@@ -534,7 +529,6 @@ class UvcCaptureFragment : CameraFragment() {
                     Toast.makeText(requireContext(), "FP32 reference сохранена отдельно; live inference остаётся только на W8A8", Toast.LENGTH_LONG).show()
                 }
                 if (VisDroneModelStore.hasW8a8Model(requireContext())) {
-                    startUsbAiProcessor()
                 } else {
                     aiStatsText.text = "USB AI: FP32 reference сохранена отдельно. Для live inference импортируй W8A8 package (.zip); FP32 fallback отключён."
                 }
@@ -547,8 +541,8 @@ class UvcCaptureFragment : CameraFragment() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val frameCount = AtomicLong(0)
-    private val aiFrameBufferPool = UvcNv21BufferPool()
     private val aiRawFrameBufferPool = UvcYuyvBufferPool()
+    private val unsupportedRawFormatCount = AtomicLong(0L)
     private val lastUiUpdate = AtomicLong(0)
     private val fallbackStarted = AtomicBoolean(false)
     @Volatile private var lastFrameSize = 0
@@ -581,6 +575,8 @@ class UvcCaptureFragment : CameraFragment() {
         get() = preferences.getString(UvcCaptureHostActivity.KEY_ACTIVE_FORMAT, UvcCaptureHostActivity.FORMAT_MJPEG)
             ?: UvcCaptureHostActivity.FORMAT_MJPEG
 
+    private val uvcColorMetadataCache = UvcColorMetadataCache()
+
     private val rawFrameCallback = object : IRawFrameCallback {
         override fun onFrame(
             data: ByteBuffer,
@@ -589,10 +585,29 @@ class UvcCaptureFragment : CameraFragment() {
             height: Int,
             timestampNs: Long,
             actualBytes: Int,
+            colorPrimaries: Int,
+            transferCharacteristics: Int,
+            matrixCoefficients: Int,
         ) {
-            if (!useRawUvcAi || format != IRawFrameCallback.FORMAT_YUYV || width <= 0 || height <= 0) return
+            if (!useRawUvcAi || width <= 0 || height <= 0) return
+            if (format != IRawFrameCallback.FORMAT_YUYV) {
+                val unsupported = unsupportedRawFormatCount.incrementAndGet()
+                if (unsupported == 1L) {
+                    (activity as? UvcCaptureHostActivity)?.let {
+                        AppFileLogger.log(it, "uvc_decoded_frame_format_unsupported",
+                            "callback_format=$format; transport_request=$requestedFormat; supported_decoded_format=YUYV",
+                            "WARN")
+                    }
+                    updateStatus("UVC decoded frame format $format is unsupported; expected YUYV from the common UVC decode path")
+                }
+                return
+            }
             val callbackStartedNanos = SystemClock.elapsedRealtimeNanos()
             val receivedCount = frameCount.incrementAndGet()
+            (activity as? UvcCaptureHostActivity)?.onUvcFrameCaptured()
+            val colorMetadata = uvcColorMetadataCache.resolve(
+                colorPrimaries, transferCharacteristics, matrixCoefficients
+            )
             if (timestampNs <= 0L) {
                 invalidSourceTimestampCount.incrementAndGet()
             } else {
@@ -604,9 +619,14 @@ class UvcCaptureFragment : CameraFragment() {
             if (receivedCount == 1L) {
                 testStartedAtMs = SystemClock.elapsedRealtime()
                 (activity as? UvcCaptureHostActivity)?.let {
-                    AppFileLogger.log(it, "uvc_first_frame", "size=${width}x${height}; format=YUYV; bytes=$actualBytes")
+                    AppFileLogger.log(it, "uvc_first_frame",
+                        "size=${width}x${height}; transport_request=$requestedFormat; decoded_format=YUYV; " +
+                            "decode_path=libuvc_native_mjpeg_to_yuyv_when_mjpeg; bytes=$actualBytes; " +
+                            "uvc_color_primaries=$colorPrimaries; uvc_transfer=$transferCharacteristics; " +
+                            "uvc_matrix=$matrixCoefficients; color_standard=${colorMetadata.standard}; " +
+                            "full_range=${colorMetadata.fullRange}; color_metadata=${colorMetadata.source}")
                 }
-                updateStatus("Raw YUYV stream active; GPU preprocessing enabled")
+                updateStatus("UVC $requestedFormat transport active; native output YUYV; shared Vulkan display + AI path enabled")
                 mainHandler.post { if (isAdded) refreshSupportedModes() }
             }
             lastFrameSize = actualBytes
@@ -617,7 +637,9 @@ class UvcCaptureFragment : CameraFragment() {
                 (activity as? UvcCaptureHostActivity)?.let {
                     AppFileLogger.log(
                         it, "uvc_capture_metrics",
-                        "frames=$receivedCount; size=${width}x${height}; format=YUYV; bytes=$actualBytes; " +
+                        "frames=$receivedCount; size=${width}x${height}; transport_request=$requestedFormat; decoded_format=YUYV; bytes=$actualBytes; " +
+                            "uvc_color_primaries=$colorPrimaries; uvc_transfer=$transferCharacteristics; uvc_matrix=$matrixCoefficients; " +
+                            "color_standard=${colorMetadata.standard}; full_range=${colorMetadata.fullRange}; color_metadata=${colorMetadata.source}; " +
                             "long_gaps=$longFrameGaps; worst_interval_ms=%.1f; callback_overhead_ms=%.2f".format(
                                 Locale.US, worstFrameIntervalMs, worstCallbackOverheadMs
                             )
@@ -626,25 +648,17 @@ class UvcCaptureFragment : CameraFragment() {
             }
 
             // Native preview memory is valid only until this callback returns.
-            // Copy synchronously into a bounded, Kotlin-owned direct-buffer pool.
-            aiFrameProcessor?.let { processor ->
-                // Use the callback-arrival monotonic clock for cadence. The UVC
-                // library timestamp is diagnostic-only because its clock domain
-                // and zero/reset behaviour are not part of our contract.
-                if (processor.shouldAcceptFrame(callbackStartedNanos)) {
-                    cvGateAcceptedCount.incrementAndGet()
-                    val frame = aiRawFrameBufferPool.acquire(
-                        data, actualBytes, width, height, callbackStartedNanos, callbackStartedNanos
-                    )
-                    if (frame == null) {
-                        cvBufferAcquireFailedCount.incrementAndGet()
-                    } else {
-                        cvSubmittedCount.incrementAndGet()
-                        processor.submitAccepted(frame)
-                    }
-                } else {
-                    cvGateRejectedCount.incrementAndGet()
-                }
+            // Copy every captured frame into the bounded, Kotlin-owned pool before returning.
+            // AI cadence is applied by its router subscriber, not by the source callback.
+            val frame = aiRawFrameBufferPool.acquire(
+                data, actualBytes, width, height, callbackStartedNanos, callbackStartedNanos,
+                colorMetadata,
+            )
+            if (frame == null) {
+                cvBufferAcquireFailedCount.incrementAndGet()
+            } else {
+                cvSubmittedCount.incrementAndGet()
+                (activity as? UvcCaptureHostActivity)?.sharedVideoFrameRouter?.publish(frame) ?: frame.close()
             }
 
             val frameNowNanos = SystemClock.elapsedRealtimeNanos()
@@ -715,109 +729,7 @@ class UvcCaptureFragment : CameraFragment() {
                             "App CPU: $cpuLabel  |  Peak: $peakCpuLabel\n" +
                             "Callback: ${"%.2f".format(callbackOverheadMs)} ms  |  Max: ${"%.2f".format(worstCallbackOverheadMs)} ms\n" +
                             "Battery temperature: $batteryTempLabel"
-                }
-            }
-        }
-    }
-
-    private val previewCallback = object : IPreviewDataCallBack {
-        override fun onPreviewData(
-            data: ByteArray?,
-            width: Int,
-            height: Int,
-            format: IPreviewDataCallBack.DataFormat
-        ) {
-            if (data == null) return
-            val callbackStartedNanos = SystemClock.elapsedRealtimeNanos()
-
-            val receivedCount = frameCount.incrementAndGet()
-            if (receivedCount == 1L) {
-                testStartedAtMs = SystemClock.elapsedRealtime()
-                (activity as? UvcCaptureHostActivity)?.let { AppFileLogger.log(it, "uvc_first_frame", "size=${width}x${height}; format=${format.name}; bytes=${data.size}") }
-                updateStatus("Video stream active; decoded frames are arriving")
-                mainHandler.post { if (isAdded) refreshSupportedModes() }
-            }
-            lastFrameSize = data.size
-            lastFrameFormat = format.name
-            val logNow = SystemClock.elapsedRealtime()
-            if (logNow - lastFileLogAtMs >= 1_000L) {
-                lastFileLogAtMs = logNow
-                (activity as? UvcCaptureHostActivity)?.let { AppFileLogger.log(it, "uvc_capture_metrics", "frames=$receivedCount; size=${width}x${height}; format=${format.name}; bytes=${data.size}; long_gaps=$longFrameGaps; worst_interval_ms=%.1f; callback_overhead_ms=%.2f".format(Locale.US, worstFrameIntervalMs, worstCallbackOverheadMs)) }
-            }
-
-            // Packed NV21 is deliberately not an AI input. USB AI uses only the raw YUYV GPU path.
-
-            val frameNowNanos = SystemClock.elapsedRealtimeNanos()
-            synchronized(frameTimingLock) {
-                if (lastCallbackFrameNanos != 0L) {
-                    val interval = frameNowNanos - lastCallbackFrameNanos
-                    worstFrameIntervalMs = maxOf(worstFrameIntervalMs, interval / 1_000_000.0)
-                    if (frameIntervalsNanos.size >= 8) {
-                        val sorted = frameIntervalsNanos.toList().sorted()
-                        val median = sorted[sorted.size / 2]
-                        if (median > 0L && interval > median * 1.8) longFrameGaps++
-                    }
-                    frameIntervalsNanos.addLast(interval)
-                    while (frameIntervalsNanos.size > 60) frameIntervalsNanos.removeFirst()
-                }
-                lastCallbackFrameNanos = frameNowNanos
-            }
-
-            val callbackOverheadMs = (SystemClock.elapsedRealtimeNanos() - callbackStartedNanos) / 1_000_000.0
-            worstCallbackOverheadMs = maxOf(worstCallbackOverheadMs, callbackOverheadMs)
-            val now = SystemClock.elapsedRealtime()
-            val previous = lastUiUpdate.get()
-            if (now - previous >= 1000 && lastUiUpdate.compareAndSet(previous, now)) {
-                val processCpuNowMs = android.os.Process.getElapsedCpuTime()
-                val appCpuPercent = if (lastCpuSampleAtMs == 0L) {
-                    null
-                } else {
-                    val wallDelta = (now - lastCpuSampleAtMs).coerceAtLeast(1L)
-                    val cpuDelta = (processCpuNowMs - lastProcessCpuTimeMs).coerceAtLeast(0L)
-                    (cpuDelta * 100.0 / wallDelta /
-                        Runtime.getRuntime().availableProcessors().coerceAtLeast(1)).coerceIn(0.0, 100.0)
-                }
-                lastCpuSampleAtMs = now
-                lastProcessCpuTimeMs = processCpuNowMs
-                if (appCpuPercent != null) {
-                    peakAppCpuPercent = maxOf(peakAppCpuPercent, appCpuPercent)
-                }
-                mainHandler.post {
-                    if (!isAdded || !::frameStatsText.isInitialized) return@post
-                    val count = frameCount.get()
-                    val elapsed = (now - lastDisplayedAt).coerceAtLeast(1)
-                    val hasPreviousFpsSample = lastDisplayedAt != 0L
-                    val fps = if (!hasPreviousFpsSample) 0.0
-                    else (count - lastDisplayedFrameCount) * 1000.0 / elapsed
-                    lastDisplayedFrameCount = count
-                    lastDisplayedAt = now
-                    if (hasPreviousFpsSample) minimumFps = minOf(minimumFps, fps)
-                    val timingSnapshot = synchronized(frameTimingLock) {
-                        val sorted = frameIntervalsNanos.toList().sorted()
-                        val medianMs = if (sorted.isEmpty()) 0.0 else sorted[sorted.size / 2] / 1_000_000.0
-                        Triple(longFrameGaps, medianMs, worstFrameIntervalMs)
-                    }
-                    val elapsedMinutes = ((now - testStartedAtMs).coerceAtLeast(1L)) / 60_000.0
-                    val gapsPerMinute = timingSnapshot.first / elapsedMinutes
-                    val cpuLabel = appCpuPercent?.let { "%.1f%%".format(it) } ?: "sampling…"
-                    val peakCpuLabel = if (peakAppCpuPercent > 0.0) "%.1f%%".format(peakAppCpuPercent) else "—"
-                    val minFpsLabel = if (minimumFps.isFinite()) "%.1f".format(minimumFps) else "sampling…"
-                    val batteryIntent = requireContext().registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-                    val batteryTempTenths = batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
-                        ?: Int.MIN_VALUE
-                    val batteryTempLabel = if (batteryTempTenths != Int.MIN_VALUE) {
-                        "%.1f°C".format(batteryTempTenths / 10.0)
-                    } else {
-                        "n/a"
-                    }
-                    frameStatsText.text =
-                        "Frames: $count  |  FPS: ${"%.1f".format(fps)}  |  Min: $minFpsLabel\n" +
-                            "Frame: ${width}×${height}  |  ${lastFrameFormat}  |  ${lastFrameSize} bytes\n" +
-                            "Long gaps: ${timingSnapshot.first}  |  ${"%.1f".format(gapsPerMinute)}/min\n" +
-                            "Median interval: ${"%.1f".format(timingSnapshot.second)} ms  |  Max: ${"%.1f".format(timingSnapshot.third)} ms\n" +
-                            "App CPU: $cpuLabel  |  Peak: $peakCpuLabel\n" +
-                            "Callback: ${"%.2f".format(callbackOverheadMs)} ms  |  Max: ${"%.2f".format(worstCallbackOverheadMs)} ms\n" +
-                            "Battery temperature: $batteryTempLabel"
+                    publishDiagnosticsSnapshot()
                 }
             }
         }
@@ -825,28 +737,7 @@ class UvcCaptureFragment : CameraFragment() {
 
     override fun getRootView(inflater: LayoutInflater, container: ViewGroup?): View {
         val context = requireContext()
-        val density = resources.displayMetrics.density
-        fun dp(value: Int) = (value * density).toInt()
-
-        val root = FrameLayout(context).apply {
-            setBackgroundColor(Color.BLACK)
-        }
-
-        // Camera preview stays full-screen; detections are drawn in a separate overlay.
-        previewContainer = FrameLayout(context).apply { setBackgroundColor(Color.BLACK) }
-        root.addView(previewContainer, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
-        ))
-        detectionOverlay = UvcDetectionOverlayView(context).apply {
-            // Keep the overlay in the same container as AUSBC's TextureView.
-            // Re-raise it after the camera view is attached (AUSBC may add its view later).
-            elevation = dp(20).toFloat()
-            setWillNotDraw(false)
-        }
-        previewContainer.addView(detectionOverlay, FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
-        ))
-
+        val root = FrameLayout(context).apply { setBackgroundColor(Color.TRANSPARENT) }
         statusText = TextView(context).apply {
             setTextColor(Color.WHITE)
             textSize = 14f
@@ -861,7 +752,6 @@ class UvcCaptureFragment : CameraFragment() {
             setTextColor(Color.WHITE)
             textSize = 11f
             text = "Waiting for first video frame…"
-            setPadding(0, dp(3), 0, dp(4))
         }
         modesText = TextView(context).apply {
             setTextColor(Color.LTGRAY)
@@ -871,125 +761,15 @@ class UvcCaptureFragment : CameraFragment() {
         aiStatsText = TextView(context).apply {
             setTextColor(Color.WHITE)
             textSize = 10f
-            text = "USB AI: waiting for frames…"
-            setPadding(0, dp(3), 0, 0)
+            text = "USB AI: shared Activity pipeline"
         }
-
-        fun sectionCard(view: TextView): LinearLayout = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(9), dp(7), dp(9), dp(7))
-            background = GradientDrawable().apply {
-                setColor(Color.argb(225, 12, 18, 26))
-                cornerRadius = dp(7).toFloat()
-                setStroke(dp(1), Color.argb(150, 110, 135, 155))
-            }
-            addView(view)
-        }
-        val panelHeader = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val panelTitle = TextView(context).apply {
-            text = "USB CAPTURE DIAGNOSTICS"
-            setTextColor(Color.WHITE)
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f)
-        }
-        copyDiagnosticsButton = Button(context).apply {
-            text = "Копировать"
-            textSize = 11f
-            minHeight = dp(40)
-            setPadding(dp(8), 0, dp(8), 0)
-            setOnClickListener { copyDiagnosticsReport() }
-        }
-        lateinit var diagnosticsPanel: LinearLayout
-        lateinit var showDiagnosticsButton: Button
-        val hideDiagnosticsButton = Button(context).apply {
-            text = "×"
-            textSize = 20f
-            minWidth = dp(40)
-            minHeight = dp(40)
-            setPadding(0, 0, 0, 0)
-            setOnClickListener {
-                diagnosticsPanel.visibility = View.GONE
-                showDiagnosticsButton.visibility = View.VISIBLE
-            }
-        }
-        val importModelButton = Button(context).apply {
-            text = "Модель"
-            textSize = 10f
-            minHeight = dp(40)
-            minWidth = dp(58)
-            setPadding(dp(5), 0, dp(5), 0)
-            setOnClickListener { modelImportLauncher.launch(arrayOf("*/*")) }
-        }
-        panelHeader.addView(panelTitle)
-        panelHeader.addView(importModelButton)
-        panelHeader.addView(copyDiagnosticsButton)
-        panelHeader.addView(hideDiagnosticsButton)
-        val panelContent = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(5), 0, 0)
-            addView(sectionCard(statusText))
-            addView(sectionCard(deviceInfoText))
-            addView(sectionCard(frameStatsText))
-            addView(sectionCard(modesText))
-            addView(sectionCard(aiStatsText))
-        }
-        val diagnosticsScroll = ScrollView(context).apply {
-            isVerticalScrollBarEnabled = true
-            addView(panelContent)
-        }
-        diagnosticsPanel = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(8), dp(6), dp(8), dp(8))
-            background = GradientDrawable().apply {
-                setColor(Color.argb(220, 0, 0, 0))
-                cornerRadius = dp(9).toFloat()
-                setStroke(dp(1), Color.argb(210, 150, 175, 195))
-            }
-            addView(panelHeader)
-            addView(diagnosticsScroll, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                (resources.displayMetrics.heightPixels * 0.62f).toInt()
-            ))
-        }
-        val panelParams = FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP
-        ).apply { setMargins(dp(8), dp(40), dp(8), 0) }
-        root.addView(diagnosticsPanel, panelParams)
-
-        showDiagnosticsButton = Button(context).apply {
-            text = "DIAG"
-            textSize = 10f
-            minWidth = dp(52)
-            minHeight = dp(40)
-            setPadding(dp(6), 0, dp(6), 0)
-            visibility = View.GONE
-            setOnClickListener {
-                diagnosticsPanel.visibility = View.VISIBLE
-                visibility = View.GONE
-            }
-        }
-        val showParams = FrameLayout.LayoutParams(
-            dp(58), dp(44), Gravity.TOP or Gravity.END
-        ).apply {
-            setMargins(0, dp(40), dp(8), 0)
-        }
-        root.addView(showDiagnosticsButton, showParams)
-
         return root
     }
 
-    override fun getCameraView(): AspectRatioTextureView {
-        previewView = AspectRatioTextureView(requireContext())
-        return previewView
-    }
+    // AUSBC offscreen capture: no TextureView, SurfaceView or preview renderer.
+    override fun getCameraView(): com.jiangdg.ausbc.widget.IAspectRatio? = null
 
-    override fun getCameraViewContainer(): ViewGroup = previewContainer
+    override fun getCameraViewContainer(): ViewGroup? = null
 
     override fun getGravity(): Int = Gravity.CENTER
 
@@ -1028,21 +808,17 @@ class UvcCaptureFragment : CameraFragment() {
         when (code) {
             ICameraStateCallBack.State.OPENED -> {
                 (activity as? UvcCaptureHostActivity)?.let { AppFileLogger.log(it, "uvc_camera_state", "state=OPENED; message=$msg; format=$requestedFormat") }
-                // AUSBC may rebuild/clear the preview container while attaching its TextureView.
-                // Reattach the overlay after camera startup instead of assuming it survived.
-                ensureDetectionOverlayAttached()
-                detectionOverlay.invalidate()
-                startUsbAiProcessor()
+                (activity as? UvcCaptureHostActivity)?.onUvcSourceStarted()
                 if (useRawUvcAi) {
                     (getCurrentCamera() as? CameraUVC)?.setRawFrameCallback(rawFrameCallback)
                 } else {
-                    addPreviewDataCallBack(previewCallback)
                 }
                 val usbDevice = getCurrentCamera()?.device ?: getDefaultCamera()
                 val deviceName = usbDevice?.productName ?: usbDevice?.deviceName ?: "UVC capture device"
                 val vendor = usbDevice?.vendorId?.toString(16)?.padStart(4, '0')
                 val product = usbDevice?.productId?.toString(16)?.padStart(4, '0')
                 deviceInfoText.text = "Device: $deviceName  |  VID:PID ${vendor ?: "????"}:${product ?: "????"}"
+                publishDiagnosticsSnapshot()
                 updateStatus("Requesting 1920×1080 @ 60 FPS (${requestedFormat.removePrefix("FORMAT_")}); verifying UVC PROBE/COMMIT…")
                 refreshSupportedModes()
 
@@ -1057,9 +833,8 @@ class UvcCaptureFragment : CameraFragment() {
             }
             ICameraStateCallBack.State.CLOSED -> {
                 (activity as? UvcCaptureHostActivity)?.let { AppFileLogger.log(it, "uvc_camera_state", "state=CLOSED; message=$msg") }
+                (activity as? UvcCaptureHostActivity)?.onUvcSourceStopped()
                 (getCurrentCamera() as? CameraUVC)?.setRawFrameCallback(null)
-                removePreviewDataCallBack(previewCallback)
-                stopUsbAiProcessor()
                 updateStatus("UVC camera closed")
             }
             ICameraStateCallBack.State.ERROR -> {
@@ -1076,289 +851,9 @@ class UvcCaptureFragment : CameraFragment() {
 
     override fun clear() {
         (activity as? UvcCaptureHostActivity)?.let { AppFileLogger.log(it, "uvc_fragment_lifecycle", "state=cleared; captured_frames=${frameCount.get()}; ai_frames=${aiResultCount.get()}") }
+        (activity as? UvcCaptureHostActivity)?.onUvcSourceStopped()
         (getCurrentCamera() as? CameraUVC)?.setRawFrameCallback(null)
-        removePreviewDataCallBack(previewCallback)
-        stopUsbAiProcessor()
         super.clear()
-    }
-
-    /**
-     * AUSBC owns and may rebuild previewContainer's child hierarchy when opening UVC.
-     * Keep the detection layer attached after those changes and above the TextureView.
-     */
-    private fun ensureDetectionOverlayAttached() {
-        if (!::previewContainer.isInitialized || !::detectionOverlay.isInitialized) return
-        val currentParent = detectionOverlay.parent as? ViewGroup
-        if (currentParent !== previewContainer) {
-            currentParent?.removeView(detectionOverlay)
-            previewContainer.addView(
-                detectionOverlay,
-                FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-            )
-        }
-        detectionOverlay.elevation = 20f * resources.displayMetrics.density
-        detectionOverlay.bringToFront()
-        previewContainer.invalidate()
-    }
-
-    private fun startUsbAiProcessor() {
-        aiStartPending = true
-        if (aiClosePending) return
-        val previous = aiFrameProcessor
-        aiFrameProcessor = null
-        if (previous != null) {
-            aiClosePending = true
-            previous.closeAsync {
-                mainHandler.post {
-                    aiClosePending = false
-                    if (isAdded && aiStartPending) {
-                        aiStartPending = false
-                        startUsbAiProcessorAfterClose()
-                    }
-                }
-            }
-            return
-        }
-        aiStartPending = false
-        startUsbAiProcessorAfterClose()
-    }
-
-    private fun startUsbAiProcessorAfterClose() {
-        val generation = ++aiModelGeneration
-        aiResultCount.set(0)
-        aiDetectorResultCount.set(0)
-        cvGateAcceptedCount.set(0)
-        cvGateRejectedCount.set(0)
-        cvBufferAcquireFailedCount.set(0)
-        cvSubmittedCount.set(0)
-        yoloGateRunCount.set(0)
-        yoloGateSkipCount.set(0)
-        invalidSourceTimestampCount.set(0)
-        nonMonotonicSourceTimestampCount.set(0)
-        lastSourceTimestampNs.set(Long.MIN_VALUE)
-        rateWindowAtNs = SystemClock.elapsedRealtimeNanos()
-        rateWindowCapture = frameCount.get()
-        rateWindowCvAccepted = 0L
-        rateWindowCvSubmitted = 0L
-        rateWindowCvCompleted = 0L
-        rateWindowYoloRequested = 0L
-        rateWindowYoloCompleted = 0L
-        lastRateMetrics = "warming"
-        lastRateWindowSeconds = 0.0
-        lastYoloCompletedFps = 0.0
-        cvCadence.reset()
-        aiStartedAtMs = SystemClock.elapsedRealtime()
-        aiLastResultAtMs = aiStartedAtMs
-        aiLastResultCount = 0
-        val modelFile = VisDroneModelStore.modelFile(requireContext())
-        if (!VisDroneModelStore.hasW8a8Model(requireContext())) {
-            aiStatsText.text = "USB AI: import the verified W8A8 model package (.zip). FP32 is reference-only; no inference fallback."
-            AppFileLogger.log(requireContext(), "uvc_ai_start_rejected", "generation=$generation; reason=W8A8 model package missing")
-            return
-        }
-        aiStatsText.text = "USB AI: initializing VisDrone YOLO26s W8A8 / HTP…"
-        AppFileLogger.log(requireContext(), "uvc_ai_initializing", "generation=$generation; model=VisDrone-YOLO26s-W8A8; backend=FastRPC HTP + P3 + Rust tracker")
-        val detector = VisDroneDetector(
-            modelPath = modelFile.absolutePath,
-            nativeLibraryDir = requireContext().applicationInfo.nativeLibraryDir,
-        ) { stage ->
-            AppFileLogger.log(requireContext(), "uvc_ai_initialization_stage", "generation=$generation; $stage")
-        }
-        aiFrameProcessor = SharedAiPipeline(
-            detector = detector,
-            cadence = cvCadence,
-            onResult = { result ->
-                val count = aiResultCount.incrementAndGet()
-                (activity as? UvcCaptureHostActivity)?.let { host ->
-                    AppFileLogger.logTrackHistoryResult(host, "usb_uvc", count, result)
-                }
-                if (result.detectorExecuted) aiDetectorResultCount.incrementAndGet()
-                val now = SystemClock.elapsedRealtime()
-                val nowNs = SystemClock.elapsedRealtimeNanos()
-                val elapsed = (now - aiLastResultAtMs).coerceAtLeast(1L)
-                val fps = if (elapsed >= 500L) {
-                    val value = (count - aiLastResultCount) * 1000.0 / elapsed
-                    aiLastResultCount = count
-                    aiLastResultAtMs = now
-                    value
-                } else null
-                val rateWindowNs = (nowNs - rateWindowAtNs).coerceAtLeast(1L)
-                val rateWindowSeconds = rateWindowNs / 1_000_000_000.0
-                val captureTotal = frameCount.get()
-                val cvAcceptedTotal = cvGateAcceptedCount.get()
-                val cvSubmittedTotal = cvSubmittedCount.get()
-                val cvCompletedTotal = aiResultCount.get()
-                val yoloRequestedTotal = yoloGateRunCount.get()
-                val yoloCompletedTotal = aiDetectorResultCount.get()
-                val rateMetrics = if (rateWindowNs >= 1_000_000_000L) {
-                    val value = "capture_fps=%.2f;cv_gate_fps=%.2f;cv_submit_fps=%.2f;cv_complete_fps=%.2f;yolo_gate_fps=%.2f;yolo_complete_fps=%.2f".format(
-                        Locale.US,
-                        (captureTotal - rateWindowCapture).coerceAtLeast(0L) / rateWindowSeconds,
-                        (cvAcceptedTotal - rateWindowCvAccepted).coerceAtLeast(0L) / rateWindowSeconds,
-                        (cvSubmittedTotal - rateWindowCvSubmitted).coerceAtLeast(0L) / rateWindowSeconds,
-                        (cvCompletedTotal - rateWindowCvCompleted).coerceAtLeast(0L) / rateWindowSeconds,
-                        (yoloRequestedTotal - rateWindowYoloRequested).coerceAtLeast(0L) / rateWindowSeconds,
-                        (yoloCompletedTotal - rateWindowYoloCompleted).coerceAtLeast(0L) / rateWindowSeconds,
-                    )
-                    lastRateMetrics = value
-                    lastRateWindowSeconds = rateWindowSeconds
-                    lastYoloCompletedFps = (yoloCompletedTotal - rateWindowYoloCompleted).coerceAtLeast(0L) / rateWindowSeconds
-                    rateWindowAtNs = nowNs
-                    rateWindowCapture = captureTotal
-                    rateWindowCvAccepted = cvAcceptedTotal
-                    rateWindowCvSubmitted = cvSubmittedTotal
-                    rateWindowCvCompleted = cvCompletedTotal
-                    rateWindowYoloRequested = yoloRequestedTotal
-                    rateWindowYoloCompleted = yoloCompletedTotal
-                    value
-                } else lastRateMetrics
-                val detections = result.detections.take(5).joinToString(", ") {
-                    "${it.label}#${it.trackId ?: "—"} ${(it.confidence * 100).toInt()}%"
-                }.ifEmpty { "none" }
-                val trackClassSummary = result.detections.groupBy { it.label }
-                    .toSortedMap()
-                    .entries.joinToString(", ") { (label, items) ->
-                        "$label=${items.size} (tracked=${items.count { it.trackId != null }})"
-                    }.ifEmpty { "none" }
-                val yoloClassSummary = result.yoloCandidates.groupBy { it.label }
-                    .toSortedMap()
-                    .entries.joinToString(", ") { (label, items) -> "$label=${items.size}" }
-                    .ifEmpty { "none" }
-                val yoloTrace = result.yoloCandidates.take(64).joinToString("|") {
-                    "${it.label}@${(it.confidence * 100).toInt()}"
-                }.ifEmpty { "none" }
-                val trackTrace = result.detections.take(64).joinToString("|") {
-                    "${it.label}#${it.trackId ?: 0}@${(it.confidence * 100).toInt()}"
-                }.ifEmpty { "none" }
-                val ageMs = if (result.frameReceivedNs > 0L) {
-                    (result.inferenceCompletedNs - result.frameReceivedNs).coerceAtLeast(0L) / 1_000_000.0
-                } else {
-                    (result.inferenceCompletedNs - result.frameTimestampNs).coerceAtLeast(0L) / 1_000_000.0
-                }
-                val resultReadyNs = SystemClock.elapsedRealtimeNanos()
-                val processor = aiFrameProcessor
-                if (now - lastAiFileLogAtMs >= 1_000L) {
-                    lastAiFileLogAtMs = now
-                    (activity as? UvcCaptureHostActivity)?.let {
-                        val gmcMotion = "%.2f".format(Locale.US, result.gmcMotionMagnitudePx)
-                        val frameAge = "%.2f".format(Locale.US, ageMs)
-                        val lifetimeYoloFps = yoloCompletedTotal * 1000.0 /
-                            (now - aiStartedAtMs).coerceAtLeast(1L)
-                        AppFileLogger.log(
-                            it,
-                            "uvc_ai_metrics",
-                            "cv_fps=${fps?.let { value -> "%.2f".format(Locale.US, value) } ?: "warming"};" +
-                                "detector_lifetime_avg_fps=%.2f;frame_age_ms=$frameAge;gmc_motion_mean_px=$gmcMotion;".format(Locale.US, lifetimeYoloFps) +
-                                "rate_window_s=%.2f;$rateMetrics;".format(Locale.US, lastRateWindowSeconds) +
-                                "capture_total=$captureTotal;cv_gate_accepted=$cvAcceptedTotal;cv_gate_rejected=${cvGateRejectedCount.get()};" +
-                                "cv_buffer_acquire_failed=${cvBufferAcquireFailedCount.get()};cv_submitted=$cvSubmittedTotal;cv_completed=$cvCompletedTotal;" +
-                                "yolo_gate_requested=$yoloRequestedTotal;yolo_gate_skipped=${yoloGateSkipCount.get()};yolo_completed=$yoloCompletedTotal;" +
-                                "processor_submitted=${processor?.submittedFrames ?: 0};processor_replaced=${processor?.replacedFrames ?: 0};" +
-                                "processor_processed=${processor?.processedFrames ?: 0};processor_failed=${processor?.failedFrames ?: 0};processor_dropped=${processor?.droppedFrames ?: 0};" +
-                                "source_timestamp_invalid=${invalidSourceTimestampCount.get()};source_timestamp_non_monotonic=${nonMonotonicSourceTimestampCount.get()};" +
-                                "yolo_candidates=${result.yoloCandidates.size};yolo_classes=$yoloClassSummary;yolo_trace=$yoloTrace;" +
-                                "tracked_objects=${result.detections.size};track_classes=$trackClassSummary;tracks=${result.detections.count { it.trackId != null }};" +
-                                "track_trace=$trackTrace;detector_executed=${result.detectorExecuted};cadence=${if (cvCadence.isStableTracking()) "stable" else "search"};" +
-                                "controller=${cvCadence.diagnosticsSnapshot(nowNs)};gmc_target_pairs=128;" +
-                                "frame=${result.sourceWidth}x${result.sourceHeight};backend=${result.diagnostics ?: "n/a"}"
-                        )
-                    }
-                }
-                val text = buildString {
-                    append("USB AI: ")
-                    append("CV %.1f FPS | YOLO %.1f FPS | %s | age %.1f ms".format(
-                        Locale.US, fps ?: 0.0,
-                        lastYoloCompletedFps,
-                        if (cvCadence.isStableTracking()) "stable" else "search", ageMs,
-                    ))
-                    append("\nRolling rates: $rateMetrics")
-                    append("\nCV gate accepted/rejected: $cvAcceptedTotal/${cvGateRejectedCount.get()} | submitted: $cvSubmittedTotal | completed: $cvCompletedTotal")
-                    append("\nYOLO gate requested/skipped/completed: $yoloRequestedTotal/${yoloGateSkipCount.get()}/$yoloCompletedTotal")
-                    append("\nTimestamp anomalies: invalid=${invalidSourceTimestampCount.get()} non_monotonic=${nonMonotonicSourceTimestampCount.get()}")
-                    append("\nTimestamp source: AUSBC callback arrival; UVC sensor timestamp unavailable")
-                    append("\nAI submitted: ${processor?.submittedFrames ?: 0} | replaced: ${processor?.replacedFrames ?: 0} | processed: ${processor?.processedFrames ?: 0} | failed: ${processor?.failedFrames ?: 0} | dropped: ${processor?.droppedFrames ?: 0}")
-                    append("\nYOLO candidates: ${result.yoloCandidates.size} | $yoloClassSummary")
-                    append("\nTracks: ${result.detections.size} | $detections")
-                    append("\n")
-                    append(result.diagnostics ?: "No backend diagnostics")
-                }
-                mainHandler.post {
-                    if (isAdded && generation == aiModelGeneration && ::aiStatsText.isInitialized) {
-                        ensureDetectionOverlayAttached()
-                        detectionOverlay.setDetections(result.detections, result.sourceWidth, result.sourceHeight, result.sourceRotationDegrees)
-                        val overlayDeliveryMs = (SystemClock.elapsedRealtimeNanos() - resultReadyNs) / 1_000_000.0
-                        val captureToOverlayMs = if (result.frameReceivedNs > 0L) {
-                            (SystemClock.elapsedRealtimeNanos() - result.frameReceivedNs) / 1_000_000.0
-                        } else Double.NaN
-                        if (now - lastOverlayFileLogAtMs >= 1_000L) {
-                            lastOverlayFileLogAtMs = now
-                            AppFileLogger.log(
-                                requireContext(), "uvc_overlay_metrics",
-                                "overlay_delivery_ms=%.2f;capture_to_overlay_ms=%.2f;processed=${processor?.processedFrames ?: 0};replaced=${processor?.replacedFrames ?: 0}".format(
-                                    Locale.US, overlayDeliveryMs, captureToOverlayMs,
-                                ),
-                            )
-                        }
-                        val overlayState = "Overlay: attached=${detectionOverlay.parent === previewContainer} " +
-                            "${detectionOverlay.width}×${detectionOverlay.height} px | boxes=${result.detections.size}"
-                        latestAiReport = "$text\n$overlayState"
-                        aiStatsText.text = latestAiReport
-                    }
-                }
-            },
-            onError = { error ->
-                (activity as? UvcCaptureHostActivity)?.let { AppFileLogger.log(it, "uvc_ai_stopped", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR") }
-                mainHandler.post {
-                    if (isAdded && generation == aiModelGeneration && ::aiStatsText.isInitialized) {
-                        if (::detectionOverlay.isInitialized) {
-                            detectionOverlay.setDetections(emptyList(), 0, 0, 0)
-                        }
-                        latestAiReport = "USB AI unavailable: the verified VisDrone model is missing or HTP initialization failed. Use the Model button to import the SHA-256-verified file.\n${error.message}\nVideo capture remains available; no COCO fallback is used."
-                        aiStatsText.text = latestAiReport
-                    }
-                }
-            },
-            stopOnError = true,
-            onDetectorGate = { run ->
-                if (run) yoloGateRunCount.incrementAndGet() else yoloGateSkipCount.incrementAndGet()
-            },
-        )
-    }
-
-    private fun copyDiagnosticsReport() {
-        if (!::statusText.isInitialized) return
-        val report = buildString {
-            appendLine("DroneGCS USB capture diagnostics")
-            appendLine("Status: ${statusText.text}")
-            appendLine(deviceInfoText.text)
-            appendLine(frameStatsText.text)
-            appendLine(modesText.text)
-            appendLine(latestAiReport)
-        }
-        val clipboard = requireContext().getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("DroneGCS USB diagnostics", report))
-        Toast.makeText(requireContext(), "USB-диагностика скопирована", Toast.LENGTH_SHORT).show()
-    }
-
-    private fun stopUsbAiProcessor() {
-        aiStartPending = false
-        val processor = aiFrameProcessor
-        aiFrameProcessor = null
-        if (processor != null && !aiClosePending) {
-            aiClosePending = true
-            processor.closeAsync {
-                mainHandler.post {
-                    aiClosePending = false
-                    if (isAdded && aiStartPending) {
-                        aiStartPending = false
-                        startUsbAiProcessorAfterClose()
-                    }
-                }
-            }
-        }
     }
 
     private fun refreshSupportedModes() {
@@ -1377,12 +872,30 @@ class UvcCaptureFragment : CameraFragment() {
                 modes.joinToString(" · ")
             }
             modesText.text = "Negotiated UVC: $negotiated\n$streamInfo\nResolutions reported by AUSBC: $resolutions"
+            publishDiagnosticsSnapshot()
         }
+    }
+
+    private fun publishDiagnosticsSnapshot() {
+        if (!::statusText.isInitialized || !::deviceInfoText.isInitialized ||
+            !::frameStatsText.isInitialized || !::modesText.isInitialized
+        ) return
+        val report = buildString {
+            appendLine("USB UVC SOURCE")
+            appendLine(statusText.text)
+            appendLine(deviceInfoText.text)
+            appendLine(frameStatsText.text)
+            append(modesText.text)
+        }
+        (activity as? UvcCaptureHostActivity)?.onUvcDiagnosticsSnapshot(report)
     }
 
     private fun updateStatus(message: String) {
         mainHandler.post {
-            if (isAdded && ::statusText.isInitialized) statusText.text = message
+            if (isAdded && ::statusText.isInitialized) {
+                statusText.text = message
+                publishDiagnosticsSnapshot()
+            }
         }
     }
 
@@ -1394,130 +907,29 @@ class UvcCaptureFragment : CameraFragment() {
 
 
 
-/** Draws detector boxes over the live UVC preview using center-crop coordinates. */
-private class UvcDetectionOverlayView(context: Context) : View(context) {
-    private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.GREEN
-        style = Paint.Style.STROKE
-        strokeWidth = 3f * resources.displayMetrics.density
-    }
-    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        textSize = 12f * resources.displayMetrics.density
-        typeface = Typeface.DEFAULT_BOLD
-    }
-    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xCC008000.toInt()
-        style = Paint.Style.FILL
-    }
-    @Volatile private var detections = emptyList<ru.dronegcs.ai.core.Detection>()
-    @Volatile private var sourceWidth = 0
-    @Volatile private var sourceHeight = 0
-    @Volatile private var rotationDegrees = 0
+/**
+ * Caches UVC colorimetry for the active stream; descriptor values change only on reconnect.
+ * The native capture callback is serialized, so no per-frame synchronization is needed.
+ */
+private class UvcColorMetadataCache {
+    private var primaries = Int.MIN_VALUE
+    private var transfer = Int.MIN_VALUE
+    private var matrix = Int.MIN_VALUE
+    private var cached: VideoColorMetadata? = null
 
-    fun setDetections(detections: List<ru.dronegcs.ai.core.Detection>, width: Int, height: Int, rotation: Int) {
-        this.detections = detections
-        sourceWidth = width
-        sourceHeight = height
-        rotationDegrees = ((rotation % 360) + 360) % 360
-        visibility = View.VISIBLE
-        postInvalidateOnAnimation()
-    }
-
-    override fun onDraw(canvas: Canvas) {
-        super.onDraw(canvas)
-        val sw = sourceWidth
-        val sh = sourceHeight
-        if (sw <= 0 || sh <= 0 || width <= 0 || height <= 0) return
-        // The UVC TextureView is MATCH_PARENT and aspect-ratio adjustment is disabled
-        // in CameraRequest. Android therefore maps the complete preview buffer to the
-        // complete view bounds; applying center-crop here shifts boxes horizontally.
-        // Detector boxes are already normalized back into source-frame coordinates.
-        detections.forEach { detection ->
-            val box = detection.box
-            val left = box.left * width
-            val top = box.top * height
-            val right = box.right * width
-            val bottom = box.bottom * height
-            if (right <= left || bottom <= top) return@forEach
-            canvas.drawRect(RectF(left, top, right, bottom), boxPaint)
-            val trackLabel = detection.trackId?.let { "#$it " } ?: ""
-            val label = "$trackLabel${detection.label} ${(detection.confidence * 100).toInt()}%"
-            val labelTop = (top - textPaint.textSize - 8f).coerceAtLeast(0f)
-            canvas.drawRect(left, labelTop, left + textPaint.measureText(label) + 12f,
-                labelTop + textPaint.textSize + 8f, labelPaint)
-            canvas.drawText(label, left + 6f, labelTop + textPaint.textSize + 2f, textPaint)
+    fun resolve(colorPrimaries: Int, transferCharacteristics: Int, matrixCoefficients: Int): VideoColorMetadata {
+        if (primaries == colorPrimaries && transfer == transferCharacteristics && matrix == matrixCoefficients) {
+            return cached ?: VideoColorMetadata.fallback("uvc_color_metadata_cache_empty")
         }
+        primaries = colorPrimaries
+        transfer = transferCharacteristics
+        matrix = matrixCoefficients
+        return VideoColorMetadata.fromUvcColorMatching(
+            colorPrimaries, transferCharacteristics, matrixCoefficients
+        ).also { cached = it }
     }
 }
 
-/** Bounded direct-buffer pool for the AUSBC ByteArray callback. */
-private class UvcNv21BufferPool(
-    private val maxBuffers: Int = 3,
-) {
-    private val lock = Any()
-    private val available = ArrayDeque<ByteBuffer>()
-    private var allocated = 0
-
-    fun acquire(data: ByteArray, width: Int, height: Int, timestampNs: Long): VideoFrame? {
-        require(width > 0 && height > 0 && width % 2 == 0 && height % 2 == 0)
-        require(data.size == width * height * 3 / 2) {
-            "Invalid packed NV21 frame: ${data.size} bytes for ${width}x${height}"
-        }
-        val buffer = synchronized(lock) {
-            val reusable = available.firstOrNull { it.capacity() >= data.size }
-            when {
-                reusable != null -> {
-                    available.remove(reusable)
-                    reusable
-                }
-                allocated < maxBuffers -> {
-                    allocated++
-                    ByteBuffer.allocateDirect(data.size)
-                }
-                available.isNotEmpty() -> {
-                    // Replace a free undersized buffer after a UVC resolution change.
-                    available.removeFirst()
-                    ByteBuffer.allocateDirect(data.size)
-                }
-                else -> null
-            }
-        } ?: return null
-
-        buffer.clear()
-        buffer.limit(data.size)
-        buffer.put(data)
-        buffer.flip()
-        return UvcNv21VideoFrame(buffer, width, height, timestampNs) { release(buffer) }
-    }
-
-    private fun release(buffer: ByteBuffer) {
-        synchronized(lock) {
-            buffer.clear()
-            if (available.size < maxBuffers) available.addLast(buffer)
-        }
-    }
-}
-
-/** Direct NV21 frame retained until the inference worker finishes with it. */
-private class UvcNv21VideoFrame(
-    private val buffer: ByteBuffer,
-    override val width: Int,
-    override val height: Int,
-    override val timestampNs: Long,
-    private val releaseBuffer: (ByteBuffer) -> Unit,
-) : VideoFrame {
-    private val released = AtomicBoolean(false)
-    override val pixelFormat: PixelFormat = PixelFormat.NV21
-    override val receivedAtNs: Long = timestampNs
-    override val planes: List<FramePlane> = listOf(
-        FramePlane(buffer, rowStride = width, pixelStride = 1)
-    )
-
-    override fun close() {
-        if (released.compareAndSet(false, true)) releaseBuffer(buffer)
-    }
-}
 /** Bounded direct-buffer pool for raw packed YUYV callback frames. */
 private class UvcYuyvBufferPool(
     private val maxBuffers: Int = 3,
@@ -1533,6 +945,7 @@ private class UvcYuyvBufferPool(
         height: Int,
         timestampNs: Long,
         receivedAtNs: Long,
+        colorMetadata: VideoColorMetadata,
     ): VideoFrame? {
         if (width <= 0 || height <= 0 || width % 2 != 0 ||
             width > Int.MAX_VALUE / 2 || height > Int.MAX_VALUE / (width * 2)
@@ -1565,7 +978,7 @@ private class UvcYuyvBufferPool(
         view.limit(view.position() + requiredBytes)
         buffer.put(view)
         buffer.flip()
-        return UvcYuyvVideoFrame(buffer, width, height, timestampNs, receivedAtNs) { release(buffer) }
+        return UvcYuyvVideoFrame(buffer, width, height, timestampNs, receivedAtNs, colorMetadata) { release(buffer) }
     }
 
     private fun release(buffer: ByteBuffer) {
@@ -1583,10 +996,14 @@ private class UvcYuyvVideoFrame(
     override val height: Int,
     override val timestampNs: Long,
     override val receivedAtNs: Long,
+    private val colorMetadata: VideoColorMetadata,
     private val releaseBuffer: (ByteBuffer) -> Unit,
 ) : VideoFrame {
     private val released = AtomicBoolean(false)
     override val pixelFormat: PixelFormat = PixelFormat.YUYV
+    override val colorStandard: Int = colorMetadata.standard
+    override val fullRange: Boolean = colorMetadata.fullRange
+    override val colorMetadataSource: String = colorMetadata.source
     override val planes: List<FramePlane> = listOf(
         FramePlane(buffer, rowStride = width * 2, pixelStride = 2)
     )

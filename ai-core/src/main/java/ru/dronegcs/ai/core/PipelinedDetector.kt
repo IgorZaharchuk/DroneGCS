@@ -6,6 +6,8 @@ package ru.dronegcs.ai.core
  */
 interface PreparedAiFrame : AutoCloseable {
     val frameTimestampNs: Long
+    /** Router-assigned source identity retained across preprocessing; 0 if unavailable. */
+    val frameSequenceNumber: Long get() = 0L
     val frameReceivedNs: Long
     /** Start of preprocessing, in elapsedRealtimeNanos clock domain. */
     val preprocessStartedNs: Long get() = 0L
@@ -24,6 +26,9 @@ interface PipelinedDetector : Detector {
     /** Returns null when no staging slot is free; the source frame is still caller-owned. */
     fun preprocess(frame: VideoFrame): PreparedAiFrame?
 
+    /** Cadenced variant; implementations may omit the expensive detector tensor when false. */
+    fun preprocess(frame: VideoFrame, runNeuralInference: Boolean): PreparedAiFrame? = preprocess(frame)
+
     fun detectPrepared(frame: PreparedAiFrame): InferenceResult
 
     override fun detect(frame: VideoFrame): InferenceResult {
@@ -35,4 +40,10 @@ interface PipelinedDetector : Detector {
             prepared.close()
         }
     }
+}
+
+
+/** A metadata-preserving view around another prepared frame. */
+interface DelegatingPreparedAiFrame : PreparedAiFrame {
+    val delegate: PreparedAiFrame
 }

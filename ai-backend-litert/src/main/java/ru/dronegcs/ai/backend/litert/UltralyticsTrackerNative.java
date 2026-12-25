@@ -9,7 +9,7 @@ public final class UltralyticsTrackerNative {
     public static native void nativeReset(long handle);
     public static native void nativeDestroy(long handle);
     public static native int nativeUpdate(
-            long handle, long ptsNs, int frameWidth, int frameHeight,
+            long handle, long ptsNs, long sequenceNumber, int frameWidth, int frameHeight,
             float[] detectionRows, float[] recoveryRows, float[] p3Descriptors, float[] gmcFlowRows, float[] outputRows, long[] outputIds);
     /** Test Lab only: output [ok,inliers,a,b,tx,ty,meanErrorPx,pairCount]. */
     public static native int nativeEstimateGmc(float[] flowRows, float[] output);

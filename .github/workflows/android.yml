@@ -1,15 +1,6 @@
 name: Android CI
 
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - "docs/**"
-      - "**/*.md"
-  pull_request:
-    paths-ignore:
-      - "docs/**"
-      - "**/*.md"
   workflow_dispatch:
 
 permissions:
@@ -54,6 +45,7 @@ jobs:
         run: >-
           python -m py_compile
           scripts/patch_uvc_lame_warnings.py
+          scripts/patch_uvc_color_metadata.py
           scripts/patch_uvc_android_api.py
           scripts/patch_litert_opencl_cmake.py
           testlab/scripts/audit_segmentation_dataset.py
@@ -206,7 +198,7 @@ jobs:
             uvc/libausbc
             uvc/libuvc
             uvc/libnative
-          key: ausbc-3.6.0-09df386a-v3-${{ hashFiles('scripts/prepare_uvc.sh', 'scripts/patch_uvc_probe.py', 'scripts/patch_uvc_raw_callback.py', 'scripts/patch_uvc_lame_warnings.py', 'scripts/patch_uvc_android_api.py') }}
+          key: ausbc-3.6.0-09df386a-v3-${{ hashFiles('scripts/prepare_uvc.sh', 'scripts/patch_uvc_probe.py', 'scripts/patch_uvc_raw_callback.py', 'scripts/patch_uvc_color_metadata.py', 'scripts/patch_uvc_lame_warnings.py', 'scripts/patch_uvc_android_api.py') }}
 
       - name: Prepare customized AUSBC modules
         shell: bash
@@ -244,7 +236,7 @@ jobs:
           python - "${DATABASES[@]}" <<'PY'
           import json, pathlib, re, sys
           needles = ("vulkan_yuv_preprocessor.cpp", "vulkan_compute_backend.cpp",
-                     "yuv_preprocessor.cpp", "nv21_preprocessor.cpp",
+                     "vulkan_video_presentation_probe.cpp", "yuv_preprocessor.cpp",
                      "yolo_score_reducer.cpp")
           found = set()
           dependency_units = 0
@@ -255,6 +247,8 @@ jobs:
               for entry in entries:
                   source = entry.get("file", "")
                   command = entry.get("command") or " ".join(entry.get("arguments", []))
+                  if source.endswith("nv21_preprocessor.cpp"):
+                      raise SystemExit("Legacy NV21 translation unit must not be part of the active native target")
                   if any(source.endswith(item) for item in needles):
                       print(f"\\nSOURCE: {source}\\nCOMMAND: {command}")
                       found.add(pathlib.Path(source).name)
