@@ -31,11 +31,11 @@ class VideoPresentationRotationTest {
     }
 
     @Test fun shaderAppliesOnlySourceRotationAndLeavesSurfaceTransformToSwapchain() {
-        assertEquals(0, resolveLandscapePresentationRotationDegrees(0, 90))
-        assertEquals(0, resolveLandscapePresentationRotationDegrees(0, 270))
-        assertEquals(90, resolveLandscapePresentationRotationDegrees(90, 90))
-        assertEquals(270, resolveLandscapePresentationRotationDegrees(270, 90))
-        assertEquals(180, resolveLandscapePresentationRotationDegrees(180, 90))
+        assertEquals(0, resolveLandscapePresentationRotationDegrees(0))
+        assertEquals(0, resolveLandscapePresentationRotationDegrees(0))
+        assertEquals(90, resolveLandscapePresentationRotationDegrees(90))
+        assertEquals(270, resolveLandscapePresentationRotationDegrees(270))
+        assertEquals(180, resolveLandscapePresentationRotationDegrees(180))
     }
 
     @Test fun sourceRotationIsIndependentOfSurfaceTransform() {
