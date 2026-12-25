@@ -132,6 +132,7 @@ struct Runtime {
     std::vector<VkImage> presentationImages;
     VkFormat presentationFormat=VK_FORMAT_UNDEFINED;
     VkExtent2D presentationExtent{};
+    VkSurfaceTransformFlagBitsKHR presentationCurrentTransform=VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
     VkRenderPass presentationRenderPass=VK_NULL_HANDLE;
     VkShaderModule presentationVertexShader=VK_NULL_HANDLE,presentationFragmentShader=VK_NULL_HANDLE;
     VkDescriptorSetLayout presentationDescriptorLayout=VK_NULL_HANDLE;
@@ -748,6 +749,7 @@ bool createPresentationSwapchain(Runtime* r,uint32_t requestedWidth,uint32_t req
     r->presentationImages=std::move(images);
     r->presentationFormat=selected.format;
     r->presentationExtent=extent;
+    r->presentationCurrentTransform=capabilities.currentTransform;
     if(!createPresentationFrameResources(r)) {
         const std::string failure=r->error;
         queueLock.unlock();
@@ -3997,7 +3999,11 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
         << "; viewport=" << viewportWidth << "x" << viewportHeight
         << "; viewport_origin=" << viewport.x << "," << viewport.y
         << "; source_aspect=" << sourceAspect
-        << "; surface_aspect=" << surfaceAspect;
+        << "; surface_aspect=" << surfaceAspect
+        << "; current_transform=" << static_cast<uint32_t>(r->presentationCurrentTransform)
+        << "; swapchain_pre_transform=currentTransform"
+        << "; android_window=" << ANativeWindow_getWidth(r->presentationWindow) << "x"
+        << ANativeWindow_getHeight(r->presentationWindow);
     return presentationReport.str();
 }
 }
