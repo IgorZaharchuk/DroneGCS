@@ -3988,7 +3988,17 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
         const std::string report="FAIL | "+vkError("vkQueuePresentKHR(video)",vr);
         invalidatePresentationSwapchain(r); return report;
     }
-    return "PRESENTED | Vulkan source upload and fullscreen draw submitted";
+    std::ostringstream presentationReport;
+    presentationReport << "PRESENTED | Vulkan source upload and fullscreen draw submitted"
+        << "; source=" << width << "x" << height
+        << "; rotation=" << rotationDegrees
+        << "; rotated_source=" << sourceWidth << "x" << sourceHeight
+        << "; swapchain=" << r->presentationExtent.width << "x" << r->presentationExtent.height
+        << "; viewport=" << viewportWidth << "x" << viewportHeight
+        << "; viewport_origin=" << viewport.x << "," << viewport.y
+        << "; source_aspect=" << sourceAspect
+        << "; surface_aspect=" << surfaceAspect;
+    return presentationReport.str();
 }
 }
 
