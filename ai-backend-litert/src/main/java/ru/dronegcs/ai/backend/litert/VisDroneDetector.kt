@@ -3,6 +3,7 @@ package ru.dronegcs.ai.backend.litert
 import android.os.SystemClock
 import org.json.JSONObject
 import ru.dronegcs.ai.core.Detection
+import ru.dronegcs.ai.core.DelegatingPreparedAiFrame
 import ru.dronegcs.ai.core.PipelinedDetector
 import ru.dronegcs.ai.core.PreparedAiFrame
 import ru.dronegcs.ai.core.InferenceResult
@@ -410,7 +411,15 @@ class VisDroneDetector(
 
     override fun detectPrepared(frame: PreparedAiFrame): InferenceResult {
         check(initialized && !closed) { "VisDrone detector is not initialized" }
-        val prepared = frame as? PreparedFrame ?: error("Unexpected prepared frame type: ${frame::class.java.name}")
+        var unwrappedFrame = frame
+        while (unwrappedFrame is DelegatingPreparedAiFrame) {
+            unwrappedFrame = unwrappedFrame.delegate
+        }
+        val prepared = unwrappedFrame as? PreparedFrame
+            ?: error("Unexpected prepared frame type: ${frame::class.java.name}")
+        check(prepared.frameSequenceNumber == frame.frameSequenceNumber) {
+            "Prepared-frame wrapper sequence ${frame.frameSequenceNumber} does not match payload sequence ${prepared.frameSequenceNumber}"
+        }
         val inferenceStartedNs = SystemClock.elapsedRealtimeNanos()
         val output = detectionOutput
         var htpWallMs = 0.0
