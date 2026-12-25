@@ -41,3 +41,9 @@ interface PipelinedDetector : Detector {
         }
     }
 }
+
+
+/** A metadata-preserving view around another prepared frame. */
+interface DelegatingPreparedAiFrame : PreparedAiFrame {
+    val delegate: PreparedAiFrame
+}
