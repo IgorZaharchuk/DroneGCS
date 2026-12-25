@@ -3216,3 +3216,18 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Implemented: corrected the CameraX rebind path to calculate `cameraDisplayRotationDegrees` from the active `landscapeVideoTargetRotationDegrees`; removed an out-of-scope `displayRotationDegrees` reference reported by CI run #1614.
 - CI passed: pending a new Android CI run.
 - Physical device verified: no; Fold 7 verification remains pending.
+
+
+## 2026-12-25 — Android CI #1617 passed for landscape presentation and Surface retry
+
+### CI passed
+- Android CI run #1617 (51735957995) completed successfully. The Build Production and Test Lab release APKs job passed.
+- The run built source snapshot 5eba213960e260e9100c331ac9e1b5944ac69735. Its only difference from the restored feature-branch HEAD f58d347a1ab05069a4a06683bf5c2c8df7907f4d is the temporary workflow push trigger; application source and build inputs are unchanged.
+- Release APK artifacts uploaded: DroneGCS-LiteRT-QNN-release and DroneGCS-Test-Lab-release; native compile commands artifact also uploaded.
+- The workflow was restored to manual-only workflow_dispatch immediately after the run was created. Current feature-branch workflow was re-read and contains only workflow_dispatch.
+
+### Scope and limits
+- This CI run covers the CameraX landscape rebind compile correction, landscape presentation transform, shared Vulkan presentation retry and current branch source.
+- CI confirms build/tests and APK packaging; it does not confirm video output or orientation visually on a device.
+- Physical Galaxy Z Fold 7 verification remains pending for CameraX, USB/UVC, file playback, overlay alignment, folded/unfolded viewport behavior and landscape home-screen scrolling.
+- PR #22 remains Draft and unmerged. main application source remains unchanged.
