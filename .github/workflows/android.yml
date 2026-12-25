@@ -2,7 +2,7 @@ name: Android CI
 
 on:
   push:
-    branches: [main, feature/unified-vulkan-video]
+    branches: [main]
     paths-ignore:
       - "docs/**"
       - "**/*.md"
