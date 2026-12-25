@@ -30,22 +30,21 @@ class VideoPresentationRotationTest {
         assertEquals(90, resolveLandscapeVideoTargetRotationDegrees(180, 90))
     }
 
-    @Test fun followsVulkanSurfaceRotationDirectionForDisplayImage() {
-        assertEquals(90, resolveLandscapePresentationRotationDegrees(0, 90))
-        assertEquals(270, resolveLandscapePresentationRotationDegrees(0, 270))
+    @Test fun shaderAppliesOnlySourceRotationAndLeavesSurfaceTransformToSwapchain() {
+        assertEquals(0, resolveLandscapePresentationRotationDegrees(0, 90))
+        assertEquals(0, resolveLandscapePresentationRotationDegrees(0, 270))
+        assertEquals(90, resolveLandscapePresentationRotationDegrees(90, 90))
+        assertEquals(270, resolveLandscapePresentationRotationDegrees(270, 90))
+        assertEquals(180, resolveLandscapePresentationRotationDegrees(180, 90))
     }
 
-    @Test fun composesSourceRotationWithSurfaceTransformDirection() {
-        assertEquals(180, resolveLandscapePresentationRotationDegrees(90, 90))
-        assertEquals(0, resolveLandscapePresentationRotationDegrees(270, 90))
-        assertEquals(270, resolveLandscapePresentationRotationDegrees(180, 90))
-    }
-
-    @Test fun identitySurfaceTransformPreservesSourceRotation() {
-        assertEquals(0, resolveLandscapePresentationRotationDegrees(0, 0))
-        assertEquals(90, resolveLandscapePresentationRotationDegrees(90, 0))
-        assertEquals(180, resolveLandscapePresentationRotationDegrees(180, 0))
-        assertEquals(270, resolveLandscapePresentationRotationDegrees(270, 0))
+    @Test fun sourceRotationIsIndependentOfSurfaceTransform() {
+        for (surface in listOf(0, 90, 180, 270)) {
+            assertEquals(0, resolveLandscapePresentationRotationDegrees(0, surface))
+            assertEquals(90, resolveLandscapePresentationRotationDegrees(90, surface))
+            assertEquals(180, resolveLandscapePresentationRotationDegrees(180, surface))
+            assertEquals(270, resolveLandscapePresentationRotationDegrees(270, surface))
+        }
     }
 
     @Test fun presentationRotationAnglesAreNormalized() {
