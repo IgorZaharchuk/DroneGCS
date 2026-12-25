@@ -3415,3 +3415,5 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Restricted the generic Kotlin score-scanning path to an internal test-only opt-in. Production modules cannot enable it; the default decoder now fails explicitly if native score reduction is ineligible or unavailable. Added a unit test proving unsupported production layout is rejected instead of falling back.
 
 - Removed the unused non-strict HTP initializer that allowed the managed allocator to select DMA-BUF. Only explicit FastRPC initializers remain exposed to Kotlin; the active VisDrone session continues to use the FastRPC+P3 initializer.
+
+- The native HTP session constructor is now FastRPC-only internally: it requires FastRPC support, explicitly allocates a FastRPC TensorBuffer, verifies the returned type, and obtains only the FastRPC handle. The former automatic FastRPC/DMA-BUF selection has been removed from the persistent inference session.
