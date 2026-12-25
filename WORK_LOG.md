@@ -3411,3 +3411,5 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Generic decoder configurations remain available for isolated tests; the active VisDrone production profile is strict.
 
 - Made native score reduction the default for `YoloDecoderConfig`; generic Kotlin score scanning is now an explicit opt-in used only by generic decoder unit tests. The VisDrone production profile explicitly keeps strict native mode.
+
+- Restricted the generic Kotlin score-scanning path to an internal test-only opt-in. Production modules cannot enable it; the default decoder now fails explicitly if native score reduction is ineligible or unavailable. Added a unit test proving unsupported production layout is rejected instead of falling back.
