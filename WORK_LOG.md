@@ -4,7 +4,7 @@
 
 ## Текущее состояние
 
-- Дата последнего обновления: 2026-12-23.
+- Дата последнего обновления: 2026-12-25.
 - Репозиторий: `IgorZaharchuk/DroneGCS`.
 - Рабочая ветка: `feature/tap-to-lock-target`.
 - HEAD до актуализации документации: `0c08133458a94d154571eee4dd9da5621c1cdbb3` (исправление CI #1360 и восстановление WORK_LOG).
@@ -3455,3 +3455,22 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Implemented on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` remains untouched.
 - Android CI/build: pending.
 - Physical Galaxy Z Fold 7 verification: pending. This change makes the native geometry report visible for file/CameraX/UVC; it does not claim that the squeezed/upside-down image is fixed.
+
+## Этап 2026-12-25 — обязательные раздельные Vulkan compute queues
+
+### Сделано в коде
+- В production Vulkan runtime зафиксирован контракт: только queue family 0; она обязана иметь минимум две очереди с `VK_QUEUE_COMPUTE_BIT`.
+- Queue family 0 / queue 0 назначена GMC; queue family 0 / queue 1 назначена YOLO preprocessing.
+- Удалён shared-queue fallback: `preprocessQueue` больше не инициализируется как GMC queue, а любой preprocessing submit отправляется только в queue 1.
+- После `vkCreateDevice` проверяются оба `VkQueue` handle: если любой null или handles совпадают, runtime завершается с явной ошибкой.
+- Если family 0 отсутствует, не имеет compute capability или предоставляет меньше двух очередей, Vulkan runtime завершается с понятной ошибкой. Другие families не используются для обхода обязательного контракта.
+- При наличии третьей очереди family 0 / queue 2 предпочтительна для presentation. Если её нет, сначала выбирается отдельная graphics/present family; только presentation может использовать GMC queue 0 как последний вариант. GMC и YOLO всегда остаются раздельными.
+- Диагностика swapchain и GPU timings показывает доступное число очередей family 0, запрошенное число, индексы GMC/YOLO и фактическую presentation family/index.
+- Native code commit: `438f997e1fdaa56ae17bb055ef2a614e0c45c38d`.
+
+### Статус проверки
+- Implemented: изменения внесены в `ai-preprocess/src/main/cpp/vulkan_yuv_preprocessor.cpp`.
+- CI passed: **не подтверждено**; требуется новая Android CI сборка именно после этого изменения.
+- Physical-device verified: **не подтверждено**; на Galaxy Z Fold 7 ещё нужно проверить runtime diagnostics и фактические family 0 queue properties.
+- Source audit: GMC submit использует queue 0; YOLO preprocessing submit использует queue 1; ожидания fence не выполняются под queue-submit mutex. Отдельные command pools/buffers/fences сохранены.
+- Между этими задачами нет общего GPU output buffer: обе задачи используют собственные execution resources. Поэтому межочередная semaphore dependency не добавляется там, где нет producer→consumer зависимости; host queue calls остаются externally synchronized, а завершение каждой задачи подтверждается её fence.
