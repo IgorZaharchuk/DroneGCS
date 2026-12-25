@@ -371,6 +371,45 @@ class LatestFrameProcessorTest {
         assertEquals(listOf(1L, 2L), inferenceCalls.toList())
     }
     @Test
+    fun preservesSequenceThroughDelegatingPreparedFrame() {
+        val completed = CountDownLatch(1)
+        val deliveredSequence = AtomicReference<Long>()
+        val detector = object : PipelinedDetector {
+            override val backendName = "prepared-wrapper-sequence-test"
+            override fun initialize() = Unit
+            override fun preprocess(frame: VideoFrame): PreparedAiFrame =
+                FakePreparedFrame(frame.timestampNs, frame.receivedAtNs, frame.sequenceNumber)
+            override fun detectPrepared(frame: PreparedAiFrame): InferenceResult {
+                check(frame is DelegatingPreparedAiFrame)
+                assertEquals(frame.frameSequenceNumber, frame.delegate.frameSequenceNumber)
+                deliveredSequence.set(frame.frameSequenceNumber)
+                return InferenceResult(
+                    frameTimestampNs = frame.frameTimestampNs,
+                    inferenceStartedNs = 1L,
+                    inferenceCompletedNs = 2L,
+                    detections = emptyList(),
+                    frameSequenceNumber = frame.frameSequenceNumber,
+                )
+            }
+            override fun close() = Unit
+        }
+        val processor = LatestFrameProcessor(
+            detector = detector,
+            onResult = { completed.countDown() },
+        )
+        val router = VideoFrameRouter()
+        val subscription = router.subscribe(processor::submit)
+
+        router.publish(FakeFrame(789L))
+
+        assertTrue(completed.await(2, TimeUnit.SECONDS))
+        assertEquals(1L, deliveredSequence.get())
+        subscription.close()
+        router.close()
+        processor.close()
+    }
+
+    @Test
     fun appliesNeuralInferenceGateToPipelinedDetectors() {
         val flags = Collections.synchronizedList(mutableListOf<Boolean>())
         val completed = CountDownLatch(2)
@@ -412,6 +451,7 @@ class LatestFrameProcessorTest {
     private class FakePreparedFrame(
         override val frameTimestampNs: Long,
         override val frameReceivedNs: Long = 0L,
+        override val frameSequenceNumber: Long = 0L,
     ) : PreparedAiFrame {
         override val sourceWidth = 2
         override val sourceHeight = 2
