@@ -3364,3 +3364,17 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 ### Validation status
 - Implemented on feature/unified-vulkan-video; PR #22 remains Draft and unmerged; main application source is untouched.
 - Android CI/build pending. Physical Galaxy Z Fold 7 verification pending; no display fix or visual pass is claimed.
+
+
+## 2026-12-25 — remove duplicate landscape rotation from Vulkan presentation
+
+### Implemented
+- Fixed the shared presentation rotation resolver: it now preserves the source/container rotation instead of adding the absolute Android landscape target (90°/270°) a second time.
+- CameraX frames are already oriented relative to the active landscape target; UVC and file frames carry their own source/container rotation. Adding the absolute display target made a normal 1920×1080 frame appear portrait to Vulkan's aspect-fit calculation, producing a narrow centered viewport.
+- Vulkan display and detection overlay continue to use the same resolved presentation rotation. AI source rotation, frame buffers, preprocessing crop, detector cadence, VisDrone, HTP, GMC and Rust tracker are unchanged.
+- Added unit tests for zero-rotation landscape input, preservation of explicit source rotations and angle normalization.
+
+### Validation status
+- Source updated on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` unchanged.
+- Android CI/build and unit-test execution are pending; no build pass is claimed.
+- Galaxy Z Fold 7 visual verification is pending for USB/UVC, CameraX and video-file sources. The runtime geometry diagnostics already added to the same diagnostic ZIP can confirm the resulting viewport and overlay rectangle after installation.
