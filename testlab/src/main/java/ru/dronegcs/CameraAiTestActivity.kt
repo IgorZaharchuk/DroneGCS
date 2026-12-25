@@ -1227,10 +1227,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
      * pipeline continues to consume the original source rotation.
      */
     private fun presentationRotationDegrees(sourceRotationDegrees: Int): Int =
-        resolveLandscapePresentationRotationDegrees(
-            sourceRotationDegrees,
-            currentVideoSurfaceRotationDegrees(),
-        )
+        resolveLandscapePresentationRotationDegrees(sourceRotationDegrees)
 
     override fun onDestroy() {
         fileSourceActive = false
