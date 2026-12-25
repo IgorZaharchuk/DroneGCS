@@ -1035,13 +1035,13 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         @Suppress("DEPRECATION")
         val rotation = videoSurfaceView?.display?.rotation ?: windowManager.defaultDisplay.rotation
         try {
+            val rotationDegrees = surfaceRotationDegrees(rotation)
+            cameraAnalysisTargetRotationDegrees = rotationDegrees
             analysis.targetRotation = rotation
             provider.unbind(analysis)
             provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, analysis)
-            val rotationDegrees = surfaceRotationDegrees(rotation)
-            cameraAnalysisTargetRotationDegrees = rotationDegrees
             cameraDisplayRotationDegrees = relativeCameraRotation(cameraSensorOrientation, rotationDegrees)
-            cameraModeDiagnostics = "Analysis=${analysis.resolutionInfo?.resolution} | rotation=$cameraDisplayRotationDegrees°"
+            cameraModeDiagnostics = "Analysis=${analysis.resolutionInfo?.resolution} | target=${rotationDegrees}° | surface=${currentVideoSurfaceRotationDegrees()}° | presentationOffset=${cameraPresentationRotationOffsetDegrees()}°"
             AppFileLogger.log(this, "phone_camera_rotation", "display_rotation=$rotationDegrees; surface_rotation=${currentVideoSurfaceRotationDegrees()}; target_rotation=$cameraAnalysisTargetRotationDegrees; presentation_offset=${cameraPresentationRotationOffsetDegrees()}; sensor_orientation=$cameraSensorOrientation; frame_rotation=$cameraDisplayRotationDegrees")
         } catch (error: Exception) {
             AppFileLogger.log(this, "phone_camera_rotation_failed", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
