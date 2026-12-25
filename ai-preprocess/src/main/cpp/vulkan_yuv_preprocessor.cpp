@@ -3794,7 +3794,8 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
                               const uint8_t* v,size_t vBytes,int vStride,int vPixel,
                               const uint8_t* packed,size_t packedBytes,int packedStride,
                               int width,int height,bool packedYuyv,int colorStandard,int fullRange,int rotationDegrees) {
-    constexpr VkDeviceSize kMaxVideoUploadBytes=16u*1024u*1024u;
+    // Allow full-resolution 4K/8K YUV presentation; the actual Vulkan storage-buffer limit is checked below.
+    constexpr VkDeviceSize kMaxVideoUploadBytes=64u*1024u*1024u;
     if(!r) return "NOT_READY | Vulkan runtime is not initialized";
     if(width<=0 || height<=0 || width>8192 || height>8192 ||
        (colorStandard!=0 && colorStandard!=1) || (fullRange!=0 && fullRange!=1) ||
