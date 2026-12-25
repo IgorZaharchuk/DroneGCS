@@ -3636,3 +3636,9 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Implemented: replaced the obsolete CI invariant that required surface rotation to be composed into shader UV rotation. The guard now requires swapchain `preTransform=IDENTITY`, source-only shader rotation, and explicit failure when identity preTransform is unsupported. Corrected the runtime diagnostic from the stale `swapchain_pre_transform=currentTransform` label to `IDENTITY`.
 - CI passed: pending a fresh Android workflow run; run #1696 failed in the static contract guard before Android/Gradle compilation.
 - Physical-device verified: not verified.
+
+## Video-file playback progress surfaced before first AI result (2026-12-26)
+
+- Implemented: the video-file playback loop now refreshes the diagnostics panel at first published frame and then at most twice per second. It displays MediaCodec decoded/published frame counts, PTS, Vulkan presented/dropped/failed counters, and detector initialization stage before the first AI result. This is UI/observability-only; decoder format, PTS pacing, frame ownership, AI cadence, Vulkan queues, and no-fallback policy are unchanged.
+- CI passed: pending; Android workflow remains manual-only and was not triggered.
+- Physical-device verified: not verified. A short playback test and diagnostic ZIP are still required to identify why the file stream freezes.
