@@ -120,7 +120,9 @@ struct Runtime {
     uint64_t nextPreparedToken=1;
     // Vulkan requires external host synchronization for each VkQueue. Keep submit/present
     // calls short and serialized even when compute and presentation use separate queues.
-    std::mutex queueSubmitMutex;
+    std::mutex gmcQueueSubmitMutex;
+    std::mutex preprocessQueueSubmitMutex;
+    std::mutex presentationQueueSubmitMutex;
     VkSurfaceKHR presentationSurface=VK_NULL_HANDLE;
     VkSwapchainKHR presentationSwapchain=VK_NULL_HANDLE;
     ANativeWindow* presentationWindow=nullptr;
@@ -187,6 +189,8 @@ struct Runtime {
     uint32_t computeTimestampValidBits=0;
     double computeTimestampPeriodNs=0.0;
     std::mutex gpuTraceMutex;
+    double lastGmcQueueLockWaitMs=0.0,lastGmcSubmitCallMs=0.0,lastGmcFenceWaitMs=0.0;
+    double lastYoloQueueLockWaitMs=0.0,lastYoloSubmitCallMs=0.0,lastYoloFenceWaitMs=0.0;
     uint64_t lastGmcGpuStartTick=0,lastGmcGpuEndTick=0;
     uint64_t lastYoloGpuStartTick=0,lastYoloGpuEndTick=0;
     bool lastGmcGpuTimestampsValid=false,lastYoloGpuTimestampsValid=false;
@@ -284,6 +288,29 @@ struct Runtime {
 };
 std::mutex gMutex;
 std::mutex gHtpMutex;
+
+std::mutex& queueSubmitMutexFor(Runtime* r,VkQueue queue) {
+    if(queue==r->queue) return r->gmcQueueSubmitMutex;
+    if(queue==r->preprocessQueue) return r->preprocessQueueSubmitMutex;
+    return r->presentationQueueSubmitMutex;
+}
+
+struct QueueSubmitLocks {
+    std::unique_lock<std::mutex> gmc;
+    std::unique_lock<std::mutex> preprocess;
+    std::unique_lock<std::mutex> presentation;
+    explicit QueueSubmitLocks(Runtime* r)
+        : gmc(r->gmcQueueSubmitMutex,std::defer_lock),
+          preprocess(r->preprocessQueueSubmitMutex,std::defer_lock),
+          presentation(r->presentationQueueSubmitMutex,std::defer_lock) {
+        std::lock(gmc,preprocess,presentation);
+    }
+    void unlock() {
+        presentation.unlock();
+        preprocess.unlock();
+        gmc.unlock();
+    }
+};
 bool gValidationRequested=false;
 // Runtime operations that outlive the short gMutex lookup hold a shared lifetime lock; shutdown takes the exclusive lock.
 std::shared_mutex gRuntimeLifetimeMutex;
@@ -589,7 +616,7 @@ bool createPresentationFrameResources(Runtime* r) {
 
 void invalidatePresentationSwapchain(Runtime* r) {
     if(!r || !r->device) return;
-    std::lock_guard<std::mutex> queueLock(r->queueSubmitMutex);
+    QueueSubmitLocks queueLocks(r);
     vkDeviceWaitIdle(r->device);
     destroyPresentationFrameResources(r);
     if(r->presentationSwapchain) {
@@ -602,7 +629,7 @@ void invalidatePresentationSwapchain(Runtime* r) {
 }
 
 void destroyPresentation(Runtime* r) {
-    std::lock_guard<std::mutex> queueLock(r->queueSubmitMutex);
+    QueueSubmitLocks queueLocks(r);
     if(r->device) vkDeviceWaitIdle(r->device);
     destroyPresentationFrameResources(r);
     if(r->presentationSwapchain && r->device) {
@@ -741,7 +768,7 @@ bool createPresentationSwapchain(Runtime* r,uint32_t requestedWidth,uint32_t req
         r->error=vkError("vkGetSwapchainImagesKHR(list)",vr);
         return false;
     }
-    std::unique_lock<std::mutex> queueLock(r->queueSubmitMutex);
+    QueueSubmitLocks queueLocks(r);
     if(r->device) vkDeviceWaitIdle(r->device);
     destroyPresentationFrameResources(r);
     if(r->presentationSwapchain) vkDestroySwapchainKHR(r->device,r->presentationSwapchain,nullptr);
@@ -752,7 +779,7 @@ bool createPresentationSwapchain(Runtime* r,uint32_t requestedWidth,uint32_t req
     r->presentationCurrentTransform=capabilities.currentTransform;
     if(!createPresentationFrameResources(r)) {
         const std::string failure=r->error;
-        queueLock.unlock();
+        queueLocks.unlock();
         invalidatePresentationSwapchain(r);
         r->error=failure;
         return false;
@@ -767,7 +794,7 @@ bool recreatePresentationSurface(Runtime* r) {
         return false;
     }
     {
-        std::lock_guard<std::mutex> queueLock(r->queueSubmitMutex);
+    QueueSubmitLocks queueLocks(r);
         vkDeviceWaitIdle(r->device);
         destroyPresentationFrameResources(r);
     if(r->presentationSwapchain) {
@@ -1736,13 +1763,23 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     if(vr!=VK_SUCCESS){r->gmcError=vkError("vkEndCommandBuffer(GMC)",vr);return false;}
     hostCommandEnded=std::chrono::steady_clock::now();
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO}; submit.commandBufferCount=1; submit.pCommandBuffers=&r->gmcCommand;
-    {
-        std::lock_guard<std::mutex> queueLock(r->queueSubmitMutex);
-        vr=vkQueueSubmit(r->queue,1,&submit,r->gmcFence);
-    }
+    const auto gmcQueueLockWaitStart=std::chrono::steady_clock::now();
+    std::unique_lock<std::mutex> gmcQueueLock(queueSubmitMutexFor(r,r->queue));
+    const auto gmcQueueLockAcquired=std::chrono::steady_clock::now();
+    vr=vkQueueSubmit(r->queue,1,&submit,r->gmcFence);
+    const auto gmcSubmitReturned=std::chrono::steady_clock::now();
+    gmcQueueLock.unlock();
     if(vr!=VK_SUCCESS){r->gmcError=vkError("vkQueueSubmit(GMC)",vr);return false;}
+    const auto gmcFenceWaitStarted=std::chrono::steady_clock::now();
     vr=vkWaitForFences(r->device,1,&r->gmcFence,VK_TRUE,UINT64_MAX);
+    const auto gmcFenceWaitEnded=std::chrono::steady_clock::now();
     if(vr!=VK_SUCCESS){r->gmcError=vkError("vkWaitForFences(GMC compute)",vr);return false;}
+    {
+        std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
+        r->lastGmcQueueLockWaitMs=std::chrono::duration<double,std::milli>(gmcQueueLockAcquired-gmcQueueLockWaitStart).count();
+        r->lastGmcSubmitCallMs=std::chrono::duration<double,std::milli>(gmcSubmitReturned-gmcQueueLockAcquired).count();
+        r->lastGmcFenceWaitMs=std::chrono::duration<double,std::milli>(gmcFenceWaitEnded-gmcFenceWaitStarted).count();
+    }
     hostFenceSignaled=std::chrono::steady_clock::now();
     if(r->gmcTimestampPool){
         uint64_t timestamps[9]{};
@@ -1884,20 +1921,30 @@ bool dispatchResources(Runtime* r,Buffer& input,Buffer& output,VkDescriptorSet d
         slot->state=PreprocessSlotState::IN_FLIGHT;
     }
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO}; submit.commandBufferCount=1; submit.pCommandBuffers=&command;
-    {
-        std::lock_guard<std::mutex> queueLock(r->queueSubmitMutex);
-        vr=vkQueueSubmit(r->preprocessQueue,1,&submit,fence);
-    }
+    const auto yoloQueueLockWaitStart=std::chrono::steady_clock::now();
+    std::unique_lock<std::mutex> yoloQueueLock(queueSubmitMutexFor(r,r->preprocessQueue));
+    const auto yoloQueueLockAcquired=std::chrono::steady_clock::now();
+    vr=vkQueueSubmit(r->preprocessQueue,1,&submit,fence);
+    const auto yoloSubmitReturned=std::chrono::steady_clock::now();
+    yoloQueueLock.unlock();
     if(vr!=VK_SUCCESS){
         error=vkError("vkQueueSubmit(preprocess)",vr);
         if(slot){std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);slot->state=PreprocessSlotState::FAILED;}
         return false;
     }
+    const auto yoloFenceWaitStarted=std::chrono::steady_clock::now();
     vr=vkWaitForFences(r->device,1,&fence,VK_TRUE,UINT64_MAX);
+    const auto yoloFenceWaitEnded=std::chrono::steady_clock::now();
     if(vr!=VK_SUCCESS){
         error=vkError("vkWaitForFences(preprocess complete)",vr);
         if(slot){std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);slot->state=PreprocessSlotState::FAILED;}
         return false;
+    }
+    {
+        std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
+        r->lastYoloQueueLockWaitMs=std::chrono::duration<double,std::milli>(yoloQueueLockAcquired-yoloQueueLockWaitStart).count();
+        r->lastYoloSubmitCallMs=std::chrono::duration<double,std::milli>(yoloSubmitReturned-yoloQueueLockAcquired).count();
+        r->lastYoloFenceWaitMs=std::chrono::duration<double,std::milli>(yoloFenceWaitEnded-yoloFenceWaitStarted).count();
     }
     if(slot && slot->timestampPool) {
         uint64_t timestamps[2]{};
@@ -3511,13 +3558,27 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
         r->lastYoloGpuStartTick=0; r->lastYoloGpuEndTick=0;
         r->lastGmcGpuTimestampsValid=false; r->lastYoloGpuTimestampsValid=false;
     }
-    double gmcMs=0.0,yoloMs=0.0,overlapMs=0.0;
-    if(gmcTimestampsValid && yoloTimestampsValid && r->computeTimestampPeriodNs>0.0 && gmcEnd>=gmcStart && yoloEnd>=yoloStart) {
-        gmcMs=double(gmcEnd-gmcStart)*r->computeTimestampPeriodNs/1.0e6;
-        yoloMs=double(yoloEnd-yoloStart)*r->computeTimestampPeriodNs/1.0e6;
-        const uint64_t overlapStart=std::max(gmcStart,yoloStart);
-        const uint64_t overlapEnd=std::min(gmcEnd,yoloEnd);
-        if(overlapEnd>overlapStart)overlapMs=double(overlapEnd-overlapStart)*r->computeTimestampPeriodNs/1.0e6;
+    double gmcMs=0.0,yoloMs=0.0;
+    double gmcQueueLockWaitMs=0.0,gmcSubmitCallMs=0.0,gmcFenceWaitMs=0.0;
+    double yoloQueueLockWaitMs=0.0,yoloSubmitCallMs=0.0,yoloFenceWaitMs=0.0;
+    if(gmcTimestampsValid && r->gmcTimestampPeriodNs>0.0) {
+        uint64_t delta=gmcEnd-gmcStart;
+        if(r->gmcTimestampValidBits<64)delta&=((uint64_t(1)<<r->gmcTimestampValidBits)-1u);
+        gmcMs=double(delta)*r->gmcTimestampPeriodNs/1.0e6;
+    }
+    if(yoloTimestampsValid && r->computeTimestampPeriodNs>0.0) {
+        uint64_t delta=yoloEnd-yoloStart;
+        if(r->computeTimestampValidBits<64)delta&=((uint64_t(1)<<r->computeTimestampValidBits)-1u);
+        yoloMs=double(delta)*r->computeTimestampPeriodNs/1.0e6;
+    }
+    {
+        std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
+        gmcQueueLockWaitMs=r->lastGmcQueueLockWaitMs;
+        gmcSubmitCallMs=r->lastGmcSubmitCallMs;
+        gmcFenceWaitMs=r->lastGmcFenceWaitMs;
+        yoloQueueLockWaitMs=r->lastYoloQueueLockWaitMs;
+        yoloSubmitCallMs=r->lastYoloSubmitCallMs;
+        yoloFenceWaitMs=r->lastYoloFenceWaitMs;
     }
     std::ostringstream trace;
     trace.setf(std::ios::fixed); trace.precision(3);
@@ -3529,9 +3590,16 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
           << ";gmcYoloSeparateVkQueues=yes"
           << ";gmcGpuIntervalMs=" << gmcMs
           << ";yoloGpuIntervalMs=" << yoloMs
-          << ";gmcYoloGpuOverlapMs=" << overlapMs
-          << ";gmcYoloGpuOverlapDetected=" << (overlapMs>0.0?"yes":"no")
-          << ";gmcYoloGpuOverlapMeasured=" << (gmcTimestampsValid&&yoloTimestampsValid?"yes":"no");
+          << ";gmcQueueLockWaitMs=" << gmcQueueLockWaitMs
+          << ";gmcSubmitCallMs=" << gmcSubmitCallMs
+          << ";gmcFenceWaitMs=" << gmcFenceWaitMs
+          << ";yoloQueueLockWaitMs=" << yoloQueueLockWaitMs
+          << ";yoloSubmitCallMs=" << yoloSubmitCallMs
+          << ";yoloFenceWaitMs=" << yoloFenceWaitMs
+          << ";gmcYoloGpuOverlapMs=unavailable"
+          << ";gmcYoloGpuOverlapDetected=unavailable"
+          << ";gmcYoloGpuOverlapMeasured=no"
+          << ";gmcYoloGpuOverlapReason=uncalibrated-cross-queue-timestamps";
     const std::string timing=trace.str();
     return env->NewStringUTF(timing.c_str());
 }
@@ -3909,7 +3977,7 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
         invalidatePresentationSwapchain(r); return report;
     }
     {
-        std::lock_guard<std::mutex> queueLock(r->queueSubmitMutex);
+        std::lock_guard<std::mutex> queueLock(queueSubmitMutexFor(r,presentQueue));
         vr=vkQueueSubmit(presentQueue,1,&submit,r->presentationFence);
     }
     if(vr!=VK_SUCCESS) {
@@ -3921,7 +3989,7 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
     presentInfo.swapchainCount=1; presentInfo.pSwapchains=&r->presentationSwapchain;
     presentInfo.pImageIndices=&imageIndex;
     {
-        std::lock_guard<std::mutex> queueLock(r->queueSubmitMutex);
+        std::lock_guard<std::mutex> queueLock(queueSubmitMutexFor(r,presentQueue));
         vr=vkQueuePresentKHR(presentQueue,&presentInfo);
     }
     if(vr==VK_ERROR_OUT_OF_DATE_KHR || vr==VK_SUBOPTIMAL_KHR || acquireSuboptimal) {
@@ -4094,7 +4162,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePresentClearFrame(JNI
         return env->NewStringUTF(report.c_str());
     }
     {
-        std::lock_guard<std::mutex> queueLock(r->queueSubmitMutex);
+        std::lock_guard<std::mutex> queueLock(queueSubmitMutexFor(r,presentQueue));
         vr=vkQueueSubmit(presentQueue,1,&submit,r->presentationFence);
     }
     if(vr!=VK_SUCCESS) {
@@ -4109,7 +4177,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePresentClearFrame(JNI
     presentInfo.pSwapchains=&r->presentationSwapchain;
     presentInfo.pImageIndices=&imageIndex;
     {
-        std::lock_guard<std::mutex> queueLock(r->queueSubmitMutex);
+        std::lock_guard<std::mutex> queueLock(queueSubmitMutexFor(r,presentQueue));
         vr=vkQueuePresentKHR(presentQueue,&presentInfo);
     }
     if(vr==VK_ERROR_OUT_OF_DATE_KHR || vr==VK_SUBOPTIMAL_KHR || acquireSuboptimal) {
