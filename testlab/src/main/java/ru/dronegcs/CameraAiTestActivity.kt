@@ -498,7 +498,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                     VulkanYuvPreprocessor.presentYuyvFrame(
                                         packed.buffer,packed.buffer.position(),packed.buffer.limit(),packed.rowStride,
                                         frame.width,frame.height,presentationRotation,
-                                        frame.colorStandard,frame.fullRange,
+                                        presentationColorStandard,frame.fullRange,
                                     )
                                 } else "FAIL | YUYV frame must contain one packed plane"
                             }
