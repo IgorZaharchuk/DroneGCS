@@ -3345,3 +3345,10 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Android CI run #1636 reached `:testlab:compileReleaseKotlin` and failed on the initial AspectRatioStrategy constructor/constants.
 - Corrected the selector to the CameraX 1.5 API: `AspectRatioStrategy(RATIO_16_9, FALLBACK_RULE_AUTO)`; the independent resolution strategy remains exact 1920×1080 with no resolution fallback.
 - No APK was produced by run #1636. The corrected source is awaiting a fresh Android CI build.
+
+
+## 2026-12-25 — CameraX 16:9 constant compatibility correction
+
+- **Implemented:** Corrected the CameraX aspect-ratio selector to use `androidx.camera.core.AspectRatio.RATIO_16_9`; `AspectRatioStrategy` supplies the fallback policy. The requested analysis resolution remains strict at 1920×1080 with `FALLBACK_RULE_NONE`, and the post-bind exact-size check remains in place.
+- **CI passed:** Pending a new Android CI run. Previous run #1641 failed at `:testlab:compileReleaseKotlin` because `AspectRatioStrategy.RATIO_16_9` does not exist in the pinned CameraX API.
+- **Physical device verified:** Pending; no Fold 7 validation is claimed.
