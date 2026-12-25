@@ -3352,3 +3352,15 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - **Implemented:** Corrected the CameraX aspect-ratio selector to use `androidx.camera.core.AspectRatio.RATIO_16_9`; `AspectRatioStrategy` supplies the fallback policy. The requested analysis resolution remains strict at 1920×1080 with `FALLBACK_RULE_NONE`, and the post-bind exact-size check remains in place.
 - **CI passed:** Pending a new Android CI run. Previous run #1641 failed at `:testlab:compileReleaseKotlin` because `AspectRatioStrategy.RATIO_16_9` does not exist in the pinned CameraX API.
 - **Physical device verified:** Pending; no Fold 7 validation is claimed.
+
+## 2026-12-25 — Vulkan Surface transform and overlay geometry diagnostics
+
+### Implemented
+- Native successful-frame presentation diagnostics now include Android window dimensions, the exact VkSurfaceCapabilitiesKHR.currentTransform value used as VkSwapchainCreateInfoKHR.preTransform, and the existing source/rotated-source/swapchain/viewport geometry.
+- The detection overlay now logs its actual View bounds, source dimensions, presentation rotation, computed FIT_CENTER rectangle, and scale whenever that geometry changes.
+- Both events use the existing AppFileLogger session archive; no separate log or ZIP export was introduced.
+- Diagnostic-only: no viewport formula, Surface transform, shader, source frame, overlay drawing coordinates, AI crop, detector cadence, VisDrone, GMC, HTP, or Rust tracker behavior was changed.
+
+### Validation status
+- Implemented on feature/unified-vulkan-video; PR #22 remains Draft and unmerged; main application source is untouched.
+- Android CI/build pending. Physical Galaxy Z Fold 7 verification pending; no display fix or visual pass is claimed.
