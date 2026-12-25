@@ -3614,3 +3614,10 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - **Implemented:** Replaced the signed __int128 interval intersection in vulkan_yuv_preprocessor.cpp with overflow-safe branch arithmetic over non-negative durations. This preserves the timestamp overlap calculation while compiling on 32-bit ARM/armeabi-v7a; no queue, scheduling, GMC, YOLO, HTP, or fallback behavior changed.
 - **CI passed:** Pending a new Android workflow run. Previous run #1693 passed queue-contract and dataset checks, VisDrone packaging, resource mirroring, QAIRT/LiteRT staging, Rust tracker tests, and AI unit tests; native compilation then failed because NDK Clang does not support __int128 for the ARMv7 target.
 - **Physical-device verified:** Not verified; no new Fold 7 run was performed.
+
+
+## Vulkan video presentation rotation/crop consistency fix (2026-12-26)
+
+- **Implemented:** The native presentation viewport was sized from `composedDisplayRotationDegrees` (source rotation plus Vulkan surface transform), but the fragment shader still received only the source `rotationDegrees`. The shader therefore sampled an unrotated landscape frame through a portrait-sized CENTER_CROP viewport, producing a narrow central strip enlarged across the screen. The shader now receives the same composed rotation used by viewport geometry. Diagnostics now report source and shader rotations separately.
+- **CI passed:** Pending a new Android workflow run. This is a native C++/GLSL presentation-path change; no detector, GMC, tracker, HTP, AI crop, or scheduling behavior changed.
+- **Physical-device verified:** Not verified. The reported Fold 7 log is the pre-fix observation; a new on-device run is required to confirm upright orientation, full-frame composition, and image quality.
