@@ -3710,6 +3710,16 @@ bool getDirectPlane(JNIEnv* env,jobject buffer,jint position,jint limit,jint row
     return true;
 }
 
+int presentationSurfaceTransformDegrees(VkSurfaceTransformFlagBitsKHR transform) {
+    switch(transform) {
+        case VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR: return 0;
+        case VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR: return 90;
+        case VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR: return 180;
+        case VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR: return 270;
+        default: return -1;
+    }
+}
+
 std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStride,int yPixel,
                               const uint8_t* u,size_t uBytes,int uStride,int uPixel,
                               const uint8_t* v,size_t vBytes,int vStride,int vPixel,
@@ -3763,6 +3773,12 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
     if(!r->presentationSwapchain || r->presentationFrames.empty() ||
        !r->presentationImageAvailable || !r->presentationFence)
         return "NOT_READY | Presentation swapchain/resources are not ready";
+    const int surfaceTransformDegrees=presentationSurfaceTransformDegrees(r->presentationCurrentTransform);
+    if(surfaceTransformDegrees<0)
+        return "FAIL | Unsupported Vulkan surface transform for video presentation";
+    // The shader counter-rotates the Surface transform. The presentation engine
+    // then applies currentTransform; viewport geometry must use their composition.
+    const int composedDisplayRotationDegrees=(rotationDegrees+surfaceTransformDegrees)%360;
     VkResult vr=vkWaitForFences(r->device,1,&r->presentationFence,VK_TRUE,0);
     if(vr==VK_TIMEOUT) return "DROPPED | Previous presentation submission is still in flight";
     if(vr!=VK_SUCCESS) {
@@ -3858,9 +3874,9 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
     params.colorStandard=colorStandard; params.fullRange=fullRange; params.rotationDegrees=rotationDegrees;
     vkCmdPushConstants(frame.command,r->presentationPipelineLayout,VK_SHADER_STAGE_FRAGMENT_BIT,
         0,sizeof(params),&params);
-    const bool quarterTurn=rotationDegrees==90 || rotationDegrees==270;
-    const float sourceWidth=static_cast<float>(quarterTurn?height:width);
-    const float sourceHeight=static_cast<float>(quarterTurn?width:height);
+    const bool composedQuarterTurn=composedDisplayRotationDegrees==90 || composedDisplayRotationDegrees==270;
+    const float sourceWidth=static_cast<float>(composedQuarterTurn?height:width);
+    const float sourceHeight=static_cast<float>(composedQuarterTurn?width:height);
     const float sourceAspect=sourceWidth/sourceHeight;
     const float surfaceWidth=static_cast<float>(r->presentationExtent.width);
     const float surfaceHeight=static_cast<float>(r->presentationExtent.height);
@@ -3924,6 +3940,8 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
     presentationReport << "PRESENTED | Vulkan source upload and fullscreen draw submitted"
         << "; source=" << width << "x" << height
         << "; rotation=" << rotationDegrees
+        << "; surface_transform_rotation=" << surfaceTransformDegrees
+        << "; composed_display_rotation=" << composedDisplayRotationDegrees
         << "; rotated_source=" << sourceWidth << "x" << sourceHeight
         << "; swapchain=" << r->presentationExtent.width << "x" << r->presentationExtent.height
         << "; viewport=" << viewportWidth << "x" << viewportHeight
