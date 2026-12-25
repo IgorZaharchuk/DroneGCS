@@ -3209,3 +3209,10 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Current run state at documentation time: pending/queued; no jobs had started yet. CI pass is not claimed.
 - The run's source snapshot includes the landscape presentation rotation, landscape home-screen scrolling, Vulkan `NOT_READY` Surface retry, and diagnostics counters. It does not establish physical Fold 7 verification.
 - Temporary trigger commits on `main`: `12d4fcce` (enable) and `500a59ce` (restore). No source files or app behavior on `main` were changed.
+
+
+## 2026-12-25 — fix CameraX rebind rotation compile error
+
+- Implemented: corrected the CameraX rebind path to calculate `cameraDisplayRotationDegrees` from the active `landscapeVideoTargetRotationDegrees`; removed an out-of-scope `displayRotationDegrees` reference reported by CI run #1614.
+- CI passed: pending a new Android CI run.
+- Physical device verified: no; Fold 7 verification remains pending.
