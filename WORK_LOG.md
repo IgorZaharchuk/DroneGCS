@@ -3519,3 +3519,19 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Implemented: изменения внесены в `feature/unified-vulkan-video`; source commit: 95231d3623fe22ed0ceaaa3224533753df91daa6; guard commit: 33fd14753ebe85d5cc585e9d4702d6a80a00c31e.
 - CI passed: ожидает новой Android CI сборки; пока не подтверждено.
 - Physical-device verified: нет. Требуется запуск на Galaxy Z Fold 7 и сравнение `gmcQueueLockWaitMs`, `yoloQueueLockWaitMs`, submit/fence timings; реальное GPU overlap пока не измеряется, пока не добавлена/подтверждена калибровка timestamp clock domain.
+
+
+## 2026-12-25 — Fullscreen video and exact detection-overlay geometry
+
+### Сделано в коде
+- Vulkan presentation переключён с `FIT_CENTER` на aspect-preserving `CENTER_CROP`: viewport масштабируется до заполнения всего swapchain, а scissor обрезает только выход за экран. Пропорции кадра не растягиваются; для широкого Fold часть исходного изображения по вертикали будет обрезана, как у обычного fullscreen video.
+- Native report теперь помечает `fit=CENTER_CROP` и отдаёт точные `swapchain`, `viewport`, `viewport_origin` и `composed_display_rotation`.
+- Detection overlay больше не рассчитывает собственный FIT_CENTER прямоугольник. Он использует геометрию, фактически применённую Vulkan, включая composed rotation, fractional viewport values и масштаб между swapchain pixels и Android View pixels.
+- Рамки обрезаются границами view вместе с видеокадром. Если native geometry не получена или размеры source не совпадают с AI frame, overlay не рисует потенциально неверные рамки.
+- Добавлена проверка Vulkan viewport bounds до отправки draw command; при неподдерживаемой геометрии возвращается явная ошибка, а не искажение изображения.
+- Статический queue/presentation guard расширен проверками CENTER_CROP.
+
+### Проверка
+- Implemented: native presentation commit `a8f0c9ae8434e7d53a3354f446a0751f0a545703`; overlay commits `6805faa9d83aae4134f7912e4f3fa44b802a02c1`, `ab0a259dbf6012b9f7a2c550222ecb93230a601`; guard commit `fcc57e8162eb608495a9032b71c6481e3361cbf2`.
+- CI passed: ожидает отдельной Android CI сборки; не подтверждено.
+- Physical-device verified: нет. На Galaxy Z Fold 7 нужно проверить fullscreen crop и совпадение рамок на USB/UVC, CameraX и видеофайле.
