@@ -30,23 +30,18 @@ class VideoPresentationRotationTest {
         assertEquals(90, resolveLandscapeVideoTargetRotationDegrees(180, 90))
     }
 
-    @Test fun sourceRotationZeroUsesLandscapeLeftNinetyDegrees() {
-        assertEquals(90, resolveLandscapePresentationRotationDegrees(0, 90, 90))
+    @Test fun landscapeSourceIsNotRotatedAgainByAbsoluteDisplayOrientation() {
+        assertEquals(0, resolveLandscapePresentationRotationDegrees(0))
     }
 
-    @Test fun sourceRotationZeroUsesLandscapeRightTwoHundredSeventyDegrees() {
-        assertEquals(270, resolveLandscapePresentationRotationDegrees(0, 270, 270))
+    @Test fun sourceMetadataRotationIsPreservedForPresentation() {
+        assertEquals(90, resolveLandscapePresentationRotationDegrees(90))
+        assertEquals(180, resolveLandscapePresentationRotationDegrees(180))
+        assertEquals(270, resolveLandscapePresentationRotationDegrees(270))
     }
 
-    @Test fun sourceRotationIsCombinedWithSelectedLandscapeDirection() {
-        assertEquals(180, resolveLandscapePresentationRotationDegrees(90, 90, 90))
-        assertEquals(0, resolveLandscapePresentationRotationDegrees(90, 270, 270))
-    }
-
-    @Test fun invalidTargetDefaultsToLandscapeLeftAndAnglesNormalize() {
-        assertEquals(90, resolveLandscapePresentationRotationDegrees(0, 0, 0))
-        assertEquals(0, normalizeVideoRotationDegrees(540))
-        assertEquals(270, normalizeVideoRotationDegrees(-90))
-        assertEquals(90, normalizeVideoRotationDegrees(450))
-    }
-}
+    @Test fun presentationRotationAnglesAreNormalized() {
+        assertEquals(0, resolveLandscapePresentationRotationDegrees(540))
+        assertEquals(270, resolveLandscapePresentationRotationDegrees(-90))
+        assertEquals(90, resolveLandscapePresentationRotationDegrees(450))
+    }}
