@@ -827,7 +827,6 @@ bool createPresentationSwapchain(Runtime* r,uint32_t requestedWidth,uint32_t req
     r->presentationFormat=selected.format;
     r->presentationExtent=extent;
     r->presentationCurrentTransform=capabilities.currentTransform;
-    r->presentationPreTransform=VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
     if(!createPresentationFrameResources(r)) {
         const std::string failure=r->error;
         queueLocks.unlock();
