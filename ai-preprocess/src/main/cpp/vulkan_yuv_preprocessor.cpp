@@ -4119,7 +4119,7 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
         << "; source_aspect=" << sourceAspect
         << "; surface_aspect=" << surfaceAspect
         << "; current_transform=" << static_cast<uint32_t>(r->presentationCurrentTransform)
-        << "; swapchain_pre_transform=currentTransform"
+        << "; swapchain_pre_transform=IDENTITY"
         << "; android_window=" << ANativeWindow_getWidth(r->presentationWindow) << "x"
         << ANativeWindow_getHeight(r->presentationWindow);
     return presentationReport.str();
