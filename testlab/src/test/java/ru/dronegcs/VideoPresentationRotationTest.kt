@@ -81,11 +81,11 @@ class VideoPresentationRotationTest {
             viewportHeight = 1417.5f,
         )
         val visible = mapDetectionBoxToPresentationViewport(
-            ru.dronegcs.ai.core.NormalizedBox(0.1f, 0.0f, 0.3f, 0.1f),
+            ru.dronegcs.ai.core.NormalizedBox(0.1f, 0.1f, 0.3f, 0.2f),
             geometry, 1920, 1080, 2520, 1080,
         ) ?: error("Expected partially visible box")
         assertEquals(0f, visible.top, 0.01f)
-        assertEquals(0f, visible.bottom, 0.01f) // replaced below with a positive-height case
+        assertEquals(114.75f, visible.bottom, 0.01f)
         val cropped = mapDetectionBoxToPresentationViewport(
             ru.dronegcs.ai.core.NormalizedBox(0.1f, 0.0f, 0.3f, 0.02f),
             geometry, 1920, 1080, 2520, 1080,
