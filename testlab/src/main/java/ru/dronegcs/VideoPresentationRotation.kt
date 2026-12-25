@@ -15,21 +15,17 @@ internal fun resolveLandscapeVideoTargetRotationDegrees(
 }
 
 /**
- * Rotates source pixels into the Activity's active landscape direction.
- * The target is 90° (landscape-left) or 270° (landscape-right). This is used
- * only for display and its overlay; AI keeps the original source rotation.
+ * Source rotation is already expressed relative to the active landscape
+ * presentation target: CameraX is configured with that target, while UVC and
+ * file frames carry their own source/container rotation. Do not add the
+ * absolute Android display rotation again; doing so turns landscape frames
+ * into portrait geometry before Vulkan computes FIT_CENTER.
+ *
+ * This transform is presentation-only. AI continues to use source metadata.
  */
 internal fun resolveLandscapePresentationRotationDegrees(
     sourceRotationDegrees: Int,
-    landscapeTargetRotationDegrees: Int,
-    surfaceDisplayRotationDegrees: Int,
-): Int {
-    // The Activity is locked to SENSOR_LANDSCAPE. Match the selected landscape
-    // direction instead of adding a fixed 180° flip or subtracting Surface again.
-    val target = normalizeVideoRotationDegrees(landscapeTargetRotationDegrees)
-        .let { if (it == 90 || it == 270) it else 90 }
-    return normalizeVideoRotationDegrees(sourceRotationDegrees + target)
-}
+): Int = normalizeVideoRotationDegrees(sourceRotationDegrees)
 
 internal fun normalizeVideoRotationDegrees(rotationDegrees: Int): Int =
     ((rotationDegrees % 360) + 360) % 360
