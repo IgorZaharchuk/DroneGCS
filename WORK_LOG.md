@@ -3231,3 +3231,19 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - CI confirms build/tests and APK packaging; it does not confirm video output or orientation visually on a device.
 - Physical Galaxy Z Fold 7 verification remains pending for CameraX, USB/UVC, file playback, overlay alignment, folded/unfolded viewport behavior and landscape home-screen scrolling.
 - PR #22 remains Draft and unmerged. main application source remains unchanged.
+
+
+## 2026-12-25 — принудительный landscape для видеорежима
+
+### Сделано в коде
+- В `CameraAiTestActivity` установлен `requestedOrientation = SCREEN_ORIENTATION_SENSOR_LANDSCAPE` при входе в экран просмотра видео.
+- Android теперь получает прямое требование держать Activity и экран в landscape (обычный или обратный landscape); portrait-положение датчика не должно переключать видеорежим в portrait.
+- Правило применяется к общему экрану просмотра для CameraX, USB/UVC и видеофайлов. Это именно блокировка ориентации Activity, а не только поворот текстуры/Surface.
+- Предыдущий Surface/Vulkan transform оставлен без изменений до отдельного анализа, чтобы не смешивать исправление системной ориентации с геометрией изображения.
+- AI, GMC, YOLO, HTP, tracker и cadence не менялись.
+
+### Проверка
+- Реализация записана в commit `a1ee129d50237757abb1e4b5f80ae7877a07b303`.
+- CI: pending; APK ещё не собран для этой правки.
+- Физическая проверка на Galaxy Z Fold 7: pending. Требуется проверить, что экран остаётся landscape при повороте телефона в portrait в режиме USB, CameraX и файла, а после выхода из видеорежима предыдущий экран снова управляет ориентацией.
+- PR #22 остаётся Draft и не слит; `main` не изменялся.
