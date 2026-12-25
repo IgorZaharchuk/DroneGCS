@@ -1,6 +1,9 @@
 name: Android CI
 
 on:
+  push:
+    branches:
+      - feature/unified-vulkan-video
   workflow_dispatch:
 
 permissions:
@@ -250,11 +253,11 @@ jobs:
                   if source.endswith("nv21_preprocessor.cpp"):
                       raise SystemExit("Legacy NV21 translation unit must not be part of the active native target")
                   if any(source.endswith(item) for item in needles):
-                      print(f"\\nSOURCE: {source}\\nCOMMAND: {command}")
+                      print(f"\nSOURCE: {source}\nCOMMAND: {command}")
                       found.add(pathlib.Path(source).name)
                   if any(token in source.lower() for token in ("litert_cc_sdk", "abseil", "flatbuffers")):
                       dependency_units += 1
-                      if not re.search(r"(?<!\\S)-O[123sz](?!\\S)", command):
+                      if not re.search(r"(?<!\S)-O[123sz](?!\S)", command):
                           unoptimized_dependencies.append(source)
                   if source.endswith("vulkan_yuv_preprocessor.cpp"):
                       yuv_command = command
@@ -328,4 +331,3 @@ jobs:
           path: testlab/build/outputs/apk/release/*.apk
           if-no-files-found: error
           retention-days: 14
-
