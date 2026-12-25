@@ -23,9 +23,12 @@ internal fun resolveLandscapePresentationRotationDegrees(
     sourceRotationDegrees: Int,
     landscapeTargetRotationDegrees: Int,
     surfaceDisplayRotationDegrees: Int,
-): Int = normalizeVideoRotationDegrees(
-    sourceRotationDegrees + landscapeTargetRotationDegrees - surfaceDisplayRotationDegrees + 180,
-)
+): Int {
+    // The Activity is already locked to landscape. Applying the device's natural
+    // display rotation again rotates landscape frames sideways (90/270 degrees).
+    // Keep source/container rotation and apply only the requested 180° image flip.
+    return normalizeVideoRotationDegrees(sourceRotationDegrees + 180)
+}
 
 internal fun normalizeVideoRotationDegrees(rotationDegrees: Int): Int =
     ((rotationDegrees % 360) + 360) % 360
