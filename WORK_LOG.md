@@ -3244,6 +3244,6 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 
 ### Проверка
 - Реализация записана в commit `a1ee129d50237757abb1e4b5f80ae7877a07b303`.
-- CI: pending; APK ещё не собран для этой правки.
+- CI: Android run #1620 (`51757875435`) запущен на snapshot `f7258e22a09bbc3bf1fed38989f630f9a90c385a`; на момент записи выполняется. После постановки run workflow восстановлен к `workflow_dispatch` only на feature branch и исходному `main`-only push trigger на `main`.
 - Физическая проверка на Galaxy Z Fold 7: pending. Требуется проверить, что экран остаётся landscape при повороте телефона в portrait в режиме USB, CameraX и файла, а после выхода из видеорежима предыдущий экран снова управляет ориентацией.
 - PR #22 остаётся Draft и не слит; `main` не изменялся.
