@@ -3466,11 +3466,12 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Если family 0 отсутствует, не имеет compute capability или предоставляет меньше двух очередей, Vulkan runtime завершается с понятной ошибкой. Другие families не используются для обхода обязательного контракта.
 - При наличии третьей очереди family 0 / queue 2 предпочтительна для presentation. Если её нет, сначала выбирается отдельная graphics/present family; только presentation может использовать GMC queue 0 как последний вариант. GMC и YOLO всегда остаются раздельными.
 - Диагностика swapchain и GPU timings показывает доступное число очередей family 0, запрошенное число, индексы GMC/YOLO и фактическую presentation family/index.
-- Native code commit: `438f997e1fdaa56ae17bb055ef2a614e0c45c38d`.
+- Native code commits: `fefbabcb3bb5a3c5f9afa978893b74d46529ba51`, `7afbb2cb69dc8594151d809a516edae5afd8137a`, `438f997e1fdaa56ae17bb055ef2a614e0c45c38d`.
+- Regression guard: `d97bec57d17ce5904b1d7c2990cd6571899e1cb6`; CI wiring: `d9ecdea6f351e780fc2614d1b23ddf060594abde`. Workflow restored to manual-only after triggering run #1683.
 
 ### Статус проверки
 - Implemented: изменения внесены в `ai-preprocess/src/main/cpp/vulkan_yuv_preprocessor.cpp`.
-- CI passed: **не подтверждено**; требуется новая Android CI сборка именно после этого изменения.
+- CI: Android CI #1683 (`51831772521`) запущен на исходнике с queue-contract regression guard; сам guard и Python syntax validation уже завершились успешно. Полная Android/NDK сборка ещё выполняется.
 - Physical-device verified: **не подтверждено**; на Galaxy Z Fold 7 ещё нужно проверить runtime diagnostics и фактические family 0 queue properties.
 - Source audit: GMC submit использует queue 0; YOLO preprocessing submit использует queue 1; ожидания fence не выполняются под queue-submit mutex. Отдельные command pools/buffers/fences сохранены.
 - Между этими задачами нет общего GPU output buffer: обе задачи используют собственные execution resources. Поэтому межочередная semaphore dependency не добавляется там, где нет producer→consumer зависимости; host queue calls остаются externally synchronized, а завершение каждой задачи подтверждается её fence.
