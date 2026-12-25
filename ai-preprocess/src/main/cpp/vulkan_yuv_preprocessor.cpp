@@ -4092,20 +4092,28 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
         std::lock_guard<std::mutex> queueLock(queueSubmitMutexFor(r,presentQueue));
         vr=vkQueuePresentKHR(presentQueue,&presentInfo);
     }
-    if(vr==VK_ERROR_OUT_OF_DATE_KHR || vr==VK_SUBOPTIMAL_KHR || acquireSuboptimal) {
-        invalidatePresentationSwapchain(r); return "RECREATE_REQUIRED | Swapchain needs recreation";
+    // VK_SUBOPTIMAL_KHR is not a failed presentation: the acquired image is valid
+    // and vkQueuePresentKHR may still display it. Do not destroy a usable swapchain
+    // on every frame merely because Android reports a non-ideal extent/transform.
+    // Only OUT_OF_DATE requires immediate swapchain recreation.
+    if(vr==VK_ERROR_OUT_OF_DATE_KHR) {
+        invalidatePresentationSwapchain(r);
+        return "RECREATE_REQUIRED | vkQueuePresentKHR returned VK_ERROR_OUT_OF_DATE_KHR";
     }
     if(vr==VK_ERROR_SURFACE_LOST_KHR) {
         if(recreatePresentationSurface(r))
             return "RECREATE_REQUIRED | Android Surface was lost and has been recreated";
         return "FAIL | Android Surface was lost; "+r->error;
     }
-    if(vr!=VK_SUCCESS) {
+    if(vr!=VK_SUCCESS && vr!=VK_SUBOPTIMAL_KHR) {
         const std::string report="FAIL | "+vkError("vkQueuePresentKHR(video)",vr);
         invalidatePresentationSwapchain(r); return report;
     }
+    const bool presentSuboptimal=(vr==VK_SUBOPTIMAL_KHR);
     std::ostringstream presentationReport;
     presentationReport << "PRESENTED | Vulkan source upload and fullscreen draw submitted"
+        << "; acquire_suboptimal=" << (acquireSuboptimal?"yes":"no")
+        << "; present_suboptimal=" << (presentSuboptimal?"yes":"no")
         << "; source=" << width << "x" << height
         << "; source_rotation=" << rotationDegrees
         << "; shader_rotation=" << composedDisplayRotationDegrees
