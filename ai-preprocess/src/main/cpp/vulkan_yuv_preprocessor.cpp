@@ -118,8 +118,9 @@ struct Runtime {
     std::mutex gmcMutex;
     PreprocessSlot preprocessSlots[2];
     uint64_t nextPreparedToken=1;
-    // Vulkan requires external host synchronization for each VkQueue. Keep submit/present
-    // calls short and serialized even when compute and presentation use separate queues.
+    // Vulkan requires external host synchronization per VkQueue handle. Independent queues
+    // must not share a host mutex; presentation aliases the matching compute lock only if
+    // the selected VkQueue handle is actually the same.
     std::mutex gmcQueueSubmitMutex;
     std::mutex preprocessQueueSubmitMutex;
     std::mutex presentationQueueSubmitMutex;
