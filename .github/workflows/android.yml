@@ -2,6 +2,9 @@ name: Android CI
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - feature/unified-vulkan-video
 
 permissions:
   contents: read
