@@ -1326,18 +1326,6 @@ private fun Double.formatOrNA(): String =
     if (isNaN()) "n/a" else "%.1f".format(Locale.US, this)
 
 
-private data class PresentationViewportGeometry(
-    val sourceWidth: Int,
-    val sourceHeight: Int,
-    val composedRotationDegrees: Int,
-    val swapchainWidth: Int,
-    val swapchainHeight: Int,
-    val viewportX: Float,
-    val viewportY: Float,
-    val viewportWidth: Float,
-    val viewportHeight: Float,
-)
-
 /** Maps source-space detections through the exact native Vulkan CENTER_CROP viewport. */
 private class DetectionOverlayView(context: Context) : View(context) {
     private val appContext = context.applicationContext
@@ -1382,37 +1370,30 @@ private class DetectionOverlayView(context: Context) : View(context) {
         if (geometry.sourceWidth != sourceWidth || geometry.sourceHeight != sourceHeight ||
             geometry.swapchainWidth <= 0 || geometry.swapchainHeight <= 0) return
         val rotationDegrees = geometry.composedRotationDegrees
-        val rotated = rotationDegrees == 90 || rotationDegrees == 270
-        val frameWidth = (if (rotated) sourceHeight else sourceWidth).toFloat()
-        val frameHeight = (if (rotated) sourceWidth else sourceHeight).toFloat()
         val viewScaleX = width.toFloat() / geometry.swapchainWidth
         val viewScaleY = height.toFloat() / geometry.swapchainHeight
-        val scaleX = geometry.viewportWidth / frameWidth * viewScaleX
-        val scaleY = geometry.viewportHeight / frameHeight * viewScaleY
-        val offsetX = geometry.viewportX * viewScaleX
-        val offsetY = geometry.viewportY * viewScaleY
         val signature = "view=${width}x${height};source=${sourceWidth}x${sourceHeight};rotation=${rotationDegrees};" +
             "swapchain=${geometry.swapchainWidth}x${geometry.swapchainHeight};" +
             "viewport=${geometry.viewportX},${geometry.viewportY},${geometry.viewportWidth},${geometry.viewportHeight};" +
-            "view_scale=${viewScaleX},${viewScaleY}"
+            "view_scale=${viewScaleX},${viewScaleY};fit=CENTER_CROP"
         if (signature != lastGeometrySignature) {
             lastGeometrySignature = signature
             AppFileLogger.log(appContext, "video_overlay_geometry", signature)
         }
 
         detections.forEach { detection ->
-            val box = detection.box
-            val mapped = when (rotationDegrees) {
-                90 -> floatArrayOf(1f - box.bottom, box.left, 1f - box.top, box.right)
-                180 -> floatArrayOf(1f - box.right, 1f - box.bottom, 1f - box.left, 1f - box.top)
-                270 -> floatArrayOf(box.top, 1f - box.right, box.bottom, 1f - box.left)
-                else -> floatArrayOf(box.left, box.top, box.right, box.bottom)
-            }
-            val left = (offsetX + mapped[0] * frameWidth * scaleX).coerceAtLeast(0f)
-            val top = (offsetY + mapped[1] * frameHeight * scaleY).coerceAtLeast(0f)
-            val right = (offsetX + mapped[2] * frameWidth * scaleX).coerceAtMost(width.toFloat())
-            val bottom = (offsetY + mapped[3] * frameHeight * scaleY).coerceAtMost(height.toFloat())
-            if (right <= left || bottom <= top) return@forEach
+            val mapped = mapDetectionBoxToPresentationViewport(
+                box = detection.box,
+                geometry = geometry,
+                sourceWidth = sourceWidth,
+                sourceHeight = sourceHeight,
+                viewWidth = width,
+                viewHeight = height,
+            ) ?: return@forEach
+            val left = mapped.left
+            val top = mapped.top
+            val right = mapped.right
+            val bottom = mapped.bottom
             canvas.drawRect(RectF(left, top, right, bottom), boxPaint)
             val icon = when (detection.canonicalClassId) {
                 0 -> "👤"
