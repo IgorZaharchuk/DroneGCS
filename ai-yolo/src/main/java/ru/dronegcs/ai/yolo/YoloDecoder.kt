@@ -69,7 +69,7 @@ data class YoloDecoderConfig(
     /** Optional grouping for NMS; Detection.classId always remains the source class. */
     val classGroupIds: List<Int>? = null,
     /** Active production profiles require native score reduction and never fall back to Kotlin scanning. */
-    val requireNativeScoreReduction: Boolean = false,
+    val requireNativeScoreReduction: Boolean = true,
 ) {
     init {
         require(classCount > 0) { "classCount must be positive" }
