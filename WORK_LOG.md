@@ -3629,3 +3629,10 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Scope: shared native `presentVideoFrame` path, so the correction applies to CameraX/phone camera, USB/UVC, and decoded video files. CENTER_CROP remains enabled. No AI crop, YOLO, GMC, tracker, HTP, scheduling, or queue-parallelism changes.
 - CI passed: pending a new Android workflow run.
 - Physical-device verified: not verified; retest all three source types on Fold 7 after CI succeeds.
+
+
+## CI guard alignment — Vulkan identity pre-transform (2026-12-26)
+
+- Implemented: replaced the obsolete CI invariant that required surface rotation to be composed into shader UV rotation. The guard now requires swapchain `preTransform=IDENTITY`, source-only shader rotation, and explicit failure when identity preTransform is unsupported. Corrected the runtime diagnostic from the stale `swapchain_pre_transform=currentTransform` label to `IDENTITY`.
+- CI passed: pending a fresh Android workflow run; run #1696 failed in the static contract guard before Android/Gradle compilation.
+- Physical-device verified: not verified.
