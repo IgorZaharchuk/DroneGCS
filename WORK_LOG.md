@@ -3592,3 +3592,11 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - This is diagnostics-only and does not alter queue selection, scheduling, GMC, YOLO, HTP, or fallback policy. The mandatory Family 0 Queue 0/1 contract remains unchanged.
 - The display subscriber uses a separate presentation executor and latest-frame slot; presentation polls its own fence with zero timeout and drops a busy frame rather than waiting on AI work.
 - Source changes are not yet compiled or CI-tested. No Fold 7 validation or measured positive GPU overlap is claimed.
+
+
+## CI guard correction — calibrated cross-queue overlap (2026-12-25)
+
+- **Implemented:** Updated `scripts/check_vulkan_queue_contract.py` to validate the current overlap diagnostics (`crossQueueTimestampsComparable`, `gmcYoloGpuOverlapMeasured`, and the dynamic unavailable reason) instead of requiring the obsolete hard-coded `uncalibrated-cross-queue-timestamps` string. No runtime queue selection, scheduling, GMC, YOLO, or HTP behavior changed.
+- **CI passed:** Pending a new Android workflow run.
+- **Physical-device verified:** Not verified; no new Fold 7 run was performed.
+- **Previous CI failure:** Android CI run #1691 stopped at “Enforce mandatory Vulkan compute queue separation” because the static guard still expected the old diagnostic literal. Android/Gradle compilation did not start.
