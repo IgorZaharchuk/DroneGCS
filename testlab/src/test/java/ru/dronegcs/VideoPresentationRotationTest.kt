@@ -68,6 +68,30 @@ class VideoPresentationRotationTest {
         assertEquals(764f, mapped.bottom, 0.01f)
     }
 
+    @Test fun mapsBoxesFor180DegreeComposedRotation() {
+        val mapped = mapDetectionBoxToPresentationViewport(
+            ru.dronegcs.ai.core.NormalizedBox(0.1f, 0.2f, 0.3f, 0.4f),
+            PresentationViewportGeometry(1920, 1080, 180, 2520, 1080, 0f, -168.75f, 2520f, 1417.5f),
+            1920, 1080, 2520, 1080,
+        ) ?: error("Expected visible 180-degree overlay rectangle")
+        assertEquals(1764f, mapped.left, 0.01f)
+        assertEquals(681.75f, mapped.top, 0.01f)
+        assertEquals(2268f, mapped.right, 0.01f)
+        assertEquals(965.25f, mapped.bottom, 0.01f)
+    }
+
+    @Test fun mapsBoxesFor270DegreeComposedRotation() {
+        val mapped = mapDetectionBoxToPresentationViewport(
+            ru.dronegcs.ai.core.NormalizedBox(0.45f, 0.2f, 0.55f, 0.4f),
+            PresentationViewportGeometry(1920, 1080, 270, 2520, 1080, 0f, -1700f, 2520f, 4480f),
+            1920, 1080, 2520, 1080,
+        ) ?: error("Expected visible 270-degree overlay rectangle")
+        assertEquals(504f, mapped.left, 0.01f)
+        assertEquals(316f, mapped.top, 0.01f)
+        assertEquals(1008f, mapped.right, 0.01f)
+        assertEquals(764f, mapped.bottom, 0.01f)
+    }
+
     @Test fun clipsDetectionsToTheVisibleCenterCropAndDropsFullyCroppedBoxes() {
         val geometry = PresentationViewportGeometry(
             sourceWidth = 1920,
