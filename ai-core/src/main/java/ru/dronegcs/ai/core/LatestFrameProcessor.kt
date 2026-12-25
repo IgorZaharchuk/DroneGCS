@@ -15,9 +15,9 @@ import java.util.Locale
  * source frame and one prepared frame wait; newer frames replace stale work.
  */
 private class SequencedPreparedAiFrame(
-    private val delegate: PreparedAiFrame,
+    override val delegate: PreparedAiFrame,
     override val frameSequenceNumber: Long,
-) : PreparedAiFrame {
+) : DelegatingPreparedAiFrame {
     override val frameTimestampNs get() = delegate.frameTimestampNs
     override val frameReceivedNs get() = delegate.frameReceivedNs
     override val preprocessStartedNs get() = delegate.preprocessStartedNs
