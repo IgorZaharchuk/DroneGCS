@@ -2487,9 +2487,9 @@ struct ReducedCopyHtpSession {
 };
 std::unique_ptr<ReducedCopyHtpSession> gReducedCopySession;
 
-std::string initializeReducedCopyHtpSession(
+std::string initializeFastRpcHtpSession(
     const std::string& modelPath, const std::string& nativeLibraryDir,
-    int inputSize, int vtcmSizeMb, bool requireFastRpc = false, bool includeP3 = false) {
+    int inputSize, int vtcmSizeMb, bool includeP3 = false) {
     if (inputSize != 960 && inputSize != 1024 && inputSize != 1280) {
         return "FAIL | Reduced-copy supports 960, 1024 or 1280 FP32 profiles only";
     }
@@ -2501,9 +2501,9 @@ std::string initializeReducedCopyHtpSession(
         gReducedCopySession->vtcmSizeMb == vtcmSizeMb &&
         gReducedCopySession->modelPath == modelPath &&
         gReducedCopySession->includeP3 == includeP3 &&
-        (!requireFastRpc || gReducedCopySession->inputType == "FastRPC")) {
+        gReducedCopySession->inputType == "FastRPC") {
         return "PASS | persistentHtpSession=reused; nonCpuFullyAccelerated=yes; htpPerformanceMode=BURST; vtcmSizeMb=" +
-            vtcmLabel + "; requireFastRpc=" + (requireFastRpc ? "yes" : "no") + "; inputType=" +
+            vtcmLabel + "; "; inputType=" +
             gReducedCopySession->inputType + "; outputType=" + gReducedCopySession->outputType +
             "; p3Enabled=" + (includeP3 ? "yes" : "no") +
             (includeP3 ? "; p3OutputType=" + gReducedCopySession->p3OutputType +
@@ -2620,16 +2620,14 @@ std::string initializeReducedCopyHtpSession(
     if (!inputTypes) return "FAIL | HTP input supported buffer types unavailable";
     const bool supportsFastRpc =
         std::find(inputTypes->begin(), inputTypes->end(), TensorBufferType::kFastRpc) != inputTypes->end();
-    const bool supportsDmaBuf =
-        std::find(inputTypes->begin(), inputTypes->end(), TensorBufferType::kDmaBuf) != inputTypes->end();
-    if ((requireFastRpc && !supportsFastRpc) || (!requireFastRpc && !supportsFastRpc && !supportsDmaBuf)) {
+    if (!supportsFastRpc) {
         std::string supported;
         for (auto type : *inputTypes) {
             if (!supported.empty()) supported += ",";
             supported += managedBufferTypeName(type);
         }
         return std::string("UNSUPPORTED | HTP input does not advertise ") +
-            (requireFastRpc ? "FastRPC" : "FastRPC/DmaBuf") + "; supported=" + supported;
+            "FastRPC" + "; supported=" + supported;
     }
 
     auto outputType = session->model->GetOutputTensorType(0, 0);
@@ -2652,23 +2650,18 @@ std::string initializeReducedCopyHtpSession(
         return "FAIL | HTP output tensor shape/size is invalid";
     }
     const auto inputType = MakeRankedTensorType<float>({1, 3, inputSize, inputSize});
-    size_t fastRpcAllocationBytes = 0;
-    if (requireFastRpc) {
-        auto inputAlignment = inputReq->Alignment();
-        auto requiredInputBytes = inputReq->BufferSize();
-        if (!inputAlignment || *inputAlignment == 0 ||
-            ((*inputAlignment) & ((*inputAlignment) - 1)) != 0 || !requiredInputBytes) {
-            return "FAIL | FastRPC input alignment/size requirements are invalid";
-        }
-        if (*requiredInputBytes > std::numeric_limits<size_t>::max() - (*inputAlignment - 1)) {
-            return "FAIL | FastRPC input allocation size overflow";
-        }
-        fastRpcAllocationBytes = (*requiredInputBytes + *inputAlignment - 1) & ~(*inputAlignment - 1);
+    auto inputAlignment = inputReq->Alignment();
+    auto requiredInputBytes = inputReq->BufferSize();
+    if (!inputAlignment || *inputAlignment == 0 ||
+        ((*inputAlignment) & ((*inputAlignment) - 1)) != 0 || !requiredInputBytes) {
+        return "FAIL | FastRPC input alignment/size requirements are invalid";
     }
-    auto inputBuffer = requireFastRpc
-        ? TensorBuffer::CreateManaged(*session->environment, TensorBufferType::kFastRpc,
-            inputType, fastRpcAllocationBytes)
-        : TensorBuffer::CreateManagedFromRequirements(*session->environment, inputType, *inputReq);
+    if (*requiredInputBytes > std::numeric_limits<size_t>::max() - (*inputAlignment - 1)) {
+        return "FAIL | FastRPC input allocation size overflow";
+    }
+    const size_t fastRpcAllocationBytes = (*requiredInputBytes + *inputAlignment - 1) & ~(*inputAlignment - 1);
+    auto inputBuffer = TensorBuffer::CreateManaged(*session->environment, TensorBufferType::kFastRpc,
+        inputType, fastRpcAllocationBytes);
     if (!inputBuffer) return "FAIL | HTP managed input TensorBuffer allocation failed";
     auto outputBuffer = TensorBuffer::CreateManagedFromRequirements(
         *session->environment, *outputType, *outputReq);
@@ -2687,10 +2680,8 @@ std::string initializeReducedCopyHtpSession(
     if (!actualInputType || !actualOutputType) {
         return "FAIL | HTP TensorBuffer type query failed";
     }
-    if ((requireFastRpc && *actualInputType != TensorBufferType::kFastRpc) ||
-        (!requireFastRpc && *actualInputType != TensorBufferType::kFastRpc &&
-         *actualInputType != TensorBufferType::kDmaBuf)) {
-        return "UNSUPPORTED | HTP allocator selected an unacceptable input type=" +
+    if (*actualInputType != TensorBufferType::kFastRpc) {
+        return "UNSUPPORTED | HTP allocator did not return FastRPC input; actual=" +
             managedBufferTypeName(*actualInputType);
     }
     auto packedInput = inputBuffer->PackedSize();
@@ -2717,17 +2708,10 @@ std::string initializeReducedCopyHtpSession(
     // and the corresponding Qualcomm shared-buffer API before accepting frames.
     void* sharedAddress = nullptr;
     int sharedFd = -1;
-    if (*actualInputType == TensorBufferType::kDmaBuf) {
-        auto shared = session->inputs[0].GetDmaBuf();
-        if (!shared) return "FAIL | HTP DMA-BUF input handle unavailable";
-        sharedAddress = shared->addr;
-        sharedFd = shared->fd;
-    } else {
-        auto shared = session->inputs[0].GetFastRpcBuf();
-        if (!shared) return "FAIL | HTP FastRPC input handle unavailable";
-        sharedAddress = shared->addr;
-        sharedFd = shared->fd;
-    }
+    auto shared = session->inputs[0].GetFastRpcBuf();
+    if (!shared) return "FAIL | HTP FastRPC input handle unavailable";
+    sharedAddress = shared->addr;
+    sharedFd = shared->fd;
     if (!sharedAddress || sharedFd < 0) return "FAIL | HTP shared input address/FD invalid";
     auto sharedOffset = session->inputs[0].Offset();
     if (!sharedOffset) return "FAIL | HTP shared input offset query failed";
@@ -2748,7 +2732,7 @@ std::string initializeReducedCopyHtpSession(
 
     gReducedCopySession = std::move(session);
     return "PASS | persistentHtpSession=ready; nonCpuFullyAccelerated=yes; htpPerformanceMode=BURST; vtcmSizeMb=" +
-        vtcmLabel + "; requireFastRpc=" + (requireFastRpc ? "yes" : "no") + "; inputType=" +
+        vtcmLabel + "; "; inputType=" +
         gReducedCopySession->inputType + "; outputType=" + gReducedCopySession->outputType +
         "; p3Enabled=" + (includeP3 ? "yes" : "no") +
         (includeP3 ? "; p3OutputType=" + gReducedCopySession->p3OutputType +
@@ -3013,7 +2997,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInitFastRpcReducedCop
     std::lock_guard<std::mutex> htpLock(gHtpMutex);
     {
         std::lock_guard<std::mutex> lock(gMutex);
-        report = initializeReducedCopyHtpSession(model, libs, inputSize, vtcmSizeMb, true, true);
+        report = initializeFastRpcHtpSession(model, libs, inputSize, vtcmSizeMb, true);
     }
     if (report.rfind("PASS | ", 0) == 0) {
         report += "; initMs=" + std::to_string(std::chrono::duration<double, std::milli>(
@@ -3046,7 +3030,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInitFastRpcReducedCop
     std::lock_guard<std::mutex> htpLock(gHtpMutex);
     {
         std::lock_guard<std::mutex> lock(gMutex);
-        report = initializeReducedCopyHtpSession(model, libs, inputSize, vtcmSizeMb, true);
+        report = initializeFastRpcHtpSession(model, libs, inputSize, vtcmSizeMb, false);
     }
     if (report.rfind("PASS | ", 0) == 0) {
         report += "; initMs=" + std::to_string(std::chrono::duration<double, std::milli>(
