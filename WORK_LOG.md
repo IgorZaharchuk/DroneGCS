@@ -3108,3 +3108,13 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 ### GPU timestamp validity guard
 - Added explicit per-stage query-result validity flags. A zero-valued hardware timestamp is no longer mistaken for an unavailable query; overlap is calculated only when both GMC and YOLO query reads succeeded for the current frame.
 - This is a source-level instrumentation correction; it still requires Android native compilation and Fold 7 runtime confirmation.
+
+
+## 2026-12-25 — prepared-frame wrapper compatibility fix
+### Implemented
+- The shared pipelined processor wraps prepared frames to carry the router-assigned sequence number. That wrapper is now represented by the explicit `DelegatingPreparedAiFrame` contract.
+- VisDroneDetector unwraps metadata-only prepared-frame views before accessing its backend-owned PreparedFrame payload, while checking that wrapper and payload sequence numbers match.
+- This preserves router sequence enforcement and prepared-slot ownership/close delegation; it does not bypass sequence checks or change YOLO, GMC, HTP, or tracker behavior.
+### Validation
+- Source-level cause confirmed against the on-device diagnostic: the prior concrete cast rejected `SequencedPreparedAiFrame` before inference.
+- Android CI/unit tests for this correction are pending. No device retest has been performed.
