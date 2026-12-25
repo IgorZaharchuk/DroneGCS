@@ -68,6 +68,8 @@ data class YoloDecoderConfig(
     val classAwareNms: Boolean = true,
     /** Optional grouping for NMS; Detection.classId always remains the source class. */
     val classGroupIds: List<Int>? = null,
+    /** Active production profiles require native score reduction and never fall back to Kotlin scanning. */
+    val requireNativeScoreReduction: Boolean = false,
 ) {
     init {
         require(classCount > 0) { "classCount must be positive" }
@@ -149,7 +151,14 @@ class YoloDecoder(
                 confidences,
             )
         }
-        if (!nativeEligible || acceptedCount < 0) {
+        if (config.requireNativeScoreReduction) {
+            check(nativeEligible) {
+                "This detector profile requires channels-first class-score output for native score reduction"
+            }
+            check(acceptedCount >= 0) {
+                "Required native YOLO score reducer is unavailable or failed; Kotlin score fallback is disabled"
+            }
+        } else if (!nativeEligible || acceptedCount < 0) {
             acceptedCount = 0
             for (candidateIndex in 0 until tensor.candidateCount) {
                 val objectness = if (config.scoreFormat == YoloScoreFormat.OBJECTNESS_AND_CLASS_SCORES) {
