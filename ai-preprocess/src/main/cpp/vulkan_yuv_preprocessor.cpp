@@ -400,14 +400,15 @@ bool timestampIntervalsOverlapTicks(uint64_t aStart,uint64_t aEnd,uint64_t bStar
         }
     }
     if(aDuration>static_cast<uint64_t>(INT64_MAX) || bDuration>static_cast<uint64_t>(INT64_MAX)) return false;
-    const __int128 aBegin=0;
-    const __int128 aFinish=static_cast<__int128>(aDuration);
-    const __int128 bBegin=static_cast<__int128>(bStartOffset);
-    const __int128 bFinish=bBegin+static_cast<__int128>(bDuration);
-    const __int128 overlapBegin=bBegin>aBegin?bBegin:aBegin;
-    const __int128 overlapFinish=bFinish<aFinish?bFinish:aFinish;
-    *overlapTicks=overlapFinish>overlapBegin
-        ? static_cast<uint64_t>(overlapFinish-overlapBegin) : 0u;
+    // Intersect B with A=[0,aDuration] without signed addition: this remains
+    // well-defined on 32-bit ARM, where the compiler does not support __int128.
+    if(bStartOffset>=0) {
+        const uint64_t start=static_cast<uint64_t>(bStartOffset);
+        *overlapTicks=start>=aDuration?0u:std::min(bDuration,aDuration-start);
+    } else {
+        const uint64_t magnitude=static_cast<uint64_t>(-bStartOffset);
+        *overlapTicks=magnitude>=bDuration?0u:std::min(aDuration,bDuration-magnitude);
+    }
     return true;
 }
 
