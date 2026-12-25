@@ -3181,3 +3181,10 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Implemented and committed on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` unchanged.
 - Unit tests and Android CI for this exact source state are pending. No compile or CI pass is claimed.
 - No Galaxy Z Fold 7 visual verification has been performed. Camera, USB, file, folded and unfolded display orientation still require on-device confirmation.
+
+## 2026-12-25 — retry Vulkan video Surface attachment
+
+- **Implemented:** The shared video presentation worker now retries attaching the current valid Android Surface when a frame returns `NOT_READY`, instead of silently dropping frames indefinitely after an unsuccessful initial attach. Recovery outcomes are rate-limited in the diagnostic log. The live diagnostics panel now shows Vulkan presentation counts (`presented/dropped/failed`) alongside AI metrics.
+- **Scope:** Presentation recovery/diagnostics only. No changes to UVC capture, frame routing ownership, VisDrone/HTP, GMC, Rust tracker, or AI cadence.
+- **CI passed:** Pending; no build/test pass is claimed for this commit.
+- **Physical device verified:** No. Galaxy Z Fold 7 USB video output still requires a fresh on-device check.
