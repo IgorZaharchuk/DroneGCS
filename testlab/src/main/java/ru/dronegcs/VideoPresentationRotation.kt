@@ -29,3 +29,13 @@ internal fun resolveLandscapePresentationRotationDegrees(
 
 internal fun normalizeVideoRotationDegrees(rotationDegrees: Int): Int =
     ((rotationDegrees % 360) + 360) % 360
+
+/**
+ * The SDR display shader supports BT.601 and BT.709 only. Keep source metadata
+ * untouched for AI; choose a deterministic SDR display matrix when a source
+ * reports an unsupported/unspecified matrix.
+ */
+internal fun resolveSdrPresentationColorStandard(sourceStandard: Int, width: Int, height: Int): Int {
+    if (sourceStandard == 0 || sourceStandard == 1) return sourceStandard
+    return if (width >= 1280 || height >= 720) 1 else 0
+}
