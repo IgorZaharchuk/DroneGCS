@@ -3401,4 +3401,11 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - The managed Vulkan YUV420 qualification entry point now accepts only route 1: Vulkan preprocessing followed by exactly one tensor copy into the managed FastRPC buffer. Staging-copy and NEON-copy variants are rejected.
 - The active VisDrone production path remains the prepared Vulkan slot → one FastRPC copy → HTP path.
 
-- Removed the unused standalone native YOLO score-reducer utility and its NEON implementation after confirming there are no production or Test Lab call sites. Active detector decoding/NMS code was not changed.
+- The native YOLO score-reducer is used by YoloDecoder; it was restored after tracing that call site. The VisDrone profile now requires native score reduction and fails explicitly rather than switching to Kotlin score scanning when the native reducer is unavailable.
+
+
+### Strict VisDrone output decoding
+- Added `LetterboxTransform` as geometry-only metadata; removed CPU RGB letterbox/pixel conversion remains deleted.
+- Restored the native score-reduction kernel required by the active YoloDecoder call site.
+- Set `requireNativeScoreReduction=true` in the VisDrone profile. Unsupported output layout or native reducer failure now raises an explicit error instead of entering the Kotlin score-scanning branch.
+- Generic decoder configurations remain available for isolated tests; the active VisDrone production profile is strict.
