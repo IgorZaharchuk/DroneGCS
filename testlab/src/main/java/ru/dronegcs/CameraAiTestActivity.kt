@@ -16,7 +16,6 @@ import android.os.Bundle
 import android.net.Uri
 import android.content.res.Configuration
 import android.os.SystemClock
-import android.util.Size
 import android.graphics.Color
 import android.graphics.ImageFormat
 import android.graphics.Canvas
@@ -39,10 +38,12 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.core.AspectRatio
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.ExperimentalGetImage
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -1023,12 +1024,20 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     .joinToString(",") { "${it.width}x${it.height}" }
                 AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_yuv_output_sizes",
                     "sizes_by_area_desc=$availableYuvSizes; selected_max=${maximumYuvSize.width}x${maximumYuvSize.height}; " +
-                        "selection=maximum_pixel_area; aspect_ratio_unconstrained=true")
+                        "selection=maximum_pixel_area; preferred_camera_x_aspect=$preferredAspectRatio; aspect_fallback=AUTO")
 
-                // Request the largest YUV_420_888 stream Camera2 advertises. No aspect-ratio
-                // preference is imposed: a larger 4:3 sensor stream must not lose to 1080p 16:9.
-                // CameraX must honor the exact selected size; otherwise startup fails explicitly.
+                // Match CameraX's preferred 4:3/16:9 bucket to the selected maximum while
+                // allowing automatic fallback for other sensor ratios. Exact resolution remains
+                // mandatory below, so aspect negotiation cannot silently reduce pixel count.
+                val maximumAspectRatio = maximumYuvSize.width.toDouble() / maximumYuvSize.height
+                val preferredAspectRatio = if (
+                    kotlin.math.abs(maximumAspectRatio - 4.0 / 3.0) <=
+                    kotlin.math.abs(maximumAspectRatio - 16.0 / 9.0)
+                ) AspectRatio.RATIO_4_3 else AspectRatio.RATIO_16_9
                 val maximumResolutionSelector = ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(
+                        AspectRatioStrategy(preferredAspectRatio, AspectRatioStrategy.FALLBACK_RULE_AUTO)
+                    )
                     .setResolutionStrategy(
                         ResolutionStrategy(maximumYuvSize, ResolutionStrategy.FALLBACK_RULE_NONE)
                     )
