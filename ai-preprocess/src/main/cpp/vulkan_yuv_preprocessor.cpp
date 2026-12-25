@@ -33,9 +33,6 @@
 #include <vector>
 #include <new>
 #include <memory>
-#if defined(__aarch64__)
-#include <arm_neon.h>
-#endif
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -2255,7 +2252,6 @@ std::string runManagedTensorBufferQualification(
         return "FAIL | Managed input buffer is smaller than the FP32 tensor";
     }
     const char* inputSource="synthetic";
-    bool inputPrepared=true;
     if(tensorInput){
         if(tensorElements!=inputElements){auto unlock=inputBuffer->Unlock();if(!unlock)return "FAIL | Managed input Unlock failed after tensor shape mismatch";return "FAIL | Virtual-frame tensor length does not match model input";}
         std::memcpy(inputValues,tensorInput,inputElements*sizeof(float));
@@ -2271,7 +2267,6 @@ std::string runManagedTensorBufferQualification(
     for(size_t i=0;i<inputElements*sizeof(float);++i){inputHash^=inputBytesForHash[i];inputHash*=1099511628211ull;}
     const double inputDiagnosticsMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-inputDiagnosticStart).count();
     const uint64_t inputDiagnosticsCpuNs=currentThreadCpuNs()-inputDiagnosticCpuStart;
-    if(!inputPrepared){auto unlock=inputBuffer->Unlock();if(!unlock)return "FAIL | Input preparation failed and managed input Unlock also failed";return "FAIL | Managed FastRPC input preparation failed";}
     lockStart = std::chrono::steady_clock::now();
     auto inputUnlock = inputBuffer->Unlock();
     const double inputUnlockMs = std::chrono::duration<double, std::milli>(
