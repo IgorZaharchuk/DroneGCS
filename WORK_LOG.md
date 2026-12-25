@@ -3282,3 +3282,17 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Source changes committed on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; no application source change was made to `main`.
 - Android CI for this exact source state: pending.
 - Physical Galaxy Z Fold 7 USB display verification: pending. The user-provided panel confirms active UVC frames (about 30 FPS) but reports Vulkan `presented=0 / failed=450`; it does not include the native per-frame failure string. The YUYV color-standard bypass is a concrete code defect consistent with this failure pattern; runtime confirmation is still required.
+
+
+## 2026-12-25 — correct sideways video after landscape Activity lock
+
+### Implemented
+- The previous presentation formula still subtracted the physical display rotation from a retained landscape target. With the Activity now locked to landscape, this double-applied Android's natural/display rotation and could leave 1920×1080 frames rotated sideways (90°/270°), even when source diagnostics reported rotation=0°.
+- Presentation now uses the source/container rotation plus the requested 180° image flip only. It no longer applies the device display rotation a second time. This keeps 1920×1080 landscape video landscape and flips it without altering capture buffers or AI preprocessing metadata.
+- Added the final presentation angle, landscape target and Surface display rotation to the visible diagnostics panel, so the effective transform is directly observable for file, camera and USB sources.
+- Updated unit tests for locked-landscape behavior and display-rotation independence.
+- No changes to UVC capture, MediaCodec decode, CameraX acquisition, VisDrone, HTP, GMC, Rust tracker or AI cadence.
+
+### Validation
+- Source committed on feature/unified-vulkan-video; PR #22 remains Draft and unmerged.
+- Android CI and physical Fold 7 visual verification are pending.
