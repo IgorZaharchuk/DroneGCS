@@ -3600,3 +3600,10 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - **CI passed:** Pending a new Android workflow run.
 - **Physical-device verified:** Not verified; no new Fold 7 run was performed.
 - **Previous CI failure:** Android CI run #1691 stopped at “Enforce mandatory Vulkan compute queue separation” because the static guard still expected the old diagnostic literal. Android/Gradle compilation did not start.
+
+
+## Test Lab Kotlin compile fix — detection overlay setter (2026-12-25)
+
+- Implemented: corrected the two stale `DetectionOverlayView.setDetections` calls in `CameraAiTestActivity.kt` to match the current three-argument signature. No AI cadence, detector, tracker, Vulkan queue, or presentation geometry behavior changed.
+- CI passed: pending a new Android workflow run. Previous run #1692 passed the Vulkan queue guard, dataset audit, VisDrone packaging checks, resource mirroring, QAIRT/LiteRT staging, and Rust tracker tests; it then failed at `:testlab:compileDebugKotlin` on the two extra arguments.
+- Physical-device verified: not verified.
