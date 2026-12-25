@@ -451,6 +451,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                         val frame = displayFrameSlot.takeLatest() ?: break
                         try {
                             val planes = frame.planes
+                            val presentationRotation = presentationRotationDegrees(frame.rotationDegrees)
                             val report = when (frame.pixelFormat) {
                                 PixelFormat.YUV_420_888 -> if (planes.size == 3) {
                                     val y = planes[0]
@@ -460,7 +461,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                         y.buffer,y.buffer.position(),y.buffer.limit(),y.rowStride,y.pixelStride,
                                         u.buffer,u.buffer.position(),u.buffer.limit(),u.rowStride,u.pixelStride,
                                         v.buffer,v.buffer.position(),v.buffer.limit(),v.rowStride,v.pixelStride,
-                                        frame.width,frame.height,presentationRotationDegrees(frame.rotationDegrees),
+                                        frame.width,frame.height,presentationRotation,
                                         frame.colorStandard,frame.fullRange,
                                     )
                                 } else "FAIL | YUV420 frame must contain three planes"
@@ -468,7 +469,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                     val packed = planes[0]
                                     VulkanYuvPreprocessor.presentYuyvFrame(
                                         packed.buffer,packed.buffer.position(),packed.buffer.limit(),packed.rowStride,
-                                        frame.width,frame.height,presentationRotationDegrees(frame.rotationDegrees),
+                                        frame.width,frame.height,presentationRotation,
                                         frame.colorStandard,frame.fullRange,
                                     )
                                 } else "FAIL | YUYV frame must contain one packed plane"
@@ -495,7 +496,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                             val total = displayPresentedFrames.get() + displayDroppedFrames.get() + displayFailedFrames.get()
                             if (total == 1L || total % 120L == 0L) {
                                 AppFileLogger.log(this@CameraAiTestActivity,"vulkan_video_flow",
-                                    "presented=${displayPresentedFrames.get()}; dropped=${displayDroppedFrames.get()}; failed=${displayFailedFrames.get()}; pending=${displayFrameSlot.hasPending}")
+                                    "presented=${displayPresentedFrames.get()}; dropped=${displayDroppedFrames.get()}; failed=${displayFailedFrames.get()}; pending=${displayFrameSlot.hasPending}; source_rotation=${frame.rotationDegrees}; presentation_rotation=$presentationRotation; frame=${frame.width}x${frame.height}")
                             }
                         } catch (error: Throwable) {
                             displayFailedFrames.incrementAndGet()
@@ -618,7 +619,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     )
                     AppFileLogger.log(this@CameraAiTestActivity, "cv_overlay_applied",
                         "seq=$receivedFrames;pts_ns=${result.frameTimestampNs};boxes=${overlayDetections.size};" +
-                            "tracks=${detections.size};rotation=${result.sourceRotationDegrees};" +
+                            "tracks=${detections.size};rotation=${result.sourceRotationDegrees};presentation_rotation=${presentationRotationDegrees(result.sourceRotationDegrees)};"
                             "frame=${result.sourceWidth}x${result.sourceHeight}")
                 }
                 val now = SystemClock.elapsedRealtime()
@@ -943,7 +944,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                 "phone_camera_frame_geometry",
                                 "image=${image.width}x${image.height}; crop=${crop.left},${crop.top},${crop.right},${crop.bottom}; " +
                                     "planes=${planes.size}; y_pixel_stride=${planes.getOrNull(0)?.pixelStride}; " +
-                                    "y_row_stride=${planes.getOrNull(0)?.rowStride}; rotation=${image.imageInfo.rotationDegrees}; " +
+                                    "y_row_stride=${planes.getOrNull(0)?.rowStride}; rotation=${image.imageInfo.rotationDegrees}; presentation_rotation=${presentationRotationDegrees(frame.rotationDegrees)}; target_rotation=$cameraAnalysisTargetRotationDegrees; surface_rotation=${currentVideoSurfaceRotationDegrees()}; " +
                                     "color_standard=${frame.colorStandard}; full_range=${frame.fullRange}; color_metadata=${frame.colorMetadataSource}"
                             )
                         }
@@ -1074,7 +1075,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private fun presentationRotationDegrees(sourceRotationDegrees: Int): Int {
         val isPhoneCamera = selectedVideoUri == null && cameraTimestampSource != "UVC_CALLBACK"
         return if (isPhoneCamera) {
-            normalizeVideoRotationDegrees(sourceRotationDegrees + cameraPresentationRotationOffsetDegrees())
+            resolveCameraPresentationRotationDegrees(sourceRotationDegrees, cameraAnalysisTargetRotationDegrees, currentVideoSurfaceRotationDegrees())
         } else {
             normalizeVideoRotationDegrees(sourceRotationDegrees)
         }
