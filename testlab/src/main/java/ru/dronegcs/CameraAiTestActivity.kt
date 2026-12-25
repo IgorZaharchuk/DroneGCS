@@ -1000,7 +1000,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     }
                     cameraModeDiagnostics = "Analysis=$actualAnalysisSize | AE FPS=$requestedFpsRange | rotation=$cameraDisplayRotationDegrees°"
                     AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_mode",
-                        "analysis=$actualAnalysisSize; ae_fps=$requestedFpsRange; timestamp_source=$cameraTimestampSource; sensor_orientation=$sensorOrientation; target_rotation=$targetRotationDegrees; surface_rotation=${currentVideoSurfaceRotationDegrees()}; presentation_offset=${cameraPresentationRotationOffsetDegrees()}; rotation=$cameraDisplayRotationDegrees")
+                        "analysis=$actualAnalysisSize; ae_fps=$requestedFpsRange; timestamp_source=$cameraTimestampSource; sensor_orientation=$sensorOrientation; target_rotation=$targetRotationDegrees; surface_rotation=${currentVideoSurfaceRotationDegrees()}; presentation_offset=${landscapePresentationRotationOffsetDegrees()}; rotation=$cameraDisplayRotationDegrees")
                     statusView.text = "Phone camera AI test — display disabled during Vulkan migration\nAnalysis=$actualAnalysisSize; AE FPS range=$requestedFpsRange."
                 } catch (error: Exception) {
                     AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_bind_failed", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
@@ -1046,8 +1046,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             provider.unbind(analysis)
             provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, analysis)
             cameraDisplayRotationDegrees = relativeCameraRotation(cameraSensorOrientation, landscapeVideoTargetRotationDegrees)
-            cameraModeDiagnostics = "Analysis=${analysis.resolutionInfo?.resolution} | landscapeTarget=${landscapeVideoTargetRotationDegrees}° | surface=${currentVideoSurfaceRotationDegrees()}° | presentationOffset=${cameraPresentationRotationOffsetDegrees()}°"
-            AppFileLogger.log(this, "phone_camera_rotation", "surface_rotation=$surfaceDisplayRotationDegrees; target_rotation=$landscapeVideoTargetRotationDegrees; presentation_offset=${cameraPresentationRotationOffsetDegrees()}; sensor_orientation=$cameraSensorOrientation; frame_rotation=$cameraDisplayRotationDegrees")
+            cameraModeDiagnostics = "Analysis=${analysis.resolutionInfo?.resolution} | landscapeTarget=${landscapeVideoTargetRotationDegrees}° | surface=${currentVideoSurfaceRotationDegrees()}° | presentationOffset=${landscapePresentationRotationOffsetDegrees()}°"
+            AppFileLogger.log(this, "phone_camera_rotation", "surface_rotation=$surfaceDisplayRotationDegrees; target_rotation=$landscapeVideoTargetRotationDegrees; presentation_offset=${landscapePresentationRotationOffsetDegrees()}; sensor_orientation=$cameraSensorOrientation; frame_rotation=$cameraDisplayRotationDegrees")
         } catch (error: Exception) {
             AppFileLogger.log(this, "phone_camera_rotation_failed", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
             statusView.text = "Camera rotation update failed: ${error.message}"
@@ -1075,14 +1075,13 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private fun currentVideoSurfaceRotationDegrees(): Int =
         videoSurfaceView?.display?.rotation?.let(::surfaceRotationDegrees) ?: landscapeVideoTargetRotationDegrees
 
-    private fun cameraPresentationRotationOffsetDegrees(): Int =
+    private fun landscapePresentationRotationOffsetDegrees(): Int =
         normalizeVideoRotationDegrees(landscapeVideoTargetRotationDegrees - currentVideoSurfaceRotationDegrees())
 
     /**
-     * CameraX rotationDegrees is relative to ImageAnalysis.targetRotation. The Vulkan
-     * SurfaceView can have a different display rotation during Fold/configuration
-     * transitions, so compensate only at the presentation boundary. AI receives
-     * the original ImageProxy rotation unchanged.
+     * Map every source from the retained landscape video coordinate system into
+     * the actual SurfaceView coordinates. This is presentation-only: the AI
+     * pipeline continues to consume the original source rotation.
      */
     private fun presentationRotationDegrees(sourceRotationDegrees: Int): Int =
         resolveLandscapePresentationRotationDegrees(
