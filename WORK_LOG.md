@@ -3440,3 +3440,18 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - CI: ожидает запуска; build/test пока не подтверждены.
 - Physical device: требуется повторная проверка video file, UVC и CameraX на Fold 7. До этого исправление не считается подтверждённым на устройстве.
 - PR #22 остаётся Draft; merge не выполнялся.
+
+
+## 2026-12-25 — shared live Vulkan presentation diagnostics
+
+### Implemented
+- Connected the existing source-diagnostics panel to the common Vulkan presentation drain, not only the UVC-specific diagnostics callback.
+- Video-file, CameraX and UVC frames now publish source type, pixel format, frame dimensions, source rotation, effective presentation rotation, presented/dropped/failed counters, and the native presentation result. When the native result contains swapchain/viewport geometry, that geometry is visible in the panel as well.
+- UI updates are throttled to at most once per second; frame presentation remains on its existing executor and the UI update is posted asynchronously.
+- The same native report continues to be written to the existing rate-limited `vulkan_video_flow` event and therefore the same diagnostic ZIP. No separate log or export was introduced.
+- No changes to presentation rotation math, viewport math, shader transforms, source buffers, AI scheduling/cadence, VisDrone, HTP, GMC or Rust tracking.
+
+### Validation status
+- Implemented on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` remains untouched.
+- Android CI/build: pending.
+- Physical Galaxy Z Fold 7 verification: pending. This change makes the native geometry report visible for file/CameraX/UVC; it does not claim that the squeezed/upside-down image is fixed.
