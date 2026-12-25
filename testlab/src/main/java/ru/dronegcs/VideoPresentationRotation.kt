@@ -1,6 +1,5 @@
 package ru.dronegcs
 
-import android.util.Size
 
 /**
  * Selects a landscape-only video target. When the physical display is portrait,
@@ -41,15 +40,20 @@ internal fun resolveSdrPresentationColorStandard(sourceStandard: Int, width: Int
 }
 
 /**
+ * Pure value type so maximum-resolution selection can be unit-tested on the JVM.
+ */
+internal data class CameraYuvOutputSize(val width: Int, val height: Int)
+
+/**
  * Select the largest advertised Camera2 YUV_420_888 output by pixel area.
  * The caller requests this exact size from CameraX with no resolution fallback.
  */
-internal fun selectMaximumYuv420OutputSize(sizes: Array<Size>): Size {
+internal fun selectMaximumYuv420OutputSize(sizes: Collection<CameraYuvOutputSize>): CameraYuvOutputSize {
     require(sizes.isNotEmpty()) { "Camera does not advertise a YUV_420_888 output size" }
     return sizes
         .filter { it.width > 0 && it.height > 0 }
         .maxWithOrNull(
-            compareBy<Size> { it.width.toLong() * it.height.toLong() }
+            compareBy<CameraYuvOutputSize> { it.width.toLong() * it.height.toLong() }
                 .thenBy { it.width }
                 .thenBy { it.height }
         ) ?: error("Camera does not advertise a valid YUV_420_888 output size")
