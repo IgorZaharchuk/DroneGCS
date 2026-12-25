@@ -1004,7 +1004,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 lastCaptureCount = captureFrameCount.get()
                 try {
                     analysis.targetRotation = targetRotation
-                    cameraDisplayRotationDegrees = relativeCameraRotation(cameraSensorOrientation, displayRotationDegrees)
+                    cameraDisplayRotationDegrees = relativeCameraRotation(cameraSensorOrientation, landscapeVideoTargetRotationDegrees)
                     provider.unbindAll()
                     provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, analysis)
                     val actualAnalysisSize = analysis.resolutionInfo?.resolution
