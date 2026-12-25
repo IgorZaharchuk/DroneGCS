@@ -94,6 +94,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private val displayPresentedFrames = java.util.concurrent.atomic.AtomicLong(0L)
     private val displayDroppedFrames = java.util.concurrent.atomic.AtomicLong(0L)
     private val displayFailedFrames = java.util.concurrent.atomic.AtomicLong(0L)
+    private val unsupportedDisplayColorLogged = AtomicBoolean(false)
     private var aiFrameSubscription: AutoCloseable? = null
     private var videoSurfaceView: SurfaceView? = null
     @Volatile private var activePresentationSurface: Surface? = null
@@ -464,6 +465,21 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                         try {
                             val planes = frame.planes
                             val presentationRotation = presentationRotationDegrees(frame.rotationDegrees)
+                            // The SDR display shader accepts only BT.601/BT.709.
+                            // Preserve original source color metadata for AI, but do not
+                            // discard an otherwise valid UVC frame when its descriptor
+                            // advertises an unsupported/unspecified matrix.
+                            val presentationColorStandard = resolveSdrPresentationColorStandard(
+                                frame.colorStandard, frame.width, frame.height,
+                            )
+                            if (presentationColorStandard != frame.colorStandard &&
+                                unsupportedDisplayColorLogged.compareAndSet(false, true)
+                            ) {
+                                AppFileLogger.log(this@CameraAiTestActivity, "video_display_color_fallback",
+                                    "source_standard=${frame.colorStandard}; presentation_standard=$presentationColorStandard; " +
+                                        "frame=${frame.width}x${frame.height}; metadata_source=${frame.colorMetadataSource}; " +
+                                        "policy=BT709_for_HD_BT601_for_SD; ai_metadata_unchanged", "WARN")
+                            }
                             val report = when (frame.pixelFormat) {
                                 PixelFormat.YUV_420_888 -> if (planes.size == 3) {
                                     val y = planes[0]
@@ -474,7 +490,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                         u.buffer,u.buffer.position(),u.buffer.limit(),u.rowStride,u.pixelStride,
                                         v.buffer,v.buffer.position(),v.buffer.limit(),v.rowStride,v.pixelStride,
                                         frame.width,frame.height,presentationRotation,
-                                        frame.colorStandard,frame.fullRange,
+                                        presentationColorStandard,frame.fullRange,
                                     )
                                 } else "FAIL | YUV420 frame must contain three planes"
                                 PixelFormat.YUYV -> if (planes.size == 1) {
