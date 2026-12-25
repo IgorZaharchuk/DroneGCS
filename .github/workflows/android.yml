@@ -1,8 +1,6 @@
-name: Android CI # temporary diagnostics build trigger
+name: Android CI
 
 on:
-  push:
-    branches: [feature/unified-vulkan-video]
   workflow_dispatch:
 
 permissions:
