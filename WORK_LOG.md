@@ -3265,6 +3265,6 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Не менялись USB capture, формат YUYV, AI cadence, GMC, YOLO, HTP, Rust tracker или Vulkan shader.
 
 ### Проверка
-- CI: pending для UVC color fallback.
+- CI: Android run #1623 (`51758838708`) queued for snapshot `0f79c90f45422459360ea029277b6e957c6d4e43`; it will run after earlier feature run #1620 completes. Feature workflow is restored to `workflow_dispatch` only and `main` to its original `main`-only push trigger.
 - Fold 7 physical USB display verification: pending.
 - Отдельная принудительная landscape правка остаётся в том же feature branch; PR #22 Draft, `main` не содержит application changes.
