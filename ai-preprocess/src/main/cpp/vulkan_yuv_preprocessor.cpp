@@ -3950,11 +3950,20 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
     const float surfaceWidth=static_cast<float>(r->presentationExtent.width);
     const float surfaceHeight=static_cast<float>(r->presentationExtent.height);
     const float surfaceAspect=surfaceWidth/surfaceHeight;
-    float viewportWidth=surfaceWidth,viewportHeight=surfaceHeight;
-    if(sourceAspect>surfaceAspect) viewportHeight=surfaceWidth/sourceAspect;
-    else viewportWidth=surfaceHeight*sourceAspect;
-    VkViewport viewport{(surfaceWidth-viewportWidth)*0.5f,(surfaceHeight-viewportHeight)*0.5f,
-        viewportWidth,viewportHeight,0.0f,1.0f};
+    // CENTER_CROP: preserve source aspect and fill the entire swapchain extent.
+    // The oversized viewport is clipped by the full-surface scissor, exactly like
+    // Android CENTER_CROP. The native viewport is also reported for overlay mapping.
+    const float cropScale=std::max(surfaceWidth/sourceWidth,surfaceHeight/sourceHeight);
+    const float viewportWidth=sourceWidth*cropScale;
+    const float viewportHeight=sourceHeight*cropScale;
+    const float viewportX=(surfaceWidth-viewportWidth)*0.5f;
+    const float viewportY=(surfaceHeight-viewportHeight)*0.5f;
+    const auto& viewportBounds=properties.limits.viewportBoundsRange;
+    if(viewportX<viewportBounds[0] || viewportY<viewportBounds[0] ||
+       viewportX+viewportWidth>viewportBounds[1] || viewportY+viewportHeight>viewportBounds[1]) {
+        return "FAIL | CENTER_CROP viewport exceeds Vulkan device viewport bounds";
+    }
+    VkViewport viewport{viewportX,viewportY,viewportWidth,viewportHeight,0.0f,1.0f};
     VkRect2D scissor{{0,0},r->presentationExtent};
     vkCmdSetViewport(frame.command,0,1,&viewport);
     vkCmdSetScissor(frame.command,0,1,&scissor);
@@ -4015,6 +4024,7 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
         << "; swapchain=" << r->presentationExtent.width << "x" << r->presentationExtent.height
         << "; viewport=" << viewportWidth << "x" << viewportHeight
         << "; viewport_origin=" << viewport.x << "," << viewport.y
+        << "; fit=CENTER_CROP"
         << "; source_aspect=" << sourceAspect
         << "; surface_aspect=" << surfaceAspect
         << "; current_transform=" << static_cast<uint32_t>(r->presentationCurrentTransform)
