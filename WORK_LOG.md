@@ -3563,3 +3563,8 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Unit tests добавлены, но пока не выполнены.
 - Galaxy Z Fold 7 физическая проверка максимального CameraX потока и high-resolution video не выполнялась.
 - `main` не изменялся; PR #22 остаётся Draft.
+
+
+### Follow-up test wiring
+- Выбор максимального CameraX размера вынесен на чистые Kotlin value-типы, чтобы unit tests не зависели от Android framework stubs.
+- Manual Android CI дополнен запуском `:testlab:testDebugUnitTest`; автоматические push/PR triggers не добавлялись.
