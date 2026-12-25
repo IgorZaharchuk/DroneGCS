@@ -1233,6 +1233,8 @@ private fun Double.formatOrNA(): String =
 
 /** Maps source-space detections onto the same aspect-fit viewport as Vulkan presentation. */
 private class DetectionOverlayView(context: Context) : View(context) {
+    private val appContext = context.applicationContext
+    private var lastGeometrySignature = ""
     private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.GREEN
         style = Paint.Style.STROKE
@@ -1271,6 +1273,13 @@ private class DetectionOverlayView(context: Context) : View(context) {
             else maxOf(width / frameWidth, height / frameHeight)
         val offsetX = (width - frameWidth * scale) / 2f
         val offsetY = (height - frameHeight * scale) / 2f
+        val signature = "view=${width}x${height};source=${sourceWidth}x${sourceHeight};rotation=${rotationDegrees};" +
+            "rotated=${frameWidth.toInt()}x${frameHeight.toInt()};fit_center_rect=${offsetX},${offsetY}," +
+            "${frameWidth * scale},${frameHeight * scale};scale=${scale}"
+        if (signature != lastGeometrySignature) {
+            lastGeometrySignature = signature
+            AppFileLogger.log(appContext, "video_overlay_geometry", signature)
+        }
 
         detections.forEach { detection ->
             val box = detection.box
