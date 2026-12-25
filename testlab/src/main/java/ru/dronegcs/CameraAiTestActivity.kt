@@ -1373,6 +1373,7 @@ private class DetectionOverlayView(context: Context) : View(context) {
     private var sourceWidth = 0
     private var sourceHeight = 0
     private var presentationGeometry: PresentationViewportGeometry? = null
+    private var lastOverlayStatsSignature = ""
 
     fun setDetections(detections: List<Detection>, sourceWidth: Int, sourceHeight: Int) {
         this.detections = detections
@@ -1384,16 +1385,45 @@ private class DetectionOverlayView(context: Context) : View(context) {
     fun setPresentationGeometry(geometry: PresentationViewportGeometry?) {
         if (presentationGeometry != geometry) {
             presentationGeometry = geometry
+            lastOverlayStatsSignature = ""
             invalidate()
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        lastOverlayStatsSignature = ""
+        recordOverlayDiagnostics("view_size_changed", 0)
+    }
+
+    private fun recordOverlayDiagnostics(reason: String, mappedCount: Int) {
+        val geometry = presentationGeometry
+        val signature = "reason=$reason;view=${width}x${height};source=${sourceWidth}x${sourceHeight};" +
+            "swapchain=${geometry?.swapchainWidth ?: 0}x${geometry?.swapchainHeight ?: 0};" +
+            "boxesReceived=${detections.size};boxesMapped=$mappedCount;boxesVisible=$mappedCount;" +
+            "boxesNotVisible=${(detections.size - mappedCount).coerceAtLeast(0)}"
+        if (signature != lastOverlayStatsSignature) {
+            lastOverlayStatsSignature = signature
+            AppFileLogger.log(appContext, "video_overlay_mapping", signature)
         }
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        if (sourceWidth <= 0 || sourceHeight <= 0 || width <= 0 || height <= 0) return
-        val geometry = presentationGeometry ?: return
+        if (sourceWidth <= 0 || sourceHeight <= 0 || width <= 0 || height <= 0) {
+            recordOverlayDiagnostics("invalid_view_or_source", 0)
+            return
+        }
+        val geometry = presentationGeometry
+        if (geometry == null) {
+            recordOverlayDiagnostics("presentation_geometry_missing", 0)
+            return
+        }
         if (geometry.sourceWidth != sourceWidth || geometry.sourceHeight != sourceHeight ||
-            geometry.swapchainWidth <= 0 || geometry.swapchainHeight <= 0) return
+            geometry.swapchainWidth <= 0 || geometry.swapchainHeight <= 0) {
+            recordOverlayDiagnostics("source_or_swapchain_geometry_mismatch", 0)
+            return
+        }
         val rotationDegrees = geometry.composedRotationDegrees
         val viewScaleX = width.toFloat() / geometry.swapchainWidth
         val viewScaleY = height.toFloat() / geometry.swapchainHeight
@@ -1406,6 +1436,7 @@ private class DetectionOverlayView(context: Context) : View(context) {
             AppFileLogger.log(appContext, "video_overlay_geometry", signature)
         }
 
+        var mappedCount = 0
         detections.forEach { detection ->
             val mapped = mapDetectionBoxToPresentationViewport(
                 box = detection.box,
@@ -1415,6 +1446,7 @@ private class DetectionOverlayView(context: Context) : View(context) {
                 viewWidth = width,
                 viewHeight = height,
             ) ?: return@forEach
+            mappedCount++
             val left = mapped.left
             val top = mapped.top
             val right = mapped.right
@@ -1435,5 +1467,6 @@ private class DetectionOverlayView(context: Context) : View(context) {
             canvas.drawRoundRect(badge, 5f, 5f, labelBackgroundPaint)
             canvas.drawText(label, badgeLeft + 5f, badgeTop + textHeight + 1f, labelPaint)
         }
+        recordOverlayDiagnostics("draw_complete", mappedCount)
     }
 }
