@@ -3607,3 +3607,10 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Implemented: corrected the two stale `DetectionOverlayView.setDetections` calls in `CameraAiTestActivity.kt` to match the current three-argument signature. No AI cadence, detector, tracker, Vulkan queue, or presentation geometry behavior changed.
 - CI passed: pending a new Android workflow run. Previous run #1692 passed the Vulkan queue guard, dataset audit, VisDrone packaging checks, resource mirroring, QAIRT/LiteRT staging, and Rust tracker tests; it then failed at `:testlab:compileDebugKotlin` on the two extra arguments.
 - Physical-device verified: not verified.
+
+
+## ARMv7 native compile fix — timestamp interval intersection (2026-12-26)
+
+- **Implemented:** Replaced the signed __int128 interval intersection in vulkan_yuv_preprocessor.cpp with overflow-safe branch arithmetic over non-negative durations. This preserves the timestamp overlap calculation while compiling on 32-bit ARM/armeabi-v7a; no queue, scheduling, GMC, YOLO, HTP, or fallback behavior changed.
+- **CI passed:** Pending a new Android workflow run. Previous run #1693 passed queue-contract and dataset checks, VisDrone packaging, resource mirroring, QAIRT/LiteRT staging, Rust tracker tests, and AI unit tests; native compilation then failed because NDK Clang does not support __int128 for the ARMv7 target.
+- **Physical-device verified:** Not verified; no new Fold 7 run was performed.
