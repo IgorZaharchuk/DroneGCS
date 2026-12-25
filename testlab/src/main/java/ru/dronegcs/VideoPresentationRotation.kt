@@ -15,19 +15,20 @@ internal fun resolveLandscapeVideoTargetRotationDegrees(
 }
 
 /**
- * Converts a source's upright rotation into the fixed landscape video coordinate
- * system, then into the current Surface display coordinates. Used by video and
- * its overlay only; AI preprocessing keeps the original source rotation.
+ * Rotates source pixels into the Activity's active landscape direction.
+ * The target is 90° (landscape-left) or 270° (landscape-right). This is used
+ * only for display and its overlay; AI keeps the original source rotation.
  */
 internal fun resolveLandscapePresentationRotationDegrees(
     sourceRotationDegrees: Int,
     landscapeTargetRotationDegrees: Int,
     surfaceDisplayRotationDegrees: Int,
 ): Int {
-    // The Activity is already locked to landscape. Applying the device's natural
-    // display rotation again rotates landscape frames sideways (90/270 degrees).
-    // Keep source/container rotation and apply only the requested 180° image flip.
-    return normalizeVideoRotationDegrees(sourceRotationDegrees + 180)
+    // The Activity is locked to SENSOR_LANDSCAPE. Match the selected landscape
+    // direction instead of adding a fixed 180° flip or subtracting Surface again.
+    val target = normalizeVideoRotationDegrees(landscapeTargetRotationDegrees)
+        .let { if (it == 90 || it == 270) it else 90 }
+    return normalizeVideoRotationDegrees(sourceRotationDegrees + target)
 }
 
 internal fun normalizeVideoRotationDegrees(rotationDegrees: Int): Int =
