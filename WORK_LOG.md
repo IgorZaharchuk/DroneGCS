@@ -3153,3 +3153,15 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Implemented in source on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` unchanged.
 - Source inspection confirms the native viewport and overlay both use dynamic aspect-fit geometry. Android build/CI for this follow-up is pending.
 - No Galaxy Z Fold 7 folded/unfolded physical verification is claimed.
+
+
+## 2026-12-25 — landscape home-screen scrolling
+
+### Implemented
+- The Test Lab home screen's outer Compose Column now uses a remembered vertical scroll state, so the complete screen can be scrolled in landscape and on the unfolded Fold display.
+- Replaced the nested same-axis LazyColumn used for the short USB-device list with a regular Column. This avoids placing a vertically scrolling lazy list inside the newly vertically scrolling parent and keeps all lower action buttons reachable.
+- No Activity orientation lock or video orientation behavior was changed by this UI fix.
+
+### Validation status
+- Source change committed on `feature/unified-vulkan-video`.
+- Android build/CI and physical-device verification are pending; no build pass is claimed.
