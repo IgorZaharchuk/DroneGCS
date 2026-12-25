@@ -3642,3 +3642,12 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Implemented: the video-file playback loop now refreshes the diagnostics panel at first published frame and then at most twice per second. It displays MediaCodec decoded/published frame counts, PTS, Vulkan presented/dropped/failed counters, and detector initialization stage before the first AI result. This is UI/observability-only; decoder format, PTS pacing, frame ownership, AI cadence, Vulkan queues, and no-fallback policy are unchanged.
 - CI passed: pending; Android workflow remains manual-only and was not triggered.
 - Physical-device verified: not verified. A short playback test and diagnostic ZIP are still required to identify why the file stream freezes.
+
+
+## Vulkan video presentation: keep SUBOPTIMAL frames visible (2026-12-26)
+
+- **Implemented:** The shared native video presenter no longer invalidates and destroys the swapchain when `vkAcquireNextImageKHR` or `vkQueuePresentKHR` reports `VK_SUBOPTIMAL_KHR`. A suboptimal acquire is still used for rendering; a suboptimal present is counted as a presented frame. Both states are exposed as `acquire_suboptimal` and `present_suboptimal` in the native `PRESENTED` report. Immediate recreation remains reserved for `VK_ERROR_OUT_OF_DATE_KHR`; surface-lost and other errors retain explicit handling.
+- **Overlay path:** Successful presentation now returns the geometry report, allowing the existing overlay path to update `PresentationViewportGeometry`. AI results continue to update detections independently; existing `cv_overlay_applied` and `video_overlay_geometry` diagnostics record boxes and mapped geometry.
+- **Scope:** Native shared presentation only. No changes to VisDrone, HTP, GMC, Rust tracker, AI cadence, compute queue separation, source adapters, or fallback policy. `main` is untouched; PR #22 remains Draft.
+- **CI passed:** Pending; no workflow run was started. Android/NDK compilation and native checks have not yet been run.
+- **Physical-device verified:** Not verified. A new Fold 7 test must confirm nonzero presented frames, live video, and visible boxes.
