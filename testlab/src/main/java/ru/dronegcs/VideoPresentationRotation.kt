@@ -1,5 +1,7 @@
 package ru.dronegcs
 
+import android.util.Size
+
 /**
  * Selects a landscape-only video target. When the physical display is portrait,
  * retain the last landscape direction (or default to landscape-left on startup).
@@ -36,4 +38,19 @@ internal fun normalizeVideoRotationDegrees(rotationDegrees: Int): Int =
 internal fun resolveSdrPresentationColorStandard(sourceStandard: Int, width: Int, height: Int): Int {
     if (sourceStandard == 0 || sourceStandard == 1) return sourceStandard
     return if (width >= 1280 || height >= 720) 1 else 0
+}
+
+/**
+ * Select the largest advertised Camera2 YUV_420_888 output by pixel area.
+ * The caller requests this exact size from CameraX with no resolution fallback.
+ */
+internal fun selectMaximumYuv420OutputSize(sizes: Array<Size>): Size {
+    require(sizes.isNotEmpty()) { "Camera does not advertise a YUV_420_888 output size" }
+    return sizes
+        .filter { it.width > 0 && it.height > 0 }
+        .maxWithOrNull(
+            compareBy<Size> { it.width.toLong() * it.height.toLong() }
+                .thenBy { it.width }
+                .thenBy { it.height }
+        ) ?: error("Camera does not advertise a valid YUV_420_888 output size")
 }
