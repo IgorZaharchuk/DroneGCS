@@ -84,6 +84,7 @@ if (qnnLibsDir != null) {
 tasks.named("preBuild") { dependsOn(":app:buildProductionUltralyticsTracker") }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     // Test-only diagnostics and live video inputs are packaged only in the Test Lab APK.
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.fragment:fragment-ktx:1.8.9")
