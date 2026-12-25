@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""Guard the mandatory DroneGCS Vulkan compute-queue contract."""
+
+from pathlib import Path
+import sys
+
+SOURCE = Path("ai-preprocess/src/main/cpp/vulkan_yuv_preprocessor.cpp")
+source = SOURCE.read_text(encoding="utf-8")
+
+required = {
+    "queue family 0 is mandatory": "r->queueFamily=0;",
+    "family 0 must expose two compute queues": "q[0].queueCount<2",
+    "family 0 must support compute": "(q[0].queueFlags&VK_QUEUE_COMPUTE_BIT)==0",
+    "GMC receives queue 0": "vkGetDeviceQueue(r->device,r->queueFamily,0,&r->queue);",
+    "YOLO receives queue 1": "vkGetDeviceQueue(r->device,r->queueFamily,1,&r->preprocessQueue);",
+    "YOLO submits only to queue 1": "vkQueueSubmit(r->preprocessQueue,1,&submit,fence);",
+    "GMC submits only to queue 0": "vkQueueSubmit(r->queue,1,&submit,r->gmcFence);",
+    "distinct queue handles are checked": "r->queue==r->preprocessQueue",
+    "presentation prefers family-0 queue 2": "addPresentationCandidate(r->queueFamily,2u)",
+    "available queue count is diagnosed": "family0AvailableQueueCount",
+}
+
+missing = [label for label, token in required.items() if token not in source]
+forbidden = {
+    "preprocess queue must never alias GMC queue": "r->preprocessQueue=r->queue",
+    "no conditional shared-queue submit": "slot?r->preprocessQueue:r->queue",
+    "no queue-index fallback in diagnostics": 'yoloQueueIndex=" << (r->queueCount>1?1:0)',
+    "no shared-queue separation status": 'gmcYoloSeparateVkQueues=" << (r->queueCount>1?"yes":"no")',
+}
+present = [label for label, token in forbidden.items() if token in source]
+
+if missing or present:
+    for label in missing:
+        print(f"FAIL: missing invariant: {label}", file=sys.stderr)
+    for label in present:
+        print(f"FAIL: forbidden fallback: {label}", file=sys.stderr)
+    raise SystemExit(1)
+
+print("PASS: family 0 queue 0=GMC; family 0 queue 1=YOLO; no shared compute-queue fallback")
+print("PASS: family 0 queue 2 is preferred for presentation when available")
