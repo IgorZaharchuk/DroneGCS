@@ -2732,7 +2732,7 @@ std::string initializeFastRpcHtpSession(
 
     gReducedCopySession = std::move(session);
     return "PASS | persistentHtpSession=ready; nonCpuFullyAccelerated=yes; htpPerformanceMode=BURST; vtcmSizeMb=" +
-        vtcmLabel + "; "; inputType=" +
+        vtcmLabel + "; inputType=" +
         gReducedCopySession->inputType + "; outputType=" + gReducedCopySession->outputType +
         "; p3Enabled=" + (includeP3 ? "yes" : "no") +
         (includeP3 ? "; p3OutputType=" + gReducedCopySession->p3OutputType +
