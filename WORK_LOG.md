@@ -3337,3 +3337,11 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Implemented in source on `feature/unified-vulkan-video`.
 - Android compile/CI not yet run; CameraX API compatibility and exact stream negotiation still require build validation.
 - Galaxy Z Fold 7 runtime verification is pending. No device-level 1920×1080 result is claimed.
+
+
+## 2026-12-25 — CameraX Full HD selector compile correction
+
+### Validation
+- Android CI run #1636 reached `:testlab:compileReleaseKotlin` and failed on the initial AspectRatioStrategy constructor/constants.
+- Corrected the selector to the CameraX 1.5 API: `AspectRatioStrategy(RATIO_16_9, FALLBACK_RULE_AUTO)`; the independent resolution strategy remains exact 1920×1080 with no resolution fallback.
+- No APK was produced by run #1636. The corrected source is awaiting a fresh Android CI build.
