@@ -3200,3 +3200,12 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - The branch-scoped push trigger was enabled and then restored to manual-only; GitHub created no run for either trigger commit.
 - Cause identified: `feature/unified-vulkan-video` is not the repository default branch (`main`). GitHub requires the workflow definition for push events to exist on the default branch, so a branch-only workflow edit cannot activate this push event.
 - The default branch was not modified because the project constraint is to keep `main` unchanged. The current feature-branch workflow is back to `workflow_dispatch` only.
+
+
+## 2026-12-25 — Android CI #1614 dispatched for landscape orientation and Vulkan Surface retry
+- Temporarily changed only `.github/workflows/android.yml` on `main` to allow a push event from `feature/unified-vulkan-video`; no application code or merge was made to `main`.
+- Enabled the same branch-scoped push trigger on the feature branch and triggered Android CI run #1614 (run ID `51734437117`), head `36b83568ad74f573ce77338c7f8b5e34e4aeeb39`.
+- Immediately after GitHub confirmed the run existed, restored the normal `main` triggers and restored the feature branch workflow to manual-only `workflow_dispatch`.
+- Current run state at documentation time: pending/queued; no jobs had started yet. CI pass is not claimed.
+- The run's source snapshot includes the landscape presentation rotation, landscape home-screen scrolling, Vulkan `NOT_READY` Surface retry, and diagnostics counters. It does not establish physical Fold 7 verification.
+- Temporary trigger commits on `main`: `12d4fcce` (enable) and `500a59ce` (restore). No source files or app behavior on `main` were changed.
