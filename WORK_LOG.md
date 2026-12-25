@@ -3129,3 +3129,14 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 ### Validation
 - Source changes only. Android/NDK build, unit tests and CI have not yet been run for this orientation update.
 - No physical Galaxy Z Fold 7 verification has been performed. Vulkan viewport placement/orientation still requires visual confirmation; the existing presentation viewport remains centered FIT_CENTER and is not changed by this metadata fix.
+
+
+## 2026-12-25 — Android CI #1606 for video orientation and prepared-frame fixes
+### Validation passed
+- Android CI run #1606 completed successfully for source snapshot `937e73228659b90883651b6b0d1ec2eca9fa5507`. Its application/source tree is the same as commit `8ffd029eb13f6ab2056f12809f1e7c85dc95c914`; the only temporary difference was enabling a branch-scoped push trigger to start the workflow.
+- Passed: Python tooling validation and 41 Python tests; Rust tracker tests; AI core, preprocessing and YOLO unit tests; Production and Test Lab Release APK builds; native compile-command checks; Qualcomm HTP library packaging checks; Production/Test Lab tracker-binary parity checks.
+- Artifacts uploaded: `DroneGCS-LiteRT-QNN-release`, `DroneGCS-Test-Lab-release`, and `DroneGCS-native-compile-commands`.
+- The workflow was restored immediately after dispatch to manual-only `workflow_dispatch`; current branch head retains that manual-only configuration.
+### Not verified
+- No physical Galaxy Z Fold 7 test has been performed. Video-file rotation, viewport placement, USB presentation, detection overlay rendering and runtime stability remain unverified on hardware.
+- CI success confirms compilation/tests and packaging only; it does not establish that the video orientation/position issue is visually fixed on device.
