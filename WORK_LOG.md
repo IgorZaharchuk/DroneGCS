@@ -3247,3 +3247,24 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - CI: Android run #1620 (`51757875435`) запущен на snapshot `f7258e22a09bbc3bf1fed38989f630f9a90c385a`; на момент записи выполняется. После постановки run workflow восстановлен к `workflow_dispatch` only на feature branch и исходному `main`-only push trigger на `main`.
 - Физическая проверка на Galaxy Z Fold 7: pending. Требуется проверить, что экран остаётся landscape при повороте телефона в portrait в режиме USB, CameraX и файла, а после выхода из видеорежима предыдущий экран снова управляет ориентацией.
 - PR #22 остаётся Draft и не слит; `main` не изменялся.
+
+
+## 2026-12-25 — UVC YUYV display color-metadata fallback
+
+### Найденная причина в коде
+- UVC callback публикует кадры YUYV в `sharedVideoFrameRouter`; CameraAiTestActivity подписан на тот же router и отправляет `PixelFormat.YUYV` в `presentYuyvFrame`. Значит, путь передачи кадров в UI существует.
+- Native `presentVideoFrame` принимает для SDR shader только `colorStandard=0` (BT.601) или `1` (BT.709), а при значении `2` (`VideoColorMetadata.UNSUPPORTED`) возвращает `FAIL | Invalid video dimensions or color metadata` до Vulkan draw/present.
+- UVC descriptor parser намеренно может выдавать `UNSUPPORTED` для неизвестных matrix/primaries/transfer. До исправления это могло оставлять чёрный экран при исправном USB capture и растущих frame counters. Точный фактический descriptor Fold 7 ещё не подтверждён пользовательским ZIP; добавлен runtime лог для подтверждения.
+
+### Реализация
+- Для отображения только добавлено нормализующее SDR-правило: сохранять BT.601/BT.709, неизвестный/unsupported стандарт отображать как BT.709 для HD (>=1280x720) и BT.601 для SD.
+- Исходные `frame.colorStandard`, `fullRange` и `colorMetadataSource` не меняются и продолжают передаваться AI-конвейеру без подмены.
+- Добавлен одноразовый лог `video_display_color_fallback` с исходным стандартом, выбранным стандартом и источником метаданных.
+- `vulkan_video_flow` теперь включает формат, frame-slot counters и исходный/выбранный color standard, чтобы отделить проблему маршрутизации от ошибки Vulkan presentation.
+- Добавлены unit tests для passthrough поддерживаемых стандартов и HD/SD fallback.
+- Не менялись USB capture, формат YUYV, AI cadence, GMC, YOLO, HTP, Rust tracker или Vulkan shader.
+
+### Проверка
+- CI: pending для UVC color fallback.
+- Fold 7 physical USB display verification: pending.
+- Отдельная принудительная landscape правка остаётся в том же feature branch; PR #22 Draft, `main` не содержит application changes.
