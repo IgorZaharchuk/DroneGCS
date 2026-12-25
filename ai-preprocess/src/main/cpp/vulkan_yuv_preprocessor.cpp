@@ -2995,39 +2995,6 @@ std::string sampleP3Features(JNIEnv* env, jfloatArray pointsArray, jfloatArray f
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInitReducedCopyHtpSession(
-    JNIEnv* env, jobject, jstring modelPath, jstring nativeLibraryDir,
-    jint inputSize, jint vtcmSizeMb) {
-    if (!modelPath || !nativeLibraryDir) return env->NewStringUTF("FAIL | Missing model or native library path");
-    const char* model = env->GetStringUTFChars(modelPath, nullptr);
-    const char* libs = env->GetStringUTFChars(nativeLibraryDir, nullptr);
-    if (!model || !libs) {
-        if (model) env->ReleaseStringUTFChars(modelPath, model);
-        if (libs) env->ReleaseStringUTFChars(nativeLibraryDir, libs);
-        return env->NewStringUTF("FAIL | Unable to read model or native library path");
-    }
-    std::string report;
-#if DRONEGCS_HAS_LITERT_CPP
-    const auto started = std::chrono::steady_clock::now();
-    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
-    std::lock_guard<std::mutex> htpLock(gHtpMutex);
-    {
-        std::lock_guard<std::mutex> lock(gMutex);
-        report = initializeReducedCopyHtpSession(model, libs, inputSize, vtcmSizeMb, false);
-    }
-    if (report.rfind("PASS | ", 0) == 0) {
-        report += "; initMs=" + std::to_string(std::chrono::duration<double, std::milli>(
-            std::chrono::steady_clock::now() - started).count());
-    }
-#else
-    report = "UNSUPPORTED | LiteRT C++ SDK was not staged for this build";
-#endif
-    env->ReleaseStringUTFChars(modelPath, model);
-    env->ReleaseStringUTFChars(nativeLibraryDir, libs);
-    return env->NewStringUTF(report.c_str());
-}
-
-extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInitFastRpcReducedCopyHtpSessionWithP3(
     JNIEnv* env, jobject, jstring modelPath, jstring nativeLibraryDir,
     jint inputSize, jint vtcmSizeMb) {
