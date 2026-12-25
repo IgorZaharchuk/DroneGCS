@@ -4,6 +4,17 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class VideoPresentationRotationTest {
+    @Test fun preservesSupportedPresentationColorStandards() {
+        assertEquals(0, resolveSdrPresentationColorStandard(0, 1920, 1080))
+        assertEquals(1, resolveSdrPresentationColorStandard(1, 640, 480))
+    }
+
+    @Test fun fallsBackToBt709ForHdAndBt601ForSdWhenSourceColorIsUnsupported() {
+        assertEquals(1, resolveSdrPresentationColorStandard(2, 1920, 1080))
+        assertEquals(0, resolveSdrPresentationColorStandard(2, 640, 480))
+        assertEquals(1, resolveSdrPresentationColorStandard(99, 1280, 720))
+    }
+
     @Test fun defaultsToLandscapeLeftWhenStartedInPortrait() {
         assertEquals(90, resolveLandscapeVideoTargetRotationDegrees(0, 0))
         assertEquals(90, resolveLandscapeVideoTargetRotationDegrees(180, 0))
