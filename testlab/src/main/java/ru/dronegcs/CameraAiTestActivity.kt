@@ -953,10 +953,10 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                         if (selected == 1L || progressNowMs - lastUiProgressAtMs >= 500L) {
                             lastUiProgressAtMs = progressNowMs
                             val progressText =
-                                "Video file · MediaCodec → Vulkan\\n" +
-                                "Decode: ${source.decodedFrames} frames | selected: $selected | published: $submitted\\n" +
-                                "Vulkan: presented=${displayPresentedFrames.get()} | dropped=${displayDroppedFrames.get()} | failed=${displayFailedFrames.get()}\\n" +
-                                "AI: ${if (detectorReady) "ready" else detectorInitializationStage} | results=$receivedFrames\\n" +
+                                "Video file · MediaCodec → Vulkan\n" +
+                                "Decode: ${source.decodedFrames} frames | selected: $selected | published: $submitted\n" +
+                                "Vulkan: presented=${displayPresentedFrames.get()} | dropped=${displayDroppedFrames.get()} | failed=${displayFailedFrames.get()}\n" +
+                                "AI: ${if (detectorReady) "ready" else detectorInitializationStage} | results=$receivedFrames\n" +
                                 "Frame: ${frame.width}×${frame.height} | PTS=${ptsNs / 1_000_000L} ms"
                             runOnUiThread {
                                 if (::statusView.isInitialized && !isFinishing && !isDestroyed && receivedFrames == 0L) {
@@ -966,9 +966,9 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                             runOnUiThread {
                                 if (::sourceStatusView.isInitialized && !isFinishing && !isDestroyed) {
                                     sourceStatusView.text =
-                                        "Source: VIDEO_PTS · YUV_420_888\\n" +
-                                        "Decoded=${source.decodedFrames} · published=$submitted · stale=$stale\\n" +
-                                        "Vulkan presented=${displayPresentedFrames.get()} · dropped=${displayDroppedFrames.get()} · failed=${displayFailedFrames.get()}\\n" +
+                                        "Source: VIDEO_PTS · YUV_420_888\n" +
+                                        "Decoded=${source.decodedFrames} · published=$submitted · stale=$stale\n" +
+                                        "Vulkan presented=${displayPresentedFrames.get()} · dropped=${displayDroppedFrames.get()} · failed=${displayFailedFrames.get()}\n" +
                                         "AI init: $detectorInitializationStage"
                                 }
                             }
