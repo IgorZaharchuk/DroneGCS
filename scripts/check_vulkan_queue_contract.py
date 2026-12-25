@@ -28,6 +28,11 @@ required = {
     "surface transform is composed with shader rotation": "rotationDegrees+surfaceTransformDegrees",
     "viewport uses composed display rotation": "composedDisplayRotationDegrees==90 || composedDisplayRotationDegrees==270",
     "unsupported surface transforms fail explicitly": "Unsupported Vulkan surface transform for video presentation",
+    "video uses aspect-preserving CENTER_CROP": "const float cropScale=std::max(surfaceWidth/sourceWidth,surfaceHeight/sourceHeight);",
+    "CENTER_CROP viewport is centered": "const float viewportX=(surfaceWidth-viewportWidth)*0.5f;",
+    "CENTER_CROP is clipped to the swapchain extent": "VkRect2D scissor{{0,0},r->presentationExtent};",
+    "CENTER_CROP viewport bounds are validated": "CENTER_CROP viewport exceeds Vulkan device viewport bounds",
+    "native report exposes exact viewport for overlay": '"; fit=CENTER_CROP'
 }
 
 missing = [label for label, token in required.items() if token not in source]
