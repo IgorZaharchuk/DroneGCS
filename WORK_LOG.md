@@ -3398,7 +3398,7 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 
 ### Additional audit — managed TensorBuffer qualification
 - Removed the dormant managed YUV420 qualification entry point that converted YUV with the old CPU/NEON implementation before HTP.
-- The managed Vulkan YUV420 qualification entry point now accepts only route 1: Vulkan preprocessing followed by exactly one tensor copy into the managed FastRPC buffer. Staging-copy and NEON-copy variants are rejected.
+- The managed Vulkan YUV420 qualification entry point now accepts only route 1: Vulkan preprocessing followed by exactly one tensor copy. Staging-copy and NEON-copy variants are rejected. This is a separate qualification API; production inference uses the strict FastRPC-only session.
 - The active VisDrone production path remains the prepared Vulkan slot → one FastRPC copy → HTP path.
 
 - The native YOLO score-reducer is used by YoloDecoder; it was restored after tracing that call site. The VisDrone profile now requires native score reduction and fails explicitly rather than switching to Kotlin score scanning when the native reducer is unavailable.
@@ -3407,7 +3407,7 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 ### Strict VisDrone output decoding
 - Added `LetterboxTransform` as geometry-only metadata; removed CPU RGB letterbox/pixel conversion remains deleted.
 - Restored the native score-reduction kernel required by the active YoloDecoder call site.
-- Set `requireNativeScoreReduction=true` in the VisDrone profile. Unsupported output layout or native reducer failure now raises an explicit error instead of entering the Kotlin score-scanning branch.
+- The VisDrone profile uses the default strict native score-reduction policy. Unsupported output layout or native reducer failure raises an explicit error instead of entering the Kotlin score-scanning branch.
 - Generic decoder configurations remain available for isolated tests; the active VisDrone production profile is strict.
 
 - Made native score reduction the default for `YoloDecoderConfig`; generic Kotlin score scanning is now an explicit opt-in used only by generic decoder unit tests. The VisDrone production profile explicitly keeps strict native mode.
@@ -3419,3 +3419,5 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - The native HTP session constructor is now FastRPC-only internally: it requires FastRPC support, explicitly allocates a FastRPC TensorBuffer, verifies the returned type, and obtains only the FastRPC handle. The former automatic FastRPC/DMA-BUF selection has been removed from the persistent inference session.
 
 - Updated the native compile-command audit to expect only active Vulkan translation units and the required native YOLO score reducer; the deleted legacy `yuv_preprocessor.cpp` is no longer required by CI.
+
+- The restored NEON score reducer is the required native post-HTP candidate-score reduction stage for the active VisDrone output contract; it is not a fallback for Vulkan preprocessing, HTP inference, or GMC. Production decoding fails if that native stage is unavailable.
