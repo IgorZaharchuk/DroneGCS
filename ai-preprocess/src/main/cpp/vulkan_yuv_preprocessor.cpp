@@ -91,7 +91,7 @@ struct PresentationImageResources {
     VkCommandBuffer command=VK_NULL_HANDLE;
     VkSemaphore renderFinished=VK_NULL_HANDLE;
 };
-struct PresentationQueueCandidate { uint32_t family=0; VkQueue queue=VK_NULL_HANDLE; };
+struct PresentationQueueCandidate { uint32_t family=0; uint32_t index=0; VkQueue queue=VK_NULL_HANDLE; };
 struct Runtime;
 void destroyPresentationFrameResources(Runtime* r);
 struct Runtime {
@@ -108,6 +108,7 @@ struct Runtime {
     VkQueue preprocessQueue=VK_NULL_HANDLE; // queue 1 when exposed: independent YOLO tensor preprocessing
     VkQueue presentationQueue=VK_NULL_HANDLE;
     uint32_t presentationQueueFamily=UINT32_MAX;
+    uint32_t presentationQueueIndex=UINT32_MAX;
     std::vector<PresentationQueueCandidate> presentationQueueCandidates;
     // Presentation has independent command/swapchain ownership. These locks are deliberately
     // narrower than gMutex so frame submission does not wait behind HTP/GMC host work.
@@ -619,6 +620,7 @@ void destroyPresentation(Runtime* r) {
     r->presentationFormat=VK_FORMAT_UNDEFINED;
     r->presentationExtent={};
     r->presentationQueueFamily=UINT32_MAX;
+    r->presentationQueueIndex=UINT32_MAX;
     r->presentationQueue=VK_NULL_HANDLE;
     r->presentationRequestedWidth=0;
     r->presentationRequestedHeight=0;
@@ -641,6 +643,7 @@ bool createPresentationSwapchain(Runtime* r,uint32_t requestedWidth,uint32_t req
         if(supported) {
             r->presentationQueue=candidate.queue;
             r->presentationQueueFamily=candidate.family;
+            r->presentationQueueIndex=candidate.index;
             foundPresentQueue=true;
             break; // candidates are ordered with the compute family first
         }
@@ -977,22 +980,21 @@ bool init(Runtime* r) {
             }
             if(!hasSurfacePresentGraphics) continue;
         }
-        // Keep compute/GMC on a COMPUTE+GRAPHICS family. If a Surface is
-        // already available, only consider devices with at least one graphics
-        // family that can actually present to that exact Android Surface.
-        for(uint32_t i=0;i<qc;i++) if(q[i].queueCount &&
-            (q[i].queueFlags&VK_QUEUE_COMPUTE_BIT) &&
-            (q[i].queueFlags&VK_QUEUE_GRAPHICS_BIT)){
-            r->physical=d; r->queueFamily=i;
-            r->queueCount=std::min(2u,q[i].queueCount);
-            break;
-        }
-        if(r->physical) break;
+        // DroneGCS requires two independent compute queues from queue family 0:
+        // index 0 is GMC and index 1 is YOLO preprocessing. A third queue is
+        // reserved for presentation when family 0 exposes it. Never select a
+        // different family or collapse the two compute stages onto one queue.
+        if(qc==0 || q[0].queueCount<2 ||
+           (q[0].queueFlags&VK_QUEUE_COMPUTE_BIT)==0) continue;
+        r->physical=d;
+        r->queueFamily=0;
+        r->queueCount=q[0].queueCount>=3 ? 3u : 2u;
+        break;
     }
     if(!r->physical){
         r->error=r->presentationSurface
-            ? "No Vulkan physical device has COMPUTE+GRAPHICS and a Surface-present-capable GRAPHICS family with VK_KHR_swapchain"
-            : "No Vulkan queue supporting COMPUTE+GRAPHICS with VK_KHR_swapchain";
+            ? "Vulkan queue-family contract failed: family 0 must expose at least two COMPUTE queues, and a GRAPHICS family must present to the Android Surface"
+            : "Vulkan queue-family contract failed: family 0 must expose at least two COMPUTE queues";
         return false;
     }
     vkGetPhysicalDeviceMemoryProperties(r->physical,&r->memory);
@@ -1034,21 +1036,30 @@ bool init(Runtime* r) {
     vr=vkCreateDevice(r->physical,&di,nullptr,&r->device);
     if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDevice",vr);return false;}
     vkGetDeviceQueue(r->device,r->queueFamily,0,&r->queue);
-    r->preprocessQueue=r->queue;
-    if(r->queueCount>1) vkGetDeviceQueue(r->device,r->queueFamily,1,&r->preprocessQueue);
-    // Queue 0 owns temporal GMC; queue 1 is reserved for independent YOLO
-    // preprocessing when the physical device exposes a second queue. Presentation
-    // candidates use queue 0 so they never consume the dedicated preprocessing queue.
-    r->presentationQueueCandidates.clear();
-    for(size_t i=0;i<requestedFamilies.size();i++) {
-        const uint32_t family=requestedFamilies[i];
-        const uint32_t queueIndex=0u;
-        VkQueue candidateQueue=VK_NULL_HANDLE;
-        vkGetDeviceQueue(r->device,family,queueIndex,&candidateQueue);
-        if(candidateQueue) r->presentationQueueCandidates.push_back({family,candidateQueue});
+    vkGetDeviceQueue(r->device,r->queueFamily,1,&r->preprocessQueue);
+    if(!r->queue || !r->preprocessQueue || r->queue==r->preprocessQueue) {
+        r->error="Vulkan queue-family contract failed: family 0 did not create two distinct compute queue handles";
+        return false;
     }
+    // Prefer a third queue from family 0 for presentation. If it is unavailable,
+    // prefer another graphics/present family; only then may presentation share
+    // queue 0. GMC and YOLO never share a queue under any circumstance.
+    r->presentationQueueCandidates.clear();
+    auto addPresentationCandidate=[&](uint32_t family,uint32_t index) {
+        VkQueue candidateQueue=VK_NULL_HANDLE;
+        vkGetDeviceQueue(r->device,family,index,&candidateQueue);
+        if(candidateQueue) r->presentationQueueCandidates.push_back({family,index,candidateQueue});
+    };
+    if(r->queueCount>=3 &&
+       (familyProperties[r->queueFamily].queueFlags&VK_QUEUE_GRAPHICS_BIT))
+        addPresentationCandidate(r->queueFamily,2u);
+    for(size_t i=1;i<requestedFamilies.size();i++)
+        addPresentationCandidate(requestedFamilies[i],0u);
+    if(familyProperties[r->queueFamily].queueFlags&VK_QUEUE_GRAPHICS_BIT)
+        addPresentationCandidate(r->queueFamily,0u);
     r->presentationQueue=r->queue;
     r->presentationQueueFamily=r->queueFamily;
+    r->presentationQueueIndex=0;
     VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pi.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT; pi.queueFamilyIndex=r->queueFamily;
     vr=vkCreateCommandPool(r->device,&pi,nullptr,&r->commandPool);
@@ -1873,8 +1884,7 @@ bool dispatchResources(Runtime* r,Buffer& input,Buffer& output,VkDescriptorSet d
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO}; submit.commandBufferCount=1; submit.pCommandBuffers=&command;
     {
         std::lock_guard<std::mutex> queueLock(r->queueSubmitMutex);
-        VkQueue submitQueue=slot?r->preprocessQueue:r->queue;
-        vr=vkQueueSubmit(submitQueue,1,&submit,fence);
+        vr=vkQueueSubmit(r->preprocessQueue,1,&submit,fence);
     }
     if(vr!=VK_SUCCESS){
         error=vkError("vkQueueSubmit(preprocess)",vr);
@@ -3510,9 +3520,10 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
     std::ostringstream trace;
     trace.setf(std::ios::fixed); trace.precision(3);
     trace << r->lastGmcGpuTimings
-          << ";computeQueueCount=" << r->queueCount
-          << ";gmcQueueIndex=0;yoloQueueIndex=" << (r->queueCount>1?1:0)
-          << ";gmcYoloSeparateVkQueues=" << (r->queueCount>1?"yes":"no")
+          << ";computeQueueCount=2"
+          << ";computeQueueFamily=" << r->queueFamily
+          << ";gmcQueueIndex=0;yoloQueueIndex=1"
+          << ";gmcYoloSeparateVkQueues=yes"
           << ";gmcGpuIntervalMs=" << gmcMs
           << ";yoloGpuIntervalMs=" << yoloMs
           << ";gmcYoloGpuOverlapMs=" << overlapMs
@@ -3627,6 +3638,8 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAttachPresentationSur
             " | computeQueueFamily="+std::to_string(r->queueFamily)+
             " | presentationQueueFamily="+std::to_string(r->presentationQueueFamily)+
             " | queueCount="+std::to_string(r->queueCount)+
+            " | gmcQueueIndex=0 | yoloQueueIndex=1 | presentationQueueFamily="+std::to_string(r->presentationQueueFamily)+
+            " | presentationQueueIndex="+std::to_string(r->presentationQueueIndex)+
             " | surfaceAwarePhysicalSelection="+(r->physicalDeviceSelectedWithSurface?"yes":"no")+
             " | sameProductionVkDevice=yes | surfaceReused=yes | framePresentation=video-draw-path-ready";
         return env->NewStringUTF(report.c_str());
@@ -3660,6 +3673,8 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAttachPresentationSur
         " | computeQueueFamily="+std::to_string(r->queueFamily)+
         " | presentationQueueFamily="+std::to_string(r->presentationQueueFamily)+
         " | queueCount="+std::to_string(r->queueCount)+
+        " | gmcQueueIndex=0 | yoloQueueIndex=1 | presentationQueueFamily="+std::to_string(r->presentationQueueFamily)+
+        " | presentationQueueIndex="+std::to_string(r->presentationQueueIndex)+
         " | surfaceAwarePhysicalSelection="+(r->physicalDeviceSelectedWithSurface?"yes":"no")+
         " | sameProductionVkDevice=yes | framePresentation=video-draw-path-ready";
     return env->NewStringUTF(report.c_str());
