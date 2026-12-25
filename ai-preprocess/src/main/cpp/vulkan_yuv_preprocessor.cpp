@@ -3975,7 +3975,15 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
         r->presentationImageAvailable,VK_NULL_HANDLE,&imageIndex);
     if(vr==VK_NOT_READY || vr==VK_TIMEOUT) return "DROPPED | No swapchain image immediately available";
     if(vr==VK_ERROR_OUT_OF_DATE_KHR) {
-        invalidatePresentationSwapchain(r); return "RECREATE_REQUIRED | Swapchain is out of date";
+        std::ostringstream report;
+        report << "RECREATE_REQUIRED | " << vkError("vkAcquireNextImageKHR(video)",vr)
+            << "; swapchain=" << r->presentationExtent.width << "x" << r->presentationExtent.height
+            << "; android_window=" << ANativeWindow_getWidth(r->presentationWindow) << "x"
+            << ANativeWindow_getHeight(r->presentationWindow)
+            << "; requested=" << r->presentationRequestedWidth << "x" << r->presentationRequestedHeight
+            << "; current_transform=" << static_cast<uint32_t>(r->presentationCurrentTransform);
+        invalidatePresentationSwapchain(r);
+        return report.str();
     }
     if(vr==VK_ERROR_SURFACE_LOST_KHR) {
         if(recreatePresentationSurface(r))
@@ -4097,8 +4105,16 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
     // on every frame merely because Android reports a non-ideal extent/transform.
     // Only OUT_OF_DATE requires immediate swapchain recreation.
     if(vr==VK_ERROR_OUT_OF_DATE_KHR) {
+        std::ostringstream report;
+        report << "RECREATE_REQUIRED | " << vkError("vkQueuePresentKHR(video)",vr)
+            << "; swapchain=" << r->presentationExtent.width << "x" << r->presentationExtent.height
+            << "; android_window=" << ANativeWindow_getWidth(r->presentationWindow) << "x"
+            << ANativeWindow_getHeight(r->presentationWindow)
+            << "; requested=" << r->presentationRequestedWidth << "x" << r->presentationRequestedHeight
+            << "; current_transform=" << static_cast<uint32_t>(r->presentationCurrentTransform)
+            << "; image_index=" << imageIndex;
         invalidatePresentationSwapchain(r);
-        return "RECREATE_REQUIRED | vkQueuePresentKHR returned VK_ERROR_OUT_OF_DATE_KHR";
+        return report.str();
     }
     if(vr==VK_ERROR_SURFACE_LOST_KHR) {
         if(recreatePresentationSurface(r))
