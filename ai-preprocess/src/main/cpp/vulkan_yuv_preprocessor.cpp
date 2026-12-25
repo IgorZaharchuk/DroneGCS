@@ -105,7 +105,7 @@ struct Runtime {
     VkPhysicalDeviceMemoryProperties memory{};
     VkDevice device=VK_NULL_HANDLE;
     VkQueue queue=VK_NULL_HANDLE; // queue 0: serialized temporal GMC compute context
-    VkQueue preprocessQueue=VK_NULL_HANDLE; // queue 1 when exposed: independent YOLO tensor preprocessing
+    VkQueue preprocessQueue=VK_NULL_HANDLE; // mandatory family 0 queue 1: independent YOLO tensor preprocessing
     VkQueue presentationQueue=VK_NULL_HANDLE;
     uint32_t presentationQueueFamily=UINT32_MAX;
     uint32_t presentationQueueIndex=UINT32_MAX;
@@ -143,7 +143,8 @@ struct Runtime {
     VkFence presentationFence=VK_NULL_HANDLE;
     std::vector<PresentationImageResources> presentationFrames;
     uint32_t queueFamily=0;
-    uint32_t queueCount=1;
+    uint32_t queueCount=2;
+    uint32_t queueFamilyAvailableCount=0;
     uint32_t apiVersion=VK_API_VERSION_1_0;
     VkCommandPool commandPool=VK_NULL_HANDLE;
     VkCommandBuffer command=VK_NULL_HANDLE;
@@ -645,7 +646,7 @@ bool createPresentationSwapchain(Runtime* r,uint32_t requestedWidth,uint32_t req
             r->presentationQueueFamily=candidate.family;
             r->presentationQueueIndex=candidate.index;
             foundPresentQueue=true;
-            break; // candidates are ordered with the compute family first
+            break; // prefer a queue independent from GMC before the queue-0 presentation fallback
         }
     }
     if(!foundPresentQueue) {
@@ -988,6 +989,7 @@ bool init(Runtime* r) {
            (q[0].queueFlags&VK_QUEUE_COMPUTE_BIT)==0) continue;
         r->physical=d;
         r->queueFamily=0;
+        r->queueFamilyAvailableCount=q[0].queueCount;
         r->queueCount=q[0].queueCount>=3 ? 3u : 2u;
         break;
     }
@@ -1262,8 +1264,8 @@ bool initGmc(Runtime* r) {
     r->gmcHalfDescriptorSet=gmcSets[0]; r->gmcCornerDescriptorSet=gmcSets[1]; r->gmcCompactDescriptorSet=gmcSets[2];
     r->gmcSortDescriptorSet=gmcSets[3]; r->gmcSelectDescriptorSet=gmcSets[4];
     r->gmcPyrdownDescriptorSet=gmcSets[5]; r->gmcScharrDescriptorSet=gmcSets[6]; r->gmcLkDescriptorSet=gmcSets[7];
-    // GMC owns an independent command pool, command buffer and fence. The shared
-    // compute queue is still serialized only around vkQueueSubmit by queueSubmitMutex.
+    // GMC owns an independent command pool, command buffer and fence and submits only
+    // to family 0 queue 0. YOLO preprocessing submits only to family 0 queue 1.
     VkCommandPoolCreateInfo gmcCommandPoolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     gmcCommandPoolInfo.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     gmcCommandPoolInfo.queueFamilyIndex=r->queueFamily;
@@ -3522,6 +3524,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
     trace << r->lastGmcGpuTimings
           << ";computeQueueCount=2"
           << ";computeQueueFamily=" << r->queueFamily
+          << ";family0AvailableQueueCount=" << r->queueFamilyAvailableCount
           << ";gmcQueueIndex=0;yoloQueueIndex=1"
           << ";gmcYoloSeparateVkQueues=yes"
           << ";gmcGpuIntervalMs=" << gmcMs
@@ -3637,7 +3640,8 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAttachPresentationSur
             std::to_string(static_cast<int>(r->presentationFormat))+
             " | computeQueueFamily="+std::to_string(r->queueFamily)+
             " | presentationQueueFamily="+std::to_string(r->presentationQueueFamily)+
-            " | queueCount="+std::to_string(r->queueCount)+
+            " | family0AvailableQueueCount="+std::to_string(r->queueFamilyAvailableCount)+
+            " | family0RequestedQueueCount="+std::to_string(r->queueCount)+
             " | gmcQueueIndex=0 | yoloQueueIndex=1 | presentationQueueFamily="+std::to_string(r->presentationQueueFamily)+
             " | presentationQueueIndex="+std::to_string(r->presentationQueueIndex)+
             " | surfaceAwarePhysicalSelection="+(r->physicalDeviceSelectedWithSurface?"yes":"no")+
@@ -3672,7 +3676,8 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAttachPresentationSur
         std::to_string(static_cast<int>(r->presentationFormat))+
         " | computeQueueFamily="+std::to_string(r->queueFamily)+
         " | presentationQueueFamily="+std::to_string(r->presentationQueueFamily)+
-        " | queueCount="+std::to_string(r->queueCount)+
+        " | family0AvailableQueueCount="+std::to_string(r->queueFamilyAvailableCount)+
+        " | family0RequestedQueueCount="+std::to_string(r->queueCount)+
         " | gmcQueueIndex=0 | yoloQueueIndex=1 | presentationQueueFamily="+std::to_string(r->presentationQueueFamily)+
         " | presentationQueueIndex="+std::to_string(r->presentationQueueIndex)+
         " | surfaceAwarePhysicalSelection="+(r->physicalDeviceSelectedWithSurface?"yes":"no")+
