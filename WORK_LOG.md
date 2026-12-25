@@ -3664,3 +3664,7 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Implemented on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` unchanged.
 - CI passed: pending; no workflow was dispatched. Android/Kotlin and NDK compilation have not been run for this revision.
 - Physical-device verified: not yet. The next external-screen run must capture the exact acquire/present Vulkan result and `video_overlay_mapping` event. The unfolded-screen result supplied by the user confirms the working reference path (286 presented, 3 dropped, 80 YOLO boxes, visible overlay).
+
+## One-time CI trigger (2026-12-26)
+- A single push-triggered Android CI run was requested for `feature/unified-vulkan-video` after the external-display Vulkan recovery and overlay diagnostics changes.
+- The workflow push trigger is temporary and will be removed immediately after the trigger commit; the workflow returns to manual-only (`workflow_dispatch`).
