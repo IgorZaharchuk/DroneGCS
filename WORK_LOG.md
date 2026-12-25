@@ -3194,3 +3194,9 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Temporarily enabled a push trigger restricted to `feature/unified-vulkan-video` so the current branch can be built without enabling pushes on other branches.
 - This is a CI-dispatch workaround only; it will be reverted to manual-only `workflow_dispatch` as soon as the build run is confirmed.
 - CI result: pending; no build success is claimed.
+
+
+### CI trigger attempt result
+- The branch-scoped push trigger was enabled and then restored to manual-only; GitHub created no run for either trigger commit.
+- Cause identified: `feature/unified-vulkan-video` is not the repository default branch (`main`). GitHub requires the workflow definition for push events to exist on the default branch, so a branch-only workflow edit cannot activate this push event.
+- The default branch was not modified because the project constraint is to keep `main` unchanged. The current feature-branch workflow is back to `workflow_dispatch` only.
