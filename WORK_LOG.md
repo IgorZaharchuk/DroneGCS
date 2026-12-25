@@ -3547,3 +3547,19 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Implemented: изменение Kotlin rotation policy и тестов.
 - CI passed: pending; Android build не запускался в рамках этой записи.
 - Physical-device verified: pending; Fold 7 визуальная проверка обязательна.
+
+
+## Этап 2026-12-25 — максимальное разрешение CameraX и high-resolution video
+
+### Сделано в коде
+- CameraX Test Lab теперь выбирает максимальный по числу пикселей размер из Camera2 `YUV_420_888` output sizes; ограничение 1920×1080 и принудительное 16:9 удалены.
+- CameraX получает точный выбранный размер через `ResolutionStrategy.FALLBACK_RULE_NONE`. После bind фактический размер сверяется с выбранным максимумом; несоответствие приводит к явной ошибке, без тихого downgrade.
+- Добавлен unit test выбора максимального YUV-размера, включая случай, когда максимальный размер имеет другое соотношение сторон.
+- Vulkan presentation staging limit увеличен с 16 MiB до 64 MiB для high-resolution YUV/YUYV. Дополнительно остаётся проверка фактического `maxStorageBufferRange` выбранного GPU; превышение завершается явной ошибкой.
+- `VirtualVideoSource` уже конфигурирует MediaCodec исходным `MediaFormat` без заданного output downscale и публикует реальные размеры декодированного `Image.cropRect`; отдельный искусственный лимит 1080p в этом пути не обнаружен. Сохраняется фактический decoded-frame size в диагностике.
+
+### Статус проверки
+- Изменения записаны в `feature/unified-vulkan-video`; Android CI для этих коммитов ещё не запускался.
+- Unit tests добавлены, но пока не выполнены.
+- Galaxy Z Fold 7 физическая проверка максимального CameraX потока и high-resolution video не выполнялась.
+- `main` не изменялся; PR #22 остаётся Draft.
