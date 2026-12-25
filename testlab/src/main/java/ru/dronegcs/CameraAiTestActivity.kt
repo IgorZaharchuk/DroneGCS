@@ -619,7 +619,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     )
                     AppFileLogger.log(this@CameraAiTestActivity, "cv_overlay_applied",
                         "seq=$receivedFrames;pts_ns=${result.frameTimestampNs};boxes=${overlayDetections.size};" +
-                            "tracks=${detections.size};rotation=${result.sourceRotationDegrees};presentation_rotation=${presentationRotationDegrees(result.sourceRotationDegrees)};"
+                            "tracks=${detections.size};rotation=${result.sourceRotationDegrees};presentation_rotation=${presentationRotationDegrees(result.sourceRotationDegrees)};" +
                             "frame=${result.sourceWidth}x${result.sourceHeight}")
                 }
                 val now = SystemClock.elapsedRealtime()
