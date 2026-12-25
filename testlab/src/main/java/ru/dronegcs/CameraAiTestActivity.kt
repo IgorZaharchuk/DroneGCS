@@ -489,7 +489,20 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                         "trigger=$report; result=$recovery",
                                         if (recovery.startsWith("SWAPCHAIN_READY")) "WARN" else "ERROR")
                                 }
-                                report.startsWith("DROPPED") || report.startsWith("NOT_READY") ->
+                                report.startsWith("NOT_READY") -> {
+                                    val dropped = displayDroppedFrames.incrementAndGet()
+                                    // A source may start after an unsuccessful first Surface attach.
+                                    // Retry binding the live Android Surface instead of silently
+                                    // dropping every subsequent UVC/CameraX/file display frame.
+                                    val recovery = runCatching { restorePresentationSurface() }
+                                        .getOrElse { "FAIL | ${it.javaClass.simpleName}: ${it.message}" }
+                                    if (dropped == 1L || dropped % 60L == 0L) {
+                                        AppFileLogger.log(this@CameraAiTestActivity,"vulkan_surface_not_ready_retry",
+                                            "frame=${frame.width}x${frame.height}; trigger=$report; reattach=$recovery",
+                                            if (recovery.startsWith("SWAPCHAIN_READY")) "WARN" else "ERROR")
+                                    }
+                                }
+                                report.startsWith("DROPPED") ->
                                     displayDroppedFrames.incrementAndGet()
                                 else -> {
                                     val failures = displayFailedFrames.incrementAndGet()
@@ -736,6 +749,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                             "Camera timestamp source: $cameraTimestampSource\n" +
                             "Frame: ${result.sourceWidth}×${result.sourceHeight} | rotation=${result.sourceRotationDegrees}°\n" +
                             "$cameraModeDiagnostics\n" +
+                            "Vulkan display: presented=${displayPresentedFrames.get()} | dropped=${displayDroppedFrames.get()} | failed=${displayFailedFrames.get()}\n" +
                             "VisDrone / HTP: %.1f ms\n".format(inferenceMs) +
                             "Tracks: ${detections.size} | YOLO boxes: ${result.yoloCandidates.size}\n" +
                             (result.diagnostics ?: "No backend diagnostics") + "\n" +
