@@ -41,6 +41,7 @@ class YoloDecoderTest {
         )
         val profile = YoloDecoder(
             YoloDecoderConfig(
+                requireNativeScoreReduction = false,
                 classCount = 1,
                 confidenceThreshold = 0.25f,
                 candidateConfidenceThreshold = 0.065f,
@@ -64,6 +65,7 @@ class YoloDecoderTest {
         )
         val profile = YoloDecoder(
             YoloDecoderConfig(
+                requireNativeScoreReduction = false,
                 classCount = 1,
                 confidenceThreshold = 0.25f,
                 candidateConfidenceThreshold = 0.065f,
@@ -108,6 +110,7 @@ class YoloDecoderTest {
             floatArrayOf(50f, 50f, 20f, 20f, 4f, 3f, -3f),
         )
         val config = YoloDecoderConfig(
+                requireNativeScoreReduction = false,
             classCount = 2,
             scoreFormat = YoloScoreFormat.OBJECTNESS_AND_CLASS_SCORES,
             scoreActivation = YoloScoreActivation.SIGMOID,
@@ -132,6 +135,7 @@ class YoloDecoderTest {
             ),
         )
         val config = YoloDecoderConfig(
+                requireNativeScoreReduction = false,
             classCount = 2,
             boxFormat = YoloBoxFormat.LEFT_TOP_RIGHT_BOTTOM,
             coordinateUnits = YoloCoordinateUnits.NORMALIZED,
@@ -155,6 +159,7 @@ class YoloDecoderTest {
             floatArrayOf(0.5f, 0.5f, 0.5f, 0.5f, 0.9f, 0.1f),
         )
         val config = YoloDecoderConfig(
+                requireNativeScoreReduction = false,
             classCount = 2,
             classNames = listOf("person", "car"),
             boxFormat = YoloBoxFormat.CENTER_XY_WIDTH_HEIGHT,
@@ -187,6 +192,7 @@ class YoloDecoderTest {
         values[18 + 1] = 0.90f // people
         val profile = YoloDecoder(
             YoloDecoderConfig(
+                requireNativeScoreReduction = false,
                 classCount = 10,
                 classNames = VisDroneLabels.names,
                 confidenceThreshold = 0.25f,
@@ -239,6 +245,7 @@ class YoloDecoderTest {
     private fun decoder(layout: YoloOutputLayout = YoloOutputLayout.CANDIDATES_FIRST) =
         YoloDecoder(
             YoloDecoderConfig(
+                requireNativeScoreReduction = false,
                 classCount = 2,
                 classNames = listOf("person", "car"),
                 outputLayout = layout,
