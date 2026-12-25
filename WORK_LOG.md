@@ -3376,7 +3376,7 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 
 ### Validation status
 - Source updated on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` unchanged.
-- Android CI/build and unit-test execution are pending; no build pass is claimed.
+- Orientation-only Android CI runs #1652 and #1653 completed successfully, including Production and Test Lab APK builds and unit tests. Physical Galaxy Z Fold 7 visual verification remains pending.
 - Galaxy Z Fold 7 visual verification is pending for USB/UVC, CameraX and video-file sources. The runtime geometry diagnostics already added to the same diagnostic ZIP can confirm the resulting viewport and overlay rectangle after installation.
 
 
@@ -3391,9 +3391,9 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Did not change GMC, Rust tracking, detection cadence, camera/UVC capture, display orientation, or AI crop.
 
 ### Validation status
-- Static source edits are being committed to `feature/unified-vulkan-video`; no change to `main` and no merge of PR #22.
-- The already-running CI job #1652 is building the earlier orientation-only commit and cannot validate this removal. A fresh CI run is required after these commits.
-- Unit tests for the deleted CPU-only preprocessor were removed with the implementation; Vulkan/HTP runtime behavior still requires Android CI and Fold 7 verification.
+- Source changes are on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged. No application source changes were made to `main`.
+- CI #1665 passed AI core/preprocessing/YOLO unit tests and built both APKs, but its final compile-command audit failed because the workflow still expected the deleted CPU source. The allowlist is corrected; latest full validation is queued as #1677.
+- Fold 7 runtime verification of USB/UVC, CameraX and video-file paths remains pending.
 
 
 ### Additional audit — managed TensorBuffer qualification
