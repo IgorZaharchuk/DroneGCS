@@ -5,15 +5,10 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.dronegcs.ai.core.Detection
 import ru.dronegcs.ai.core.NormalizedBox
-import ru.dronegcs.ai.preprocess.Letterbox
-import ru.dronegcs.ai.preprocess.RgbTensor
+import ru.dronegcs.ai.preprocess.LetterboxTransform
 
 class YoloDecoderTest {
-    private val transform = Letterbox().apply(
-        RgbTensor(100, 100, FloatArray(100 * 100 * 3)),
-        100,
-        100,
-    ).transform
+    private val transform = LetterboxTransform.fit(100, 100, 100, 100)
 
     @Test
     fun decodesCandidatesFirstYoloV8StyleOutputAndRunsNms() {
@@ -127,11 +122,7 @@ class YoloDecoderTest {
 
     @Test
     fun normalizedXyxyCoordinatesAreMappedAndPaddingIsIgnored() {
-        val letterbox = Letterbox().apply(
-            RgbTensor(200, 100, FloatArray(200 * 100 * 3)),
-            100,
-            100,
-        ).transform
+        val letterbox = LetterboxTransform.fit(200, 100, 100, 100)
         // Content occupies y=25..75. First candidate is in top padding.
         val output = tensor(
             intArrayOf(1, 2, 6),
@@ -156,11 +147,7 @@ class YoloDecoderTest {
 
     @Test
     fun decodesNormalizedCenterXywhCoordinatesFromLiteRtYolo11() {
-        val letterbox = Letterbox().apply(
-            RgbTensor(200, 100, FloatArray(200 * 100 * 3)),
-            100,
-            100,
-        ).transform
+        val letterbox = LetterboxTransform.fit(200, 100, 100, 100)
         // YOLO11 LiteRT output uses center-x, center-y, width and height in [0, 1].
         // The 200x100 source is letterboxed into a 100x100 canvas (25px top/bottom).
         val output = tensor(
