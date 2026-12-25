@@ -30,9 +30,9 @@ class VideoPresentationRotationTest {
         assertEquals(90, resolveLandscapeVideoTargetRotationDegrees(180, 90))
     }
 
-    @Test fun convertsLandscapeVideoToPortraitSurfaceCoordinatesWithoutChangingAiRotation() {
+    @Test fun lockedLandscapeKeepsLandscapeSourceUprightAndFlipsIt180Degrees() {
         assertEquals(
-            270,
+            180,
             resolveLandscapePresentationRotationDegrees(
                 sourceRotationDegrees = 0,
                 landscapeTargetRotationDegrees = 90,
@@ -41,13 +41,13 @@ class VideoPresentationRotationTest {
         )
     }
 
-    @Test fun leavesPresentationRotationUnchangedWhenSurfaceIsLandscape() {
+    @Test fun lockedLandscapeIgnoresSurfaceRotationForPresentation() {
         assertEquals(
             270,
             resolveLandscapePresentationRotationDegrees(
                 sourceRotationDegrees = 90,
-                landscapeTargetRotationDegrees = 90,
-                surfaceDisplayRotationDegrees = 90,
+                landscapeTargetRotationDegrees = 270,
+                surfaceDisplayRotationDegrees = 0,
             ),
         )
     }
@@ -66,7 +66,7 @@ class VideoPresentationRotationTest {
 
     @Test fun handlesOppositeLandscapeDirectionAndAngleNormalization() {
         assertEquals(
-            0,
+            270,
             resolveLandscapePresentationRotationDegrees(
                 sourceRotationDegrees = 90,
                 landscapeTargetRotationDegrees = 90,
