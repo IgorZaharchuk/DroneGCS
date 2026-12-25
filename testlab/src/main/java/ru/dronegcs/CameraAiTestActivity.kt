@@ -157,6 +157,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     @Volatile private var detectorInitializationStage = "Waiting for detector initialization"
     @Volatile private var cameraTimestampSource = "UNKNOWN"
     @Volatile private var cameraDisplayRotationDegrees = 0
+    @Volatile private var cameraAnalysisTargetRotationDegrees = 0
     @Volatile private var cameraModeDiagnostics = "Camera mode: pending"
     @Volatile private var camera2SensorDiagnostics = "Camera2 sensor: waiting for matched capture results"
     private val captureMetadataLock = Any()
@@ -459,7 +460,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                         y.buffer,y.buffer.position(),y.buffer.limit(),y.rowStride,y.pixelStride,
                                         u.buffer,u.buffer.position(),u.buffer.limit(),u.rowStride,u.pixelStride,
                                         v.buffer,v.buffer.position(),v.buffer.limit(),v.rowStride,v.pixelStride,
-                                        frame.width,frame.height,frame.rotationDegrees,
+                                        frame.width,frame.height,presentationRotationDegrees(frame.rotationDegrees),
                                         frame.colorStandard,frame.fullRange,
                                     )
                                 } else "FAIL | YUV420 frame must contain three planes"
@@ -467,7 +468,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                     val packed = planes[0]
                                     VulkanYuvPreprocessor.presentYuyvFrame(
                                         packed.buffer,packed.buffer.position(),packed.buffer.limit(),packed.rowStride,
-                                        frame.width,frame.height,frame.rotationDegrees,
+                                        frame.width,frame.height,presentationRotationDegrees(frame.rotationDegrees),
                                         frame.colorStandard,frame.fullRange,
                                     )
                                 } else "FAIL | YUYV frame must contain one packed plane"
@@ -613,7 +614,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                         detections = overlayDetections,
                         sourceWidth = result.sourceWidth,
                         sourceHeight = result.sourceHeight,
-                        rotationDegrees = result.sourceRotationDegrees,
+                        rotationDegrees = presentationRotationDegrees(result.sourceRotationDegrees),
                     )
                     AppFileLogger.log(this@CameraAiTestActivity, "cv_overlay_applied",
                         "seq=$receivedFrames;pts_ns=${result.frameTimestampNs};boxes=${overlayDetections.size};" +
@@ -694,7 +695,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                             "pts_ns=${result.frameTimestampNs};received_ns=${result.frameReceivedNs};" +
                             "inference_start_ns=${result.inferenceStartedNs};inference_end_ns=${result.inferenceCompletedNs};" +
                             "detector_executed=${result.detectorExecuted};width=${result.sourceWidth};height=${result.sourceHeight};" +
-                            "rotation=${result.sourceRotationDegrees};yolo_candidates=${result.yoloCandidates.size};tracks=${detections.size};" +
+                            "rotation=${result.sourceRotationDegrees};presentation_rotation=${presentationRotationDegrees(result.sourceRotationDegrees)};yolo_candidates=${result.yoloCandidates.size};tracks=${detections.size};" +
                             "capture_frames=${captureFrameCount.get()};processor_submitted=$submitted;processor_replaced=$dropped;" +
                             "acquired=${acquiredFrameCount.get()};rejected=${rejectedFrameCount.get()};" +
                             "frame_age_ms=${frameAgeMs.formatOrNA()};queue_wait_ms=${queueWaitMs.formatOrNA()};" +
@@ -854,7 +855,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     CameraCharacteristics.SENSOR_ORIENTATION
                 ) ?: error("Camera sensor orientation is unavailable")
                 @Suppress("DEPRECATION")
-                val displayRotation = windowManager.defaultDisplay.rotation
+                val displayRotation = videoSurfaceView?.display?.rotation ?: windowManager.defaultDisplay.rotation
                 val displayRotationDegrees = when (displayRotation) {
                     Surface.ROTATION_0 -> 0
                     Surface.ROTATION_90 -> 90
@@ -863,6 +864,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     else -> 0
                 }
                 cameraSensorOrientation = sensorOrientation
+                cameraAnalysisTargetRotationDegrees = displayRotationDegrees
                 cameraDisplayRotationDegrees = relativeCameraRotation(sensorOrientation, displayRotationDegrees)
                 val timestampSource = camera2Info.getCameraCharacteristic(
                     CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE
@@ -995,7 +997,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     }
                     cameraModeDiagnostics = "Analysis=$actualAnalysisSize | AE FPS=$requestedFpsRange | rotation=$cameraDisplayRotationDegrees°"
                     AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_mode",
-                        "analysis=$actualAnalysisSize; ae_fps=$requestedFpsRange; timestamp_source=$cameraTimestampSource; rotation=$cameraDisplayRotationDegrees")
+                        "analysis=$actualAnalysisSize; ae_fps=$requestedFpsRange; timestamp_source=$cameraTimestampSource; sensor_orientation=$sensorOrientation; target_rotation=$displayRotationDegrees; surface_rotation=${currentVideoSurfaceRotationDegrees()}; presentation_offset=${cameraPresentationRotationOffsetDegrees()}; rotation=$cameraDisplayRotationDegrees")
                     statusView.text = "Phone camera AI test — display disabled during Vulkan migration\nAnalysis=$actualAnalysisSize; AE FPS range=$requestedFpsRange."
                 } catch (error: Exception) {
                     AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_bind_failed", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
@@ -1030,15 +1032,16 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         val provider = cameraProvider ?: return
         val analysis = cameraAnalysisUseCase ?: return
         @Suppress("DEPRECATION")
-        val rotation = windowManager.defaultDisplay.rotation
+        val rotation = videoSurfaceView?.display?.rotation ?: windowManager.defaultDisplay.rotation
         try {
             analysis.targetRotation = rotation
             provider.unbind(analysis)
             provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, analysis)
             val rotationDegrees = surfaceRotationDegrees(rotation)
+            cameraAnalysisTargetRotationDegrees = rotationDegrees
             cameraDisplayRotationDegrees = relativeCameraRotation(cameraSensorOrientation, rotationDegrees)
             cameraModeDiagnostics = "Analysis=${analysis.resolutionInfo?.resolution} | rotation=$cameraDisplayRotationDegrees°"
-            AppFileLogger.log(this, "phone_camera_rotation", "display_rotation=$rotationDegrees; sensor_orientation=$cameraSensorOrientation; frame_rotation=$cameraDisplayRotationDegrees")
+            AppFileLogger.log(this, "phone_camera_rotation", "display_rotation=$rotationDegrees; surface_rotation=${currentVideoSurfaceRotationDegrees()}; target_rotation=$cameraAnalysisTargetRotationDegrees; presentation_offset=${cameraPresentationRotationOffsetDegrees()}; sensor_orientation=$cameraSensorOrientation; frame_rotation=$cameraDisplayRotationDegrees")
         } catch (error: Exception) {
             AppFileLogger.log(this, "phone_camera_rotation_failed", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
             statusView.text = "Camera rotation update failed: ${error.message}"
@@ -1055,6 +1058,27 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
 
     private fun relativeCameraRotation(sensorOrientation: Int, displayRotationDegrees: Int): Int =
         ((sensorOrientation - displayRotationDegrees) % 360 + 360) % 360
+
+    private fun currentVideoSurfaceRotationDegrees(): Int =
+        videoSurfaceView?.display?.rotation?.let(::surfaceRotationDegrees) ?: cameraAnalysisTargetRotationDegrees
+
+    private fun cameraPresentationRotationOffsetDegrees(): Int =
+        normalizeVideoRotationDegrees(cameraAnalysisTargetRotationDegrees - currentVideoSurfaceRotationDegrees())
+
+    /**
+     * CameraX rotationDegrees is relative to ImageAnalysis.targetRotation. The Vulkan
+     * SurfaceView can have a different display rotation during Fold/configuration
+     * transitions, so compensate only at the presentation boundary. AI receives
+     * the original ImageProxy rotation unchanged.
+     */
+    private fun presentationRotationDegrees(sourceRotationDegrees: Int): Int {
+        val isPhoneCamera = selectedVideoUri == null && cameraTimestampSource != "UVC_CALLBACK"
+        return if (isPhoneCamera) {
+            normalizeVideoRotationDegrees(sourceRotationDegrees + cameraPresentationRotationOffsetDegrees())
+        } else {
+            normalizeVideoRotationDegrees(sourceRotationDegrees)
+        }
+    }
 
     override fun onDestroy() {
         fileSourceActive = false
