@@ -30,15 +30,15 @@ class VideoPresentationRotationTest {
         assertEquals(90, resolveLandscapeVideoTargetRotationDegrees(180, 90))
     }
 
-    @Test fun compensatesVulkanNinetyDegreeSurfacePreTransform() {
-        assertEquals(270, resolveLandscapePresentationRotationDegrees(0, 90))
-        assertEquals(90, resolveLandscapePresentationRotationDegrees(0, 270))
+    @Test fun followsVulkanSurfaceRotationDirectionForDisplayImage() {
+        assertEquals(90, resolveLandscapePresentationRotationDegrees(0, 90))
+        assertEquals(270, resolveLandscapePresentationRotationDegrees(0, 270))
     }
 
-    @Test fun composesSourceRotationWithInverseSurfaceTransform() {
-        assertEquals(0, resolveLandscapePresentationRotationDegrees(90, 90))
-        assertEquals(180, resolveLandscapePresentationRotationDegrees(270, 90))
-        assertEquals(90, resolveLandscapePresentationRotationDegrees(180, 90))
+    @Test fun composesSourceRotationWithSurfaceTransformDirection() {
+        assertEquals(180, resolveLandscapePresentationRotationDegrees(90, 90))
+        assertEquals(0, resolveLandscapePresentationRotationDegrees(270, 90))
+        assertEquals(270, resolveLandscapePresentationRotationDegrees(180, 90))
     }
 
     @Test fun identitySurfaceTransformPreservesSourceRotation() {
