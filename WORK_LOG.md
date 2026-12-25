@@ -3535,3 +3535,5 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Implemented: native presentation commit `a8f0c9ae8434e7d53a3354f446a0751f0a545703`; overlay commits `6805faa9d83aae4134f7912e4f3fa44b802a02c1`, `ab0a259dbf6012b9f7a2c550222ecb93230a601`; guard commit `fcc57e8162eb608495a9032b71c6481e3361cbf2`.
 - CI passed: ожидает отдельной Android CI сборки; не подтверждено.
 - Physical-device verified: нет. На Galaxy Z Fold 7 нужно проверить fullscreen crop и совпадение рамок на USB/UVC, CameraX и видеофайле.
+
+<!-- temporary CI trigger marker; removed immediately after dispatch -->
