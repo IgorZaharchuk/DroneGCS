@@ -1,27 +1,18 @@
 package ru.dronegcs.ai.preprocess
 
-import java.nio.ByteBuffer
-
-/** Native fused three-plane YUV_420_888 -> RGB CHW + letterbox implementation. */
+/**
+ * Loads the shared native Vulkan/HTP runtime.
+ *
+ * YUV conversion and model preprocessing are implemented only by Vulkan.
+ * This object intentionally exposes no scalar CPU or NEON preprocessing API.
+ */
 object NativeYuvPreprocessor {
     val available: Boolean = try {
         System.loadLibrary("dronegcs_yuv_preprocess")
         true
-    } catch (_: UnsatisfiedLinkError) {
+    } catch (error: UnsatisfiedLinkError) {
         false
-    } catch (_: SecurityException) {
+    } catch (error: SecurityException) {
         false
     }
-
-    external fun process(
-        yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
-        uBuffer: ByteBuffer, uPosition: Int, uLimit: Int, uRowStride: Int, uPixelStride: Int,
-        vBuffer: ByteBuffer, vPosition: Int, vLimit: Int, vRowStride: Int, vPixelStride: Int,
-        width: Int, height: Int, format: Int, rotationDegrees: Int,
-        output: FloatArray, targetWidth: Int, targetHeight: Int, padValue: Float,
-        useNeon: Boolean,
-    ): Boolean
-
-    /** Reports whether the three-plane YUV native implementation has its NEON kernel. */
-    external fun neonAvailable(): Boolean
 }
