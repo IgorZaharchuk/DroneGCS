@@ -3417,3 +3417,5 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Removed the unused non-strict HTP initializer that allowed the managed allocator to select DMA-BUF. Only explicit FastRPC initializers remain exposed to Kotlin; the active VisDrone session continues to use the FastRPC+P3 initializer.
 
 - The native HTP session constructor is now FastRPC-only internally: it requires FastRPC support, explicitly allocates a FastRPC TensorBuffer, verifies the returned type, and obtains only the FastRPC handle. The former automatic FastRPC/DMA-BUF selection has been removed from the persistent inference session.
+
+- Updated the native compile-command audit to expect only active Vulkan translation units and the required native YOLO score reducer; the deleted legacy `yuv_preprocessor.cpp` is no longer required by CI.
