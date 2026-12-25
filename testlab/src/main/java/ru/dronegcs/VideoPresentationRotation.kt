@@ -15,17 +15,23 @@ internal fun resolveLandscapeVideoTargetRotationDegrees(
 }
 
 /**
- * Resolves the display shader rotation for the landscape presentation surface.
- * The shader rotation follows the Surface rotation direction; source and AI frame
- * metadata remain untouched.
+ * Returns only the source-frame rotation for the display shader.
+ *
+ * Android/Vulkan applies the swapchain currentTransform at presentation. Do not
+ * pre-apply the same Surface rotation in Kotlin: native presentation composes
+ * this source rotation with currentTransform once for viewport/overlay geometry.
+ * Source and AI frame metadata remain untouched.
  */
 internal fun resolveLandscapePresentationRotationDegrees(
     sourceRotationDegrees: Int,
     surfaceTransformRotationDegrees: Int,
-): Int = normalizeVideoRotationDegrees(
-    normalizeVideoRotationDegrees(sourceRotationDegrees) +
-        normalizeVideoRotationDegrees(surfaceTransformRotationDegrees)
-)
+): Int {
+    // Kept as an argument to make the two coordinate spaces explicit at callsites.
+    // Surface transform is applied by the swapchain, not by the source shader.
+    @Suppress("UNUSED_VARIABLE")
+    val surfaceTransform = normalizeVideoRotationDegrees(surfaceTransformRotationDegrees)
+    return normalizeVideoRotationDegrees(sourceRotationDegrees)
+}
 
 internal fun normalizeVideoRotationDegrees(rotationDegrees: Int): Int =
     ((rotationDegrees % 360) + 360) % 360
