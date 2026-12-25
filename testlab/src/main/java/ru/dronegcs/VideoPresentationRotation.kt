@@ -22,16 +22,8 @@ internal fun resolveLandscapeVideoTargetRotationDegrees(
  * this source rotation with currentTransform once for viewport/overlay geometry.
  * Source and AI frame metadata remain untouched.
  */
-internal fun resolveLandscapePresentationRotationDegrees(
-    sourceRotationDegrees: Int,
-    surfaceTransformRotationDegrees: Int,
-): Int {
-    // Kept as an argument to make the two coordinate spaces explicit at callsites.
-    // Surface transform is applied by the swapchain, not by the source shader.
-    @Suppress("UNUSED_VARIABLE")
-    val surfaceTransform = normalizeVideoRotationDegrees(surfaceTransformRotationDegrees)
-    return normalizeVideoRotationDegrees(sourceRotationDegrees)
-}
+internal fun resolveLandscapePresentationRotationDegrees(sourceRotationDegrees: Int): Int =
+    normalizeVideoRotationDegrees(sourceRotationDegrees)
 
 internal fun normalizeVideoRotationDegrees(rotationDegrees: Int): Int =
     ((rotationDegrees % 360) + 360) % 360
