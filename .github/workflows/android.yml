@@ -1,6 +1,11 @@
 name: Android CI
 
 on:
+  push:
+    branches: [feature/unified-vulkan-video]
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
   workflow_dispatch:
 
 permissions:
