@@ -1,9 +1,6 @@
 name: Android CI
-# Temporary feature-branch CI trigger; will be restored after this run.
 
 on:
-  push:
-    branches: [feature/unified-vulkan-video]
   workflow_dispatch:
 
 permissions:
