@@ -24,7 +24,7 @@ internal fun resolveLandscapePresentationRotationDegrees(
     landscapeTargetRotationDegrees: Int,
     surfaceDisplayRotationDegrees: Int,
 ): Int = normalizeVideoRotationDegrees(
-    sourceRotationDegrees + landscapeTargetRotationDegrees - surfaceDisplayRotationDegrees,
+    sourceRotationDegrees + landscapeTargetRotationDegrees - surfaceDisplayRotationDegrees + 180,
 )
 
 internal fun normalizeVideoRotationDegrees(rotationDegrees: Int): Int =
