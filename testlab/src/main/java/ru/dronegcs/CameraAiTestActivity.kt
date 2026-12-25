@@ -39,6 +39,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.core.AspectRatio
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -943,7 +944,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 }
 
                 val fullHdSelector = ResolutionSelector.Builder()
-                    .setAspectRatioStrategy(AspectRatioStrategy(AspectRatioStrategy.RATIO_16_9, AspectRatioStrategy.FALLBACK_RULE_AUTO))
+                    .setAspectRatioStrategy(AspectRatioStrategy(AspectRatio.RATIO_16_9, AspectRatioStrategy.FALLBACK_RULE_AUTO))
                     .setResolutionStrategy(
                         ResolutionStrategy(Size(1920, 1080), ResolutionStrategy.FALLBACK_RULE_NONE)
                     )
