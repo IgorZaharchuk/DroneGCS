@@ -4306,9 +4306,12 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePresentClearFrame(JNI
         std::lock_guard<std::mutex> queueLock(queueSubmitMutexFor(r,presentQueue));
         vr=vkQueuePresentKHR(presentQueue,&presentInfo);
     }
-    if(vr==VK_ERROR_OUT_OF_DATE_KHR || vr==VK_SUBOPTIMAL_KHR || acquireSuboptimal) {
+    if(vr==VK_ERROR_OUT_OF_DATE_KHR) {
+        const std::string report="RECREATE_REQUIRED | "+vkError("vkQueuePresentKHR(clear)",vr)+
+            "; swapchain="+std::to_string(r->presentationExtent.width)+"x"+
+            std::to_string(r->presentationExtent.height);
         invalidatePresentationSwapchain(r);
-        return env->NewStringUTF("RECREATE_REQUIRED | Swapchain needs recreation");
+        return env->NewStringUTF(report.c_str());
     }
     if(vr==VK_ERROR_SURFACE_LOST_KHR) {
         if(recreatePresentationSurface(r))
@@ -4316,12 +4319,16 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePresentClearFrame(JNI
         const std::string report="FAIL | Android Surface was lost; "+r->error;
         return env->NewStringUTF(report.c_str());
     }
-    if(vr!=VK_SUCCESS) {
-        const std::string report="FAIL | "+vkError("vkQueuePresentKHR",vr);
+    if(vr!=VK_SUCCESS && vr!=VK_SUBOPTIMAL_KHR) {
+        const std::string report="FAIL | "+vkError("vkQueuePresentKHR(clear)",vr);
         invalidatePresentationSwapchain(r);
         return env->NewStringUTF(report.c_str());
     }
-    return env->NewStringUTF("PRESENTED | clear frame submitted to production Vulkan swapchain");
+    const bool presentSuboptimal=(vr==VK_SUBOPTIMAL_KHR);
+    const std::string report=std::string("PRESENTED | clear frame submitted to production Vulkan swapchain")+
+        "; acquire_suboptimal="+(acquireSuboptimal?"yes":"no")+
+        "; present_suboptimal="+(presentSuboptimal?"yes":"no");
+    return env->NewStringUTF(report.c_str());
 }
 
 extern "C" JNIEXPORT void JNICALL
