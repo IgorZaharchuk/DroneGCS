@@ -3311,3 +3311,15 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Updated unit tests cover both 90° and 270° landscape directions, source-rotation composition and angle normalization. A fresh Android CI build is still required.
 - Physical Galaxy Z Fold 7 verification remains pending; no visual pass is claimed.
 - PR #22 remains Draft and unmerged; application changes stay on feature/unified-vulkan-video.
+
+
+## 2026-12-25 — Vulkan presentation geometry diagnostics
+
+### Implemented
+- Extended the successful native Vulkan presentation result with the exact source dimensions, presentation rotation, post-rotation dimensions, swapchain extent, computed viewport size/origin, and source/surface aspect ratios.
+- Appended that native geometry report to the existing rate-limited `vulkan_video_flow` event. It therefore travels in the same Test Lab diagnostic ZIP; no separate log or export was introduced.
+- Diagnostic-only change: no viewport math, shader transform, source frame, AI input, detector cadence, VisDrone, GMC, HTP or Rust tracker behavior was changed.
+
+### Validation
+- Implemented on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` application source is untouched.
+- Android CI/build and Galaxy Z Fold 7 visual verification are pending. This change gathers the exact dimensions needed to identify whether the portrait extent or aspect calculation causes the centered vertical compression; it does not yet claim the display defect is fixed.
