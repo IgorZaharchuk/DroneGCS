@@ -23,6 +23,7 @@ internal fun resolveLandscapeVideoTargetRotationDegrees(
  *
  * This transform is presentation-only. AI continues to use source metadata.
  */
+/** Do not add the absolute display target: it is not a source-frame rotation. */
 internal fun resolveLandscapePresentationRotationDegrees(
     sourceRotationDegrees: Int,
 ): Int = normalizeVideoRotationDegrees(sourceRotationDegrees)
