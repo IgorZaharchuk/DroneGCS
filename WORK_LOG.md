@@ -3118,3 +3118,14 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 ### Validation
 - Source-level cause confirmed against the on-device diagnostic: the prior concrete cast rejected `SequencedPreparedAiFrame` before inference.
 - Android CI/unit tests for this correction are pending. No device retest has been performed.
+
+
+## 2026-12-25 — restore robust video-file orientation metadata resolution
+### Implemented
+- MediaCodec file playback now resolves container orientation from both MediaExtractor track metadata and MediaMetadataRetriever. A non-zero container rotation takes precedence; track KEY_ROTATION remains the fallback.
+- If the decoder publishes a non-zero KEY_ROTATION only in its output MediaFormat, the source adopts it and records the source in the shared log. A codec default zero never erases a non-zero container value.
+- Diagnostics include extractor rotation, retriever rotation, selected rotation and provenance. The existing Vulkan presentation path receives the resolved frame rotation; no screen-aspect heuristic or hard-coded angle was introduced.
+- The prepared-frame type fix is already present in this branch: VisDroneDetector unwraps DelegatingPreparedAiFrame and verifies sequence identity before accessing the backend-owned prepared payload.
+### Validation
+- Source changes only. Android/NDK build, unit tests and CI have not yet been run for this orientation update.
+- No physical Galaxy Z Fold 7 verification has been performed. Vulkan viewport placement/orientation still requires visual confirmation; the existing presentation viewport remains centered FIT_CENTER and is not changed by this metadata fix.

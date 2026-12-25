@@ -5,6 +5,7 @@ import android.net.Uri
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
 import android.os.SystemClock
 import ru.dronegcs.AppFileLogger
 import ru.dronegcs.ai.core.FramePlane
@@ -51,7 +52,8 @@ internal class VirtualVideoSource(
         private set
     val sourceWidth: Int
     val sourceHeight: Int
-    private val sourceRotationDegrees: Int
+    private var sourceRotationDegrees: Int = 0
+    private var sourceRotationMetadata = "unresolved"
 
     init {
         trackIndex = (0 until extractor.trackCount).firstOrNull {
@@ -64,7 +66,15 @@ internal class VirtualVideoSource(
         format = extractor.getTrackFormat(trackIndex)
         sourceWidth = format.getInteger(MediaFormat.KEY_WIDTH)
         sourceHeight = format.getInteger(MediaFormat.KEY_HEIGHT)
-        sourceRotationDegrees = format.getIntegerOrNull(MediaFormat.KEY_ROTATION)?.let { ((it % 360) + 360) % 360 } ?: 0
+        val extractorRotation = format.getIntegerOrNull(MediaFormat.KEY_ROTATION)
+        val retrieverRotation = readContainerRotationDegrees()
+        sourceRotationDegrees = resolveVideoRotationDegrees(extractorRotation, retrieverRotation)
+        sourceRotationMetadata = when {
+            retrieverRotation.normalizedRotationOrNull()?.let { it != 0 } == true -> "MediaMetadataRetriever"
+            extractorRotation.normalizedRotationOrNull() != null -> "MediaExtractor.KEY_ROTATION"
+            retrieverRotation.normalizedRotationOrNull() != null -> "MediaMetadataRetriever_zero"
+            else -> "default_zero"
+        }
         decoder = createDecoder()
         val sourceName = sourceUri?.let { uri ->
             runCatching {
@@ -76,11 +86,26 @@ internal class VirtualVideoSource(
         val frameRate = format.getIntegerOrNull(MediaFormat.KEY_FRAME_RATE)
         AppFileLogger.log(appContext, "video_file_source_opened",
             "name=$sourceName; uri_scheme=${sourceUri.scheme ?: "unknown"}; width=$sourceWidth; height=$sourceHeight; " +
-                "mime=${format.getString(MediaFormat.KEY_MIME)}; rotation_degrees=$sourceRotationDegrees; fps=${frameRate ?: "n/a"}; " +
+                "mime=${format.getString(MediaFormat.KEY_MIME)}; rotation_degrees=$sourceRotationDegrees; " +
+                "rotation_source=$sourceRotationMetadata; extractor_rotation=${extractorRotation ?: "n/a"}; " +
+                "retriever_rotation=${retrieverRotation ?: "n/a"}; fps=${frameRate ?: "n/a"}; " +
                 "color_standard=${VideoColorMetadata.fromMediaFormat(format).standard}; " +
                 "full_range=${VideoColorMetadata.fromMediaFormat(format).fullRange}; " +
                 "color_metadata=${VideoColorMetadata.fromMediaFormat(format).source}; " +
                 "duration_ms=${durationUs?.div(1000L) ?: "n/a"}; pixel_format=YUV_420_888; decoder=${decoder.name}")
+    }
+
+    /** Read container orientation independently of MediaExtractor track metadata. */
+    private fun readContainerRotationDegrees(): Int? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(appContext, sourceUri)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull()
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
     }
 
     private fun createDecoder(): MediaCodec {
@@ -109,6 +134,13 @@ internal class VirtualVideoSource(
                 outputIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> continue
                 outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                     decodedOutputFormat = decoder.outputFormat
+                    val decoderRotation = decodedOutputFormat?.getIntegerOrNull(MediaFormat.KEY_ROTATION)
+                    if (sourceRotationDegrees == 0 && decoderRotation.normalizedRotationOrNull()?.let { it != 0 } == true) {
+                        sourceRotationDegrees = decoderRotation.normalizedRotationOrNull()!!
+                        sourceRotationMetadata = "MediaCodec.outputFormat.KEY_ROTATION"
+                        AppFileLogger.log(appContext, "video_file_rotation_resolved",
+                            "rotation_degrees=$sourceRotationDegrees; source=$sourceRotationMetadata")
+                    }
                     continue
                 }
                 outputIndex >= 0 -> {
@@ -326,3 +358,13 @@ private fun MediaFormat.getLongOrNull(key: String): Long? =
 
 private fun MediaFormat.getIntegerOrNull(key: String): Int? =
     if (containsKey(key)) runCatching { getInteger(key) }.getOrNull() else null
+
+
+private fun Int?.normalizedRotationOrNull(): Int? =
+    this?.let { ((it % 360) + 360) % 360 }?.takeIf { it == 0 || it == 90 || it == 180 || it == 270 }
+
+internal fun resolveVideoRotationDegrees(extractorRotation: Int?, metadataRotation: Int?): Int {
+    val metadata = metadataRotation.normalizedRotationOrNull()
+    val track = extractorRotation.normalizedRotationOrNull()
+    return metadata?.takeIf { it != 0 } ?: track ?: metadata ?: 0
+}
