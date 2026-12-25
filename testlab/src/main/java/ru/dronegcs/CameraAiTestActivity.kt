@@ -943,7 +943,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 }
 
                 val fullHdSelector = ResolutionSelector.Builder()
-                    .setAspectRatioStrategy(AspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO))
+                    .setAspectRatioStrategy(AspectRatioStrategy(AspectRatioStrategy.RATIO_16_9, AspectRatioStrategy.FALLBACK_RULE_AUTO))
                     .setResolutionStrategy(
                         ResolutionStrategy(Size(1920, 1080), ResolutionStrategy.FALLBACK_RULE_NONE)
                     )
