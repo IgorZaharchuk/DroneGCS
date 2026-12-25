@@ -69,7 +69,7 @@ data class YoloDecoderConfig(
     /** Optional grouping for NMS; Detection.classId always remains the source class. */
     val classGroupIds: List<Int>? = null,
     /** Active production profiles require native score reduction and never fall back to Kotlin scanning. */
-    val requireNativeScoreReduction: Boolean = true,
+    internal val allowGenericScoreFallbackForTests: Boolean = false,
 ) {
     init {
         require(classCount > 0) { "classCount must be positive" }
@@ -151,9 +151,9 @@ class YoloDecoder(
                 confidences,
             )
         }
-        if (config.requireNativeScoreReduction) {
+        if (!config.allowGenericScoreFallbackForTests) {
             check(nativeEligible) {
-                "This detector profile requires channels-first class-score output for native score reduction"
+                "Production YOLO decoding requires channels-first class-score output for native score reduction"
             }
             check(acceptedCount >= 0) {
                 "Required native YOLO score reducer is unavailable or failed; Kotlin score fallback is disabled"
