@@ -3165,3 +3165,18 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 ### Validation status
 - Source change committed on `feature/unified-vulkan-video`.
 - Android build/CI and physical-device verification are pending; no build pass is claimed.
+
+
+## 2026-12-25 — camera landscape presentation rotation
+
+### Implemented
+- CameraX ImageAnalysis now takes its target rotation from the actual video SurfaceView display, rather than only the deprecated default-display lookup. The target is updated before use-case rebinding after configuration changes.
+- Added a presentation-only camera rotation resolver: it converts CameraX's rotation (relative to ImageAnalysis.targetRotation) into the rotation required by the actual Vulkan SurfaceView display.
+- The presentation transform is applied identically to Vulkan video and the detection overlay. The AI frame's original ImageProxy rotation and preprocessing contract are unchanged.
+- Video-file rotation continues to use the resolved container/decoder metadata; UVC YUYV continues to use its source rotation (normally zero for landscape capture). Both use the same presentation submission and FIT_CENTER viewport.
+- Added rotation diagnostics for source rotation, CameraX target rotation, SurfaceView display rotation and final presentation rotation, plus unit tests for landscape-left/right and rotation normalization.
+
+### Validation status
+- Implemented and committed on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` unchanged.
+- Unit tests and Android CI for this exact source state are pending. No compile or CI pass is claimed.
+- No Galaxy Z Fold 7 visual verification has been performed. Camera, USB, file, folded and unfolded display orientation still require on-device confirmation.
