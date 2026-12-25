@@ -189,6 +189,8 @@ struct Runtime {
     double gmcTimestampPeriodNs=0.0;
     uint32_t computeTimestampValidBits=0;
     double computeTimestampPeriodNs=0.0;
+    bool crossQueueTimestampsEnabled=false;
+    std::string crossQueueTimestampExtension="unavailable";
     std::mutex gpuTraceMutex;
     double lastGmcQueueLockWaitMs=0.0,lastGmcSubmitCallMs=0.0,lastGmcFenceWaitMs=0.0;
     double lastYoloQueueLockWaitMs=0.0,lastYoloSubmitCallMs=0.0,lastYoloFenceWaitMs=0.0;
@@ -369,6 +371,44 @@ bool hasDeviceExtension(VkPhysicalDevice physical,const char* name) {
     if(vkEnumerateDeviceExtensionProperties(physical,nullptr,&count,extensions.data())!=VK_SUCCESS)return false;
     for(const auto& extension:extensions)if(std::strcmp(extension.extensionName,name)==0)return true;
     return false;
+}
+
+// Core Vulkan timestamps from different queues/submissions are not generally comparable.
+// The calibrated-timestamps device extension makes VK_TIME_DOMAIN_DEVICE monotonic across
+// submissions on the logical device, allowing exact interval intersection for queues 0 and 1.
+bool timestampIntervalsOverlapTicks(uint64_t aStart,uint64_t aEnd,uint64_t bStart,uint64_t bEnd,
+    uint32_t validBits,uint64_t* overlapTicks) {
+    if(!overlapTicks || validBits==0 || validBits>64) return false;
+    const uint64_t mask=validBits==64?UINT64_MAX:((uint64_t(1)<<validBits)-1u);
+    const uint64_t aDuration=(aEnd-aStart)&mask;
+    const uint64_t bDuration=(bEnd-bStart)&mask;
+    int64_t bStartOffset=0;
+    if(validBits<64) {
+        const uint64_t modulus=uint64_t(1)<<validBits;
+        const uint64_t forward=(bStart-aStart)&mask;
+        bStartOffset=forward<=modulus/2
+            ? static_cast<int64_t>(forward)
+            : -static_cast<int64_t>(modulus-forward);
+    } else {
+        const uint64_t forward=bStart-aStart;
+        if(forward<=static_cast<uint64_t>(INT64_MAX)) {
+            bStartOffset=static_cast<int64_t>(forward);
+        } else {
+            const uint64_t magnitude=(~forward)+1u;
+            if(magnitude>static_cast<uint64_t>(INT64_MAX)) return false;
+            bStartOffset=-static_cast<int64_t>(magnitude);
+        }
+    }
+    if(aDuration>static_cast<uint64_t>(INT64_MAX) || bDuration>static_cast<uint64_t>(INT64_MAX)) return false;
+    const __int128 aBegin=0;
+    const __int128 aFinish=static_cast<__int128>(aDuration);
+    const __int128 bBegin=static_cast<__int128>(bStartOffset);
+    const __int128 bFinish=bBegin+static_cast<__int128>(bDuration);
+    const __int128 overlapBegin=bBegin>aBegin?bBegin:aBegin;
+    const __int128 overlapFinish=bFinish<aFinish?bFinish:aFinish;
+    *overlapTicks=overlapFinish>overlapBegin
+        ? static_cast<uint64_t>(overlapFinish-overlapBegin) : 0u;
+    return true;
 }
 
 bool ensureBuffer(Runtime* r,Buffer* b,VkDeviceSize needed,VkBufferUsageFlags extraUsage=0,std::string* errorOut=nullptr);
@@ -1060,9 +1100,22 @@ bool init(Runtime* r) {
     VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     di.queueCreateInfoCount=static_cast<uint32_t>(queueCreateInfos.size());
     di.pQueueCreateInfos=queueCreateInfos.data();
-    const char* deviceExtensions[]={VK_KHR_SWAPCHAIN_EXTENSION_NAME};
-    di.enabledExtensionCount=1;
-    di.ppEnabledExtensionNames=deviceExtensions;
+    std::vector<const char*> deviceExtensions{VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    // Optional diagnostics capability only: accelerated execution remains mandatory and
+    // never changes backend/queue selection when cross-queue timestamp comparison is absent.
+    if(r->apiVersion>=VK_API_VERSION_1_1 && timestampDeviceProperties.apiVersion>=VK_API_VERSION_1_1) {
+        if(hasDeviceExtension(r->physical,"VK_EXT_calibrated_timestamps")) {
+            deviceExtensions.push_back("VK_EXT_calibrated_timestamps");
+            r->crossQueueTimestampsEnabled=true;
+            r->crossQueueTimestampExtension="VK_EXT_calibrated_timestamps";
+        } else if(hasDeviceExtension(r->physical,"VK_KHR_calibrated_timestamps")) {
+            deviceExtensions.push_back("VK_KHR_calibrated_timestamps");
+            r->crossQueueTimestampsEnabled=true;
+            r->crossQueueTimestampExtension="VK_KHR_calibrated_timestamps";
+        }
+    }
+    di.enabledExtensionCount=static_cast<uint32_t>(deviceExtensions.size());
+    di.ppEnabledExtensionNames=deviceExtensions.data();
     vr=vkCreateDevice(r->physical,&di,nullptr,&r->device);
     if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDevice",vr);return false;}
     vkGetDeviceQueue(r->device,r->queueFamily,0,&r->queue);
@@ -3581,6 +3634,28 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
         yoloSubmitCallMs=r->lastYoloSubmitCallMs;
         yoloFenceWaitMs=r->lastYoloFenceWaitMs;
     }
+    bool overlapMeasured=false;
+    bool overlapDetected=false;
+    double overlapMs=0.0;
+    std::string overlapReason;
+    if(!r->crossQueueTimestampsEnabled) {
+        overlapReason="calibrated-timestamp-extension-unavailable";
+    } else if(!gmcTimestampsValid || !yoloTimestampsValid) {
+        overlapReason="one-or-both-queue-timestamp-queries-unavailable";
+    } else if(r->gmcTimestampValidBits==0 || r->gmcTimestampValidBits!=r->computeTimestampValidBits) {
+        overlapReason="queue-timestamp-valid-bits-mismatch";
+    } else {
+        uint64_t overlapTicks=0;
+        if(timestampIntervalsOverlapTicks(gmcStart,gmcEnd,yoloStart,yoloEnd,
+                r->gmcTimestampValidBits,&overlapTicks)) {
+            overlapMeasured=true;
+            overlapDetected=overlapTicks>0;
+            overlapMs=double(overlapTicks)*r->gmcTimestampPeriodNs/1.0e6;
+            overlapReason="comparable-device-timestamp-domain";
+        } else {
+            overlapReason="timestamp-interval-wrap-ambiguous";
+        }
+    }
     std::ostringstream trace;
     trace.setf(std::ios::fixed); trace.precision(3);
     trace << r->lastGmcGpuTimings
@@ -3597,10 +3672,14 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
           << ";yoloQueueLockWaitMs=" << yoloQueueLockWaitMs
           << ";yoloSubmitCallMs=" << yoloSubmitCallMs
           << ";yoloFenceWaitMs=" << yoloFenceWaitMs
-          << ";gmcYoloGpuOverlapMs=unavailable"
-          << ";gmcYoloGpuOverlapDetected=unavailable"
-          << ";gmcYoloGpuOverlapMeasured=no"
-          << ";gmcYoloGpuOverlapReason=uncalibrated-cross-queue-timestamps";
+          << ";crossQueueTimestampExtension=" << r->crossQueueTimestampExtension
+          << ";crossQueueTimestampsComparable=" << (r->crossQueueTimestampsEnabled?"yes":"no")
+          << ";gmcYoloGpuOverlapMs=";
+    if(overlapMeasured) trace << overlapMs;
+    else trace << "unavailable";
+    trace << ";gmcYoloGpuOverlapDetected=" << (overlapMeasured?(overlapDetected?"yes":"no"):"unavailable")
+          << ";gmcYoloGpuOverlapMeasured=" << (overlapMeasured?"yes":"no")
+          << ";gmcYoloGpuOverlapReason=" << overlapReason;
     const std::string timing=trace.str();
     return env->NewStringUTF(timing.c_str());
 }
