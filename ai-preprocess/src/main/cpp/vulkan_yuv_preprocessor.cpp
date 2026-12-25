@@ -3639,7 +3639,6 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAttachPresentationSur
             std::to_string(r->presentationImages.size())+" | format="+
             std::to_string(static_cast<int>(r->presentationFormat))+
             " | computeQueueFamily="+std::to_string(r->queueFamily)+
-            " | presentationQueueFamily="+std::to_string(r->presentationQueueFamily)+
             " | family0AvailableQueueCount="+std::to_string(r->queueFamilyAvailableCount)+
             " | family0RequestedQueueCount="+std::to_string(r->queueCount)+
             " | gmcQueueIndex=0 | yoloQueueIndex=1 | presentationQueueFamily="+std::to_string(r->presentationQueueFamily)+
@@ -3675,7 +3674,6 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAttachPresentationSur
         std::to_string(r->presentationImages.size())+" | format="+
         std::to_string(static_cast<int>(r->presentationFormat))+
         " | computeQueueFamily="+std::to_string(r->queueFamily)+
-        " | presentationQueueFamily="+std::to_string(r->presentationQueueFamily)+
         " | family0AvailableQueueCount="+std::to_string(r->queueFamilyAvailableCount)+
         " | family0RequestedQueueCount="+std::to_string(r->queueCount)+
         " | gmcQueueIndex=0 | yoloQueueIndex=1 | presentationQueueFamily="+std::to_string(r->presentationQueueFamily)+
