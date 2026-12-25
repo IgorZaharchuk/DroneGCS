@@ -30,18 +30,27 @@ class VideoPresentationRotationTest {
         assertEquals(90, resolveLandscapeVideoTargetRotationDegrees(180, 90))
     }
 
-    @Test fun landscapeSourceIsNotRotatedAgainByAbsoluteDisplayOrientation() {
-        assertEquals(0, resolveLandscapePresentationRotationDegrees(0))
+    @Test fun compensatesVulkanNinetyDegreeSurfacePreTransform() {
+        assertEquals(270, resolveLandscapePresentationRotationDegrees(0, 90))
+        assertEquals(90, resolveLandscapePresentationRotationDegrees(0, 270))
     }
 
-    @Test fun sourceMetadataRotationIsPreservedForPresentation() {
-        assertEquals(90, resolveLandscapePresentationRotationDegrees(90))
-        assertEquals(180, resolveLandscapePresentationRotationDegrees(180))
-        assertEquals(270, resolveLandscapePresentationRotationDegrees(270))
+    @Test fun composesSourceRotationWithInverseSurfaceTransform() {
+        assertEquals(0, resolveLandscapePresentationRotationDegrees(90, 90))
+        assertEquals(180, resolveLandscapePresentationRotationDegrees(270, 90))
+        assertEquals(90, resolveLandscapePresentationRotationDegrees(180, 90))
+    }
+
+    @Test fun identitySurfaceTransformPreservesSourceRotation() {
+        assertEquals(0, resolveLandscapePresentationRotationDegrees(0, 0))
+        assertEquals(90, resolveLandscapePresentationRotationDegrees(90, 0))
+        assertEquals(180, resolveLandscapePresentationRotationDegrees(180, 0))
+        assertEquals(270, resolveLandscapePresentationRotationDegrees(270, 0))
     }
 
     @Test fun presentationRotationAnglesAreNormalized() {
-        assertEquals(0, resolveLandscapePresentationRotationDegrees(540))
-        assertEquals(270, resolveLandscapePresentationRotationDegrees(-90))
-        assertEquals(90, resolveLandscapePresentationRotationDegrees(450))
-    }}
+        assertEquals(270, resolveLandscapePresentationRotationDegrees(-90, 0))
+        assertEquals(90, resolveLandscapePresentationRotationDegrees(450, 0))
+        assertEquals(180, resolveLandscapePresentationRotationDegrees(540, 0))
+    }
+}
