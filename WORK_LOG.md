@@ -3140,3 +3140,16 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 ### Not verified
 - No physical Galaxy Z Fold 7 test has been performed. Video-file rotation, viewport placement, USB presentation, detection overlay rendering and runtime stability remain unverified on hardware.
 - CI success confirms compilation/tests and packaging only; it does not establish that the video orientation/position issue is visually fixed on device.
+
+## 2026-12-25 — Fold-aware video viewport sizing
+
+### Implemented
+- Kept the video layer independent from Activity orientation and diagnostic-panel layout; no Activity orientation lock is introduced.
+- Confirmed the production Vulkan presentation viewport uses the actual swapchain Surface extent and the source frame's post-rotation dimensions to calculate centered FIT_CENTER. The detection overlay uses the same source rotation and aspect-fit geometry.
+- No fixed 16:9 viewport or source crop is introduced. Folded/unfolded display ratios are allowed to vary; the source aspect ratio is preserved.
+- Added explicit layout/invalidation refresh for the video SurfaceView and detection overlay on Activity configuration changes, including video-file playback. Added viewport diagnostics on Surface size changes and configuration changes, including measured aspect ratio.
+
+### Validation status
+- Implemented in source on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` unchanged.
+- Source inspection confirms the native viewport and overlay both use dynamic aspect-fit geometry. Android build/CI for this follow-up is pending.
+- No Galaxy Z Fold 7 folded/unfolded physical verification is claimed.

@@ -110,6 +110,10 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             activePresentationSurface = surface
             activePresentationWidth = width
             activePresentationHeight = height
+            if (::detectionOverlay.isInitialized) detectionOverlay.postInvalidate()
+            AppFileLogger.log(this@CameraAiTestActivity, "vulkan_video_viewport",
+                "event=surface_changed; viewport=${width}x${height}; aspect=${"%.4f".format(Locale.US, width.toDouble() / height)}; " +
+                    "configuration_orientation=${resources.configuration.orientation}; fit=FIT_CENTER")
             cameraExecutor.execute {
                 val report = runCatching {
                     VulkanYuvPreprocessor.attachPresentationSurface(surface, width, height)
@@ -1006,6 +1010,22 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        // Keep video layout independent from Activity diagnostics and refresh both
+        // layers after Fold posture/display changes. Native FIT_CENTER uses the next
+        // actual Surface extent and source frame dimensions; no fixed ratio is imposed.
+        videoSurfaceView?.requestLayout()
+        if (::detectionOverlay.isInitialized) {
+            detectionOverlay.requestLayout()
+            detectionOverlay.invalidate()
+        }
+        val viewportWidth = videoSurfaceView?.width ?: 0
+        val viewportHeight = videoSurfaceView?.height ?: 0
+        val aspect = if (viewportWidth > 0 && viewportHeight > 0)
+            "%.4f".format(Locale.US, viewportWidth.toDouble() / viewportHeight) else "pending"
+        AppFileLogger.log(this, "vulkan_video_viewport",
+            "event=configuration_changed; configuration_orientation=${newConfig.orientation}; " +
+                "viewport=${viewportWidth}x${viewportHeight}; aspect=${aspect}; " +
+                "fit=FIT_CENTER; fixed_aspect_ratio=none")
         if (selectedVideoUri != null) return
         val provider = cameraProvider ?: return
         val analysis = cameraAnalysisUseCase ?: return
