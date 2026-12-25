@@ -15,6 +15,13 @@ required = {
     "YOLO receives queue 1": "vkGetDeviceQueue(r->device,r->queueFamily,1,&r->preprocessQueue);",
     "YOLO submits only to queue 1": "vkQueueSubmit(r->preprocessQueue,1,&submit,fence);",
     "GMC submits only to queue 0": "vkQueueSubmit(r->queue,1,&submit,r->gmcFence);",
+    "GMC has a dedicated queue submit mutex": "std::mutex gmcQueueSubmitMutex;",
+    "YOLO has a dedicated queue submit mutex": "std::mutex preprocessQueueSubmitMutex;",
+    "presentation has a dedicated queue submit mutex": "std::mutex presentationQueueSubmitMutex;",
+    "submit mutex is selected by actual queue handle": "queueSubmitMutexFor(Runtime* r,VkQueue queue)",
+    "device idle waits lock all queue submit mutexes": "struct QueueSubmitLocks",
+    "GPU overlap is not inferred from uncalibrated queue clocks": "gmcYoloGpuOverlapReason=uncalibrated-cross-queue-timestamps",
+    "queue lock and fence timings are reported": "yoloFenceWaitMs",
     "distinct queue handles are checked": "r->queue==r->preprocessQueue",
     "presentation prefers family-0 queue 2": "addPresentationCandidate(r->queueFamily,2u)",
     "available queue count is diagnosed": "family0AvailableQueueCount",
@@ -29,6 +36,7 @@ forbidden = {
     "no conditional shared-queue submit": "slot?r->preprocessQueue:r->queue",
     "no queue-index fallback in diagnostics": 'yoloQueueIndex=" << (r->queueCount>1?1:0)',
     "no shared-queue separation status": 'gmcYoloSeparateVkQueues=" << (r->queueCount>1?"yes":"no")',
+    "no global queue submit mutex remains": "r->queueSubmitMutex",
 }
 present = [label for label, token in forbidden.items() if token in source]
 
