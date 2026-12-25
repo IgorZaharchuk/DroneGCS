@@ -3621,3 +3621,11 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - **Implemented:** The native presentation viewport was sized from `composedDisplayRotationDegrees` (source rotation plus Vulkan surface transform), but the fragment shader still received only the source `rotationDegrees`. The shader therefore sampled an unrotated landscape frame through a portrait-sized CENTER_CROP viewport, producing a narrow central strip enlarged across the screen. The shader now receives the same composed rotation used by viewport geometry. Diagnostics now report source and shader rotations separately.
 - **CI passed:** Pending a new Android workflow run. This is a native C++/GLSL presentation-path change; no detector, GMC, tracker, HTP, AI crop, or scheduling behavior changed.
 - **Physical-device verified:** Not verified. The reported Fold 7 log is the pre-fix observation; a new on-device run is required to confirm upright orientation, full-frame composition, and image quality.
+
+
+## Vulkan presentation transform separation — all video sources (2026-12-26)
+
+- Implemented: unified native Vulkan presentation now keeps swapchain `preTransform=IDENTITY` when the surface advertises identity support. Android applies its current surface transform after rendering; the video shader and CENTER_CROP geometry use only the source frame rotation. This prevents a display/surface rotation from changing a landscape source into a portrait crop. If identity preTransform is unsupported, swapchain creation now fails explicitly instead of presenting a wrongly rotated/zoomed image.
+- Scope: shared native `presentVideoFrame` path, so the correction applies to CameraX/phone camera, USB/UVC, and decoded video files. CENTER_CROP remains enabled. No AI crop, YOLO, GMC, tracker, HTP, scheduling, or queue-parallelism changes.
+- CI passed: pending a new Android workflow run.
+- Physical-device verified: not verified; retest all three source types on Fold 7 after CI succeeds.
