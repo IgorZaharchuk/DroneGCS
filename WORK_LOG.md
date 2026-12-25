@@ -3421,3 +3421,22 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Updated the native compile-command audit to expect only active Vulkan translation units and the required native YOLO score reducer; the deleted legacy `yuv_preprocessor.cpp` is no longer required by CI.
 
 - The restored NEON score reducer is the required native post-HTP candidate-score reduction stage for the active VisDrone output contract; it is not a fallback for Vulkan preprocessing, HTP inference, or GMC. Production decoding fails if that native stage is unavailable.
+
+
+## Этап 2026-12-25 — повторное исправление Vulkan video orientation
+
+### Причина по live-логу Fold 7
+- Video file выдаёт `1920x1080`, source rotation `0°`, landscape target `90°`, Surface rotation `90°`, но приложение передавало в Vulkan presentation rotation `0°`.
+- Предыдущая правка нормализовала source rotation, но не компенсировала Vulkan/Android Surface pre-transform. Поэтому frame aspect/UV оставались в source orientation, а presentation engine дополнительно применял transform Surface.
+
+### Изменено в коде
+- `resolveLandscapePresentationRotationDegrees` теперь вычисляет эффективный угол как source rotation минус rotation Surface pre-transform (нормализованный угол).
+- Один и тот же resolver применяется к Vulkan display и detection overlay; исходные frame metadata и AI preprocessing не меняются.
+- Добавлены unit tests для Surface 90°/270°, composition с source rotation, identity transform и нормализации углов.
+- Изменены только presentation rotation helper, его вызов в Test Lab Activity и тесты. Capture, decoder, AI cadence, VisDrone, HTP, GMC и Rust tracker не менялись.
+
+### Статус проверки
+- Implemented: изменения записаны в feature branch.
+- CI: ожидает запуска; build/test пока не подтверждены.
+- Physical device: требуется повторная проверка video file, UVC и CameraX на Fold 7. До этого исправление не считается подтверждённым на устройстве.
+- PR #22 остаётся Draft; merge не выполнялся.
