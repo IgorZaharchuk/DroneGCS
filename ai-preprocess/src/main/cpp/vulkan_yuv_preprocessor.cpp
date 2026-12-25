@@ -1,7 +1,6 @@
 #include <jni.h>
 #include <android/hardware_buffer.h>
 #include <android/native_window_jni.h>
-#include "yuv_preprocessor.h"
 #ifndef VK_USE_PLATFORM_ANDROID_KHR
 #define VK_USE_PLATFORM_ANDROID_KHR
 #endif
@@ -3353,40 +3352,6 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSampleP3Features(
     return env->NewStringUTF(report.c_str());
 }
 
-extern "C" JNIEXPORT jboolean JNICALL
-Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeProcessYuv420(
-JNIEnv* env,jobject,jobject yb,jint yp,jint yl,jint yrs,jint yps,
-jobject ub,jint up,jint ul,jint urs,jint ups,jobject vb,jint vp,jint vl,jint vrs,jint vps,
-jint w,jint h,jint rotation,jfloatArray output,jint tw,jint th,jfloat pad) {
-    if(!yb||!ub||!vb||!output||w<=0||h<=0||tw<=0||th<=0||(rotation!=0&&rotation!=90&&rotation!=180&&rotation!=270)||!std::isfinite(pad)||pad<0||pad>1)return JNI_FALSE;
-    if(env->GetArrayLength(output)!=int64_t(tw)*th*3)return JNI_FALSE;
-    auto* y=static_cast<uint8_t*>(env->GetDirectBufferAddress(yb));
-    auto* u=static_cast<uint8_t*>(env->GetDirectBufferAddress(ub));
-    auto* v=static_cast<uint8_t*>(env->GetDirectBufferAddress(vb));
-    jlong yc=env->GetDirectBufferCapacity(yb),uc=env->GetDirectBufferCapacity(ub),vc=env->GetDirectBufferCapacity(vb);
-    auto fits=[](jint pos,jint lim,jlong cap,jint width,jint height,jint rs,jint ps){
-        if(pos<0||lim<pos||lim>cap||width<=0||height<=0||rs<=0||ps<=0)return false;
-        jlong extent=jlong(width-1)*ps+1;
-        return extent<=rs && jlong(pos)+jlong(height-1)*rs+extent<=lim;
-    };
-    int cw=(w+1)/2,ch=(h+1)/2;
-    if(!y||!u||!v||!fits(yp,yl,yc,w,h,yrs,yps)||!fits(up,ul,uc,cw,ch,urs,ups)||!fits(vp,vl,vc,cw,ch,vrs,vps))return JNI_FALSE;
-    uint64_t total=uint64_t(yl-yp)+uint64_t(ul-up)+uint64_t(vl-vp);
-    if(total>UINT32_MAX)return JNI_FALSE;
-    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
-    Runtime* r=nullptr;
-    { std::lock_guard<std::mutex> runtimeLock(gMutex); r=runtime(); }
-    if(!r)return JNI_FALSE;
-    std::lock_guard<std::mutex> preprocessLock(r->preprocessMutex);
-    Params p{}; p.width=w;p.height=h;p.yStride=yrs;p.yPixel=yps;p.uStride=urs;p.uPixel=ups;p.vStride=vrs;p.vPixel=vps;
-    p.yOffset=0;p.uOffset=yl-yp;p.vOffset=p.uOffset+(ul-up);p.targetWidth=tw;p.targetHeight=th;p.rotation=rotation;p.pad=pad;
-    letterbox(&p);
-    if(!ensureBuffer(r,&r->input,total,0,&r->preprocessError))return JNI_FALSE;
-    uint8_t* dst=static_cast<uint8_t*>(r->input.mapped);
-    std::memcpy(dst,y+yp,yl-yp);std::memcpy(dst+p.uOffset,u+up,ul-up);std::memcpy(dst+p.vOffset,v+vp,vl-vp);
-    if(!dispatch(r,p,uint32_t(total),output,env,&r->preprocessError))return JNI_FALSE;
-    return JNI_TRUE;
-}
 extern "C" JNIEXPORT jint JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeProcessGmcFrameDirect(
 JNIEnv* env,jobject,jobject input,jint offset,jint limit,jint rowStride,jint width,jint height,
