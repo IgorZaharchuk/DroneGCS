@@ -18,6 +18,9 @@ required = {
     "distinct queue handles are checked": "r->queue==r->preprocessQueue",
     "presentation prefers family-0 queue 2": "addPresentationCandidate(r->queueFamily,2u)",
     "available queue count is diagnosed": "family0AvailableQueueCount",
+    "surface transform is composed with shader rotation": "rotationDegrees+surfaceTransformDegrees",
+    "viewport uses composed display rotation": "composedDisplayRotationDegrees==90 || composedDisplayRotationDegrees==270",
+    "unsupported surface transforms fail explicitly": "Unsupported Vulkan surface transform for video presentation",
 }
 
 missing = [label for label, token in required.items() if token not in source]
