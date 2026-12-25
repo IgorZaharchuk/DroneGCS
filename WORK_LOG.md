@@ -3394,3 +3394,9 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Static source edits are being committed to `feature/unified-vulkan-video`; no change to `main` and no merge of PR #22.
 - The already-running CI job #1652 is building the earlier orientation-only commit and cannot validate this removal. A fresh CI run is required after these commits.
 - Unit tests for the deleted CPU-only preprocessor were removed with the implementation; Vulkan/HTP runtime behavior still requires Android CI and Fold 7 verification.
+
+
+### Additional audit — managed TensorBuffer qualification
+- Removed the dormant managed YUV420 qualification entry point that converted YUV with the old CPU/NEON implementation before HTP.
+- The managed Vulkan YUV420 qualification entry point now accepts only route 1: Vulkan preprocessing followed by exactly one tensor copy into the managed FastRPC buffer. Staging-copy and NEON-copy variants are rejected.
+- The active VisDrone production path remains the prepared Vulkan slot → one FastRPC copy → HTP path.
