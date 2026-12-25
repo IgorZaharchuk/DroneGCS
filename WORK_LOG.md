@@ -3378,3 +3378,19 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Source updated on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` unchanged.
 - Android CI/build and unit-test execution are pending; no build pass is claimed.
 - Galaxy Z Fold 7 visual verification is pending for USB/UVC, CameraX and video-file sources. The runtime geometry diagnostics already added to the same diagnostic ZIP can confirm the resulting viewport and overlay rectangle after installation.
+
+
+## 2026-12-25 — remove legacy CPU/NEON YUV preprocessing paths
+
+### Implemented
+- Removed the unused Kotlin per-pixel YUV reader/letterbox implementation, including its CPU RGB conversion and interpolation path.
+- Removed the legacy native scalar/NEON YUV preprocessor and its JNI entry points.
+- Removed the legacy native source/header and its CMake compilation/linkage.
+- Reduced `NativeYuvPreprocessor` to a native Vulkan/HTP runtime loader; it no longer exposes CPU or NEON conversion methods.
+- Kept the active VisDrone pipeline unchanged: YUYV and YUV_420_888 enter Vulkan preprocessing, then the prepared tensor is copied once to FastRPC and inferred on HTP. Vulkan errors remain explicit; no compute backend switch was added.
+- Did not change GMC, Rust tracking, detection cadence, camera/UVC capture, display orientation, or AI crop.
+
+### Validation status
+- Static source edits are being committed to `feature/unified-vulkan-video`; no change to `main` and no merge of PR #22.
+- The already-running CI job #1652 is building the earlier orientation-only commit and cannot validate this removal. A fresh CI run is required after these commits.
+- Unit tests for the deleted CPU-only preprocessor were removed with the implementation; Vulkan/HTP runtime behavior still requires Android CI and Fold 7 verification.
