@@ -1,4 +1,4 @@
-name: Android CI
+name: Android CI # temporary diagnostics build trigger
 
 on:
   push:
