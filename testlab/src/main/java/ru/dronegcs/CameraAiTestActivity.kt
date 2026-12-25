@@ -595,10 +595,18 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             val y = parts[1].toFloatOrNull() ?: return null
             return if (x.isFinite() && y.isFinite()) x to y else null
         }
+        fun floatDimensions(name: String): Pair<Float, Float>? {
+            val parts = field(name)?.split('x') ?: return null
+            if (parts.size != 2) return null
+            val width = parts[0].toFloatOrNull() ?: return null
+            val height = parts[1].toFloatOrNull() ?: return null
+            return if (width.isFinite() && height.isFinite() && width > 0f && height > 0f)
+                width to height else null
+        }
         val source = dimensions("source") ?: return null
         if (source.first != sourceWidth || source.second != sourceHeight) return null
         val swapchain = dimensions("swapchain") ?: return null
-        val viewport = dimensions("viewport") ?: return null
+        val viewport = floatDimensions("viewport") ?: return null
         val origin = pair("viewport_origin") ?: return null
         val rotation = field("composed_display_rotation")?.toIntOrNull() ?: return null
         if (rotation !in setOf(0, 90, 180, 270) || field("fit") != "CENTER_CROP") return null
@@ -610,8 +618,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             swapchainHeight = swapchain.second,
             viewportX = origin.first,
             viewportY = origin.second,
-            viewportWidth = viewport.first.toFloat(),
-            viewportHeight = viewport.second.toFloat(),
+            viewportWidth = viewport.first,
+            viewportHeight = viewport.second,
         )
     }
 
