@@ -3535,3 +3535,15 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Implemented: native presentation commit `a8f0c9ae8434e7d53a3354f446a0751f0a545703`; overlay commits `6805faa9d83aae4134f7912e4f3fa44b802a02c1`, `ab0a259dbf6012b9f7a2c550222ecb93230a601`; guard commit `fcc57e8162eb608495a9032b71c6481e3361cbf2`.
 - CI passed: ожидает отдельной Android CI сборки; не подтверждено.
 - Physical-device verified: нет. На Galaxy Z Fold 7 нужно проверить fullscreen crop и совпадение рамок на USB/UVC, CameraX и видеофайле.
+
+
+## Этап 2026-12-25 — единый display transform и overlay
+
+- Ветка: `feature/unified-vulkan-video`; PR #22 остаётся Draft, `main` не изменяется.
+- В Kotlin display shader теперь получает только rotation исходного кадра. Поворот Android Surface не применяется повторно в приложении: swapchain `currentTransform` остаётся единственным системным transform.
+- Native Vulkan уже рассчитывает `CENTER_CROP` по итоговой композиции source rotation + swapchain transform. При Surface 2520×1080 и итоговой ориентации 180° для источника 1920×1080 ожидается viewport около 2520×1417 с origin около 0,-168, а не FIT_CENTER 1920×1080 с боковыми полями.
+- Overlay продолжает использовать native-reported composed rotation и точные viewport bounds; source-space detection boxes и AI metadata не изменяются.
+- Добавлены unit tests: surface transform не должен менять shader source rotation.
+- Implemented: изменение Kotlin rotation policy и тестов.
+- CI passed: pending; Android build не запускался в рамках этой записи.
+- Physical-device verified: pending; Fold 7 визуальная проверка обязательна.
