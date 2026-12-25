@@ -30,49 +30,22 @@ class VideoPresentationRotationTest {
         assertEquals(90, resolveLandscapeVideoTargetRotationDegrees(180, 90))
     }
 
-    @Test fun lockedLandscapeKeepsLandscapeSourceUprightAndFlipsIt180Degrees() {
-        assertEquals(
-            180,
-            resolveLandscapePresentationRotationDegrees(
-                sourceRotationDegrees = 0,
-                landscapeTargetRotationDegrees = 90,
-                surfaceDisplayRotationDegrees = 0,
-            ),
-        )
+    @Test fun sourceRotationZeroUsesLandscapeLeftNinetyDegrees() {
+        assertEquals(90, resolveLandscapePresentationRotationDegrees(0, 90, 90))
     }
 
-    @Test fun lockedLandscapeIgnoresSurfaceRotationForPresentation() {
-        assertEquals(
-            270,
-            resolveLandscapePresentationRotationDegrees(
-                sourceRotationDegrees = 90,
-                landscapeTargetRotationDegrees = 270,
-                surfaceDisplayRotationDegrees = 0,
-            ),
-        )
+    @Test fun sourceRotationZeroUsesLandscapeRightTwoHundredSeventyDegrees() {
+        assertEquals(270, resolveLandscapePresentationRotationDegrees(0, 270, 270))
     }
 
-    @Test fun flipsPresentationBy180DegreesWithoutChangingSourceRotation() {
-        assertEquals(
-            180,
-            resolveLandscapePresentationRotationDegrees(
-                sourceRotationDegrees = 0,
-                landscapeTargetRotationDegrees = 0,
-                surfaceDisplayRotationDegrees = 0,
-            ),
-        )
+    @Test fun sourceRotationIsCombinedWithSelectedLandscapeDirection() {
+        assertEquals(180, resolveLandscapePresentationRotationDegrees(90, 90, 90))
+        assertEquals(0, resolveLandscapePresentationRotationDegrees(90, 270, 270))
+    }
+
+    @Test fun invalidTargetDefaultsToLandscapeLeftAndAnglesNormalize() {
+        assertEquals(90, resolveLandscapePresentationRotationDegrees(0, 0, 0))
         assertEquals(0, normalizeVideoRotationDegrees(540))
-    }
-
-    @Test fun handlesOppositeLandscapeDirectionAndAngleNormalization() {
-        assertEquals(
-            270,
-            resolveLandscapePresentationRotationDegrees(
-                sourceRotationDegrees = 90,
-                landscapeTargetRotationDegrees = 90,
-                surfaceDisplayRotationDegrees = 270,
-            ),
-        )
         assertEquals(270, normalizeVideoRotationDegrees(-90))
         assertEquals(90, normalizeVideoRotationDegrees(450))
     }
