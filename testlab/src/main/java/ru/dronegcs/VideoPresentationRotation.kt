@@ -15,16 +15,15 @@ internal fun resolveLandscapeVideoTargetRotationDegrees(
 }
 
 /**
- * Converts source-upright coordinates into the Vulkan swapchain's pre-transformed
- * coordinate system. Android/Vulkan applies the surface transform at presentation;
- * the shader must counter-rotate by its inverse. CameraX, UVC and file sources all
- * use this same composition, while their AI/source metadata remains untouched.
+ * Resolves the display shader rotation for the landscape presentation surface.
+ * The shader rotation follows the Surface rotation direction; source and AI frame
+ * metadata remain untouched.
  */
 internal fun resolveLandscapePresentationRotationDegrees(
     sourceRotationDegrees: Int,
     surfaceTransformRotationDegrees: Int,
 ): Int = normalizeVideoRotationDegrees(
-    normalizeVideoRotationDegrees(sourceRotationDegrees) -
+    normalizeVideoRotationDegrees(sourceRotationDegrees) +
         normalizeVideoRotationDegrees(surfaceTransformRotationDegrees)
 )
 
