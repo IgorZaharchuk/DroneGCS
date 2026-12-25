@@ -3268,3 +3268,17 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - CI: Android run #1623 (`51758838708`) queued for snapshot `0f79c90f45422459360ea029277b6e957c6d4e43`; it will run after earlier feature run #1620 completes. Feature workflow is restored to `workflow_dispatch` only and `main` to its original `main`-only push trigger.
 - Fold 7 physical USB display verification: pending.
 - Отдельная принудительная landscape правка остаётся в том же feature branch; PR #22 Draft, `main` не содержит application changes.
+
+
+## 2026-12-25 — USB YUYV presentation fallback wiring and image flip
+
+### Implemented
+- Fixed the YUYV display call to pass the already-resolved presentation color standard, matching the YUV_420_888 path. Previously the HD/SD SDR fallback was calculated and logged but accidentally bypassed for packed USB YUYV; unsupported source metadata could therefore still be rejected by native Vulkan presentation on every frame.
+- Added a presentation-only 180° rotation offset. The same transform is used by Vulkan output and detection overlay; original frame rotation and AI input metadata remain unchanged.
+- Added/updated unit tests for the 180° presentation transform and normalized angles.
+- No changes to UVC capture, VisDrone inference, HTP, GMC, Rust tracker, AI cadence, or source-frame metadata.
+
+### Validation
+- Source changes committed on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; no application source change was made to `main`.
+- Android CI for this exact source state: pending.
+- Physical Galaxy Z Fold 7 USB display verification: pending. The user-provided panel confirms active UVC frames (about 30 FPS) but reports Vulkan `presented=0 / failed=450`; it does not include the native per-frame failure string. The YUYV color-standard bypass is a concrete code defect consistent with this failure pattern; runtime confirmation is still required.
