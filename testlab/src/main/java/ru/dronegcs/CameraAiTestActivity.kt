@@ -771,6 +771,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                             ) +
                             "Camera timestamp source: $cameraTimestampSource\n" +
                             "Frame: ${result.sourceWidth}×${result.sourceHeight} | rotation=${result.sourceRotationDegrees}°\n" +
+                            "Presentation: rotation=${presentationRotationDegrees(result.sourceRotationDegrees)}° | target=${landscapeVideoTargetRotationDegrees}° | surface=${currentVideoSurfaceRotationDegrees()}°\n" +
                             "$cameraModeDiagnostics\n" +
                             "Vulkan display: presented=${displayPresentedFrames.get()} | dropped=${displayDroppedFrames.get()} | failed=${displayFailedFrames.get()}\n" +
                             "VisDrone / HTP: %.1f ms\n".format(inferenceMs) +
