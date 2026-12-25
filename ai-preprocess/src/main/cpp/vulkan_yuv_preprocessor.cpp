@@ -778,6 +778,14 @@ bool createPresentationSwapchain(Runtime* r,uint32_t requestedWidth,uint32_t req
         }
         if(!found) { r->error="Android Surface exposes no supported composite-alpha mode"; return false; }
     }
+    // Keep swapchain images in the surface's displayed orientation. Let the
+    // Android presentation engine apply currentTransform; the video shader
+    // must rotate only by the source's own metadata. Mixing currentTransform
+    // into source UVs rotates a landscape frame into portrait before CENTER_CROP.
+    if((capabilities.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)==0) {
+        r->error="Android Surface does not support identity preTransform; refusing ambiguous video orientation";
+        return false;
+    }
     VkSwapchainCreateInfoKHR ci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
     ci.surface=r->presentationSurface;
     ci.minImageCount=imageCount;
@@ -787,7 +795,7 @@ bool createPresentationSwapchain(Runtime* r,uint32_t requestedWidth,uint32_t req
     ci.imageArrayLayers=1;
     ci.imageUsage=VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     ci.imageSharingMode=VK_SHARING_MODE_EXCLUSIVE;
-    ci.preTransform=capabilities.currentTransform;
+    ci.preTransform=VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
     ci.compositeAlpha=composite;
     ci.presentMode=VK_PRESENT_MODE_FIFO_KHR;
     ci.clipped=VK_TRUE;
@@ -819,6 +827,7 @@ bool createPresentationSwapchain(Runtime* r,uint32_t requestedWidth,uint32_t req
     r->presentationFormat=selected.format;
     r->presentationExtent=extent;
     r->presentationCurrentTransform=capabilities.currentTransform;
+    r->presentationPreTransform=VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
     if(!createPresentationFrameResources(r)) {
         const std::string failure=r->error;
         queueLocks.unlock();
@@ -3926,9 +3935,10 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
     const int surfaceTransformDegrees=presentationSurfaceTransformDegrees(r->presentationCurrentTransform);
     if(surfaceTransformDegrees<0)
         return "FAIL | Unsupported Vulkan surface transform for video presentation";
-    // The shader counter-rotates the Surface transform. The presentation engine
-    // then applies currentTransform; viewport geometry must use their composition.
-    const int composedDisplayRotationDegrees=(rotationDegrees+surfaceTransformDegrees)%360;
+    // Swapchain preTransform is IDENTITY, so Android applies currentTransform
+    // after rendering. Source sampling and CENTER_CROP geometry therefore use
+    // source rotation only; surface rotation is not a second source rotation.
+    const int composedDisplayRotationDegrees=rotationDegrees;
     VkResult vr=vkWaitForFences(r->device,1,&r->presentationFence,VK_TRUE,0);
     if(vr==VK_TIMEOUT) return "DROPPED | Previous presentation submission is still in flight";
     if(vr!=VK_SUCCESS) {
