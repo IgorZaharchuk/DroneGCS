@@ -39,12 +39,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
-import androidx.camera.core.AspectRatio
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.ExperimentalGetImage
-import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -972,7 +970,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
 
     @OptIn(ExperimentalCamera2Interop::class)
     private fun startCamera() {
-        AppFileLogger.log(this, "phone_camera_start", "requested=1920x1080; model=VisDrone-10-class")
+        AppFileLogger.log(this, "phone_camera_start", "requested=max_advertised_yuv_420_888; model=VisDrone-10-class")
         val providerFuture = ProcessCameraProvider.getInstance(this)
         providerFuture.addListener({
             try {
@@ -1018,26 +1016,26 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 val streamMap = camera2Info.getCameraCharacteristic(
                     CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP
                 )
-                val yuvOutputSizes = streamMap
-                    ?.getOutputSizes(ImageFormat.YUV_420_888)
-                    ?.map { "${it.width}x${it.height}" }
-                    .orEmpty()
-                val supportsFullHdYuv = "1920x1080" in yuvOutputSizes
+                val yuvOutputSizes = streamMap?.getOutputSizes(ImageFormat.YUV_420_888) ?: emptyArray()
+                val maximumYuvSize = selectMaximumYuv420OutputSize(yuvOutputSizes)
+                val availableYuvSizes = yuvOutputSizes
+                    .sortedByDescending { it.width.toLong() * it.height.toLong() }
+                    .joinToString(",") { "${it.width}x${it.height}" }
                 AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_yuv_output_sizes",
-                    "sizes=${yuvOutputSizes.joinToString(",")}; supports_1920x1080=$supportsFullHdYuv")
-                check(supportsFullHdYuv) {
-                    "Back camera does not advertise 1920x1080 YUV_420_888. Available: ${yuvOutputSizes.joinToString(",")}"
-                }
+                    "sizes_by_area_desc=$availableYuvSizes; selected_max=${maximumYuvSize.width}x${maximumYuvSize.height}; " +
+                        "selection=maximum_pixel_area; aspect_ratio_unconstrained=true")
 
-                val fullHdSelector = ResolutionSelector.Builder()
-                    .setAspectRatioStrategy(AspectRatioStrategy(AspectRatio.RATIO_16_9, AspectRatioStrategy.FALLBACK_RULE_AUTO))
+                // Request the largest YUV_420_888 stream Camera2 advertises. No aspect-ratio
+                // preference is imposed: a larger 4:3 sensor stream must not lose to 1080p 16:9.
+                // CameraX must honor the exact selected size; otherwise startup fails explicitly.
+                val maximumResolutionSelector = ResolutionSelector.Builder()
                     .setResolutionStrategy(
-                        ResolutionStrategy(Size(1920, 1080), ResolutionStrategy.FALLBACK_RULE_NONE)
+                        ResolutionStrategy(maximumYuvSize, ResolutionStrategy.FALLBACK_RULE_NONE)
                     )
                     .build()
 
                 val analysisBuilder = ImageAnalysis.Builder()
-                    .setResolutionSelector(fullHdSelector)
+                    .setResolutionSelector(maximumResolutionSelector)
                     .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
                     .setTargetRotation(targetRotation)
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
@@ -1138,13 +1136,16 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, analysis)
                     val actualAnalysisSize = analysis.resolutionInfo?.resolution
                         ?: error("CameraX did not report the negotiated Analysis resolution")
-                    check(actualAnalysisSize == Size(1920, 1080)) {
-                        "CameraX did not honor required 1920x1080 YUV output; negotiated $actualAnalysisSize"
+                    check(actualAnalysisSize == maximumYuvSize) {
+                        "CameraX did not honor maximum advertised YUV_420_888 size $maximumYuvSize; negotiated $actualAnalysisSize"
                     }
-                    cameraModeDiagnostics = "Analysis=$actualAnalysisSize (Full HD 16:9) | AE FPS=$requestedFpsRange | rotation=$cameraDisplayRotationDegrees°"
+                    cameraModeDiagnostics = "Analysis=$actualAnalysisSize (maximum advertised YUV) | AE FPS=$requestedFpsRange | rotation=$cameraDisplayRotationDegrees°"
                     AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_mode",
-                        "analysis=$actualAnalysisSize; requested_analysis=1920x1080; aspect_ratio=16:9; aspect_fallback=AUTO; resolution_fallback=NONE; ae_fps=$requestedFpsRange; timestamp_source=$cameraTimestampSource; sensor_orientation=$sensorOrientation; target_rotation=$targetRotationDegrees; surface_rotation=${currentVideoSurfaceRotationDegrees()}; presentation_offset=${landscapePresentationRotationOffsetDegrees()}; rotation=$cameraDisplayRotationDegrees")
-                    statusView.text = "Phone camera AI test\nFull HD 1920×1080 display source; AI crop remains independent; AE FPS range=$requestedFpsRange."
+                        "analysis=$actualAnalysisSize; requested_analysis=maximum_advertised_yuv; selected_max=$maximumYuvSize; " +
+                            "resolution_fallback=NONE; aspect_ratio_unconstrained=true; ae_fps=$requestedFpsRange; " +
+                            "timestamp_source=$cameraTimestampSource; sensor_orientation=$sensorOrientation; target_rotation=$targetRotationDegrees; " +
+                            "surface_rotation=${currentVideoSurfaceRotationDegrees()}; presentation_offset=${landscapePresentationRotationOffsetDegrees()}; rotation=$cameraDisplayRotationDegrees")
+                    statusView.text = "Phone camera AI test\nMaximum advertised YUV source: $actualAnalysisSize; AI crop remains independent; AE FPS range=$requestedFpsRange."
                 } catch (error: Exception) {
                     AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_bind_failed", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
                     statusView.text = "Camera bind failed: ${error.message}"
