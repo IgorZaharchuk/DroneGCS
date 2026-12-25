@@ -1056,7 +1056,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     }
                     cameraModeDiagnostics = "Analysis=$actualAnalysisSize (Full HD 16:9) | AE FPS=$requestedFpsRange | rotation=$cameraDisplayRotationDegrees°"
                     AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_mode",
-                        "analysis=$actualAnalysisSize; requested_analysis=1920x1080; aspect_ratio=16:9; resolution_fallback=NONE; ae_fps=$requestedFpsRange; timestamp_source=$cameraTimestampSource; sensor_orientation=$sensorOrientation; target_rotation=$targetRotationDegrees; surface_rotation=${currentVideoSurfaceRotationDegrees()}; presentation_offset=${landscapePresentationRotationOffsetDegrees()}; rotation=$cameraDisplayRotationDegrees")
+                        "analysis=$actualAnalysisSize; requested_analysis=1920x1080; aspect_ratio=16:9; aspect_fallback=AUTO; resolution_fallback=NONE; ae_fps=$requestedFpsRange; timestamp_source=$cameraTimestampSource; sensor_orientation=$sensorOrientation; target_rotation=$targetRotationDegrees; surface_rotation=${currentVideoSurfaceRotationDegrees()}; presentation_offset=${landscapePresentationRotationOffsetDegrees()}; rotation=$cameraDisplayRotationDegrees")
                     statusView.text = "Phone camera AI test\nFull HD 1920×1080 display source; AI crop remains independent; AE FPS range=$requestedFpsRange."
                 } catch (error: Exception) {
                     AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_bind_failed", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
