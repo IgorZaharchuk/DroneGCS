@@ -3409,3 +3409,5 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Restored the native score-reduction kernel required by the active YoloDecoder call site.
 - Set `requireNativeScoreReduction=true` in the VisDrone profile. Unsupported output layout or native reducer failure now raises an explicit error instead of entering the Kotlin score-scanning branch.
 - Generic decoder configurations remain available for isolated tests; the active VisDrone production profile is strict.
+
+- Made native score reduction the default for `YoloDecoderConfig`; generic Kotlin score scanning is now an explicit opt-in used only by generic decoder unit tests. The VisDrone production profile explicitly keeps strict native mode.
