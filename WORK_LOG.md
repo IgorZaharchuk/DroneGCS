@@ -3584,3 +3584,11 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Android CI для этой ревизии ещё не запускался; тесты пока не подтверждены выполнением.
 - Визуальная проверка рамок на Galaxy Z Fold 7 ещё не выполнялась.
 - `main` не изменялся; PR #22 остаётся Draft.
+
+### Cross-queue GPU overlap measurement (2026-12-25)
+- Source audit confirmed that VisDroneDetector submits GMC and YOLO tensor preprocessing to independent single-thread workers for the same retained frame; each worker waits only for its own queue fence. GMC temporal order remains serialized.
+- Vulkan core timestamps alone are not sufficient to compare timestamps from separate queues/submissions. The native runtime now enables `VK_EXT_calibrated_timestamps` or `VK_KHR_calibrated_timestamps` when the selected Vulkan 1.1+ device advertises one.
+- When that extension is enabled and both query sets are valid, diagnostics compute the intersection of the GMC and YOLO GPU timestamp intervals. Otherwise overlap is explicitly `unavailable` with a reason; no zero-overlap claim is emitted.
+- This is diagnostics-only and does not alter queue selection, scheduling, GMC, YOLO, HTP, or fallback policy. The mandatory Family 0 Queue 0/1 contract remains unchanged.
+- The display subscriber uses a separate presentation executor and latest-frame slot; presentation polls its own fence with zero timeout and drops a busy frame rather than waiting on AI work.
+- Source changes are not yet compiled or CI-tested. No Fold 7 validation or measured positive GPU overlap is claimed.
