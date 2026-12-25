@@ -1025,6 +1025,11 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 val availableYuvSizes = yuvOutputSizes
                     .sortedByDescending { it.width.toLong() * it.height.toLong() }
                     .joinToString(",") { "${it.width}x${it.height}" }
+                val maximumAspectRatio = maximumYuvSize.width.toDouble() / maximumYuvSize.height
+                val preferredAspectRatio = if (
+                    kotlin.math.abs(maximumAspectRatio - 4.0 / 3.0) <=
+                    kotlin.math.abs(maximumAspectRatio - 16.0 / 9.0)
+                ) AspectRatio.RATIO_4_3 else AspectRatio.RATIO_16_9
                 AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_yuv_output_sizes",
                     "sizes_by_area_desc=$availableYuvSizes; selected_max=${maximumYuvSize.width}x${maximumYuvSize.height}; " +
                         "selection=maximum_pixel_area; preferred_camera_x_aspect=$preferredAspectRatio; aspect_fallback=AUTO")
@@ -1032,11 +1037,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 // Match CameraX's preferred 4:3/16:9 bucket to the selected maximum while
                 // allowing automatic fallback for other sensor ratios. Exact resolution remains
                 // mandatory below, so aspect negotiation cannot silently reduce pixel count.
-                val maximumAspectRatio = maximumYuvSize.width.toDouble() / maximumYuvSize.height
-                val preferredAspectRatio = if (
-                    kotlin.math.abs(maximumAspectRatio - 4.0 / 3.0) <=
-                    kotlin.math.abs(maximumAspectRatio - 16.0 / 9.0)
-                ) AspectRatio.RATIO_4_3 else AspectRatio.RATIO_16_9
                 val maximumResolutionSelector = ResolutionSelector.Builder()
                     .setAspectRatioStrategy(
                         AspectRatioStrategy(preferredAspectRatio, AspectRatioStrategy.FALLBACK_RULE_AUTO)
@@ -1154,7 +1154,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     cameraModeDiagnostics = "Analysis=$actualAnalysisSize (maximum advertised YUV) | AE FPS=$requestedFpsRange | rotation=$cameraDisplayRotationDegrees°"
                     AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_mode",
                         "analysis=$actualAnalysisSize; requested_analysis=maximum_advertised_yuv; selected_max=$maximumYuvSize; " +
-                            "resolution_fallback=NONE; aspect_ratio_unconstrained=true; ae_fps=$requestedFpsRange; " +
+                            "resolution_fallback=NONE; preferred_camera_x_aspect=$preferredAspectRatio; aspect_fallback=AUTO; ae_fps=$requestedFpsRange; " +
                             "timestamp_source=$cameraTimestampSource; sensor_orientation=$sensorOrientation; target_rotation=$targetRotationDegrees; " +
                             "surface_rotation=${currentVideoSurfaceRotationDegrees()}; presentation_offset=${landscapePresentationRotationOffsetDegrees()}; rotation=$cameraDisplayRotationDegrees")
                     statusView.text = "Phone camera AI test\nMaximum advertised YUV source: $actualAnalysisSize; AI crop remains independent; AE FPS range=$requestedFpsRange."
