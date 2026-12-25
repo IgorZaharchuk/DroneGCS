@@ -121,7 +121,10 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             landscapeVideoTargetRotationDegrees = resolveLandscapeVideoTargetRotationDegrees(
                 surfaceRotationDegrees(displayRotation), landscapeVideoTargetRotationDegrees,
             )
-            if (::detectionOverlay.isInitialized) detectionOverlay.postInvalidate()
+            if (::detectionOverlay.isInitialized) {
+                detectionOverlay.setPresentationGeometry(null)
+                detectionOverlay.postInvalidate()
+            }
             AppFileLogger.log(this@CameraAiTestActivity, "vulkan_video_viewport",
                 "event=surface_changed; viewport=${width}x${height}; aspect=${"%.4f".format(Locale.US, width.toDouble() / height)}; " +
                     "configuration_orientation=${resources.configuration.orientation}; fit=FIT_CENTER")
@@ -328,7 +331,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             )
         }
         videoSurfaceView = surfaceView
-        detectionOverlay = DetectionOverlayView(this).apply { fitCenter = true }
+        detectionOverlay = DetectionOverlayView(this)
         val root = FrameLayout(this).apply {
             if (selectedVideoUri != null) setBackgroundColor(Color.BLACK)
             addView(surfaceView, FrameLayout.LayoutParams(
@@ -538,6 +541,14 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                     }
                                 }
                             }
+                            if (report.startsWith("PRESENTED")) {
+                                val geometry = parsePresentationViewportGeometry(report, frame.width, frame.height)
+                                runOnUiThread {
+                                    if (::detectionOverlay.isInitialized) {
+                                        detectionOverlay.setPresentationGeometry(geometry)
+                                    }
+                                }
+                            }
                             publishPresentationDiagnostics(frame, presentationRotation, report)
                             val total = displayPresentedFrames.get() + displayDroppedFrames.get() + displayFailedFrames.get()
                             if (total == 1L || total % 120L == 0L) {
@@ -561,6 +572,47 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             presentationDrainScheduled.set(false)
             displayFrameSlot.close()
         }
+    }
+
+    private fun parsePresentationViewportGeometry(
+        nativeReport: String,
+        sourceWidth: Int,
+        sourceHeight: Int,
+    ): PresentationViewportGeometry? {
+        fun field(name: String): String? =
+            Regex("(?:^|; )" + Regex.escape(name) + "=([^;]+)").find(nativeReport)?.groupValues?.get(1)
+        fun dimensions(name: String): Pair<Int, Int>? {
+            val parts = field(name)?.split('x') ?: return null
+            if (parts.size != 2) return null
+            val width = parts[0].toIntOrNull() ?: return null
+            val height = parts[1].toIntOrNull() ?: return null
+            return if (width > 0 && height > 0) width to height else null
+        }
+        fun pair(name: String): Pair<Float, Float>? {
+            val parts = field(name)?.split(',') ?: return null
+            if (parts.size != 2) return null
+            val x = parts[0].toFloatOrNull() ?: return null
+            val y = parts[1].toFloatOrNull() ?: return null
+            return if (x.isFinite() && y.isFinite()) x to y else null
+        }
+        val source = dimensions("source") ?: return null
+        if (source.first != sourceWidth || source.second != sourceHeight) return null
+        val swapchain = dimensions("swapchain") ?: return null
+        val viewport = dimensions("viewport") ?: return null
+        val origin = pair("viewport_origin") ?: return null
+        val rotation = field("composed_display_rotation")?.toIntOrNull() ?: return null
+        if (rotation !in setOf(0, 90, 180, 270) || field("fit") != "CENTER_CROP") return null
+        return PresentationViewportGeometry(
+            sourceWidth = sourceWidth,
+            sourceHeight = sourceHeight,
+            composedRotationDegrees = rotation,
+            swapchainWidth = swapchain.first,
+            swapchainHeight = swapchain.second,
+            viewportX = origin.first,
+            viewportY = origin.second,
+            viewportWidth = viewport.first.toFloat(),
+            viewportHeight = viewport.second.toFloat(),
+        )
     }
 
     /** Publishes shared Vulkan presentation diagnostics for file, CameraX and UVC sources. */
@@ -686,7 +738,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                         detections = overlayDetections,
                         sourceWidth = result.sourceWidth,
                         sourceHeight = result.sourceHeight,
-                        rotationDegrees = presentationRotationDegrees(result.sourceRotationDegrees),
                     )
                     AppFileLogger.log(this@CameraAiTestActivity, "cv_overlay_applied",
                         "seq=$receivedFrames;pts_ns=${result.frameTimestampNs};boxes=${overlayDetections.size};" +
@@ -1257,7 +1308,19 @@ private fun Double.formatOrNA(): String =
     if (isNaN()) "n/a" else "%.1f".format(Locale.US, this)
 
 
-/** Maps source-space detections onto the same aspect-fit viewport as Vulkan presentation. */
+private data class PresentationViewportGeometry(
+    val sourceWidth: Int,
+    val sourceHeight: Int,
+    val composedRotationDegrees: Int,
+    val swapchainWidth: Int,
+    val swapchainHeight: Int,
+    val viewportX: Float,
+    val viewportY: Float,
+    val viewportWidth: Float,
+    val viewportHeight: Float,
+)
+
+/** Maps source-space detections through the exact native Vulkan CENTER_CROP viewport. */
 private class DetectionOverlayView(context: Context) : View(context) {
     private val appContext = context.applicationContext
     private var lastGeometrySignature = ""
@@ -1278,30 +1341,40 @@ private class DetectionOverlayView(context: Context) : View(context) {
     private var detections: List<Detection> = emptyList()
     private var sourceWidth = 0
     private var sourceHeight = 0
-    private var rotationDegrees = 0
-    var fitCenter: Boolean = true
+    private var presentationGeometry: PresentationViewportGeometry? = null
 
-    fun setDetections(detections: List<Detection>, sourceWidth: Int, sourceHeight: Int, rotationDegrees: Int) {
+    fun setDetections(detections: List<Detection>, sourceWidth: Int, sourceHeight: Int) {
         this.detections = detections
         this.sourceWidth = sourceWidth
         this.sourceHeight = sourceHeight
-        this.rotationDegrees = ((rotationDegrees % 360) + 360) % 360
+        invalidate()
+    }
+
+    fun setPresentationGeometry(geometry: PresentationViewportGeometry?) {
+        presentationGeometry = geometry
         invalidate()
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         if (sourceWidth <= 0 || sourceHeight <= 0 || width <= 0 || height <= 0) return
+        val geometry = presentationGeometry ?: return
+        if (geometry.sourceWidth != sourceWidth || geometry.sourceHeight != sourceHeight ||
+            geometry.swapchainWidth <= 0 || geometry.swapchainHeight <= 0) return
+        val rotationDegrees = geometry.composedRotationDegrees
         val rotated = rotationDegrees == 90 || rotationDegrees == 270
         val frameWidth = (if (rotated) sourceHeight else sourceWidth).toFloat()
         val frameHeight = (if (rotated) sourceWidth else sourceHeight).toFloat()
-        val scale = if (fitCenter) minOf(width / frameWidth, height / frameHeight)
-            else maxOf(width / frameWidth, height / frameHeight)
-        val offsetX = (width - frameWidth * scale) / 2f
-        val offsetY = (height - frameHeight * scale) / 2f
+        val viewScaleX = width.toFloat() / geometry.swapchainWidth
+        val viewScaleY = height.toFloat() / geometry.swapchainHeight
+        val scaleX = geometry.viewportWidth / frameWidth * viewScaleX
+        val scaleY = geometry.viewportHeight / frameHeight * viewScaleY
+        val offsetX = geometry.viewportX * viewScaleX
+        val offsetY = geometry.viewportY * viewScaleY
         val signature = "view=${width}x${height};source=${sourceWidth}x${sourceHeight};rotation=${rotationDegrees};" +
-            "rotated=${frameWidth.toInt()}x${frameHeight.toInt()};fit_center_rect=${offsetX},${offsetY}," +
-            "${frameWidth * scale},${frameHeight * scale};scale=${scale}"
+            "swapchain=${geometry.swapchainWidth}x${geometry.swapchainHeight};" +
+            "viewport=${geometry.viewportX},${geometry.viewportY},${geometry.viewportWidth},${geometry.viewportHeight};" +
+            "view_scale=${viewScaleX},${viewScaleY}"
         if (signature != lastGeometrySignature) {
             lastGeometrySignature = signature
             AppFileLogger.log(appContext, "video_overlay_geometry", signature)
@@ -1315,10 +1388,10 @@ private class DetectionOverlayView(context: Context) : View(context) {
                 270 -> floatArrayOf(box.top, 1f - box.right, box.bottom, 1f - box.left)
                 else -> floatArrayOf(box.left, box.top, box.right, box.bottom)
             }
-            val left = offsetX + mapped[0] * frameWidth * scale
-            val top = offsetY + mapped[1] * frameHeight * scale
-            val right = offsetX + mapped[2] * frameWidth * scale
-            val bottom = offsetY + mapped[3] * frameHeight * scale
+            val left = (offsetX + mapped[0] * frameWidth * scaleX).coerceAtLeast(0f)
+            val top = (offsetY + mapped[1] * frameHeight * scaleY).coerceAtLeast(0f)
+            val right = (offsetX + mapped[2] * frameWidth * scaleX).coerceAtMost(width.toFloat())
+            val bottom = (offsetY + mapped[3] * frameHeight * scaleY).coerceAtMost(height.toFloat())
             if (right <= left || bottom <= top) return@forEach
             canvas.drawRect(RectF(left, top, right, bottom), boxPaint)
             val icon = when (detection.canonicalClassId) {
