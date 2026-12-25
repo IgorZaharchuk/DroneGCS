@@ -3296,3 +3296,18 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 ### Validation
 - Source committed on feature/unified-vulkan-video; PR #22 remains Draft and unmerged.
 - Android CI and physical Fold 7 visual verification are pending.
+
+
+## 2026-12-25 — correct landscape presentation direction (90° / 270°)
+
+### Implemented
+- Corrected the previous 180° image flip: presentation now combines the source/container rotation with the active landscape target selected by Android (90° or 270°). A source with rotation=0° is presented at 90° in landscape-left and 270° in landscape-right.
+- The physical Surface rotation is not subtracted a second time. The target direction follows the retained landscape target and remains stable while Android reports a portrait transition.
+- Vulkan presentation and the detection overlay use the same presentation-only angle. Source frame rotation and AI preprocessing metadata remain unchanged.
+- This correction supersedes the earlier entry describing a fixed 180° flip. No changes to USB capture, MediaCodec, CameraX acquisition, VisDrone, HTP, GMC, Rust tracker or AI cadence.
+
+### Validation
+- Android CI #1629 (51776566809) succeeded, but built the earlier incorrect 180° transform and is not validation of this correction.
+- Updated unit tests cover both 90° and 270° landscape directions, source-rotation composition and angle normalization. A fresh Android CI build is still required.
+- Physical Galaxy Z Fold 7 verification remains pending; no visual pass is claimed.
+- PR #22 remains Draft and unmerged; application changes stay on feature/unified-vulkan-video.
