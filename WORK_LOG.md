@@ -3170,11 +3170,12 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 ## 2026-12-25 — camera landscape presentation rotation
 
 ### Implemented
-- CameraX ImageAnalysis now takes its target rotation from the actual video SurfaceView display, rather than only the deprecated default-display lookup. The target is updated before use-case rebinding after configuration changes.
-- Added a presentation-only camera rotation resolver: it converts CameraX's rotation (relative to ImageAnalysis.targetRotation) into the rotation required by the actual Vulkan SurfaceView display.
-- The presentation transform is applied identically to Vulkan video and the detection overlay. The AI frame's original ImageProxy rotation and preprocessing contract are unchanged.
-- Video-file rotation continues to use the resolved container/decoder metadata; UVC YUYV continues to use its source rotation (normally zero for landscape capture). Both use the same presentation submission and FIT_CENTER viewport.
-- Added rotation diagnostics for source rotation, CameraX target rotation, SurfaceView display rotation and final presentation rotation, plus unit tests for landscape-left/right and rotation normalization.
+- Added an explicit landscape-only video target rotation. When the display is landscape, the video target follows landscape-left or landscape-right; when the display becomes portrait, the last landscape direction is retained (default landscape-left at startup). The Activity itself is not orientation-locked.
+- CameraX ImageAnalysis uses this landscape target, updated before use-case rebinding after configuration changes.
+- Added one presentation-boundary transform for every source: CameraX rotation (relative to its landscape ImageAnalysis target), video-file container/decoder rotation, and UVC source rotation are mapped from the retained landscape coordinate system into the current SurfaceView display coordinates.
+- The same resolved transform is used by Vulkan video and the detection overlay. The AI frame's original source rotation and preprocessing contract are unchanged.
+- Dynamic Surface dimensions and FIT_CENTER remain in force; no fixed 16:9 viewport, crop or stretch was introduced.
+- Added diagnostics for source rotation, retained landscape target, SurfaceView display rotation and final presentation rotation, plus unit tests for portrait retention, both landscape directions and transform normalization.
 
 ### Validation status
 - Implemented and committed on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` unchanged.
