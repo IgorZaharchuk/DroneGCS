@@ -3503,3 +3503,6 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Implemented on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` unchanged.
 - Unit tests and Android CI: pending.
 - Physical Galaxy Z Fold 7 visual verification: pending; the next live video-file/UVC/CameraX run must confirm the image is upright and correctly fitted.
+
+
+<!-- temporary android-ci push trigger; removed immediately after dispatch -->
