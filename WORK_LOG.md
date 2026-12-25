@@ -3651,3 +3651,16 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - **Scope:** Native shared presentation only. No changes to VisDrone, HTP, GMC, Rust tracker, AI cadence, compute queue separation, source adapters, or fallback policy. `main` is untouched; PR #22 remains Draft.
 - **CI passed:** Pending; no workflow run was started. Android/NDK compilation and native checks have not yet been run.
 - **Physical-device verified:** Not verified. A new Fold 7 test must confirm nonzero presented frames, live video, and visible boxes.
+
+## External-display Vulkan recovery and overlay diagnostics (2026-12-26)
+
+### Implemented
+- The shared video presenter now reports the exact Vulkan operation/result when acquire or present returns `VK_ERROR_OUT_OF_DATE_KHR`, together with swapchain extent, Android native-window extent, requested surface dimensions, current surface transform, and acquired image index where applicable. This replaces generic recreation messages that concealed whether acquire or present invalidated the swapchain.
+- The clear-frame qualification entry point now follows the same `VK_SUBOPTIMAL_KHR` policy as normal video presentation: suboptimal acquire/present is accepted as a presentable frame and reported separately; only `VK_ERROR_OUT_OF_DATE_KHR` requests immediate recreation.
+- `DetectionOverlayView` now logs its actual Android View size, source dimensions, swapchain dimensions, number of boxes received, number mapped to visible rectangles, and number not visible. It explicitly records missing presentation geometry, source/swapchain mismatch, and view-size changes. Repeated identical diagnostics are suppressed.
+- No changes to detector cadence, VisDrone, HTP, GMC, Rust tracker, compute queue selection/separation, frame routing, or fallback policy.
+
+### Validation status
+- Implemented on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` unchanged.
+- CI passed: pending; no workflow was dispatched. Android/Kotlin and NDK compilation have not been run for this revision.
+- Physical-device verified: not yet. The next external-screen run must capture the exact acquire/present Vulkan result and `video_overlay_mapping` event. The unfolded-screen result supplied by the user confirms the working reference path (286 presented, 3 dropped, 80 YOLO boxes, visible overlay).
