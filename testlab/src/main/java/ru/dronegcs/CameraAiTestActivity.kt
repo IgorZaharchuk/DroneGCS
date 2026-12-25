@@ -436,7 +436,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         aiFrameSubscription = null
         detectorReady = false
         uvcRestartPending = false
-        detectionOverlay.setDetections(emptyList(), 0, 0, 0)
+        detectionOverlay.setDetections(emptyList(), 0, 0)
         uvcPipelineClosePending = true
         processor.closeAsync {
             runOnUiThread {
@@ -874,7 +874,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             onError = { error ->
                 AppFileLogger.log(this@CameraAiTestActivity, "${activeSourceId()}_ai_stopped", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
                 runOnUiThread {
-                    detectionOverlay.setDetections(emptyList(), 0, 0, 0)
+                    detectionOverlay.setDetections(emptyList(), 0, 0)
                     statusView.text = "${activeSourceLabel()} VisDrone / HTP / Vulkan stopped: ${error.message}\nRestart the capture source to reinitialize the same hardware path."
                 }
             },
