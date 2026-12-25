@@ -97,6 +97,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private val displayPresentedFrames = java.util.concurrent.atomic.AtomicLong(0L)
     private val displayDroppedFrames = java.util.concurrent.atomic.AtomicLong(0L)
     private val displayFailedFrames = java.util.concurrent.atomic.AtomicLong(0L)
+    private val lastPresentationDiagnosticsAtMs = java.util.concurrent.atomic.AtomicLong(0L)
     private val unsupportedDisplayColorLogged = AtomicBoolean(false)
     private var aiFrameSubscription: AutoCloseable? = null
     private var videoSurfaceView: SurfaceView? = null
@@ -537,6 +538,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                     }
                                 }
                             }
+                            publishPresentationDiagnostics(frame, presentationRotation, report)
                             val total = displayPresentedFrames.get() + displayDroppedFrames.get() + displayFailedFrames.get()
                             if (total == 1L || total % 120L == 0L) {
                                 AppFileLogger.log(this@CameraAiTestActivity,"vulkan_video_flow",
@@ -558,6 +560,31 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         } catch (_: java.util.concurrent.RejectedExecutionException) {
             presentationDrainScheduled.set(false)
             displayFrameSlot.close()
+        }
+    }
+
+    /** Publishes shared Vulkan presentation diagnostics for file, CameraX and UVC sources. */
+    private fun publishPresentationDiagnostics(frame: VideoFrame, rotation: Int, nativeReport: String) {
+        val now = SystemClock.elapsedRealtime()
+        val previous = lastPresentationDiagnosticsAtMs.get()
+        if (previous != 0L && now - previous < 1_000L) return
+        if (!lastPresentationDiagnosticsAtMs.compareAndSet(previous, now)) return
+
+        val report = buildString {
+            append("Vulkan source: ").append(cameraTimestampSource)
+            append(" · ").append(frame.pixelFormat)
+            append("\nFrame: ").append(frame.width).append('×').append(frame.height)
+            append(" · source rotation=").append(frame.rotationDegrees).append("°")
+            append(" · presentation rotation=").append(rotation).append("°")
+            append("\nPresented=").append(displayPresentedFrames.get())
+            append(" · dropped=").append(displayDroppedFrames.get())
+            append(" · failed=").append(displayFailedFrames.get())
+            append("\nNative: ").append(nativeReport)
+        }
+        runOnUiThread {
+            if (::sourceStatusView.isInitialized && !isFinishing && !isDestroyed) {
+                sourceStatusView.text = report
+            }
         }
     }
 
