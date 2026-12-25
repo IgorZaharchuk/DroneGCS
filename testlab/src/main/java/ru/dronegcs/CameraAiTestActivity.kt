@@ -16,6 +16,7 @@ import android.os.Bundle
 import android.net.Uri
 import android.content.res.Configuration
 import android.os.SystemClock
+import android.util.Size
 import android.graphics.Color
 import android.graphics.ImageFormat
 import android.graphics.Canvas
@@ -1018,7 +1019,9 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP
                 )
                 val yuvOutputSizes = streamMap?.getOutputSizes(ImageFormat.YUV_420_888) ?: emptyArray()
-                val maximumYuvSize = selectMaximumYuv420OutputSize(yuvOutputSizes)
+                val maximumYuvSize = selectMaximumYuv420OutputSize(
+                    yuvOutputSizes.map { CameraYuvOutputSize(it.width, it.height) }
+                ).let { Size(it.width, it.height) }
                 val availableYuvSizes = yuvOutputSizes
                     .sortedByDescending { it.width.toLong() * it.height.toLong() }
                     .joinToString(",") { "${it.width}x${it.height}" }
