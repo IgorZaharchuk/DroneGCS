@@ -39,7 +39,6 @@ object VisDroneYolo26Profile {
             maxDetections = 100,
             classAwareNms = true,
             classGroupIds = VisDroneLabels.canonicalGroupIds,
-            requireNativeScoreReduction = true,
         )
 
     fun createDecoder(): YoloDecoder = YoloDecoder(decoderConfig)
