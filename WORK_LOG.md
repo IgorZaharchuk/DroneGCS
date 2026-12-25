@@ -3503,3 +3503,19 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Implemented on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` unchanged.
 - Unit tests and Android CI: pending.
 - Physical Galaxy Z Fold 7 visual verification: pending; the next live video-file/UVC/CameraX run must confirm the image is upright and correctly fitted.
+
+
+## 2026-12-25 — Разделение host-синхронизации Vulkan очередей
+
+### Сделано в коде
+- Удалён общий `queueSubmitMutex`, который сериализовал вызовы `vkQueueSubmit` GMC, YOLO и presentation даже для разных `VkQueue`.
+- Введены отдельные host mutex для GMC queue 0, YOLO queue 1 и presentation. Выбор mutex для submit/present выполняется по фактическому `VkQueue` handle: если presentation использует тот же handle, что compute queue, он корректно разделяет именно его mutex.
+- Операции `vkDeviceWaitIdle` и перестройка swapchain берут все три queue mutex в deadlock-safe порядке, чтобы не допустить submit во время lifecycle-операции. Обычные submit/fence waits не удерживают чужие queue mutex.
+- Добавлены отдельные host-метрики для GMC и YOLO: ожидание queue lock, длительность вызова `vkQueueSubmit`, ожидание собственного completion fence.
+- Исправлена некорректная метрика перекрытия: базовые Vulkan timestamp query values разных очередей нельзя напрямую сравнивать без калиброванной общей временной шкалы. Теперь длительности каждой очереди остаются раздельными, а cross-queue overlap явно помечается `unavailable`, а не выдаётся ложный ноль/положительный результат.
+- Обновлён статический guard очередей: проверяет отдельные mutex, выбор по handle и запрет общего mutex.
+
+### Проверка
+- Implemented: изменения внесены в `feature/unified-vulkan-video`; source commit: 95231d3623fe22ed0ceaaa3224533753df91daa6; guard commit: 33fd14753ebe85d5cc585e9d4702d6a80a00c31e.
+- CI passed: ожидает новой Android CI сборки; пока не подтверждено.
+- Physical-device verified: нет. Требуется запуск на Galaxy Z Fold 7 и сравнение `gmcQueueLockWaitMs`, `yoloQueueLockWaitMs`, submit/fence timings; реальное GPU overlap пока не измеряется, пока не добавлена/подтверждена калибровка timestamp clock domain.
