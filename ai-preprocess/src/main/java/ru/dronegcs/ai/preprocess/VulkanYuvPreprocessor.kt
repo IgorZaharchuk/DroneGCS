@@ -224,24 +224,6 @@ object VulkanYuvPreprocessor {
     ): String
 
     /**
-     * Initializes and retains one Qualcomm HTP model plus input/output TensorBuffers.
-     * Must be called off the UI thread before reduced-copy frame processing.
-     */
-    fun initializeReducedCopyHtpSession(
-        modelPath: String,
-        nativeLibraryDir: String,
-        inputSize: Int = 960,
-        vtcmSizeMb: Int = 0,
-    ): String {
-        require(vtcmSizeMb == -1 || vtcmSizeMb == 0 || vtcmSizeMb == 8) { "Supported VTCM profiles are MAX, default or 8 MiB" }
-        return if (NativeYuvPreprocessor.available) {
-            nativeInitReducedCopyHtpSession(modelPath, nativeLibraryDir, inputSize, vtcmSizeMb)
-        } else {
-            "UNSUPPORTED | Native preprocessing library unavailable"
-        }
-    }
-
-    /**
      * Initializes a persistent NPU-only HTP session with an explicitly allocated FastRPC input.
      * Unlike the production-compatible initializer, this path never accepts DMA-BUF as a fallback.
      */
@@ -314,10 +296,6 @@ object VulkanYuvPreprocessor {
             width,height,rotationDegrees,outputSize,padValue,output,
         )
     } else "FAIL | YUV420 planes must be direct ByteBuffers"
-
-    private external fun nativeInitReducedCopyHtpSession(
-        modelPath: String, nativeLibraryDir: String, inputSize: Int, vtcmSizeMb: Int,
-    ): String
 
     private external fun nativeInitFastRpcReducedCopyHtpSession(
         modelPath: String, nativeLibraryDir: String, inputSize: Int, vtcmSizeMb: Int,
