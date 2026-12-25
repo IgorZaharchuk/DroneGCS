@@ -110,6 +110,11 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             activePresentationSurface = surface
             activePresentationWidth = width
             activePresentationHeight = height
+            @Suppress("DEPRECATION")
+            val displayRotation = videoSurfaceView?.display?.rotation ?: windowManager.defaultDisplay.rotation
+            landscapeVideoTargetRotationDegrees = resolveLandscapeVideoTargetRotationDegrees(
+                surfaceRotationDegrees(displayRotation), landscapeVideoTargetRotationDegrees,
+            )
             if (::detectionOverlay.isInitialized) detectionOverlay.postInvalidate()
             AppFileLogger.log(this@CameraAiTestActivity, "vulkan_video_viewport",
                 "event=surface_changed; viewport=${width}x${height}; aspect=${"%.4f".format(Locale.US, width.toDouble() / height)}; " +
@@ -157,7 +162,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     @Volatile private var detectorInitializationStage = "Waiting for detector initialization"
     @Volatile private var cameraTimestampSource = "UNKNOWN"
     @Volatile private var cameraDisplayRotationDegrees = 0
-    @Volatile private var cameraAnalysisTargetRotationDegrees = 0
+    @Volatile private var landscapeVideoTargetRotationDegrees = 0
     @Volatile private var cameraModeDiagnostics = "Camera mode: pending"
     @Volatile private var camera2SensorDiagnostics = "Camera2 sensor: waiting for matched capture results"
     private val captureMetadataLock = Any()
@@ -856,17 +861,14 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     CameraCharacteristics.SENSOR_ORIENTATION
                 ) ?: error("Camera sensor orientation is unavailable")
                 @Suppress("DEPRECATION")
-                val displayRotation = videoSurfaceView?.display?.rotation ?: windowManager.defaultDisplay.rotation
-                val displayRotationDegrees = when (displayRotation) {
-                    Surface.ROTATION_0 -> 0
-                    Surface.ROTATION_90 -> 90
-                    Surface.ROTATION_180 -> 180
-                    Surface.ROTATION_270 -> 270
-                    else -> 0
-                }
+                val surfaceDisplayRotation = videoSurfaceView?.display?.rotation ?: windowManager.defaultDisplay.rotation
+                val targetRotationDegrees = resolveLandscapeVideoTargetRotationDegrees(
+                    surfaceRotationDegrees(surfaceDisplayRotation), landscapeVideoTargetRotationDegrees,
+                )
+                val targetRotation = surfaceRotationFromDegrees(targetRotationDegrees)
                 cameraSensorOrientation = sensorOrientation
-                cameraAnalysisTargetRotationDegrees = displayRotationDegrees
-                cameraDisplayRotationDegrees = relativeCameraRotation(sensorOrientation, displayRotationDegrees)
+                landscapeVideoTargetRotationDegrees = targetRotationDegrees
+                cameraDisplayRotationDegrees = relativeCameraRotation(sensorOrientation, targetRotationDegrees)
                 val timestampSource = camera2Info.getCameraCharacteristic(
                     CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE
                 )
@@ -894,7 +896,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 val analysisBuilder = ImageAnalysis.Builder()
                     .setResolutionSelector(fullHdSelector)
                     .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
-                    .setTargetRotation(displayRotation)
+                    .setTargetRotation(targetRotation)
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
 
                 Camera2Interop.Extender(analysisBuilder)
@@ -944,7 +946,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                 "phone_camera_frame_geometry",
                                 "image=${image.width}x${image.height}; crop=${crop.left},${crop.top},${crop.right},${crop.bottom}; " +
                                     "planes=${planes.size}; y_pixel_stride=${planes.getOrNull(0)?.pixelStride}; " +
-                                    "y_row_stride=${planes.getOrNull(0)?.rowStride}; rotation=${image.imageInfo.rotationDegrees}; presentation_rotation=${presentationRotationDegrees(frame.rotationDegrees)}; target_rotation=$cameraAnalysisTargetRotationDegrees; surface_rotation=${currentVideoSurfaceRotationDegrees()}; " +
+                                    "y_row_stride=${planes.getOrNull(0)?.rowStride}; rotation=${image.imageInfo.rotationDegrees}; presentation_rotation=${presentationRotationDegrees(frame.rotationDegrees)}; target_rotation=$landscapeVideoTargetRotationDegrees; surface_rotation=${currentVideoSurfaceRotationDegrees()}; " +
                                     "color_standard=${frame.colorStandard}; full_range=${frame.fullRange}; color_metadata=${frame.colorMetadataSource}"
                             )
                         }
@@ -987,7 +989,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 lastCount = receivedFrames
                 lastCaptureCount = captureFrameCount.get()
                 try {
-                    analysis.targetRotation = displayRotation
+                    analysis.targetRotation = targetRotation
                     cameraDisplayRotationDegrees = relativeCameraRotation(cameraSensorOrientation, displayRotationDegrees)
                     provider.unbindAll()
                     provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, analysis)
@@ -998,7 +1000,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     }
                     cameraModeDiagnostics = "Analysis=$actualAnalysisSize | AE FPS=$requestedFpsRange | rotation=$cameraDisplayRotationDegrees°"
                     AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_mode",
-                        "analysis=$actualAnalysisSize; ae_fps=$requestedFpsRange; timestamp_source=$cameraTimestampSource; sensor_orientation=$sensorOrientation; target_rotation=$displayRotationDegrees; surface_rotation=${currentVideoSurfaceRotationDegrees()}; presentation_offset=${cameraPresentationRotationOffsetDegrees()}; rotation=$cameraDisplayRotationDegrees")
+                        "analysis=$actualAnalysisSize; ae_fps=$requestedFpsRange; timestamp_source=$cameraTimestampSource; sensor_orientation=$sensorOrientation; target_rotation=$targetRotationDegrees; surface_rotation=${currentVideoSurfaceRotationDegrees()}; presentation_offset=${cameraPresentationRotationOffsetDegrees()}; rotation=$cameraDisplayRotationDegrees")
                     statusView.text = "Phone camera AI test — display disabled during Vulkan migration\nAnalysis=$actualAnalysisSize; AE FPS range=$requestedFpsRange."
                 } catch (error: Exception) {
                     AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_bind_failed", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
@@ -1029,24 +1031,34 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             "event=configuration_changed; configuration_orientation=${newConfig.orientation}; " +
                 "viewport=${viewportWidth}x${viewportHeight}; aspect=${aspect}; " +
                 "fit=FIT_CENTER; fixed_aspect_ratio=none")
+        @Suppress("DEPRECATION")
+        val surfaceDisplayRotation = videoSurfaceView?.display?.rotation ?: windowManager.defaultDisplay.rotation
+        val surfaceDisplayRotationDegrees = surfaceRotationDegrees(surfaceDisplayRotation)
+        landscapeVideoTargetRotationDegrees = resolveLandscapeVideoTargetRotationDegrees(
+            surfaceDisplayRotationDegrees, landscapeVideoTargetRotationDegrees,
+        )
         if (selectedVideoUri != null) return
         val provider = cameraProvider ?: return
         val analysis = cameraAnalysisUseCase ?: return
-        @Suppress("DEPRECATION")
-        val rotation = videoSurfaceView?.display?.rotation ?: windowManager.defaultDisplay.rotation
+        val targetRotation = surfaceRotationFromDegrees(landscapeVideoTargetRotationDegrees)
         try {
-            val rotationDegrees = surfaceRotationDegrees(rotation)
-            cameraAnalysisTargetRotationDegrees = rotationDegrees
-            analysis.targetRotation = rotation
+            analysis.targetRotation = targetRotation
             provider.unbind(analysis)
             provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, analysis)
-            cameraDisplayRotationDegrees = relativeCameraRotation(cameraSensorOrientation, rotationDegrees)
-            cameraModeDiagnostics = "Analysis=${analysis.resolutionInfo?.resolution} | target=${rotationDegrees}° | surface=${currentVideoSurfaceRotationDegrees()}° | presentationOffset=${cameraPresentationRotationOffsetDegrees()}°"
-            AppFileLogger.log(this, "phone_camera_rotation", "display_rotation=$rotationDegrees; surface_rotation=${currentVideoSurfaceRotationDegrees()}; target_rotation=$cameraAnalysisTargetRotationDegrees; presentation_offset=${cameraPresentationRotationOffsetDegrees()}; sensor_orientation=$cameraSensorOrientation; frame_rotation=$cameraDisplayRotationDegrees")
+            cameraDisplayRotationDegrees = relativeCameraRotation(cameraSensorOrientation, landscapeVideoTargetRotationDegrees)
+            cameraModeDiagnostics = "Analysis=${analysis.resolutionInfo?.resolution} | landscapeTarget=${landscapeVideoTargetRotationDegrees}° | surface=${currentVideoSurfaceRotationDegrees()}° | presentationOffset=${cameraPresentationRotationOffsetDegrees()}°"
+            AppFileLogger.log(this, "phone_camera_rotation", "surface_rotation=$surfaceDisplayRotationDegrees; target_rotation=$landscapeVideoTargetRotationDegrees; presentation_offset=${cameraPresentationRotationOffsetDegrees()}; sensor_orientation=$cameraSensorOrientation; frame_rotation=$cameraDisplayRotationDegrees")
         } catch (error: Exception) {
             AppFileLogger.log(this, "phone_camera_rotation_failed", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
             statusView.text = "Camera rotation update failed: ${error.message}"
         }
+    }
+
+    private fun surfaceRotationFromDegrees(rotationDegrees: Int): Int = when (normalizeVideoRotationDegrees(rotationDegrees)) {
+        90 -> Surface.ROTATION_90
+        180 -> Surface.ROTATION_180
+        270 -> Surface.ROTATION_270
+        else -> Surface.ROTATION_0
     }
 
     private fun surfaceRotationDegrees(rotation: Int): Int = when (rotation) {
@@ -1061,10 +1073,10 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         ((sensorOrientation - displayRotationDegrees) % 360 + 360) % 360
 
     private fun currentVideoSurfaceRotationDegrees(): Int =
-        videoSurfaceView?.display?.rotation?.let(::surfaceRotationDegrees) ?: cameraAnalysisTargetRotationDegrees
+        videoSurfaceView?.display?.rotation?.let(::surfaceRotationDegrees) ?: landscapeVideoTargetRotationDegrees
 
     private fun cameraPresentationRotationOffsetDegrees(): Int =
-        normalizeVideoRotationDegrees(cameraAnalysisTargetRotationDegrees - currentVideoSurfaceRotationDegrees())
+        normalizeVideoRotationDegrees(landscapeVideoTargetRotationDegrees - currentVideoSurfaceRotationDegrees())
 
     /**
      * CameraX rotationDegrees is relative to ImageAnalysis.targetRotation. The Vulkan
@@ -1072,14 +1084,12 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
      * transitions, so compensate only at the presentation boundary. AI receives
      * the original ImageProxy rotation unchanged.
      */
-    private fun presentationRotationDegrees(sourceRotationDegrees: Int): Int {
-        val isPhoneCamera = selectedVideoUri == null && cameraTimestampSource != "UVC_CALLBACK"
-        return if (isPhoneCamera) {
-            resolveCameraPresentationRotationDegrees(sourceRotationDegrees, cameraAnalysisTargetRotationDegrees, currentVideoSurfaceRotationDegrees())
-        } else {
-            normalizeVideoRotationDegrees(sourceRotationDegrees)
-        }
-    }
+    private fun presentationRotationDegrees(sourceRotationDegrees: Int): Int =
+        resolveLandscapePresentationRotationDegrees(
+            sourceRotationDegrees,
+            landscapeVideoTargetRotationDegrees,
+            currentVideoSurfaceRotationDegrees(),
+        )
 
     override fun onDestroy() {
         fileSourceActive = false
