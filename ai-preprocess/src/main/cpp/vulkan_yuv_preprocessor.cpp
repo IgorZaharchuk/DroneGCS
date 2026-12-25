@@ -4021,7 +4021,7 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
     params.vOffset=static_cast<int32_t>(vOffset);
     params.packedStride=packedStride; params.packedOffset=0;
     params.packedYuyv=packedYuyv?1:0;
-    params.colorStandard=colorStandard; params.fullRange=fullRange; params.rotationDegrees=rotationDegrees;
+    params.colorStandard=colorStandard; params.fullRange=fullRange; params.rotationDegrees=composedDisplayRotationDegrees;
     vkCmdPushConstants(frame.command,r->presentationPipelineLayout,VK_SHADER_STAGE_FRAGMENT_BIT,
         0,sizeof(params),&params);
     const bool composedQuarterTurn=composedDisplayRotationDegrees==90 || composedDisplayRotationDegrees==270;
@@ -4098,7 +4098,8 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
     std::ostringstream presentationReport;
     presentationReport << "PRESENTED | Vulkan source upload and fullscreen draw submitted"
         << "; source=" << width << "x" << height
-        << "; rotation=" << rotationDegrees
+        << "; source_rotation=" << rotationDegrees
+        << "; shader_rotation=" << composedDisplayRotationDegrees
         << "; surface_transform_rotation=" << surfaceTransformDegrees
         << "; composed_display_rotation=" << composedDisplayRotationDegrees
         << "; rotated_source=" << sourceWidth << "x" << sourceHeight
