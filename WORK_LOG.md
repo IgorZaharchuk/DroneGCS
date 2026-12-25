@@ -3188,3 +3188,9 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - **Scope:** Presentation recovery/diagnostics only. No changes to UVC capture, frame routing ownership, VisDrone/HTP, GMC, Rust tracker, or AI cadence.
 - **CI passed:** Pending; no build/test pass is claimed for this commit.
 - **Physical device verified:** No. Galaxy Z Fold 7 USB video output still requires a fresh on-device check.
+
+
+## 2026-12-25 — temporary Android CI push trigger
+- Temporarily enabled a push trigger restricted to `feature/unified-vulkan-video` so the current branch can be built without enabling pushes on other branches.
+- This is a CI-dispatch workaround only; it will be reverted to manual-only `workflow_dispatch` as soon as the build run is confirmed.
+- CI result: pending; no build success is claimed.
