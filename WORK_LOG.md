@@ -3568,3 +3568,19 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 ### Follow-up test wiring
 - Выбор максимального CameraX размера вынесен на чистые Kotlin value-типы, чтобы unit tests не зависели от Android framework stubs.
 - Manual Android CI дополнен запуском `:testlab:testDebugUnitTest`; автоматические push/PR triggers не добавлялись.
+
+
+## Этап 2026-12-25 — единый CENTER_CROP и точные рамки объектов
+
+### Сделано в коде
+- Подтверждён единый native Vulkan presentation path: CameraX, USB/UVC и видеофайлы подают кадры в один renderer; native viewport вычисляется только по правилу `CENTER_CROP` и явно возвращает `viewport`, `viewport_origin`, `swapchain` и composed rotation.
+- Режим `FIT_CENTER` в этом пути отсутствует. Экран всегда заполняется; области кадра вне видимой области crop не показываются.
+- Вычисление координат рамок вынесено в общий pure Kotlin mapper. Он использует исходные normalized source-frame boxes, composed source+swapchain rotation и точный viewport из native Vulkan report, затем клиппит рамки по границам видимой области.
+- Overlay не меняет AI boxes, YOLO crop, tracker или detector metadata. Геометрия сбрасывается при изменении Surface и обновляется по фактическому успешному Vulkan presentation report.
+- Добавлены unit tests для 0/90/180/270 градусов, CENTER_CROP viewport, частично видимых и полностью обрезанных объектов, а также несовпадения размеров source frame.
+
+### Статус проверки
+- Код и unit tests добавлены в `feature/unified-vulkan-video`.
+- Android CI для этой ревизии ещё не запускался; тесты пока не подтверждены выполнением.
+- Визуальная проверка рамок на Galaxy Z Fold 7 ещё не выполнялась.
+- `main` не изменялся; PR #22 остаётся Draft.
