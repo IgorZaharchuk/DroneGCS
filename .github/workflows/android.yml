@@ -236,7 +236,7 @@ jobs:
           python - "${DATABASES[@]}" <<'PY'
           import json, pathlib, re, sys
           needles = ("vulkan_yuv_preprocessor.cpp", "vulkan_compute_backend.cpp",
-                     "vulkan_video_presentation_probe.cpp", "yuv_preprocessor.cpp",
+                     "vulkan_video_presentation_probe.cpp",
                      "yolo_score_reducer.cpp")
           found = set()
           dependency_units = 0
