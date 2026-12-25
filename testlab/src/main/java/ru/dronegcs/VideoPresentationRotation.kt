@@ -15,18 +15,18 @@ internal fun resolveLandscapeVideoTargetRotationDegrees(
 }
 
 /**
- * Source rotation is already expressed relative to the active landscape
- * presentation target: CameraX is configured with that target, while UVC and
- * file frames carry their own source/container rotation. Do not add the
- * absolute Android display rotation again; doing so turns landscape frames
- * into portrait geometry before Vulkan computes FIT_CENTER.
- *
- * This transform is presentation-only. AI continues to use source metadata.
+ * Converts source-upright coordinates into the Vulkan swapchain's pre-transformed
+ * coordinate system. Android/Vulkan applies the surface transform at presentation;
+ * the shader must counter-rotate by its inverse. CameraX, UVC and file sources all
+ * use this same composition, while their AI/source metadata remains untouched.
  */
-/** Do not add the absolute display target: it is not a source-frame rotation. */
 internal fun resolveLandscapePresentationRotationDegrees(
     sourceRotationDegrees: Int,
-): Int = normalizeVideoRotationDegrees(sourceRotationDegrees)
+    surfaceTransformRotationDegrees: Int,
+): Int = normalizeVideoRotationDegrees(
+    normalizeVideoRotationDegrees(sourceRotationDegrees) -
+        normalizeVideoRotationDegrees(surfaceTransformRotationDegrees)
+)
 
 internal fun normalizeVideoRotationDegrees(rotationDegrees: Int): Int =
     ((rotationDegrees % 360) + 360) % 360
