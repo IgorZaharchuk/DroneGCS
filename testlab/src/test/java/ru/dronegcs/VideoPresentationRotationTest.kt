@@ -1,22 +1,21 @@
 package ru.dronegcs
 
-import android.util.Size
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class VideoPresentationRotationTest {
     @Test fun selectsLargestAdvertisedYuvOutputByPixelAreaWithoutForcing16x9() {
         val selected = selectMaximumYuv420OutputSize(
-            arrayOf(Size(1920, 1080), Size(3840, 2160), Size(4032, 3024), Size(2560, 1440))
+            listOf(CameraYuvOutputSize(1920, 1080), CameraYuvOutputSize(3840, 2160), CameraYuvOutputSize(4032, 3024), CameraYuvOutputSize(2560, 1440))
         )
-        assertEquals(Size(4032, 3024), selected)
+        assertEquals(CameraYuvOutputSize(4032, 3024), selected)
     }
 
     @Test fun selectsLargestYuvOutputEvenWhenItIsNotTheFirstAdvertisedSize() {
         val selected = selectMaximumYuv420OutputSize(
-            arrayOf(Size(4032, 2268), Size(4000, 3000), Size(1920, 1080))
+            listOf(CameraYuvOutputSize(4032, 2268), CameraYuvOutputSize(4000, 3000), CameraYuvOutputSize(1920, 1080))
         )
-        assertEquals(Size(4000, 3000), selected)
+        assertEquals(CameraYuvOutputSize(4000, 3000), selected)
     }
 
     @Test fun preservesSupportedPresentationColorStandards() {
