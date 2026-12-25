@@ -3519,5 +3519,3 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Implemented: изменения внесены в `feature/unified-vulkan-video`; source commit: 95231d3623fe22ed0ceaaa3224533753df91daa6; guard commit: 33fd14753ebe85d5cc585e9d4702d6a80a00c31e.
 - CI passed: ожидает новой Android CI сборки; пока не подтверждено.
 - Physical-device verified: нет. Требуется запуск на Galaxy Z Fold 7 и сравнение `gmcQueueLockWaitMs`, `yoloQueueLockWaitMs`, submit/fence timings; реальное GPU overlap пока не измеряется, пока не добавлена/подтверждена калибровка timestamp clock domain.
-
-<!-- temporary CI trigger marker; removed immediately after dispatch -->
