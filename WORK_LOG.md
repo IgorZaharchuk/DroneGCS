@@ -3475,3 +3475,18 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Physical-device verified: **не подтверждено**; на Galaxy Z Fold 7 ещё нужно проверить runtime diagnostics и фактические family 0 queue properties.
 - Source audit: GMC submit использует queue 0; YOLO preprocessing submit использует queue 1; ожидания fence не выполняются под queue-submit mutex. Отдельные command pools/buffers/fences сохранены.
 - Между этими задачами нет общего GPU output buffer: обе задачи используют собственные execution resources. Поэтому межочередная semaphore dependency не добавляется там, где нет producer→consumer зависимости; host queue calls остаются externally synchronized, а завершение каждой задачи подтверждается её fence.
+
+
+## 2026-12-25 — compose Vulkan shader and Surface transforms for video geometry
+
+### Implemented
+- Corrected the shared native presentation geometry calculation. The shader rotation counter-transforms the Android Surface orientation, while the Vulkan presentation engine applies the swapchain `currentTransform`; viewport aspect must therefore use their composed angle, not the shader angle alone.
+- For the reported Fold 7 case (shader rotation 270°, Vulkan currentTransform ROTATE_90), the composed display rotation is 0°. The viewport now uses the original 1920×1080 landscape geometry instead of the erroneous 1080×1920 portrait geometry.
+- Added explicit transform decoding for Vulkan IDENTITY/ROTATE_90/ROTATE_180/ROTATE_270. Unsupported/mirrored transform values fail visibly instead of producing guessed geometry.
+- Native presentation diagnostics now include shader rotation, surface-transform rotation and composed display rotation.
+- Added regression-guard checks for composed-transform geometry. GMC/YOLO queue assignment and submit paths were not changed: Family 0 Queue 0 remains GMC and Family 0 Queue 1 remains YOLO preprocessing.
+
+### Validation status
+- Implemented on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` unchanged.
+- Static source/guard and Android CI validation are pending.
+- Physical Fold 7 visual verification and measured GMC/YOLO GPU overlap remain pending. The existing diagnostic reports separate queues but currently measures zero GPU overlap; this change does not claim that overlap is fixed.
