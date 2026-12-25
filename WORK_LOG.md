@@ -3323,3 +3323,17 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 ### Validation
 - Implemented on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` application source is untouched.
 - Android CI/build and Galaxy Z Fold 7 visual verification are pending. This change gathers the exact dimensions needed to identify whether the portrait extent or aspect calculation causes the centered vertical compression; it does not yet claim the display defect is fixed.
+
+
+## 2026-12-25 — Require Full HD 16:9 CameraX source
+
+### Implemented
+- CameraX ImageAnalysis now requires the exact 1920×1080 YUV_420_888 stream and a 16:9 aspect-ratio strategy; the previous closest-resolution fallback is removed.
+- Before binding, Test Lab records the camera's advertised YUV_420_888 output sizes and explicitly rejects the camera mode if 1920×1080 is not advertised.
+- After binding, the negotiated ImageAnalysis resolution is checked against exactly 1920×1080. A silent 1440×1080 downgrade can no longer be reported as a successful Full HD mode.
+- The shared full-resolution frame remains the presentation source. The existing independent AI preprocessing crop and VisDrone/HTP path are unchanged.
+
+### Validation status
+- Implemented in source on `feature/unified-vulkan-video`.
+- Android compile/CI not yet run; CameraX API compatibility and exact stream negotiation still require build validation.
+- Galaxy Z Fold 7 runtime verification is pending. No device-level 1920×1080 result is claimed.
