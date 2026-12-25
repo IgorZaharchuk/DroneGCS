@@ -3400,3 +3400,5 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Removed the dormant managed YUV420 qualification entry point that converted YUV with the old CPU/NEON implementation before HTP.
 - The managed Vulkan YUV420 qualification entry point now accepts only route 1: Vulkan preprocessing followed by exactly one tensor copy into the managed FastRPC buffer. Staging-copy and NEON-copy variants are rejected.
 - The active VisDrone production path remains the prepared Vulkan slot → one FastRPC copy → HTP path.
+
+- Removed the unused standalone native YOLO score-reducer utility and its NEON implementation after confirming there are no production or Test Lab call sites. Active detector decoding/NMS code was not changed.
