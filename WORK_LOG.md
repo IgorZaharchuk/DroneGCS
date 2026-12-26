@@ -3707,3 +3707,11 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Implemented: committed on feature/unified-vulkan-video; PR #22 remains Draft and unmerged; main unchanged.
 - CI passed: pending; no Android workflow was dispatched. Native NDK and Kotlin compilation still need CI validation.
 - Physical-device verified: not verified. Fold 7 USB retest must confirm stable capture, no slot starvation, video presentation, detections/overlay, and compare callback overhead/app CPU before and after.
+
+
+## Native UVC pool allocation fix after CI #1702 (2026-12-26)
+
+- CI #1702 reached NDK compilation and failed only in vulkan_yuv_preprocessor.cpp: the target is built with -fno-exceptions, so try/catch around std::vector::resize was rejected by Clang.
+- Replaced vector growth with bounded unique_ptr storage allocated using new (std::nothrow); slot capacity is retained for reuse. Native memcpy, lease lifetime, three-slot bound and Kotlin no-copy path are unchanged.
+- Added a static CI assertion that native slot allocation remains exception-free.
+- CI passed: pending a new one-time Android workflow run. Physical-device verified: not verified.

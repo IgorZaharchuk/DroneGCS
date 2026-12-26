@@ -54,7 +54,8 @@
 
 namespace {
 struct NativeUvcFrameSlot {
-    std::vector<uint8_t> bytes;
+    std::unique_ptr<uint8_t[]> bytes;
+    size_t capacity = 0;
     bool inUse = false;
 };
 constexpr size_t kNativeUvcFrameSlotCount = 3;
@@ -3505,15 +3506,15 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAcquireUvcYuyvFrame(
     }
     if (!selected) return nullptr;
 
-    try {
-        if (selected->bytes.size() < static_cast<size_t>(byteCount)) {
-            selected->bytes.resize(static_cast<size_t>(byteCount));
-        }
-    } catch (const std::bad_alloc&) {
-        return nullptr;
+    if (selected->capacity < static_cast<size_t>(byteCount)) {
+        std::unique_ptr<uint8_t[]> replacement(
+            new (std::nothrow) uint8_t[static_cast<size_t>(byteCount)]);
+        if (!replacement) return nullptr;
+        selected->bytes = std::move(replacement);
+        selected->capacity = static_cast<size_t>(byteCount);
     }
-    std::memcpy(selected->bytes.data(), source + sourceOffset, static_cast<size_t>(byteCount));
-    jobject result = env->NewDirectByteBuffer(selected->bytes.data(), byteCount);
+    std::memcpy(selected->bytes.get(), source + sourceOffset, static_cast<size_t>(byteCount));
+    jobject result = env->NewDirectByteBuffer(selected->bytes.get(), byteCount);
     if (!result) return nullptr;
     selected->inUse = true;
     return result;
@@ -3527,7 +3528,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeReleaseUvcYuyvFrame(
     if (!address) return JNI_FALSE;
     std::lock_guard<std::mutex> lock(gNativeUvcFramePoolMutex);
     for (auto& slot : gNativeUvcFrameSlots) {
-        if (slot.inUse && !slot.bytes.empty() && slot.bytes.data() == address) {
+        if (slot.inUse && slot.bytes && slot.bytes.get() == address) {
             slot.inUse = false;
             return JNI_TRUE;
         }
