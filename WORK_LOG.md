@@ -3827,7 +3827,7 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Sampling runs on the Test Lab test executor, not the video/inference worker. It does not change GMC, Vulkan queues, presentation, AI cadence, or scheduling.
 
 ### Validation status
-- Implemented: commits `f046074`, `eb15df2`, `33b5171`, `50654db`, `a174819`, `2286336`, `95d1160`, `6df9b5a`, `fa55db0`, `8dfbbc8` and `20744bf` on `feature/unified-vulkan-video`.
+- Implemented: commits `f046074`, `eb15df2`, `33b5171`, `50654db`, `a174819`, `2286336`, `95d1160`, `6df9b5a`, `fa55db0`, `8dfbbc8`, `20744bf`, `dcf3cd7` and `b061f51` on `feature/unified-vulkan-video`.
 - CI passed: pending; no Android workflow was started.
 - Physical-device verified: not verified. The test must be run on Fold 7 and its output captured separately for each A/B condition. This test alone does not automate the Present × cadence matrix or establish the LK regression root cause.
 
@@ -3838,7 +3838,7 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Added diagnostic controls to the shared CameraX/file/UVC video diagnostics panel: `Present ON/OFF` and cadence cycling `adaptive → 20/10 Hz → 15/5 Hz → adaptive` (tracker/detector).
 - Present OFF bypasses the native Vulkan presentation call while the source frame continues through the common AI pipeline; it is an intentional A/B condition, not a production fallback. Frames are still released normally. The panel reports intentional presentation skips separately from drops/failures.
 - Added fixed cadence overrides to `AdaptiveCvCadenceController`, limited to the explicit diagnostic setter. Default adaptive behavior is unchanged until the user selects a diagnostic cadence. In fixed diagnostic mode, reacquisition/motion-forced detector bypass is suppressed after the initial detector run so the 10 Hz or 5 Hz detector interval remains controlled. Changing a condition resets cadence state and the presentation sample ring/counters.
-- Added the Test Lab `Performance → GPU steady-state` test: 30 one-second samples of KGSL current/max frequency, direct busy percentage, and devfreq busy/total counter deltas. It reports frequency histogram and integrated busy percentage; insufficient access yields SKIP. PASS means telemetry was captured, not that GMC performance passed.
+- Added the Test Lab `Performance → GPU steady-state` test: 30 one-second samples of KGSL current/max frequency, direct busy percentage, and devfreq busy/total counter deltas. It reports frequency histogram, integrated busy percentage, and Android thermal-state histogram; insufficient RootCore access yields SKIP. PASS means telemetry was captured, not that GMC performance passed.
 - The video diagnostic panel instructs the operator to keep source/resolution identical, use 128 LK points, discard warmup, and collect at least 300 samples with `lkExecuted=yes` for each condition. Run the 30-second GPU telemetry test separately for each Present × cadence condition.
 - No automatic pass/fail claim for LK performance is made. GMC point count, Vulkan queue topology, HTP, preprocessing, tracker implementation, and normal adaptive cadence defaults are unchanged.
 
