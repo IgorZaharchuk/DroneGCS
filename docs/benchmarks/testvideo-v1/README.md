@@ -1,6 +1,6 @@
 # Testvideo v1 — intersection reference benchmark
 
-Status: **video verified; object-level ground truth in progress**.
+Status: **video verified; preliminary motion proposals generated; object-level ground truth still pending**.
 
 ## Source
 
@@ -44,7 +44,19 @@ Do not count parked motorcycles as moving tracks unless they move. Do not count 
 
 The complete MP4 was decoded and inspected at full resolution, including a one-second overview and selected full-resolution keyframes. The scene visibly contains passenger cars, vans/minibuses, motorcycles/scooters, and pedestrians. Traffic is present both on the upper through-road and on the foreground approach/turning lanes; a parked motorcycle queue is also visible beside the kiosk.
 
-**No final unique-object count, per-class count, or stable track-ID inventory is published yet.** The current visual pass is not dense enough to support those numbers without guessing. Those metrics remain pending frame-by-frame annotation and cross-frame identity review.
+### Preliminary motion-proposal pass (not ground truth)
+
+All 1000 frames were processed with OpenCV MOG2 foreground extraction at half resolution, morphological cleanup, and greedy centroid association with a maximum six-frame gap. The resulting proposal package contains:
+
+- 1,422 raw provisional motion-component IDs;
+- 1,126 provisional IDs with at least three observations;
+- 42,869 per-frame motion-region boxes.
+
+These values are **algorithm output counts, not physical-object counts**. The method has no semantic classifier. It can split one vehicle/person into multiple components, merge adjacent objects, follow shadows/reflections, and miss stationary objects. The provisional IDs are not validated physical-object identities. The output is useful only as a review aid and must not be used for detector precision/recall, IDF1, MOTA, class counts, or unique-object counts.
+
+A VisDrone-trained YOLO26 checkpoint was identified as a potential detector for a subsequent proposal pass, but it could not be retrieved from the runtime because outbound DNS/network access was unavailable. No detector inference was performed in this pass. No local pretrained weights were available.
+
+**No final unique-object count, per-class count, or stable track-ID inventory is published.** Those metrics remain pending human review and correction of object-level annotations.
 
 ## Comparison rules for DroneGCS
 
@@ -58,4 +70,4 @@ The complete MP4 was decoded and inspected at full resolution, including a one-s
 
 ## Provenance
 
-This document records source metadata and the annotation contract only. It is not a completed ground-truth dataset and must not be used to claim object counts or tracker accuracy until the required annotation files are populated and reviewed.
+This document records source metadata, annotation contract, and preliminary unverified motion proposals. It is not a completed ground-truth dataset and must not be used to claim object counts or tracker accuracy until the required annotation files are populated and reviewed.
