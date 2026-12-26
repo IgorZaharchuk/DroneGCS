@@ -137,9 +137,19 @@ internal object TestCatalog {
             "min=${frequencies.minOrNull()};p50=${percentile(frequencies, 0.5)};max=${frequencies.maxOrNull()}"
         }
         val maxSummary = maxima.maxOrNull()?.toString() ?: "n/a"
-        val counterSamples = samples.count { it.busyTime != null && it.totalTime != null }
+        val counterPairs = samples.mapNotNull { sample ->
+            val busyTime = sample.busyTime
+            val totalTime = sample.totalTime
+            if (busyTime == null || totalTime == null) null else busyTime to totalTime
+        }
+        val counterBusyPercent = if (counterPairs.size >= 2) {
+            val busyDelta = (counterPairs.last().first - counterPairs.first().first).coerceAtLeast(0L)
+            val totalDelta = (counterPairs.last().second - counterPairs.first().second).coerceAtLeast(0L)
+            if (totalDelta > 0L) "%.1f%%".format(java.util.Locale.US, busyDelta * 100.0 / totalDelta) else "n/a"
+        } else "n/a"
         return "curFreqHz[$currentSummary];maxFreqHz=$maxSummary;busyPct[$busySummary];" +
-            "frequencyHistogram={$frequencyHistogram};devfreqCounterPairs=$counterSamples"
+            "counterBusyPct=$counterBusyPercent;frequencyHistogram={$frequencyHistogram};" +
+            "devfreqCounterPairs=${counterPairs.size}"
     }
 
 }
