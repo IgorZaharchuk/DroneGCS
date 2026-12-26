@@ -3815,3 +3815,18 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Implemented: committed on feature/unified-vulkan-video in f081aef, e1f472a and 732f2bf (seqlock-style slot publication protects concurrent snapshots).
 - CI passed: pending; no Android workflow was started.
 - Physical-device verified: not verified. Fold 7 logging must confirm populated samples and compare tracing overhead before/after. Full cross-stage fixed-ring tracing and removal of per-result diagnostic string construction remain outstanding.
+
+
+## KGSL steady-state GPU telemetry diagnostic test (2026-12-26)
+
+### Implemented
+- Added a `Performance` test to the Test Lab diagnostics catalog: `gpu-steady-state`.
+- The test samples KGSL/devfreq current and maximum GPU frequency, direct `gpu_busy_percentage` where readable, and cumulative `busy_time`/`total_time` counters for 30 one-second intervals.
+- The report includes sample count, current-frequency min/p50/max, maximum frequency, direct busy p50/max, integrated busy percentage derived from devfreq counter deltas, and a frequency histogram.
+- The test is intentionally a telemetry-capture test, not a GMC performance pass/fail test. Its report explicitly says to run it separately for each Present × cadence condition. Fewer than 10 readable samples produces SKIP rather than a misleading PASS.
+- Sampling runs on the Test Lab test executor, not the video/inference worker. It does not change GMC, Vulkan queues, presentation, AI cadence, or scheduling.
+
+### Validation status
+- Implemented: commits `f046074` and `eb15df2` on `feature/unified-vulkan-video`.
+- CI passed: pending; no Android workflow was started.
+- Physical-device verified: not verified. The test must be run on Fold 7 and its output captured separately for each A/B condition. This test alone does not automate the Present × cadence matrix or establish the LK regression root cause.
