@@ -176,9 +176,10 @@ class AdaptiveCvCadenceController(
             diagnosticTrackerIntervalNs = null
             diagnosticDetectorIntervalNs = null
         } else {
-            require(trackerHz in 1..60 && detectorHz in 1..30)
+            val resolvedDetectorHz = requireNotNull(detectorHz)
+            require(trackerHz in 1..60 && resolvedDetectorHz in 1..30)
             diagnosticTrackerIntervalNs = 1_000_000_000L / trackerHz
-            diagnosticDetectorIntervalNs = 1_000_000_000L / detectorHz!!
+            diagnosticDetectorIntervalNs = 1_000_000_000L / resolvedDetectorHz
         }
         resetLocked()
     }
