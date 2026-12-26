@@ -3780,3 +3780,18 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Implemented: committed on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` unchanged.
 - CI passed: pending a fresh Android CI run. CI #1707 failed at `:ai-backend-litert:compileDebugKotlin` in `VisDroneDetector.kt:530`; the AI unit-test/build step stopped before APK assembly. The failure was a Kotlin receiver/type-inference error at `tracked.mapNotNull` after the executor submission.
 - Physical-device verified: not verified. No APK was produced by CI #1707.
+
+
+## GPU telemetry restart and devfreq fallback (2026-12-26)
+
+### Implemented
+- Fixed `DeviceTelemetryManager.start()`: restarting the sampler after `stop()` now reactivates the existing scheduled worker instead of returning while it remains inactive. The RootCore session is still closed only after the existing idle grace period.
+- Live GPU utilization now uses this priority: driver `gpu_busy_percentage`, delta of KGSL `gpubusy`, then delta of KGSL/devfreq `busy_time / total_time`. The source is recorded explicitly; unavailable remains unavailable rather than being fabricated.
+- Live logs now include raw/current GPU frequency, maximum frequency, and current/max percentage when both counters are available. RootTelemetryReader now reads KGSL/devfreq min/max frequency counters as well.
+- Test Lab UI now falls back to RootCore GPU devfreq counter deltas when the direct KGSL busy-percentage node is unavailable. NPU fallback remains separate.
+- Sampling cadence remains unchanged: 5 seconds for live device telemetry and the existing 250 ms RootCore Test Lab probe. No GMC, Vulkan queue, Present, HTP, detector, tracker, or scheduling behavior changed.
+
+### Validation status
+- Implemented: committed on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` unchanged.
+- CI passed: pending. No Android workflow was started for these changes.
+- Physical-device verified: not verified. A Fold 7 run with live logging enabled is required to confirm sampler restart after Activity recreation, populated GPU utilization/frequency fields, and correct UI fallback.
