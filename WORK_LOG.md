@@ -7,7 +7,7 @@
 - Дата последнего обновления: 2026-12-26.
 - Репозиторий: `IgorZaharchuk/DroneGCS`.
 - Рабочая ветка: `feature/unified-vulkan-video`.
-- HEAD: `64116ccbfe73f93d36818a36b3beae9ac2394540`.
+- Последний source HEAD до CI-документации: `861248a914ece8133f8c0f6d532bea9b9571a9ca`.
 - PR #22 остаётся Draft/open и не слит; `main` не изменялся. Слияние запрещено без отдельной команды пользователя «сливаем».
 - Android CI workflow `.github/workflows/android.yml` — только `workflow_dispatch`; постоянный push-trigger запрещён.
 - Сборки Android выполняются GitHub Actions; локальная Android/NDK-сборка не требуется.
@@ -28,7 +28,8 @@
 ### Проверки
 
 - Implemented: изменения внесены в `VirtualVideoSource.kt`, `CameraAiTestActivity.kt` и `vulkan_yuv_preprocessor.cpp`; WORK_LOG актуализирован.
-- CI passed: **не проверено** для текущего HEAD; требуется полный Android CI.
+- CI run #1700 (`51916662125`) создан на push-коммите `387850b650625392bcbf74db4a524261c8b4e3f8`; на момент записи выполнялись unit tests. Он содержит изменения до последней синхронизации чтения pool counters (`861248a...`), поэтому точный latest HEAD ещё должен пройти отдельную сборку.
+- CI passed: **не подтверждено**; результат #1700 ожидается, точный latest HEAD требует повторного запуска после завершения #1700.
 - Physical-device verified: **не проверено**. Нужны повторные длительные video-file runs на Galaxy Z Fold 7 и новый диагностический ZIP.
 - Причина предыдущего lifecycle завершения пока не доказана. Новые lifecycle-события должны отличить реальный Surface/Activity lifecycle transition от пользовательского выхода; оптимизация plane copy/pool должна проверить влияние на throughput и stale drops.
 - Нулевой GPU overlap до новой сборки не считается достоверным доказательством сериализации. Новый rolling-history metric ещё требует Fold 7 runtime measurements.
