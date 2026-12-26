@@ -3740,6 +3740,22 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
                     mismatchedPairs++;
                     continue;
                 }
+                if(gmcEvent->validBits<64) {
+                    const uint64_t mask=(uint64_t(1)<<gmcEvent->validBits)-1u;
+                    const uint64_t gmcDurationTicks=(gmcEvent->endTick-gmcEvent->startTick)&mask;
+                    const uint64_t yoloDurationTicks=(yoloEvent->endTick-yoloEvent->startTick)&mask;
+                    const int64_t hostDeltaNs=gmcEvent->hostCompletionNs>=yoloEvent->hostCompletionNs
+                        ? gmcEvent->hostCompletionNs-yoloEvent->hostCompletionNs
+                        : yoloEvent->hostCompletionNs-gmcEvent->hostCompletionNs;
+                    const long double halfWrapNs=std::ldexp(1.0L,int(gmcEvent->validBits)-1)*
+                        static_cast<long double>(gmcEvent->timestampPeriodNs);
+                    const long double durationGuardNs=static_cast<long double>(
+                        std::max(gmcDurationTicks,yoloDurationTicks))*gmcEvent->timestampPeriodNs;
+                    if(static_cast<long double>(hostDeltaNs)+durationGuardNs>=halfWrapNs) {
+                        ambiguousPairs++;
+                        continue;
+                    }
+                }
                 uint64_t pairOverlapTicks=0;
                 if(!timestampIntervalsOverlapTicks(gmcEvent->startTick,gmcEvent->endTick,
                         yoloEvent->startTick,yoloEvent->endTick,gmcEvent->validBits,&pairOverlapTicks)) {
