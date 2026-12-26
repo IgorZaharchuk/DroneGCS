@@ -1,6 +1,11 @@
 name: Android CI
 
 on:
+  push:
+    branches:
+      - feature/unified-vulkan-video
+    paths-ignore:
+      - .github/workflows/android.yml
   workflow_dispatch:
 
 permissions:
