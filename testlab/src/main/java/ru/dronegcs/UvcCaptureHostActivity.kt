@@ -47,6 +47,7 @@ import ru.dronegcs.ai.core.PixelFormat
 import ru.dronegcs.ai.core.VideoFrame
 import ru.dronegcs.ai.core.VideoFrameRouter
 import ru.dronegcs.ai.core.VideoColorMetadata
+import ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor
 import java.nio.ByteBuffer
 
 private const val USB_VIDEO_CLASS = 0x0E
@@ -640,16 +641,16 @@ class UvcCaptureFragment : CameraFragment() {
                         "frames=$receivedCount; size=${width}x${height}; transport_request=$requestedFormat; decoded_format=YUYV; bytes=$actualBytes; " +
                             "uvc_color_primaries=$colorPrimaries; uvc_transfer=$transferCharacteristics; uvc_matrix=$matrixCoefficients; " +
                             "color_standard=${colorMetadata.standard}; full_range=${colorMetadata.fullRange}; color_metadata=${colorMetadata.source}; " +
-                            "long_gaps=$longFrameGaps; worst_interval_ms=%.1f; callback_overhead_ms=%.2f".format(
+                            "long_gaps=$longFrameGaps; copy_path=native_memcpy_to_bounded_slot; kotlin_payload_copy=no; worst_interval_ms=%.1f; callback_overhead_ms=%.2f".format(
                                 Locale.US, worstFrameIntervalMs, worstCallbackOverheadMs
                             )
                     )
                 }
             }
 
-            // Native preview memory is valid only until this callback returns.
-            // Copy every captured frame into the bounded, Kotlin-owned pool before returning.
-            // AI cadence is applied by its router subscriber, not by the source callback.
+            // Native preview memory is callback-scoped. Preserve it with one native memcpy
+            // into a bounded native-owned slot; do not allocate/copy the full frame in Kotlin.
+            // The slot remains leased across all router consumers and is released by VideoFrame.close().
             val frame = aiRawFrameBufferPool.acquire(
                 data, actualBytes, width, height, callbackStartedNanos, callbackStartedNanos,
                 colorMetadata,
@@ -930,14 +931,8 @@ private class UvcColorMetadataCache {
     }
 }
 
-/** Bounded direct-buffer pool for raw packed YUYV callback frames. */
-private class UvcYuyvBufferPool(
-    private val maxBuffers: Int = 3,
-) {
-    private val lock = Any()
-    private val available = ArrayDeque<ByteBuffer>()
-    private var allocated = 0
-
+/** Native-owned bounded frame slots; no Kotlin-side full-frame copy. */
+private class UvcYuyvBufferPool {
     fun acquire(
         source: ByteBuffer,
         actualBytes: Int,
@@ -947,49 +942,27 @@ private class UvcYuyvBufferPool(
         receivedAtNs: Long,
         colorMetadata: VideoColorMetadata,
     ): VideoFrame? {
-        if (width <= 0 || height <= 0 || width % 2 != 0 ||
+        if (!source.isDirect || width <= 0 || height <= 0 || width % 2 != 0 ||
             width > Int.MAX_VALUE / 2 || height > Int.MAX_VALUE / (width * 2)
         ) return null
         val requiredBytes = width * height * 2
         if (actualBytes < requiredBytes || actualBytes > source.remaining()) return null
-        val buffer = synchronized(lock) {
-            val reusable = available.firstOrNull { it.capacity() >= requiredBytes }
-            when {
-                reusable != null -> {
-                    available.remove(reusable)
-                    reusable
-                }
-                allocated < maxBuffers -> {
-                    allocated++
-                    ByteBuffer.allocateDirect(requiredBytes)
-                }
-                available.isNotEmpty() -> {
-                    available.removeFirst().also {
-                        if (it.capacity() < requiredBytes) return@synchronized ByteBuffer.allocateDirect(requiredBytes)
-                    }
-                }
-                else -> null
+        val nativeBuffer = VulkanYuvPreprocessor.acquireUvcYuyvFrame(
+            source, source.position(), requiredBytes,
+        ) ?: return null
+        nativeBuffer.position(0)
+        nativeBuffer.limit(requiredBytes)
+        return UvcYuyvVideoFrame(
+            nativeBuffer, width, height, timestampNs, receivedAtNs, colorMetadata,
+        ) { buffer ->
+            check(VulkanYuvPreprocessor.releaseUvcYuyvFrame(buffer)) {
+                "Native UVC frame slot release failed"
             }
-        } ?: return null
-
-        buffer.clear()
-        buffer.limit(requiredBytes)
-        val view = source.duplicate()
-        view.limit(view.position() + requiredBytes)
-        buffer.put(view)
-        buffer.flip()
-        return UvcYuyvVideoFrame(buffer, width, height, timestampNs, receivedAtNs, colorMetadata) { release(buffer) }
-    }
-
-    private fun release(buffer: ByteBuffer) {
-        synchronized(lock) {
-            buffer.clear()
-            if (available.size < maxBuffers) available.addLast(buffer)
         }
     }
 }
 
-/** Kotlin-owned packed YUYV frame retained until the inference worker finishes with it. */
+/** Native-owned packed YUYV frame slot retained until every router lease is closed. */
 private class UvcYuyvVideoFrame(
     private val buffer: ByteBuffer,
     override val width: Int,

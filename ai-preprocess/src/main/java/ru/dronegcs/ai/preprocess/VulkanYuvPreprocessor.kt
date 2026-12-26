@@ -50,6 +50,25 @@ object VulkanYuvPreprocessor {
         )
     } else "UNAVAILABLE | Vulkan runtime or direct YUV420 buffers unavailable"
 
+    /**
+     * Copies a callback-scoped UVC frame into a bounded native-owned frame slot.
+     * The returned direct buffer remains valid until releaseUvcYuyvFrame().
+     * The copy is a native memcpy; Kotlin never copies the frame payload.
+     */
+    fun acquireUvcYuyvFrame(source: ByteBuffer, sourceOffset: Int, byteCount: Int): ByteBuffer? =
+        if (NativeYuvPreprocessor.available && source.isDirect && sourceOffset >= 0 && byteCount > 0) {
+            nativeAcquireUvcYuyvFrame(source, sourceOffset, byteCount)
+        } else null
+
+    fun releaseUvcYuyvFrame(frame: ByteBuffer): Boolean =
+        NativeYuvPreprocessor.available && frame.isDirect && nativeReleaseUvcYuyvFrame(frame)
+
+    private external fun nativeAcquireUvcYuyvFrame(
+        source: ByteBuffer, sourceOffset: Int, byteCount: Int,
+    ): ByteBuffer?
+
+    private external fun nativeReleaseUvcYuyvFrame(frame: ByteBuffer): Boolean
+
     /** Uploads packed Y0-U-Y1-V bytes and draws the frame through the same Vulkan path. */
     fun presentYuyvFrame(
         input: ByteBuffer, position: Int, limit: Int, rowStride: Int,

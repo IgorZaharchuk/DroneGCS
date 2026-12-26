@@ -53,6 +53,15 @@
 #endif
 
 namespace {
+struct NativeUvcFrameSlot {
+    std::vector<uint8_t> bytes;
+    bool inUse = false;
+};
+constexpr size_t kNativeUvcFrameSlotCount = 3;
+constexpr size_t kNativeUvcFrameMaxBytes = 32u * 1024u * 1024u;
+std::array<NativeUvcFrameSlot, kNativeUvcFrameSlotCount> gNativeUvcFrameSlots;
+std::mutex gNativeUvcFramePoolMutex;
+
 struct Buffer {
     VkBuffer handle = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
@@ -3476,6 +3485,56 @@ jint w,jint h,jint rotation,jfloatArray output,jint tw,jint th,jfloat pad) {
     if(!dispatch(r,p,uint32_t(total),output,env,&r->preprocessError))return JNI_FALSE;
     return JNI_TRUE;
 }
+extern "C" JNIEXPORT jobject JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAcquireUvcYuyvFrame(
+    JNIEnv* env, jobject, jobject sourceBuffer, jint sourceOffset, jint byteCount) {
+    if (!sourceBuffer || sourceOffset < 0 || byteCount <= 0 ||
+        static_cast<size_t>(byteCount) > kNativeUvcFrameMaxBytes) return nullptr;
+    auto* source = static_cast<const uint8_t*>(env->GetDirectBufferAddress(sourceBuffer));
+    const jlong capacity = env->GetDirectBufferCapacity(sourceBuffer);
+    if (!source || capacity < 0 || static_cast<jlong>(sourceOffset) > capacity ||
+        static_cast<jlong>(byteCount) > capacity - sourceOffset) return nullptr;
+
+    std::lock_guard<std::mutex> lock(gNativeUvcFramePoolMutex);
+    NativeUvcFrameSlot* selected = nullptr;
+    for (auto& slot : gNativeUvcFrameSlots) {
+        if (!slot.inUse) {
+            selected = &slot;
+            break;
+        }
+    }
+    if (!selected) return nullptr;
+
+    try {
+        if (selected->bytes.size() < static_cast<size_t>(byteCount)) {
+            selected->bytes.resize(static_cast<size_t>(byteCount));
+        }
+    } catch (const std::bad_alloc&) {
+        return nullptr;
+    }
+    std::memcpy(selected->bytes.data(), source + sourceOffset, static_cast<size_t>(byteCount));
+    jobject result = env->NewDirectByteBuffer(selected->bytes.data(), byteCount);
+    if (!result) return nullptr;
+    selected->inUse = true;
+    return result;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeReleaseUvcYuyvFrame(
+    JNIEnv* env, jobject, jobject frameBuffer) {
+    if (!frameBuffer) return JNI_FALSE;
+    void* address = env->GetDirectBufferAddress(frameBuffer);
+    if (!address) return JNI_FALSE;
+    std::lock_guard<std::mutex> lock(gNativeUvcFramePoolMutex);
+    for (auto& slot : gNativeUvcFrameSlots) {
+        if (slot.inUse && !slot.bytes.empty() && slot.bytes.data() == address) {
+            slot.inUse = false;
+            return JNI_TRUE;
+        }
+    }
+    return JNI_FALSE;
+}
+
 extern "C" JNIEXPORT jint JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeProcessGmcFrameDirect(
 JNIEnv* env,jobject,jobject input,jint offset,jint limit,jint rowStride,jint width,jint height,

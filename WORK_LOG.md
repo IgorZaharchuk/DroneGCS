@@ -3691,3 +3691,19 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 ## One-time CI trigger (2026-12-26)
 - A single push-triggered Android CI run was requested for `feature/unified-vulkan-video` after the external-display Vulkan recovery and overlay diagnostics changes.
 - The workflow push trigger is temporary and will be removed immediately after the trigger commit; the workflow returns to manual-only (`workflow_dispatch`).
+
+
+## Native UVC frame ingress — remove Kotlin full-frame copy (2026-12-26)
+
+### Implemented
+- Replaced the Kotlin ByteBuffer.allocateDirect pool and buffer.put(view) YUYV copy with a three-slot native-owned frame pool in dronegcs_yuv_preprocess.
+- JNI validates the callback-scoped direct buffer range, performs one bounded native memcpy into a reusable native slot, and returns a direct ByteBuffer view. No frame payload is copied by Kotlin.
+- The slot remains leased through the shared VideoFrameRouter fan-out and is released only when the source frame's final lease closes. Slot exhaustion and allocation failure reject the frame explicitly; there is no fallback path.
+- Added a 32 MiB per-frame bound and capture diagnostics identifying copy_path=native_memcpy_to_bounded_slot and kotlin_payload_copy=no.
+- Scope is UVC source ingress only. CameraX, MediaCodec, presentation geometry, Vulkan queue assignment, GMC, YOLO, tracker, HTP, and AI cadence are unchanged.
+- This is not zero-copy: one native memcpy remains from callback-scoped UVC memory into a retained native slot. Vulkan upload remains a separate existing stage.
+
+### Validation status
+- Implemented: committed on feature/unified-vulkan-video; PR #22 remains Draft and unmerged; main unchanged.
+- CI passed: pending; no Android workflow was dispatched. Native NDK and Kotlin compilation still need CI validation.
+- Physical-device verified: not verified. Fold 7 USB retest must confirm stable capture, no slot starvation, video presentation, detections/overlay, and compare callback overhead/app CPU before and after.
