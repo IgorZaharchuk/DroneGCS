@@ -45,6 +45,8 @@ internal class VirtualVideoSource(
     private val planePoolLock = Any()
     private val planeBufferPool = ArrayDeque<ByteBuffer>()
     private var pooledPlaneBytes = 0L
+    private var planeBufferAllocations = 0L
+    private var planeBufferReuses = 0L
     private val maxPooledPlaneBytes = 32L * 1024L * 1024L
     var decodedFrames: Long = 0
         private set
@@ -326,12 +328,14 @@ internal class VirtualVideoSource(
                 if (candidate.capacity() >= requiredBytes) {
                     iterator.remove()
                     pooledPlaneBytes -= candidate.capacity().toLong()
+                    planeBufferReuses++
                     match = candidate
                     break
                 }
             }
             match
         }
+        if (pooled == null) synchronized(planePoolLock) { planeBufferAllocations++ }
         return (pooled ?: ByteBuffer.allocateDirect(requiredBytes)).apply {
             clear()
             limit(requiredBytes)
@@ -417,7 +421,8 @@ internal class VirtualVideoSource(
         return "sourceNextFrameMsAvg=${fmt(nextFrameMs)};" +
             "yuvPlaneCopyMsAvg=${fmt(conversionMs)};format=YUV_420_888;" +
             "sourceDecodeWaitMsAvg=${fmt(decodeWaitMs)};" +
-            "sourceTimingFrames=$timedFrameCount"
+            "sourceTimingFrames=$timedFrameCount;planePoolAllocations=$planeBufferAllocations;" +
+            "planePoolReuses=$planeBufferReuses;planePoolBytes=$pooledPlaneBytes"
     }
 
     private fun restartAtBeginning() {
