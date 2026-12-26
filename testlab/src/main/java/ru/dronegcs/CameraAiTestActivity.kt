@@ -898,7 +898,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                             "Presentation: rotation=${presentationRotationDegrees(result.sourceRotationDegrees)}° | target=${landscapeVideoTargetRotationDegrees}° | surface=${currentVideoSurfaceRotationDegrees()}°\n" +
                             "$cameraModeDiagnostics\n" +
                             "Vulkan display: presented=${displayPresentedFrames.get()} | dropped=${displayDroppedFrames.get()} | failed=${displayFailedFrames.get()}\n" +
-                            "Display latency (received→present submit): ${presentationLatency.snapshot()}\\n" +
+                            "Display latency (received→present submit): ${presentationLatency.snapshot()}\n" +
                             "VisDrone / HTP: %.1f ms\n".format(inferenceMs) +
                             "Tracks: ${detections.size} | YOLO boxes: ${result.yoloCandidates.size}\n" +
                             (result.diagnostics ?: "No backend diagnostics") + "\n" +
@@ -1605,7 +1605,7 @@ private class PresentationLatencyWindow(private val capacity: Int = 512) {
     private val receivedNs = LongArray(capacity)
     private val submitStartedNs = LongArray(capacity)
     private val submitCompletedNs = LongArray(capacity)
-    private val slotSequence = LongArray(capacity)
+    private val slotSequence = java.util.concurrent.atomic.AtomicLongArray(capacity)
     private val cursor = java.util.concurrent.atomic.AtomicLong(0L)
 
     fun record(
@@ -1623,7 +1623,7 @@ private class PresentationLatencyWindow(private val capacity: Int = 512) {
         receivedNs[slot] = receivedAt
         submitStartedNs[slot] = startedAt
         submitCompletedNs[slot] = completedAt
-        slotSequence[slot] = index + 1L
+        slotSequence.set(slot, index + 1L)
     }
 
     fun snapshot(): String {
@@ -1636,7 +1636,7 @@ private class PresentationLatencyWindow(private val capacity: Int = 512) {
         var lastSourceTimestamp = 0L
         for (index in start until end) {
             val slot = (index % capacity).toInt()
-            if (slotSequence[slot] != index + 1L) continue
+            if (slotSequence.get(slot) != index + 1L) continue
             val received = receivedNs[slot]
             val completed = submitCompletedNs[slot]
             val started = submitStartedNs[slot]
