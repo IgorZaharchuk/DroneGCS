@@ -3663,6 +3663,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
     std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
     uint64_t gmcStart=0,gmcEnd=0,yoloStart=0,yoloEnd=0;
     bool gmcTimestampsValid=false,yoloTimestampsValid=false;
+    std::vector<GpuIntervalRecord> intervalHistory;
     {
         std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
         gmcStart=r->lastGmcGpuStartTick; gmcEnd=r->lastGmcGpuEndTick;
@@ -3672,6 +3673,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
         r->lastGmcGpuStartTick=0; r->lastGmcGpuEndTick=0;
         r->lastYoloGpuStartTick=0; r->lastYoloGpuEndTick=0;
         r->lastGmcGpuTimestampsValid=false; r->lastYoloGpuTimestampsValid=false;
+        intervalHistory=r->gpuIntervalHistory;
     }
     double gmcMs=0.0,yoloMs=0.0;
     double gmcQueueLockWaitMs=0.0,gmcSubmitCallMs=0.0,gmcFenceWaitMs=0.0;
@@ -3695,24 +3697,66 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
         yoloSubmitCallMs=r->lastYoloSubmitCallMs;
         yoloFenceWaitMs=r->lastYoloFenceWaitMs;
     }
+    constexpr int64_t kGpuOverlapWindowNs=5'000'000'000LL;
+    const int64_t nowNs=steadyClockNs(std::chrono::steady_clock::now());
+    std::vector<const GpuIntervalRecord*> gmcEvents,yoloEvents;
+    for(const auto& event:intervalHistory) {
+        if(event.hostCompletionNs<=0 || nowNs<event.hostCompletionNs ||
+           nowNs-event.hostCompletionNs>kGpuOverlapWindowNs) continue;
+        (event.gmc?gmcEvents:yoloEvents).push_back(&event);
+    }
+    uint64_t comparedPairs=0,overlapPairs=0,ambiguousPairs=0,mismatchedPairs=0;
+    uint64_t overlapTicksTotal=0;
     bool overlapMeasured=false;
     bool overlapDetected=false;
     double overlapMs=0.0;
+    double gmcHostSubmitMs=0.0,yoloHostSubmitMs=0.0;
+    uint64_t latestGmcDispatchId=0,latestYoloDispatchId=0;
+    for(const auto* event:gmcEvents) {
+        if(event->dispatchId>latestGmcDispatchId) {
+            latestGmcDispatchId=event->dispatchId;
+            gmcHostSubmitMs=double(event->hostSubmitEndNs-event->hostSubmitStartNs)/1.0e6;
+        }
+    }
+    for(const auto* event:yoloEvents) {
+        if(event->dispatchId>latestYoloDispatchId) {
+            latestYoloDispatchId=event->dispatchId;
+            yoloHostSubmitMs=double(event->hostSubmitEndNs-event->hostSubmitStartNs)/1.0e6;
+        }
+    }
     std::string overlapReason;
     if(!r->crossQueueTimestampsEnabled) {
         overlapReason="calibrated-timestamp-extension-unavailable";
-    } else if(!gmcTimestampsValid || !yoloTimestampsValid) {
-        overlapReason="one-or-both-queue-timestamp-queries-unavailable";
-    } else if(r->gmcTimestampValidBits==0 || r->gmcTimestampValidBits!=r->computeTimestampValidBits) {
-        overlapReason="queue-timestamp-valid-bits-mismatch";
+    } else if(gmcEvents.empty() || yoloEvents.empty()) {
+        overlapReason="rolling-history-missing-gmc-or-yolo-event";
     } else {
-        uint64_t overlapTicks=0;
-        if(timestampIntervalsOverlapTicks(gmcStart,gmcEnd,yoloStart,yoloEnd,
-                r->gmcTimestampValidBits,&overlapTicks)) {
-            overlapMeasured=true;
-            overlapDetected=overlapTicks>0;
-            overlapMs=double(overlapTicks)*r->gmcTimestampPeriodNs/1.0e6;
-            overlapReason="comparable-device-timestamp-domain";
+        for(const auto* gmcEvent:gmcEvents) {
+            for(const auto* yoloEvent:yoloEvents) {
+                if(gmcEvent->validBits==0 || gmcEvent->validBits!=yoloEvent->validBits ||
+                   std::fabs(gmcEvent->timestampPeriodNs-yoloEvent->timestampPeriodNs)>0.000001) {
+                    mismatchedPairs++;
+                    continue;
+                }
+                uint64_t pairOverlapTicks=0;
+                if(!timestampIntervalsOverlapTicks(gmcEvent->startTick,gmcEvent->endTick,
+                        yoloEvent->startTick,yoloEvent->endTick,gmcEvent->validBits,&pairOverlapTicks)) {
+                    ambiguousPairs++;
+                    continue;
+                }
+                comparedPairs++;
+                overlapMeasured=true;
+                if(pairOverlapTicks>0) {
+                    overlapPairs++;
+                    overlapDetected=true;
+                    overlapTicksTotal+=pairOverlapTicks;
+                    overlapMs+=double(pairOverlapTicks)*gmcEvent->timestampPeriodNs/1.0e6;
+                }
+            }
+        }
+        if(overlapMeasured) {
+            overlapReason="rolling-history-5s-comparable-device-timestamp-domain";
+        } else if(mismatchedPairs>0) {
+            overlapReason="queue-timestamp-domain-or-valid-bits-mismatch";
         } else {
             overlapReason="timestamp-interval-wrap-ambiguous";
         }
