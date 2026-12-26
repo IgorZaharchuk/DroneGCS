@@ -1267,7 +1267,44 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private fun presentationRotationDegrees(sourceRotationDegrees: Int): Int =
         resolveLandscapePresentationRotationDegrees(sourceRotationDegrees)
 
+    override fun onPause() {
+        AppFileLogger.log(this, "video_file_lifecycle",
+            "state=onPause; source=" + activeSourceId() +
+                "; file_source_active=" + fileSourceActive +
+                "; finishing=" + isFinishing +
+                "; changing_configurations=" + isChangingConfigurations +
+                "; surface_valid=" + (activePresentationSurface?.isValid == true) +
+                "; viewport=" + activePresentationWidth + "x" + activePresentationHeight +
+                "; captured_frames=" + captureFrameCount.get() +
+                "; display_presented=" + displayPresentedFrames.get() +
+                "; display_dropped=" + displayDroppedFrames.get())
+        super.onPause()
+    }
+
+    override fun onStop() {
+        AppFileLogger.log(this, "video_file_lifecycle",
+            "state=onStop; source=" + activeSourceId() +
+                "; file_source_active=" + fileSourceActive +
+                "; finishing=" + isFinishing +
+                "; changing_configurations=" + isChangingConfigurations +
+                "; surface_valid=" + (activePresentationSurface?.isValid == true) +
+                "; captured_frames=" + captureFrameCount.get() +
+                "; display_presented=" + displayPresentedFrames.get() +
+                "; display_dropped=" + displayDroppedFrames.get())
+        super.onStop()
+    }
+
     override fun onDestroy() {
+        AppFileLogger.log(this, "video_file_lifecycle",
+            "state=onDestroy; source=" + activeSourceId() +
+                "; file_source_active_before_stop=" + fileSourceActive +
+                "; finishing=" + isFinishing +
+                "; changing_configurations=" + isChangingConfigurations +
+                "; surface_valid=" + (activePresentationSurface?.isValid == true) +
+                "; viewport=" + activePresentationWidth + "x" + activePresentationHeight +
+                "; captured_frames=" + captureFrameCount.get() +
+                "; display_presented=" + displayPresentedFrames.get() +
+                "; display_dropped=" + displayDroppedFrames.get())
         fileSourceActive = false
         fileSourceExecutor.shutdownNow()
         AppFileLogger.log(this, "capture_ai_lifecycle", "state=destroyed; source=" + activeSourceId() + "; captured_frames=" + captureFrameCount.get() + "; ai_frames=" + receivedFrames)
