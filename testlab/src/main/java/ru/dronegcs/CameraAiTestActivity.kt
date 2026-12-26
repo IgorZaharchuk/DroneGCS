@@ -95,6 +95,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private val presentationDrainScheduled = AtomicBoolean(false)
     private var displayFrameSubscription: AutoCloseable? = null
     private val displayPresentedFrames = java.util.concurrent.atomic.AtomicLong(0L)
+    private val presentationLatency = PresentationLatencyWindow()
     private val displayDroppedFrames = java.util.concurrent.atomic.AtomicLong(0L)
     private val displayFailedFrames = java.util.concurrent.atomic.AtomicLong(0L)
     private val lastPresentationDiagnosticsAtMs = java.util.concurrent.atomic.AtomicLong(0L)
@@ -493,6 +494,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     while (true) {
                         val frame = displayFrameSlot.takeLatest() ?: break
                         try {
+                            val presentStartedNs = SystemClock.elapsedRealtimeNanos()
                             val planes = frame.planes
                             val presentationRotation = presentationRotationDegrees(frame.rotationDegrees)
                             // The SDR display shader accepts only BT.601/BT.709.
@@ -532,8 +534,18 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                     )
                                 } else "FAIL | YUYV frame must contain one packed plane"
                             }
+                            val presentCompletedNs = SystemClock.elapsedRealtimeNanos()
                             when {
-                                report.startsWith("PRESENTED") -> displayPresentedFrames.incrementAndGet()
+                                report.startsWith("PRESENTED") -> {
+                                    displayPresentedFrames.incrementAndGet()
+                                    presentationLatency.record(
+                                        frame.sequenceNumber,
+                                        frame.timestampNs,
+                                        frame.receivedAtNs,
+                                        presentStartedNs,
+                                        presentCompletedNs,
+                                    )
+                                }
                                 report.startsWith("RECREATE_REQUIRED") -> {
                                     displayDroppedFrames.incrementAndGet()
                                     val recovery = runCatching { restorePresentationSurface() }
@@ -886,6 +898,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                             "Presentation: rotation=${presentationRotationDegrees(result.sourceRotationDegrees)}° | target=${landscapeVideoTargetRotationDegrees}° | surface=${currentVideoSurfaceRotationDegrees()}°\n" +
                             "$cameraModeDiagnostics\n" +
                             "Vulkan display: presented=${displayPresentedFrames.get()} | dropped=${displayDroppedFrames.get()} | failed=${displayFailedFrames.get()}\n" +
+                            "Display latency (received→present submit): ${presentationLatency.snapshot()}\\n" +
                             "VisDrone / HTP: %.1f ms\n".format(inferenceMs) +
                             "Tracks: ${detections.size} | YOLO boxes: ${result.yoloCandidates.size}\n" +
                             (result.diagnostics ?: "No backend diagnostics") + "\n" +
@@ -1575,5 +1588,80 @@ private class DetectionOverlayView(context: Context) : View(context) {
             canvas.drawText(label, badgeLeft + 5f, badgeTop + textHeight + 1f, labelPaint)
         }
         recordOverlayDiagnostics("draw_complete", mappedCount)
+    }
+}
+
+
+/**
+ * Fixed-capacity presentation latency sample ring.
+ *
+ * The presentation worker performs only primitive writes; sorting and percentile
+ * calculation happen when the diagnostics UI requests a snapshot. "Present" is
+ * the successful vkQueuePresentKHR submission/return boundary, not photon time.
+ */
+private class PresentationLatencyWindow(private val capacity: Int = 512) {
+    private val sequence = LongArray(capacity)
+    private val sourceTimestampNs = LongArray(capacity)
+    private val receivedNs = LongArray(capacity)
+    private val submitStartedNs = LongArray(capacity)
+    private val submitCompletedNs = LongArray(capacity)
+    private val slotSequence = LongArray(capacity)
+    private val cursor = java.util.concurrent.atomic.AtomicLong(0L)
+
+    fun record(
+        frameSequence: Long,
+        sourceTimestamp: Long,
+        receivedAt: Long,
+        startedAt: Long,
+        completedAt: Long,
+    ) {
+        if (receivedAt <= 0L || completedAt < receivedAt) return
+        val index = cursor.getAndIncrement()
+        val slot = (index % capacity).toInt()
+        sequence[slot] = frameSequence
+        sourceTimestampNs[slot] = sourceTimestamp
+        receivedNs[slot] = receivedAt
+        submitStartedNs[slot] = startedAt
+        submitCompletedNs[slot] = completedAt
+        slotSequence[slot] = index + 1L
+    }
+
+    fun snapshot(): String {
+        val end = cursor.get()
+        val start = (end - capacity).coerceAtLeast(0L)
+        val deliveryAges = ArrayList<Double>(capacity)
+        val submitTimes = ArrayList<Double>(capacity)
+        var valid = 0
+        var lastFrameSequence = 0L
+        var lastSourceTimestamp = 0L
+        for (index in start until end) {
+            val slot = (index % capacity).toInt()
+            if (slotSequence[slot] != index + 1L) continue
+            val received = receivedNs[slot]
+            val completed = submitCompletedNs[slot]
+            val started = submitStartedNs[slot]
+            if (received <= 0L || completed < received || completed < started) continue
+            deliveryAges += (completed - received) / 1_000_000.0
+            submitTimes += (completed - started) / 1_000_000.0
+            lastFrameSequence = sequence[slot]
+            lastSourceTimestamp = sourceTimestampNs[slot]
+            valid++
+        }
+        if (valid == 0) return "samples=0"
+        deliveryAges.sort()
+        submitTimes.sort()
+        fun percentile(values: List<Double>, p: Double): Double =
+            values[((values.size - 1) * p).toInt().coerceIn(0, values.lastIndex)]
+        return String.format(
+            Locale.US,
+            "samples=%d;receivedToPresentSubmitMs_p50=%.2f_p95=%.2f;presentCallMs_p50=%.2f_p95=%.2f;lastSeq=%d;sourceTs=%d",
+            valid,
+            percentile(deliveryAges, 0.50),
+            percentile(deliveryAges, 0.95),
+            percentile(submitTimes, 0.50),
+            percentile(submitTimes, 0.95),
+            lastFrameSequence,
+            lastSourceTimestamp,
+        )
     }
 }
