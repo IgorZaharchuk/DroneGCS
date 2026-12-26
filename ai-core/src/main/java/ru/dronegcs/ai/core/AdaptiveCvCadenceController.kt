@@ -61,7 +61,9 @@ class AdaptiveCvCadenceController(
             lastDetectorDecision = "invalid_or_zero_timestamp_run"
             return true
         }
-        if (forceDetectorOnNextFrame) {
+        if (forceDetectorOnNextFrame &&
+            (diagnosticDetectorIntervalNs == null || lastDetectionNs == 0L)
+        ) {
             forceDetectorOnNextFrame = false
             lastDetectionNs = timestampNs
             detectorRunCount++
@@ -81,6 +83,7 @@ class AdaptiveCvCadenceController(
             return false
         }
         lastDetectionNs = timestampNs
+        if (diagnosticDetectorIntervalNs != null) forceDetectorOnNextFrame = false
         detectorRunCount++
         lastDetectorDecision = if (stableMode) "stable_interval_elapsed" else "search_interval_elapsed"
         return true
