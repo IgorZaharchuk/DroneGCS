@@ -41,15 +41,15 @@ object DeviceTelemetryManager {
     private var previousDevfreqCounters = mutableMapOf<String, Pair<Long, Long>>()
 
     fun start(context: Context) {
+        val appContext = context.applicationContext
         synchronized(lock) {
-            if (executor != null) return
-            this.context = context.applicationContext
+            this.context = appContext
             active = true
             lastCpuSnapshot = null
             lastAppCpuMs = Process.getElapsedCpuTime()
             lastSampleAtMs = SystemClock.elapsedRealtime()
             previousDevfreqCounters.clear()
-            if (executor == null) {
+            if (executor == null || executor?.isShutdown == true || executor?.isTerminated == true) {
                 executor = Executors.newSingleThreadScheduledExecutor { runnable ->
                     Thread(runnable, "dronegcs-device-telemetry").apply { isDaemon = true }
                 }.also { worker ->
@@ -62,7 +62,7 @@ object DeviceTelemetryManager {
                 }
             }
         }
-        AppFileLogger.log(context, "device_telemetry", "sampler=started;interval_s=$SAMPLE_INTERVAL_SECONDS")
+        AppFileLogger.log(appContext, "device_telemetry", "sampler=started;interval_s=$SAMPLE_INTERVAL_SECONDS")
     }
 
     fun stop() {
@@ -200,17 +200,46 @@ object DeviceTelemetryManager {
         result += "gpu_model=${data["kgsl_gpu_model"]?.let(::clean) ?: "unavailable"}"
         val gpuDirect = data.entries.firstOrNull {
             it.key == "kgsl_gpu_busy_percentage" || it.key.endsWith("_gpu_busy_percentage")
-        }
+        }?.value?.toDoubleOrNull()?.takeIf { it in 0.0..100.0 }
         val gpuBusy = counterUtil("kgsl_gpubusy", parseCounterPair(data["kgsl_gpubusy"]))
-        result += "gpu_util_pct=${gpuDirect?.value?.let(::clean) ?: gpuBusy ?: "unavailable"}"
-        result += "gpu_util_source=${when { gpuDirect != null -> "kgsl_gpu_busy_percentage"; gpuBusy != null -> "kgsl_gpubusy_delta"; else -> "unavailable" }}"
+        val gpuDevfreqEntry = data.entries.firstOrNull { entry ->
+            entry.key.endsWith("_busy_time") &&
+                (entry.key == "kgsl_devfreq_busy_time" ||
+                    (entry.key.startsWith("devfreq_") &&
+                        (entry.key.contains("gpu") || entry.key.contains("kgsl") || entry.key.contains("adreno"))))
+        }
+        val gpuDevfreq = gpuDevfreqEntry?.let { entry ->
+            val device = entry.key.removeSuffix("_busy_time")
+            val busy = entry.value.toLongOrNull()
+            val total = data["${device}_total_time"]?.toLongOrNull()
+            if (busy != null && total != null) counterUtil(device, busy to total) else null
+        }
+        val gpuUtil = gpuDirect?.let(::fmt) ?: gpuBusy ?: gpuDevfreq ?: "unavailable"
+        result += "gpu_util_pct=$gpuUtil"
+        result += "gpu_util_source=${when {
+            gpuDirect != null -> "kgsl_gpu_busy_percentage"
+            gpuBusy != null -> "kgsl_gpubusy_delta"
+            gpuDevfreq != null -> "kgsl_devfreq_busy_time_delta"
+            else -> "unavailable"
+        }}"
         val gpuFreq = data["kgsl_gpuclk"] ?: data["kgsl_devfreq_cur_freq"]
             ?: data.entries.firstOrNull {
                 it.key.startsWith("devfreq_") &&
                     (it.key.contains("gpu") || it.key.contains("kgsl") || it.key.contains("adreno")) &&
                     it.key.endsWith("_cur_freq")
             }?.value
+        val gpuMaxFreq = data["kgsl_max_gpuclk"] ?: data["kgsl_devfreq_max_freq"]
+            ?: data.entries.firstOrNull {
+                it.key.startsWith("devfreq_") &&
+                    (it.key.contains("gpu") || it.key.contains("kgsl") || it.key.contains("adreno")) &&
+                    it.key.endsWith("_max_freq")
+            }?.value
+        val currentHz = gpuFreq?.toLongOrNull()?.takeIf { it > 0L }
+        val maxHz = gpuMaxFreq?.toLongOrNull()?.takeIf { it > 0L }
         result += "gpu_freq_raw=${gpuFreq?.let(::clean) ?: "unavailable"}"
+        result += "gpu_freq_hz=${currentHz?.toString() ?: "unavailable"}"
+        result += "gpu_max_freq_hz=${maxHz?.toString() ?: "unavailable"}"
+        result += "gpu_freq_pct_of_max=${if (currentHz != null && maxHz != null) fmt(currentHz.toDouble() * 100.0 / maxHz) else "unavailable"}"
         result += "gpu_freq_source=${if (gpuFreq == null) "unavailable" else "sysfs_devfreq_or_kgsl"}"
 
         var htpFound = false
