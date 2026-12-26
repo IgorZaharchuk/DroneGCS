@@ -1,1 +1,0 @@
-One-time Android CI trigger for latest feature branch commit. Remove immediately after run is queued.
