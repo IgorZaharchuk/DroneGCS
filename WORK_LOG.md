@@ -3705,7 +3705,7 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 
 ### Validation status
 - Implemented: committed on feature/unified-vulkan-video; PR #22 remains Draft and unmerged; main unchanged.
-- CI passed: pending; no Android workflow was dispatched. Native NDK and Kotlin compilation still need CI validation.
+- CI passed: Android CI #1704 (run 51925956420) completed successfully on the source tree containing this change. Kotlin/AI unit tests, native NDK compilation, both Release APK builds, native compile-command inspection, HTP packaging and tracker parity all passed. Artifacts: Test Lab APK 17903701569; Production APK 17902904098; native compile commands 17903676587.
 - Physical-device verified: not verified. Fold 7 USB retest must confirm stable capture, no slot starvation, video presentation, detections/overlay, and compare callback overhead/app CPU before and after.
 
 
@@ -3714,6 +3714,6 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - CI #1702 reached NDK compilation and failed only in vulkan_yuv_preprocessor.cpp: the target is built with -fno-exceptions, so try/catch around std::vector::resize was rejected by Clang.
 - Replaced vector growth with bounded unique_ptr storage allocated using new (std::nothrow); slot capacity is retained for reuse. Native memcpy, lease lifetime, three-slot bound and Kotlin no-copy path are unchanged.
 - Added a static CI assertion that native slot allocation remains exception-free.
-- CI passed: pending a new one-time Android workflow run. Physical-device verified: not verified.
+- CI passed: Android CI #1704 (run 51925956420) completed successfully after this exception-free allocation fix and the corrected static guard. Physical-device verified: not verified.
 
 - CI #1703 stopped at the newly added static guard because its direct-buffer assertion still expected vector::data() after the exception-free storage change to unique_ptr::get(). Corrected the guard; the C++ compile step was not reached in #1703.
