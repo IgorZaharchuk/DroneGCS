@@ -3827,7 +3827,7 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Sampling runs on the Test Lab test executor, not the video/inference worker. It does not change GMC, Vulkan queues, presentation, AI cadence, or scheduling.
 
 ### Validation status
-- Implemented: commits `f046074`, `eb15df2`, `33b5171`, `50654db`, `a174819`, `2286336`, `95d1160`, `6df9b5a`, `fa55db0` and `8dfbbc8` on `feature/unified-vulkan-video`.
+- Implemented: commits `f046074`, `eb15df2`, `33b5171`, `50654db`, `a174819`, `2286336`, `95d1160`, `6df9b5a`, `fa55db0`, `8dfbbc8` and `20744bf` on `feature/unified-vulkan-video`.
 - CI passed: pending; no Android workflow was started.
 - Physical-device verified: not verified. The test must be run on Fold 7 and its output captured separately for each A/B condition. This test alone does not automate the Present × cadence matrix or establish the LK regression root cause.
 
@@ -3851,6 +3851,6 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 Keep device/source/resolution/scene and thermal starting conditions comparable. For each cell: warm up, collect 300+ `lkExecuted=yes` samples at 128 points, record LK GPU timestamp, full GMC GPU interval, host fence wait, current/max GPU frequency and busy percentage. Do not compare first-frame/no-LK samples.
 
 ### Validation status
-- Implemented: commits `f046074`, `eb15df2`, `33b5171`, `50654db`, `a174819`, `2286336`, `95d1160` on `feature/unified-vulkan-video`.
+- Implemented: commits `f046074`, `eb15df2`, `33b5171`, `50654db`, `a174819`, `2286336`, `95d1160`, `6df9b5a`, `fa55db0`, `8dfbbc8` and `20744bf` on `feature/unified-vulkan-video`.
 - CI passed: pending; no Android workflow was started.
 - Physical-device verified: not verified. The A/B controls and telemetry test still require a Fold 7 run; no GMC regression fix is claimed.
