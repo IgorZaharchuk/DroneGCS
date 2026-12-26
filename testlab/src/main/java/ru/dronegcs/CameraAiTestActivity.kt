@@ -1618,12 +1618,14 @@ private class PresentationLatencyWindow(private val capacity: Int = 512) {
         if (receivedAt <= 0L || completedAt < receivedAt) return
         val index = cursor.getAndIncrement()
         val slot = (index % capacity).toInt()
+        val publishedVersion = (index + 1L) shl 1
+        slotSequence.set(slot, publishedVersion or 1L)
         sequence[slot] = frameSequence
         sourceTimestampNs[slot] = sourceTimestamp
         receivedNs[slot] = receivedAt
         submitStartedNs[slot] = startedAt
         submitCompletedNs[slot] = completedAt
-        slotSequence.set(slot, index + 1L)
+        slotSequence.set(slot, publishedVersion)
     }
 
     fun snapshot(): String {
@@ -1636,15 +1638,20 @@ private class PresentationLatencyWindow(private val capacity: Int = 512) {
         var lastSourceTimestamp = 0L
         for (index in start until end) {
             val slot = (index % capacity).toInt()
-            if (slotSequence.get(slot) != index + 1L) continue
+            val expectedVersion = (index + 1L) shl 1
+            val before = slotSequence.get(slot)
+            if (before != expectedVersion) continue
             val received = receivedNs[slot]
             val completed = submitCompletedNs[slot]
             val started = submitStartedNs[slot]
+            val frameSequence = sequence[slot]
+            val sourceTimestamp = sourceTimestampNs[slot]
+            if (slotSequence.get(slot) != before) continue
             if (received <= 0L || completed < received || completed < started) continue
             deliveryAges += (completed - received) / 1_000_000.0
             submitTimes += (completed - started) / 1_000_000.0
-            lastFrameSequence = sequence[slot]
-            lastSourceTimestamp = sourceTimestampNs[slot]
+            lastFrameSequence = frameSequence
+            lastSourceTimestamp = sourceTimestamp
             valid++
         }
         if (valid == 0) return "samples=0"
