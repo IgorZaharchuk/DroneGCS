@@ -2063,14 +2063,16 @@ bool dispatchResources(Runtime* r,Buffer& input,Buffer& output,VkDescriptorSet d
         uint64_t timestamps[2]{};
         vr=vkGetQueryPoolResults(r->device,slot->timestampPool,0,2,sizeof(timestamps),timestamps,sizeof(uint64_t),VK_QUERY_RESULT_64_BIT);
         if(vr==VK_SUCCESS) {
-            std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
-            r->lastYoloGpuStartTick=timestamps[0];
-            r->lastYoloGpuEndTick=timestamps[1];
-            r->lastYoloGpuTimestampsValid=true;
+            {
+                std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
+                r->lastYoloGpuStartTick=timestamps[0];
+                r->lastYoloGpuEndTick=timestamps[1];
+                r->lastYoloGpuTimestampsValid=true;
+            }
+            recordGpuInterval(r,false,timestamps[0],timestamps[1],r->computeTimestampValidBits,
+                r->computeTimestampPeriodNs,yoloQueueLockAcquired,yoloSubmitReturned,
+                yoloFenceWaitStarted,yoloFenceWaitEnded);
         }
-        recordGpuInterval(r,false,timestamps[0],timestamps[1],r->computeTimestampValidBits,
-            r->computeTimestampPeriodNs,yoloQueueLockAcquired,yoloSubmitReturned,
-            yoloFenceWaitStarted,yoloFenceWaitEnded);
     }
     if(!invalidate(r,output,errorOut)){
         if(slot){std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);slot->state=PreprocessSlotState::FAILED;}
