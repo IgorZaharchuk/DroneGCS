@@ -3821,13 +3821,13 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 
 ### Implemented
 - Added a `Performance` test to the Test Lab diagnostics catalog: `gpu-steady-state`.
-- The test samples KGSL/devfreq current and maximum GPU frequency, direct `gpu_busy_percentage` where readable, and cumulative `busy_time`/`total_time` counters for 30 one-second intervals.
+- The test samples through the existing privileged RootCore UID-0 telemetry channel, not app-UID sysfs reads: KGSL/devfreq current and maximum GPU frequency, direct `gpu_busy_percentage` where readable, and cumulative `busy_time`/`total_time` counters for 30 one-second intervals.
 - The report includes sample count, current-frequency min/p50/max, maximum frequency, direct busy p50/max, integrated busy percentage derived from devfreq counter deltas, and a frequency histogram.
-- The test is intentionally a telemetry-capture test, not a GMC performance pass/fail test. Its report explicitly says to run it separately for each Present × cadence condition. Fewer than 10 readable samples produces SKIP rather than a misleading PASS.
+- The test is intentionally a telemetry-capture test, not a GMC performance pass/fail test. Its report explicitly says to run it separately for each Present × cadence condition. RootCore access failures or fewer than 10 samples produce SKIP. Fewer than 10 readable samples produces SKIP rather than a misleading PASS.
 - Sampling runs on the Test Lab test executor, not the video/inference worker. It does not change GMC, Vulkan queues, presentation, AI cadence, or scheduling.
 
 ### Validation status
-- Implemented: commits `f046074` and `eb15df2` on `feature/unified-vulkan-video`.
+- Implemented: commits `f046074`, `eb15df2`, `33b5171`, `50654db`, `a174819`, `2286336`, `95d1160`, `6df9b5a`, `fa55db0` and `8dfbbc8` on `feature/unified-vulkan-video`.
 - CI passed: pending; no Android workflow was started.
 - Physical-device verified: not verified. The test must be run on Fold 7 and its output captured separately for each A/B condition. This test alone does not automate the Present × cadence matrix or establish the LK regression root cause.
 
