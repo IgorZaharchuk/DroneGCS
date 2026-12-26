@@ -94,6 +94,16 @@ struct PresentationImageResources {
 struct PresentationQueueCandidate { uint32_t family=0; uint32_t index=0; VkQueue queue=VK_NULL_HANDLE; };
 struct Runtime;
 void destroyPresentationFrameResources(Runtime* r);
+struct GpuIntervalRecord {
+    uint64_t dispatchId=0;
+    uint64_t startTick=0,endTick=0;
+    uint32_t validBits=0;
+    double timestampPeriodNs=0.0;
+    bool gmc=false;
+    int64_t hostSubmitStartNs=0,hostSubmitEndNs=0;
+    int64_t hostFenceWaitStartNs=0,hostFenceWaitEndNs=0;
+    int64_t hostCompletionNs=0;
+};
 struct Runtime {
     VkInstance instance=VK_NULL_HANDLE;
     VkDebugUtilsMessengerEXT validationMessenger=VK_NULL_HANDLE;
@@ -197,6 +207,8 @@ struct Runtime {
     uint64_t lastGmcGpuStartTick=0,lastGmcGpuEndTick=0;
     uint64_t lastYoloGpuStartTick=0,lastYoloGpuEndTick=0;
     bool lastGmcGpuTimestampsValid=false,lastYoloGpuTimestampsValid=false;
+    uint64_t nextGpuIntervalDispatchId=1;
+    std::vector<GpuIntervalRecord> gpuIntervalHistory;
     std::string lastGmcGpuTimings="gpuTimestamp=not-run";
     std::string gmcError;
     std::string preprocessError;
@@ -289,6 +301,40 @@ struct Runtime {
         if(instance) vkDestroyInstance(instance,nullptr);
     }
 };
+
+int64_t steadyClockNs(std::chrono::steady_clock::time_point value) {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(value.time_since_epoch()).count();
+}
+
+void recordGpuInterval(Runtime* r,bool gmc,uint64_t startTick,uint64_t endTick,
+    uint32_t validBits,double timestampPeriodNs,
+    std::chrono::steady_clock::time_point submitStart,
+    std::chrono::steady_clock::time_point submitEnd,
+    std::chrono::steady_clock::time_point fenceWaitStart,
+    std::chrono::steady_clock::time_point fenceWaitEnd) {
+    if(!r->crossQueueTimestampsEnabled || validBits==0 || timestampPeriodNs<=0.0) return;
+    const auto completed=std::chrono::steady_clock::now();
+    std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
+    GpuIntervalRecord record;
+    record.dispatchId=r->nextGpuIntervalDispatchId++;
+    record.startTick=startTick;
+    record.endTick=endTick;
+    record.validBits=validBits;
+    record.timestampPeriodNs=timestampPeriodNs;
+    record.gmc=gmc;
+    record.hostSubmitStartNs=steadyClockNs(submitStart);
+    record.hostSubmitEndNs=steadyClockNs(submitEnd);
+    record.hostFenceWaitStartNs=steadyClockNs(fenceWaitStart);
+    record.hostFenceWaitEndNs=steadyClockNs(fenceWaitEnd);
+    record.hostCompletionNs=steadyClockNs(completed);
+    r->gpuIntervalHistory.push_back(record);
+    constexpr size_t kGpuIntervalHistoryLimit=256;
+    if(r->gpuIntervalHistory.size()>kGpuIntervalHistoryLimit) {
+        r->gpuIntervalHistory.erase(r->gpuIntervalHistory.begin(),
+            r->gpuIntervalHistory.begin()+static_cast<std::ptrdiff_t>(
+                r->gpuIntervalHistory.size()-kGpuIntervalHistoryLimit));
+    }
+}
 std::mutex gMutex;
 std::mutex gHtpMutex;
 
