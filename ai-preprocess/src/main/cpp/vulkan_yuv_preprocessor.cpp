@@ -24,6 +24,7 @@
 #include <atomic>
 #include <array>
 #include <cstdint>
+#include <cstddef>
 #include <cstring>
 #include <cmath>
 #include <limits>
