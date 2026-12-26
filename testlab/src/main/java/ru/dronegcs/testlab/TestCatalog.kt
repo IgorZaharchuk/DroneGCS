@@ -34,18 +34,24 @@ internal object TestCatalog {
             "gpu-steady-state",
             "Performance",
             "Sample KGSL GPU frequency and busy counters for 30 seconds; export frequency distribution for GMC A/B comparison",
-        ) { context, shouldStop ->
+        ) { _, shouldStop ->
             val samples = ArrayList<GpuSample>(30)
+            var cancelled = false
             repeat(30) { index ->
-                if (shouldStop()) return@LabTest TestOutcome(
+                if (shouldStop()) {
+                    cancelled = true
+                    return@repeat
+                }
+                val sample = readGpuSample()
+                if (sample != null) samples += sample
+                if (index < 29 && !shouldStop()) Thread.sleep(1_000L)
+            }
+            if (cancelled || shouldStop()) {
+                TestOutcome(
                     TestStatus.SKIP,
                     "Cancelled after ${samples.size}/30 samples; partial=${summarizeGpuSamples(samples)}",
                 )
-                val sample = readGpuSample()
-                if (sample != null) samples += sample
-                if (index < 29) Thread.sleep(1_000L)
-            }
-            if (samples.size < 10) {
+            } else if (samples.size < 10) {
                 TestOutcome(
                     TestStatus.SKIP,
                     "Insufficient readable KGSL samples (${samples.size}/30). Check RootCore/root access and sysfs paths.",
