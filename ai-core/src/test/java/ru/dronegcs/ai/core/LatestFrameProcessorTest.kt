@@ -326,6 +326,8 @@ class LatestFrameProcessorTest {
         assertTrue(report.contains("p95FrameAgeMs=200.00"))
         assertTrue(report.contains("preprocessOccupancyPct="))
         assertTrue(report.contains("inferenceOccupancyPct="))
+        assertTrue(report.contains("preprocessInferenceOverlapMs="))
+        assertTrue(report.contains("preprocessInferenceOverlapPct="))
     }
     @Test
     fun dropsSourceFramesBeforeGmcWhenAPreparedFrameIsWaitingForInference() {
@@ -448,6 +450,57 @@ class LatestFrameProcessorTest {
         processor.close()
         assertEquals(listOf(false, true), flags.toList())
     }
+    @Test
+    fun measuresPreprocessOverlapWithPreviousInference() {
+        val firstInferenceStarted = CountDownLatch(1)
+        val releaseFirstInference = CountDownLatch(1)
+        val secondPreprocessCompleted = CountDownLatch(1)
+        val results = CountDownLatch(2)
+        val secondDiagnostics = AtomicReference<String>()
+        val detector = object : PipelinedDetector {
+            override val backendName = "pipeline-overlap-test"
+            override fun initialize() = Unit
+            override fun preprocess(frame: VideoFrame): PreparedAiFrame {
+                if (frame.timestampNs == 2L) secondPreprocessCompleted.countDown()
+                return FakePreparedFrame(frame.timestampNs, frame.timestampNs)
+            }
+            override fun detectPrepared(frame: PreparedAiFrame): InferenceResult {
+                if (frame.frameTimestampNs == 1L) {
+                    firstInferenceStarted.countDown()
+                    check(releaseFirstInference.await(2, TimeUnit.SECONDS))
+                }
+                return InferenceResult(
+                    frameTimestampNs = frame.frameTimestampNs,
+                    inferenceStartedNs = 1L,
+                    inferenceCompletedNs = 2L,
+                    detections = emptyList(),
+                    frameReceivedNs = frame.frameReceivedNs,
+                )
+            }
+            override fun close() = Unit
+        }
+        val processor = LatestFrameProcessor(
+            detector = detector,
+            onResult = { result ->
+                if (result.frameTimestampNs == 2L) secondDiagnostics.set(result.diagnostics)
+                results.countDown()
+            },
+        )
+
+        processor.submit(FakeFrame(1L))
+        assertTrue(firstInferenceStarted.await(2, TimeUnit.SECONDS))
+        processor.submit(FakeFrame(2L))
+        assertTrue(secondPreprocessCompleted.await(2, TimeUnit.SECONDS))
+        releaseFirstInference.countDown()
+
+        assertTrue(results.await(2, TimeUnit.SECONDS))
+        processor.close()
+        val report = requireNotNull(secondDiagnostics.get())
+        val overlap = Regex("preprocessInferenceOverlapMs=([0-9.]+)")
+            .find(report)?.groupValues?.get(1)?.toDouble()
+        assertTrue("Expected measured cross-frame stage overlap, report=$report", (overlap ?: 0.0) > 0.0)
+    }
+
     private class FakePreparedFrame(
         override val frameTimestampNs: Long,
         override val frameReceivedNs: Long = 0L,
