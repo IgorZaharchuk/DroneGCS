@@ -324,7 +324,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             val diagnosticsContent = LinearLayout(this@CameraAiTestActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 val gmcTestStatusView = TextView(this@CameraAiTestActivity).apply {
-                    text = "GMC A/B: use identical source/resolution. Collect 300+ lkExecuted=yes samples per condition; GPU telemetry test is in Test Lab."
+                    text = "GMC A/B: same source/resolution, 128 LK points, 300+ lkExecuted=yes samples per condition. Run GPU steady-state test in Test Lab for each condition."
                     setTextColor(Color.WHITE)
                     textSize = 10f
                     typeface = Typeface.MONOSPACE
@@ -364,6 +364,11 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                 else -> cvCadence.setDiagnosticCadence(null, null)
                             }
                             text = "Cadence: $diagnosticCadenceLabel"
+                            presentationLatency = PresentationLatencyWindow()
+                            displayPresentedFrames.set(0L)
+                            displayDroppedFrames.set(0L)
+                            displayFailedFrames.set(0L)
+                            displayAbSkippedFrames.set(0L)
                             AppFileLogger.log(this@CameraAiTestActivity, "gmc_ab_condition",
                                 "present=${if (diagnosticPresentEnabled) "on" else "off"};cadence=$diagnosticCadenceLabel;action=reset_cadence")
                             gmcTestStatusView.text = "A/B condition: Present=${if (diagnosticPresentEnabled) "ON" else "OFF"}; cadence=$diagnosticCadenceLabel. Allow steady state, then capture 300+ valid LK samples."
