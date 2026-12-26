@@ -3,7 +3,13 @@ package ru.dronegcs.testlab
 import android.content.Context
 import android.os.Build
 import android.os.PowerManager
+import android.os.SystemClock
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
+import org.json.JSONArray
+import org.json.JSONObject
 import java.security.MessageDigest
 
 internal enum class TestStatus { PASS, FAIL, SKIP }
@@ -34,33 +40,47 @@ internal object TestCatalog {
             "gpu-steady-state",
             "Performance",
             "Sample KGSL GPU frequency and busy counters for 30 seconds; export frequency distribution for GMC A/B comparison",
-        ) { _, shouldStop ->
-            val samples = ArrayList<GpuSample>(30)
-            var cancelled = false
-            repeat(30) { index ->
-                if (shouldStop()) {
-                    cancelled = true
-                    return@repeat
+        ) { context, shouldStop ->
+            val samples = java.util.Collections.synchronizedList(ArrayList<GpuSample>(30))
+            val latch = CountDownLatch(30)
+            val lastSampleAt = AtomicLong(0L)
+            val rootTelemetry = RootCoreTelemetry(context)
+            try {
+                rootTelemetry.start { _, snapshot ->
+                    if (snapshot != null) {
+                        val now = SystemClock.elapsedRealtime()
+                        val previous = lastSampleAt.get()
+                        if (now - previous >= 1_000L && lastSampleAt.compareAndSet(previous, now)) {
+                            parseGpuSample(snapshot)?.let {
+                                samples.add(it)
+                                latch.countDown()
+                            }
+                        }
+                    }
                 }
-                val sample = readGpuSample()
-                if (sample != null) samples += sample
-                if (index < 29 && !shouldStop()) Thread.sleep(1_000L)
+                val deadline = SystemClock.elapsedRealtime() + 32_000L
+                while (latch.count > 0L && !shouldStop() && SystemClock.elapsedRealtime() < deadline) {
+                    Thread.sleep(100L)
+                }
+            } finally {
+                rootTelemetry.close()
             }
-            if (cancelled || shouldStop()) {
+            val stableSamples = synchronized(samples) { samples.toList() }
+            if (shouldStop()) {
                 TestOutcome(
                     TestStatus.SKIP,
-                    "Cancelled after ${samples.size}/30 samples; partial=${summarizeGpuSamples(samples)}",
+                    "Cancelled after ${stableSamples.size}/30 samples; partial=${summarizeGpuSamples(stableSamples)}",
                 )
-            } else if (samples.size < 10) {
+            } else if (stableSamples.size < 10) {
                 TestOutcome(
                     TestStatus.SKIP,
-                    "Insufficient readable KGSL samples (${samples.size}/30). Check RootCore/root access and sysfs paths.",
+                    "Insufficient RootCore KGSL samples (${stableSamples.size}/30). Confirm RootCore UID 0 and KGSL/devfreq access.",
                 )
             } else {
-                val summary = summarizeGpuSamples(samples)
+                val summary = summarizeGpuSamples(stableSamples)
                 TestOutcome(
                     TestStatus.PASS,
-                    "samples=${samples.size}/30; ${summary}; source=KGSL/devfreq; " +
+                    "samples=${stableSamples.size}/30; ${summary}; source=RootCore UID0 → KGSL/devfreq; " +
                         "note=run separately for each Present×cadence condition; PASS means telemetry captured, not GMC performance passed",
                 )
             }
@@ -93,31 +113,31 @@ internal object TestCatalog {
         val totalTime: Long?,
     )
 
-    private fun readGpuSample(): GpuSample? {
-        fun readLong(vararg paths: String): Long? {
-            for (path in paths) {
-                val value = runCatching { File(path).readText().trim().toLongOrNull() }.getOrNull()
-                if (value != null && value >= 0L) return value
+    private fun parseGpuSample(raw: String): GpuSample? {
+        val root = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        val kgsl = root.optJSONObject("kgsl")
+        fun longValue(value: String?): Long? = value?.trim()?.toLongOrNull()?.takeIf { it >= 0L }
+        val current = longValue(kgsl?.optString("devfreq/cur_freq"))
+            ?: longValue(kgsl?.optString("gpuclk"))
+        val maximum = longValue(kgsl?.optString("devfreq/max_freq"))
+            ?: longValue(kgsl?.optString("max_gpuclk"))
+        val busy = kgsl?.optString("gpu_busy_percentage")?.toDoubleOrNull()
+            ?.takeIf { it.isFinite() && it in 0.0..100.0 }
+        var busyTime: Long? = null
+        var totalTime: Long? = null
+        val devices = root.optJSONArray("devfreq") ?: JSONArray()
+        for (index in 0 until devices.length()) {
+            val item = devices.optJSONObject(index) ?: continue
+            val name = item.optString("name").lowercase()
+            if (!name.contains("gpu") && !name.contains("kgsl") && !name.contains("adreno")) continue
+            busyTime = longValue(item.optString("busyTime"))
+            totalTime = longValue(item.optString("totalTime"))
+            if (current == null) {
+                val parsed = longValue(item.optString("curFreq"))
+                if (parsed != null) return GpuSample(parsed, maximum ?: longValue(item.optString("maxFreq")), busy, busyTime, totalTime)
             }
-            return null
+            break
         }
-        fun readPercent(): Double? {
-            val value = runCatching {
-                File("/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage").readText().trim().toDoubleOrNull()
-            }.getOrNull()
-            return value?.takeIf { it.isFinite() && it in 0.0..100.0 }
-        }
-        val current = readLong(
-            "/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq",
-            "/sys/class/kgsl/kgsl-3d0/gpuclk",
-        )
-        val maximum = readLong(
-            "/sys/class/kgsl/kgsl-3d0/devfreq/max_freq",
-            "/sys/class/kgsl/kgsl-3d0/max_gpuclk",
-        )
-        val busyTime = readLong("/sys/class/kgsl/kgsl-3d0/devfreq/busy_time")
-        val totalTime = readLong("/sys/class/kgsl/kgsl-3d0/devfreq/total_time")
-        val busy = readPercent()
         if (current == null && busyTime == null && busy == null) return null
         return GpuSample(current, maximum, busy, busyTime, totalTime)
     }
