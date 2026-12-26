@@ -417,12 +417,15 @@ internal class VirtualVideoSource(
         val nextFrameMs = nextFrameWallNs / 1_000_000.0 / frames
         val conversionMs = conversionWallNs / 1_000_000.0 / frames
         val decodeWaitMs = (nextFrameMs - conversionMs).coerceAtLeast(0.0)
+        val poolStats = synchronized(planePoolLock) {
+            Triple(planeBufferAllocations, planeBufferReuses, pooledPlaneBytes)
+        }
         fun fmt(value: Double) = "%.2f".format(java.util.Locale.US, value)
         return "sourceNextFrameMsAvg=${fmt(nextFrameMs)};" +
             "yuvPlaneCopyMsAvg=${fmt(conversionMs)};format=YUV_420_888;" +
             "sourceDecodeWaitMsAvg=${fmt(decodeWaitMs)};" +
-            "sourceTimingFrames=$timedFrameCount;planePoolAllocations=$planeBufferAllocations;" +
-            "planePoolReuses=$planeBufferReuses;planePoolBytes=$pooledPlaneBytes"
+            "sourceTimingFrames=$timedFrameCount;planePoolAllocations=${poolStats.first};" +
+            "planePoolReuses=${poolStats.second};planePoolBytes=${poolStats.third}"
     }
 
     private fun restartAtBeginning() {
