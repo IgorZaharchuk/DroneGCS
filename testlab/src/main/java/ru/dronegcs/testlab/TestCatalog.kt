@@ -30,6 +30,35 @@ internal object TestCatalog {
             if (shouldStop()) TestOutcome(TestStatus.SKIP, "Cancelled before hardware inventory")
             else DeviceHardwareQualification.run()
         },
+        LabTest(
+            "gpu-steady-state",
+            "Performance",
+            "Sample KGSL GPU frequency and busy counters for 30 seconds; export frequency distribution for GMC A/B comparison",
+        ) { context, shouldStop ->
+            val samples = ArrayList<GpuSample>(30)
+            repeat(30) { index ->
+                if (shouldStop()) return@LabTest TestOutcome(
+                    TestStatus.SKIP,
+                    "Cancelled after ${samples.size}/30 samples; partial=${summarizeGpuSamples(samples)}",
+                )
+                val sample = readGpuSample()
+                if (sample != null) samples += sample
+                if (index < 29) Thread.sleep(1_000L)
+            }
+            if (samples.size < 10) {
+                TestOutcome(
+                    TestStatus.SKIP,
+                    "Insufficient readable KGSL samples (${samples.size}/30). Check RootCore/root access and sysfs paths.",
+                )
+            } else {
+                val summary = summarizeGpuSamples(samples)
+                TestOutcome(
+                    TestStatus.PASS,
+                    "samples=${samples.size}/30; ${summary}; source=KGSL/devfreq; " +
+                        "note=run separately for each Present×cadence condition; PASS means telemetry captured, not GMC performance passed",
+                )
+            }
+        },
     )
 
     private fun sha256(file: File): String {
@@ -50,4 +79,67 @@ internal object TestCatalog {
         4 -> "CRITICAL"; 5 -> "EMERGENCY"; 6 -> "SHUTDOWN"
         else -> "UNKNOWN($status)"
     }
+    private data class GpuSample(
+        val currentHz: Long?,
+        val maxHz: Long?,
+        val busyPercent: Double?,
+        val busyTime: Long?,
+        val totalTime: Long?,
+    )
+
+    private fun readGpuSample(): GpuSample? {
+        fun readLong(vararg paths: String): Long? {
+            for (path in paths) {
+                val value = runCatching { File(path).readText().trim().toLongOrNull() }.getOrNull()
+                if (value != null && value >= 0L) return value
+            }
+            return null
+        }
+        fun readPercent(): Double? {
+            val value = runCatching {
+                File("/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage").readText().trim().toDoubleOrNull()
+            }.getOrNull()
+            return value?.takeIf { it.isFinite() && it in 0.0..100.0 }
+        }
+        val current = readLong(
+            "/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq",
+            "/sys/class/kgsl/kgsl-3d0/gpuclk",
+        )
+        val maximum = readLong(
+            "/sys/class/kgsl/kgsl-3d0/devfreq/max_freq",
+            "/sys/class/kgsl/kgsl-3d0/max_gpuclk",
+        )
+        val busyTime = readLong("/sys/class/kgsl/kgsl-3d0/devfreq/busy_time")
+        val totalTime = readLong("/sys/class/kgsl/kgsl-3d0/devfreq/total_time")
+        val busy = readPercent()
+        if (current == null && busyTime == null && busy == null) return null
+        return GpuSample(current, maximum, busy, busyTime, totalTime)
+    }
+
+    private fun summarizeGpuSamples(samples: List<GpuSample>): String {
+        if (samples.isEmpty()) return "no_gpu_samples"
+        fun percentile(values: List<Long>, fraction: Double): Long? {
+            if (values.isEmpty()) return null
+            val sorted = values.sorted()
+            return sorted[((sorted.size - 1) * fraction).toInt().coerceIn(0, sorted.lastIndex)]
+        }
+        val frequencies = samples.mapNotNull { it.currentHz }
+        val maxima = samples.mapNotNull { it.maxHz }
+        val busy = samples.mapNotNull { it.busyPercent }
+        val frequencyHistogram = frequencies.groupingBy { it }.eachCount().entries
+            .sortedBy { it.key }
+            .joinToString(",") { "${it.key}Hz:${it.value}" }
+        val busySummary = if (busy.isEmpty()) "n/a" else {
+            val sorted = busy.sorted()
+            "p50=${"%.1f".format(java.util.Locale.US, sorted[(sorted.size - 1) / 2])}%;max=${"%.1f".format(java.util.Locale.US, sorted.last())}%"
+        }
+        val currentSummary = if (frequencies.isEmpty()) "n/a" else {
+            "min=${frequencies.minOrNull()};p50=${percentile(frequencies, 0.5)};max=${frequencies.maxOrNull()}"
+        }
+        val maxSummary = maxima.maxOrNull()?.toString() ?: "n/a"
+        val counterSamples = samples.count { it.busyTime != null && it.totalTime != null }
+        return "curFreqHz[$currentSummary];maxFreqHz=$maxSummary;busyPct[$busySummary];" +
+            "frequencyHistogram={$frequencyHistogram};devfreqCounterPairs=$counterSamples"
+    }
+
 }
