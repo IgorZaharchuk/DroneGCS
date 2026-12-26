@@ -63,7 +63,7 @@ class RootTelemetryReader {
         emitDirectory(
             "kgsl_devfreq",
             File(kgsl, "devfreq"),
-            listOf("cur_freq", "busy_time", "total_time", "available_frequencies", "governor"),
+            listOf("cur_freq", "min_freq", "max_freq", "busy_time", "total_time", "available_frequencies", "governor"),
         )
 
         val devfreqRoot = File("/sys/class/devfreq")
@@ -74,6 +74,8 @@ class RootTelemetryReader {
             ?.forEach { device ->
                 val prefix = "devfreq_${safeKey(device.name)}"
                 emit("${prefix}_cur_freq", File(device, "cur_freq"))
+                emit("${prefix}_min_freq", File(device, "min_freq"))
+                emit("${prefix}_max_freq", File(device, "max_freq"))
                 emit("${prefix}_busy_time", File(device, "busy_time"))
                 emit("${prefix}_total_time", File(device, "total_time"))
                 emit("${prefix}_available_frequencies", File(device, "available_frequencies"))
