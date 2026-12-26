@@ -536,8 +536,17 @@ private class RollingPipelineMetrics(
             val sorted=frameAgesMs.sorted()
             sorted[(kotlin.math.ceil(sorted.size*0.95).toInt()-1).coerceIn(0,sorted.lastIndex)]
         }
-        String.format(Locale.US,"pipelineThroughputFps=%.2f;p95FrameAgeMs=%.2f;preprocessOccupancyPct=%.1f;inferenceOccupancyPct=%.1f",
-            throughput,p95,preprocessPct,inferencePct,
+        val overlapNs = preprocessIntervals.sumOf { preprocess ->
+            inferenceIntervals.sumOf { inference ->
+                val overlapStart = maxOf(windowStart, preprocess.startNs, inference.startNs)
+                val overlapEnd = minOf(now, preprocess.endNs, inference.endNs)
+                (overlapEnd - overlapStart).coerceAtLeast(0L)
+            }
+        }
+        val overlapMs = overlapNs / 1_000_000.0
+        val overlapPct = (overlapNs.toDouble() / elapsedNs * 100.0).coerceIn(0.0, 100.0)
+        String.format(Locale.US,"pipelineThroughputFps=%.2f;p95FrameAgeMs=%.2f;preprocessOccupancyPct=%.1f;inferenceOccupancyPct=%.1f;preprocessInferenceOverlapMs=%.2f;preprocessInferenceOverlapPct=%.1f",
+            throughput,p95,preprocessPct,inferencePct,overlapMs,overlapPct,
         )
     }
 }
