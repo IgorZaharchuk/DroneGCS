@@ -644,7 +644,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                 }
                             }
                             publishPresentationDiagnostics(frame, presentationRotation, report)
-                            val total = displayPresentedFrames.get() + displayDroppedFrames.get() + displayFailedFrames.get()
+                            val total = displayPresentedFrames.get() + displayDroppedFrames.get() + displayFailedFrames.get() + displayAbSkippedFrames.get()
                             if (total == 1L || total % 120L == 0L) {
                                 AppFileLogger.log(this@CameraAiTestActivity,"vulkan_video_flow",
                                     "presented=${displayPresentedFrames.get()}; dropped=${displayDroppedFrames.get()}; failed=${displayFailedFrames.get()}; ab_skipped=${displayAbSkippedFrames.get()}; pending=${displayFrameSlot.hasPending}; offered=${displayFrameSlot.offeredFrames.get()}; taken=${displayFrameSlot.takenFrames.get()}; replaced=${displayFrameSlot.replacedFrames.get()}; format=${frame.pixelFormat}; source_rotation=${frame.rotationDegrees}; presentation_rotation=$presentationRotation; source_color_standard=${frame.colorStandard}; presentation_color_standard=$presentationColorStandard; color_metadata=${frame.colorMetadataSource}; frame=${frame.width}x${frame.height}; native_geometry=$report")
@@ -730,6 +730,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             append("\nFrame: ").append(frame.width).append('×').append(frame.height)
             append(" · source rotation=").append(frame.rotationDegrees).append("°")
             append(" · presentation rotation=").append(rotation).append("°")
+            append("\nA/B condition: Present=").append(if (diagnosticPresentEnabled) "ON" else "OFF")
+            append(" · cadence=").append(diagnosticCadenceLabel)
             append("\nPresented=").append(displayPresentedFrames.get())
             append(" · A/B skipped=").append(displayAbSkippedFrames.get())
             append(" · dropped=").append(displayDroppedFrames.get())
