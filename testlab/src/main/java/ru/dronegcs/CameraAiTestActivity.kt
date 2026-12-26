@@ -1249,7 +1249,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_mode",
                         "analysis=$actualAnalysisSize; requested_analysis=viewport_adaptive; target_viewport=$targetViewportSize; " +
                             "selected_yuv=$selectedYuvSize; selected_area=$selectedArea; target_area=$targetArea; undersized=${selectedArea < targetArea}; " +
-                            "resolution_fallback=NONE; preferred_camera_x_aspect=$preferredAspectRatio; aspect_fallback=AUTO; ae_fps=$requestedFpsRange; "
+                            "resolution_fallback=NONE; preferred_camera_x_aspect=$preferredAspectRatio; aspect_fallback=AUTO; ae_fps=$requestedFpsRange; " +
                             "timestamp_source=$cameraTimestampSource; sensor_orientation=$sensorOrientation; target_rotation=$targetRotationDegrees; " +
                             "surface_rotation=${currentVideoSurfaceRotationDegrees()}; presentation_offset=${landscapePresentationRotationOffsetDegrees()}; rotation=$cameraDisplayRotationDegrees")
                     statusView.text = "Phone camera AI test\nViewport-adaptive YUV source: $actualAnalysisSize for $targetViewportSize; AI crop remains independent; AE FPS range=$requestedFpsRange."
