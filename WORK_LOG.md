@@ -3812,6 +3812,6 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - No changes to frame cadence, queues, presentation scheduling, GMC, YOLO, HTP, tracker, or buffer ownership. main remains unchanged; PR #22 remains Draft and unmerged.
 
 ### Validation status
-- Implemented: committed on feature/unified-vulkan-video in f081aef and e1f472a.
+- Implemented: committed on feature/unified-vulkan-video in f081aef, e1f472a and 732f2bf (seqlock-style slot publication protects concurrent snapshots).
 - CI passed: pending; no Android workflow was started.
 - Physical-device verified: not verified. Fold 7 logging must confirm populated samples and compare tracing overhead before/after. Full cross-stage fixed-ring tracing and removal of per-result diagnostic string construction remain outstanding.
