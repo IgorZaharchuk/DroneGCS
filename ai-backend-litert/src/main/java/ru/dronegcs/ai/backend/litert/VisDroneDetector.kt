@@ -51,6 +51,11 @@ class VisDroneDetector(
     private val yoloPreprocessExecutor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "dronegcs-yolo-vulkan").apply { isDaemon = true }
     }
+    // Rust tracking and CPU-side postprocessing have a persistent serial worker,
+    // independent from the HTP caller and the two Vulkan submission workers.
+    private val cpuPostprocessExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "dronegcs-cpu-postprocess").apply { isDaemon = true }
+    }
     private data class GmcTaskResult(val validCount: Int, val wallMs: Double)
     private data class ParallelPreprocessResult(
         val gmc: GmcTaskResult,
@@ -90,6 +95,7 @@ class VisDroneDetector(
         } catch (error: Throwable) {
             gmcExecutor.shutdown()
             yoloPreprocessExecutor.shutdown()
+            cpuPostprocessExecutor.shutdown()
             VulkanYuvPreprocessor.shutdown()
             throw error
         }
@@ -503,20 +509,22 @@ class VisDroneDetector(
         }
         val yoloCandidates = trackerCandidates + recoveryCandidates
         val trackerStartedNs = SystemClock.elapsedRealtimeNanos()
-        val tracked = synchronized(trackerLock) {
-            if (prepared.resetTrackerBeforeUpdate) requireNotNull(tracker).reset()
-            requireNotNull(tracker).update(
-                ptsNs = prepared.frameTimestampNs,
-                sequenceNumber = prepared.frameSequenceNumber,
-                frameWidth = prepared.sourceWidth,
-                frameHeight = prepared.sourceHeight,
-                detections = trackerCandidates,
-                recoveryCandidates = recoveryCandidates,
-                p3Descriptors = p3Descriptors,
-                gmcFlowRows = gmcFlow,
-                classGroupIds = VisDroneLabels.canonicalGroupIds,
-            )
-        }
+        val tracked = cpuPostprocessExecutor.submit {
+            synchronized(trackerLock) {
+                if (prepared.resetTrackerBeforeUpdate) requireNotNull(tracker).reset()
+                requireNotNull(tracker).update(
+                    ptsNs = prepared.frameTimestampNs,
+                    sequenceNumber = prepared.frameSequenceNumber,
+                    frameWidth = prepared.sourceWidth,
+                    frameHeight = prepared.sourceHeight,
+                    detections = trackerCandidates,
+                    recoveryCandidates = recoveryCandidates,
+                    p3Descriptors = p3Descriptors,
+                    gmcFlowRows = gmcFlow,
+                    classGroupIds = VisDroneLabels.canonicalGroupIds,
+                )
+            }
+        }.get()
         val trackerWallMs = (SystemClock.elapsedRealtimeNanos() - trackerStartedNs) / 1_000_000.0
         val resultMappingStartedNs = SystemClock.elapsedRealtimeNanos()
         val detections = tracked.mapNotNull { hit ->
@@ -600,6 +608,10 @@ class VisDroneDetector(
         }
         gmcExecutor.shutdown()
         yoloPreprocessExecutor.shutdown()
+        cpuPostprocessExecutor.shutdown()
+        check(cpuPostprocessExecutor.awaitTermination(30, TimeUnit.SECONDS)) {
+            "CPU postprocess worker did not stop before native shutdown"
+        }
         check(gmcExecutor.awaitTermination(30, TimeUnit.SECONDS)) {
             "GMC Vulkan worker did not stop before native shutdown"
         }
