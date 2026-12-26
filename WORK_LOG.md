@@ -3715,3 +3715,5 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Replaced vector growth with bounded unique_ptr storage allocated using new (std::nothrow); slot capacity is retained for reuse. Native memcpy, lease lifetime, three-slot bound and Kotlin no-copy path are unchanged.
 - Added a static CI assertion that native slot allocation remains exception-free.
 - CI passed: pending a new one-time Android workflow run. Physical-device verified: not verified.
+
+- CI #1703 stopped at the newly added static guard because its direct-buffer assertion still expected vector::data() after the exception-free storage change to unique_ptr::get(). Corrected the guard; the C++ compile step was not reached in #1703.
