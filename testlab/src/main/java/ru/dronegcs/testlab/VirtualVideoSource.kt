@@ -364,6 +364,7 @@ internal class VirtualVideoSource(
         height: Int,
     ): ByteBuffer {
         val source = plane.buffer.duplicate()
+        val sourceLimit = source.limit()
         val pixelStride = plane.pixelStride
         require(pixelStride > 0) { "Invalid YUV plane pixelStride=$pixelStride" }
         val rowBytes = (width - 1) * pixelStride + 1
@@ -378,6 +379,7 @@ internal class VirtualVideoSource(
             for (row in 0 until height) {
                 val sourceRow = base + row * plane.rowStride
                 val targetRow = row * width
+                source.limit(sourceLimit)
                 source.position(sourceRow)
                 if (pixelStride == 1) {
                     source.limit(sourceRow + width)
