@@ -141,6 +141,14 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         }
 
         override fun surfaceDestroyed(holder: SurfaceHolder) {
+            AppFileLogger.log(this@CameraAiTestActivity, "video_surface_lifecycle",
+                "event=surfaceDestroyed; source=" + activeSourceId() +
+                    "; file_source_active=" + fileSourceActive +
+                    "; finishing=" + isFinishing +
+                    "; changing_configurations=" + isChangingConfigurations +
+                    "; captured_frames=" + captureFrameCount.get() +
+                    "; display_presented=" + displayPresentedFrames.get() +
+                    "; display_dropped=" + displayDroppedFrames.get())
             activePresentationSurface = null
             activePresentationWidth = 0
             activePresentationHeight = 0
@@ -974,10 +982,12 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                             }
                         }
                         if (selected % 120L == 0L) {
+                            val playbackLagMs = ((SystemClock.elapsedRealtimeNanos() - dueNs).coerceAtLeast(0L)) / 1_000_000.0
                             AppFileLogger.log(this, "video_file_common_capture_progress",
                                 "decoded=${source.decodedFrames}; cadence_skipped=${source.cadenceSkippedFrames}; selected=$selected; submitted=$submitted; ai_cadence_skipped=$aiCadenceSkipped; stale_dropped=$stale; " +
+                                    "playback_lag_ms=${"%.1f".format(Locale.US, playbackLagMs)}; surface_valid=${activePresentationSurface?.isValid == true}; " +
                                     "processor_submitted=${frameProcessor?.submittedFrames ?: 0}; " +
-                                    "replaced=${frameProcessor?.replacedFrames ?: 0}; pts_ns=$ptsNs")
+                                    "replaced=${frameProcessor?.replacedFrames ?: 0}; ${source.timingSummary()}; pts_ns=$ptsNs")
                         }
                     }
                     AppFileLogger.log(this, "video_file_common_capture_complete",
