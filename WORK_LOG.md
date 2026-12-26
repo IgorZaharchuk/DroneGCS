@@ -3738,3 +3738,19 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - CI passed: Android CI #1705 (run 51934070699) completed successfully. Adaptive GMC contract guard, AI core/preprocess/YOLO tests, native NDK build, Production and Test Lab Release APKs, native compile-flag inspection, HTP packaging and tracker parity all passed. Artifacts: Test Lab APK 17906782552; LiteRT-QNN release 17906463902; native compile commands 17906134873.
 - Physical-device verified: not verified.
 - Physical-device verified: not verified; retest Phone camera AI test on Fold 7 and confirm nonzero GMC pairs, detectorExecuted=true, YOLO boxes and tracks.
+
+
+## CameraX viewport-adaptive capture resolution (2026-12-26)
+
+### Implemented
+- CameraX YUV_420_888 no longer requests the camera's maximum advertised stream by default.
+- The target is the measured SurfaceView pixel extent for the active Fold display. The selector prefers the closest aspect ratio among advertised streams whose pixel area covers the viewport, then chooses the closest area; if no sufficiently large stream exists, it selects the closest-aspect available stream and explicitly logs undersized=true.
+- CameraX is asked for the selected advertised size with FALLBACK_RULE_NONE; a different negotiated size fails explicitly.
+- A changed Surface pixel extent triggers a CameraX session restart so the inner and cover displays negotiate independently. Surface resize and selected/actual stream dimensions are logged.
+- MediaCodec files, USB/UVC, Vulkan presentation, CENTER_CROP geometry, AI crop, GMC, YOLO, tracker, HTP and detection cadence are unchanged.
+- Added a static CI contract guard for viewport sizing, exact negotiation, undersized diagnostics and Surface-resize reconfiguration.
+
+### Validation status
+- Implemented: committed on feature/unified-vulkan-video; PR #22 remains Draft and unmerged; main unchanged.
+- CI passed: pending. Kotlin compilation, Test Lab unit tests and both Release APK builds have not yet been run for this change.
+- Physical-device verified: not verified. Fold 7 validation must test both cover and unfolded displays, confirm the logged viewport/selected/actual YUV dimensions, stable capture and successful AI/GMC/YOLO/tracker operation.
