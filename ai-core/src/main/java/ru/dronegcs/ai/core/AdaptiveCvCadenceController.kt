@@ -31,6 +31,8 @@ class AdaptiveCvCadenceController(
     private var lastTrackingResetReason = "initial"
     private var continuityMissStreak = 0
     private var lastUntrackedYoloCandidateClassCount = 0
+    @Volatile private var diagnosticTrackerIntervalNs: Long? = null
+    @Volatile private var diagnosticDetectorIntervalNs: Long? = null
 
     init {
         require(searchTrackerIntervalNs > 0L && stableTrackerIntervalNs >= searchTrackerIntervalNs)
@@ -45,7 +47,8 @@ class AdaptiveCvCadenceController(
         if (lastSubmittedNs != Long.MIN_VALUE && timestampNs <= lastSubmittedNs) {
             resetLocked()
         }
-        val interval = if (stableTracking && timestampNs >= boostUntilNs) stableTrackerIntervalNs else searchTrackerIntervalNs
+        val interval = diagnosticTrackerIntervalNs
+            ?: if (stableTracking && timestampNs >= boostUntilNs) stableTrackerIntervalNs else searchTrackerIntervalNs
         if (lastSubmittedNs != Long.MIN_VALUE && timestampNs - lastSubmittedNs < interval) return false
         lastSubmittedNs = timestampNs
         return true
@@ -71,7 +74,7 @@ class AdaptiveCvCadenceController(
             lastDetectorDecision = "timestamp_reset"
         }
         val stableMode = stableTracking && timestampNs >= boostUntilNs
-        val interval = if (stableMode) stableDetectorIntervalNs else searchDetectorIntervalNs
+        val interval = diagnosticDetectorIntervalNs ?: if (stableMode) stableDetectorIntervalNs else searchDetectorIntervalNs
         if (lastDetectionNs != 0L && timestampNs - lastDetectionNs < interval) {
             detectorSkipCount++
             lastDetectorDecision = if (stableMode) "stable_interval_skip" else "search_interval_skip"
@@ -158,6 +161,25 @@ class AdaptiveCvCadenceController(
         lastTrackIdsByClass = activeTracks
     }
 
+    /**
+     * Diagnostic-only fixed cadence override for controlled GMC A/B runs.
+     * 20 Hz tracker pairs with 10 Hz detector; 15 Hz pairs with 5 Hz.
+     * Passing null restores the normal adaptive controller.
+     */
+    @Synchronized
+    fun setDiagnosticCadence(trackerHz: Int?, detectorHz: Int?) {
+        require((trackerHz == null) == (detectorHz == null))
+        if (trackerHz == null) {
+            diagnosticTrackerIntervalNs = null
+            diagnosticDetectorIntervalNs = null
+        } else {
+            require(trackerHz in 1..60 && detectorHz in 1..30)
+            diagnosticTrackerIntervalNs = 1_000_000_000L / trackerHz
+            diagnosticDetectorIntervalNs = 1_000_000_000L / detectorHz!!
+        }
+        resetLocked()
+    }
+
     @Synchronized
     fun reset() = resetLocked()
 
@@ -181,8 +203,10 @@ class AdaptiveCvCadenceController(
     @Synchronized
     fun diagnosticsSnapshot(timestampNs: Long): String {
         val stableMode = stableTracking && timestampNs >= boostUntilNs
-        val trackerInterval = if (stableMode) stableTrackerIntervalNs else searchTrackerIntervalNs
-        val detectorInterval = if (stableMode) stableDetectorIntervalNs else searchDetectorIntervalNs
+        val trackerInterval = diagnosticTrackerIntervalNs
+            ?: if (stableMode) stableTrackerIntervalNs else searchTrackerIntervalNs
+        val detectorInterval = diagnosticDetectorIntervalNs
+            ?: if (stableMode) stableDetectorIntervalNs else searchDetectorIntervalNs
         return "tracker_interval_ms=%.2f;detector_interval_ms=%.2f;stable=$stableTracking;forced_next_detector=$forceDetectorOnNextFrame;boost_remaining_ms=%.1f;detector_runs=$detectorRunCount;detector_skips=$detectorSkipCount;detector_forced=$forcedDetectorCount;detector_last_decision=$lastDetectorDecision;tracking_reset_reason=$lastTrackingResetReason;continuity_miss_streak=$continuityMissStreak;untracked_yolo_candidate_classes=$lastUntrackedYoloCandidateClassCount".format(
             java.util.Locale.US,
             trackerInterval / 1_000_000.0,
