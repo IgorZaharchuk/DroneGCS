@@ -3754,3 +3754,18 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Implemented: committed on feature/unified-vulkan-video; PR #22 remains Draft and unmerged; main unchanged.
 - CI passed: pending. Kotlin compilation, Test Lab unit tests and both Release APK builds have not yet been run for this change.
 - Physical-device verified: not verified. Fold 7 validation must test both cover and unfolded displays, confirm the logged viewport/selected/actual YUV dimensions, stable capture and successful AI/GMC/YOLO/tracker operation.
+
+## GPU / CPU / HTP worker separation and overlap telemetry (2026-12-26)
+
+### Implemented
+- Preserved persistent single-thread workers for ordered GMC submission and YOLO Vulkan preprocessing; the inference executor remains the serialized HTP owner.
+- Added a persistent dedicated CPU postprocess worker for Rust tracker updates. Tracker updates remain serialized and protected by the existing tracker lock; this is a worker separation, not a CPU fallback for GPU/HTP stages.
+- Kept the latest-frame queues bounded: at most one source frame and one prepared frame wait. Stale source frames are dropped before GMC when a prepared frame is waiting, preserving the GMC-to-tracker temporal association.
+- Preserved frame sequence and PTS checks through the prepared-frame wrapper and detector result. Vulkan slot tokens continue to bind the exact source sequence/timestamp and are released only after the HTP input copy/consumer lifecycle.
+- Added rolling `preprocessInferenceOverlapMs` and `preprocessInferenceOverlapPct` based on monotonic host intervals, alongside throughput, p95 frame age and per-stage occupancy. Added a concurrency test that blocks inference frame N while preprocessing frame N+1 and asserts a measured nonzero interval intersection.
+- The existing native calibrated GPU timestamp path continues to report GMC↔YOLO queue overlap only when calibrated timestamps and both query sets are valid. Host-stage overlap is not represented as proof of hardware GPU/NPU overlap.
+
+### Validation status
+- Implemented: committed on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` unchanged.
+- CI passed: pending a fresh Android CI run for the CPU worker, overlap metric/test and CameraX compile correction.
+- Physical-device verified: not verified. Fold 7 telemetry must be captured with logging enabled to establish actual GPU/NPU overlap, stage occupancy, throughput and p95 frame age.
