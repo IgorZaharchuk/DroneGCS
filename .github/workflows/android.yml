@@ -50,6 +50,7 @@ jobs:
           scripts/check_vulkan_queue_contract.py
           scripts/check_uvc_native_frame_pool.py
           scripts/check_gmc_large_frame_support.py
+          scripts/check_camerax_viewport_resolution.py
           testlab/scripts/audit_segmentation_dataset.py
           testlab/scripts/test_audit_segmentation_dataset.py
           testlab/scripts/audit_visdrone_calibration.py
@@ -66,6 +67,9 @@ jobs:
 
       - name: Enforce adaptive high-resolution GMC analysis contract
         run: python scripts/check_gmc_large_frame_support.py
+
+      - name: Enforce viewport-adaptive CameraX YUV resolution
+        run: python scripts/check_camerax_viewport_resolution.py
 
       - name: Test read-only segmentation dataset audit
         run: python -m unittest discover -s testlab/scripts -p 'test_*.py'
