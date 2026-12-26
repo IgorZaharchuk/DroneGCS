@@ -127,22 +127,33 @@ internal class DeviceTelemetry(private val context: Context) {
     }
 
     private fun rootGpuUsage(root: JSONObject?): Double? {
-        val kgsl = root?.optJSONObject("kgsl") ?: return null
-        return kgsl.optString("gpu_busy_percentage").toDoubleOrNull()?.takeIf { it in 0.0..100.0 }
+        val kgsl = root?.optJSONObject("kgsl")
+        val direct = kgsl?.optString("gpu_busy_percentage")?.toDoubleOrNull()
+            ?.takeIf { it in 0.0..100.0 }
+        return direct ?: rootDevfreqUsage(root) {
+            it.contains("gpu") || it.contains("kgsl") || it.contains("adreno")
+        }
     }
 
-    private fun rootNpuUsage(root: JSONObject?): Double? {
+    private fun rootNpuUsage(root: JSONObject?): Double? = rootDevfreqUsage(root) {
+        (it.contains("cdsp") || it.contains("npu") || it.contains("compute") || it.contains("dsp")) &&
+            !it.contains("gpu") && !it.contains("cpu")
+    }
+
+    private fun rootDevfreqUsage(root: JSONObject?, matches: (String) -> Boolean): Double? {
         val devices = root?.optJSONArray("devfreq") ?: return null
         for (i in 0 until devices.length()) {
             val item = devices.optJSONObject(i) ?: continue
             val name = item.optString("name").lowercase(Locale.US)
-            if (!(name.contains("cdsp") || name.contains("npu") || name.contains("compute") || name.contains("dsp"))) continue
+            if (!matches(name)) continue
             val busy = item.optString("busyTime").toLongOrNull() ?: continue
             val total = item.optString("totalTime").toLongOrNull() ?: continue
             val previous = previousRootDevfreq.put(name, CounterSample(busy, total)) ?: continue
             val busyDelta = busy - previous.busy
             val totalDelta = total - previous.total
-            if (busyDelta >= 0 && totalDelta > 0) return (busyDelta.toDouble() / totalDelta * 100.0).coerceIn(0.0, 100.0)
+            if (busyDelta >= 0 && totalDelta > 0) {
+                return (busyDelta.toDouble() / totalDelta * 100.0).coerceIn(0.0, 100.0)
+            }
         }
         return null
     }
