@@ -3717,3 +3717,23 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - CI passed: Android CI #1704 (run 51925956420) completed successfully after this exception-free allocation fix and the corrected static guard. Physical-device verified: not verified.
 
 - CI #1703 stopped at the newly added static guard because its direct-buffer assertion still expected vector::data() after the exception-free storage change to unique_ptr::get(). Corrected the guard; the C++ compile step was not reached in #1703.
+
+
+## CameraX maximum-resolution GMC correction (2026-12-26)
+
+### Root cause
+- Fold 7 CameraX reports 4080x3060 YUV_420_888. Native GMC previously used a fixed 1/2-size analysis grid (2040x1530 = 3.12 MP) and rejected anything above 2 MP in runGmcCornerPipeline(), before Vulkan GMC dispatch. JNI converted that failure into the generic "gpuTimestamp=failed" / "GPU GMC failed" result; detector/tracker work was then skipped/reset.
+- The display and CameraX capture were not the failure: capture ran at ~59 FPS, Vulkan presentation succeeded, and the W8A8 HTP invocation reported ~0.9 ms.
+
+### Implemented
+- Keep the existing half-resolution GMC grid unchanged for sources whose half-size is <=2 MP.
+- For larger sources, choose the largest aspect-preserving integer analysis grid at or below 2 MP (4080x3060 -> 1632x1224), then use the existing GPU luma resampler, corner selection and LK pipeline.
+- Convert LK point coordinates back into the existing nominal half-resolution coordinate system before Rust RANSAC, preserving its established full-resolution translation convention. No tracker/Rust API or AI crop changes.
+- Add native diagnostics for source grid, actual GMC analysis grid and flow-coordinate scale.
+- Add a static CI contract test for the adaptive grid, coordinate conversion and resampler support.
+- Camera display remains at source resolution; AI crop remains unchanged. No CPU fallback, no queue sharing, no YOLO/HTP or cadence changes.
+
+### Validation status
+- Implemented: pending Android CI on this commit.
+- CI passed: pending.
+- Physical-device verified: not verified; retest Phone camera AI test on Fold 7 and confirm nonzero GMC pairs, detectorExecuted=true, YOLO boxes and tracks.

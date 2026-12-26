@@ -1520,12 +1520,44 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     auto hostBuffersReady=hostStart, hostInputReady=hostStart, hostDescriptorsReady=hostStart;
     auto hostCommandStart=hostStart, hostCommandEnded=hostStart;
     auto hostFenceSignaled=hostStart, hostQueryReadback=hostStart;
-    const int halfWidth=width/2,halfHeight=height/2;
+    constexpr uint64_t kGmcMaxAnalysisPixels=2000000ull;
+    int halfWidth=width/2,halfHeight=height/2;
     if(!luma||width<6||height<6||(pixelStride!=1&&pixelStride!=2)||
-       uint64_t(width)*uint64_t(pixelStride)>uint64_t(rowStride)||halfWidth<3||halfHeight<3||
-       uint64_t(halfWidth)*uint64_t(halfHeight)>2000000ull) {
-        r->gmcError="Invalid GMC luma dimensions or frame exceeds 2M half-resolution pixels"; return false;
+       uint64_t(width)*uint64_t(pixelStride)>uint64_t(rowStride)||halfWidth<3||halfHeight<3) {
+        r->gmcError="Invalid GMC luma dimensions or row stride"; return false;
     }
+    // Preserve the original half-resolution path for ordinary sources. For high-resolution
+    // CameraX/UVC frames, adaptively resample to the largest aspect-preserving grid <=2M.
+    if(uint64_t(halfWidth)*uint64_t(halfHeight)>kGmcMaxAnalysisPixels) {
+        int a=width,b=height;
+        while(b!=0){const int remainder=a%b;a=b;b=remainder;}
+        const int divisor=std::max(1,a);
+        const int baseWidth=width/divisor,baseHeight=height/divisor;
+        const uint64_t basePixels=uint64_t(baseWidth)*uint64_t(baseHeight);
+        int multiplier=basePixels>0
+            ? static_cast<int>(std::sqrt(double(kGmcMaxAnalysisPixels)/double(basePixels))) : 0;
+        while(multiplier>0 &&
+              basePixels*uint64_t(multiplier)*uint64_t(multiplier)>kGmcMaxAnalysisPixels) --multiplier;
+        while(basePixels*uint64_t(multiplier+1)*uint64_t(multiplier+1)<=kGmcMaxAnalysisPixels) ++multiplier;
+        if(multiplier>=3) {
+            halfWidth=baseWidth*multiplier;
+            halfHeight=baseHeight*multiplier;
+        } else {
+            const double scale=std::sqrt(double(kGmcMaxAnalysisPixels)/
+                (double(width)*double(height)));
+            halfWidth=std::max(3,static_cast<int>(std::floor(double(width)*scale)));
+            halfHeight=std::max(3,static_cast<int>(std::floor(double(height)*scale)));
+            while(uint64_t(halfWidth)*uint64_t(halfHeight)>kGmcMaxAnalysisPixels) {
+                if(double(halfWidth)/double(width)>=double(halfHeight)/double(height)) --halfWidth;
+                else --halfHeight;
+            }
+        }
+    }
+    if(uint64_t(halfWidth)*uint64_t(halfHeight)>kGmcMaxAnalysisPixels) {
+        r->gmcError="Adaptive GMC analysis grid exceeds 2M pixel bound"; return false;
+    }
+    const float flowToHalfScaleX=float(width)/(2.0f*float(halfWidth));
+    const float flowToHalfScaleY=float(height)/(2.0f*float(halfHeight));
     const size_t required=size_t(height-1)*size_t(rowStride)+size_t(width-1)*size_t(pixelStride)+1u;
     const size_t copyBytes=pixelStride==2?size_t(height)*size_t(rowStride):required;
     if(inputBytes<required||copyBytes>inputBytes||copyBytes>UINT32_MAX){
@@ -1955,6 +1987,14 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
            << ",total:" << hostMs(hostStart,hostQueryReadback);
       r->lastGmcGpuTimings += host.str();
     }
+    {
+        std::ostringstream analysis;
+        analysis.setf(std::ios::fixed); analysis.precision(4);
+        analysis << ";analysisGrid=" << halfWidth << "x" << halfHeight
+                 << ";sourceGrid=" << width << "x" << height
+                 << ";flowToHalfScale=" << flowToHalfScaleX << "," << flowToHalfScaleY;
+        r->lastGmcGpuTimings += analysis.str();
+    }
     if(runLk&&!invalidate(r,r->gmcFlow,&r->gmcError))return false;
     int validFlowCount=0;
     std::array<jfloat,3600> flowValues{};
@@ -1962,7 +2002,16 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
         std::memcpy(flowValues.data(),r->gmcFlow.mapped,size_t(r->gmcPointCounts[previousSlot])*5u*sizeof(jfloat));
         if(env->GetArrayLength(flowOutput)>=3600)
             std::memcpy(flowValues.data()+2000,static_cast<const jfloat*>(r->gmcFlow.mapped)+2000,1600u*sizeof(jfloat));
-        for(int i=0;i<r->gmcPointCounts[previousSlot];i++) if(flowValues[size_t(i)*5u+4u]>0.5f) validFlowCount++;
+        for(int i=0;i<r->gmcPointCounts[previousSlot];i++) {
+            const size_t base=size_t(i)*5u;
+            // Rust GMC consumes nominal half-resolution coordinates. Convert adaptive-grid
+            // LK points back to that coordinate system before its existing full-res x2 warp.
+            flowValues[base+0u]*=flowToHalfScaleX;
+            flowValues[base+1u]*=flowToHalfScaleY;
+            flowValues[base+2u]*=flowToHalfScaleX;
+            flowValues[base+3u]*=flowToHalfScaleY;
+            if(flowValues[base+4u]>0.5f) validFlowCount++;
+        }
     }
     env->SetFloatArrayRegion(flowOutput,0,env->GetArrayLength(flowOutput)>=3600?3600:2000,flowValues.data());
     if(env->ExceptionCheck())return false;

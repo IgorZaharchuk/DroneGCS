@@ -49,6 +49,7 @@ jobs:
           scripts/patch_litert_opencl_cmake.py
           scripts/check_vulkan_queue_contract.py
           scripts/check_uvc_native_frame_pool.py
+          scripts/check_gmc_large_frame_support.py
           testlab/scripts/audit_segmentation_dataset.py
           testlab/scripts/test_audit_segmentation_dataset.py
           testlab/scripts/audit_visdrone_calibration.py
@@ -62,6 +63,9 @@ jobs:
 
       - name: Enforce native UVC frame ownership and copy contract
         run: python scripts/check_uvc_native_frame_pool.py
+
+      - name: Enforce adaptive high-resolution GMC analysis contract
+        run: python scripts/check_gmc_large_frame_support.py
 
       - name: Test read-only segmentation dataset audit
         run: python -m unittest discover -s testlab/scripts -p 'test_*.py'
