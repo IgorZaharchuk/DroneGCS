@@ -1900,6 +1900,9 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
                 r->lastGmcGpuEndTick=timestamps[8];
                 r->lastGmcGpuTimestampsValid=true;
             }
+            recordGpuInterval(r,true,timestamps[0],timestamps[8],r->gmcTimestampValidBits,
+                r->gmcTimestampPeriodNs,gmcQueueLockAcquired,gmcSubmitReturned,
+                gmcFenceWaitStarted,gmcFenceWaitEnded);
             auto elapsedMs=[&](uint32_t a,uint32_t b){
                 uint64_t delta=timestamps[b]-timestamps[a];
                 if(r->gmcTimestampValidBits<64)delta&=((uint64_t(1)<<r->gmcTimestampValidBits)-1u);
@@ -2064,6 +2067,9 @@ bool dispatchResources(Runtime* r,Buffer& input,Buffer& output,VkDescriptorSet d
             r->lastYoloGpuEndTick=timestamps[1];
             r->lastYoloGpuTimestampsValid=true;
         }
+        recordGpuInterval(r,false,timestamps[0],timestamps[1],r->computeTimestampValidBits,
+            r->computeTimestampPeriodNs,yoloQueueLockAcquired,yoloSubmitReturned,
+            yoloFenceWaitStarted,yoloFenceWaitEnded);
     }
     if(!invalidate(r,output,errorOut)){
         if(slot){std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);slot->state=PreprocessSlotState::FAILED;}
