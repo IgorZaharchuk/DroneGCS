@@ -3795,3 +3795,23 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Implemented: committed on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` unchanged.
 - CI passed: pending. No Android workflow was started for these changes.
 - Physical-device verified: not verified. A Fold 7 run with live logging enabled is required to confirm sampler restart after Activity recreation, populated GPU utilization/frequency fields, and correct UI fallback.
+
+
+## Per-frame Vulkan presentation latency instrumentation (2026-12-26)
+
+### Audit findings
+- VideoFrameRouter assigns a monotonically increasing sequenceNumber to each published frame and preserves its source timestamp and receivedAtNs across display/AI leases. LatestFrameProcessor preserves the same sequence through preprocessing and InferenceResult.
+- The common detector already records preprocessing, queue waits, GMC host/GPU stage timings, HTP, decode, P3, tracker, result mapping, and capture/delivery-to-result timing. Native GMC uses a 9-point Vulkan timestamp query pool (start + eight stage boundaries); results are read only after the GMC fence has completed. Host queue-lock wait, submit-call duration and fence-wait duration are measured separately.
+- The production Vulkan presentation JNI path previously had no frame identity or capture/delivery timestamp in its report. PRESENTED means vkQueuePresentKHR returned success/suboptimal after queue submission; it is not a physical display/photon timestamp.
+- The inference worker still formats backend diagnostics per result, and LatestFrameProcessor synchronously updates rolling metrics and appends a metrics string before invoking the result callback. This remains a known instrumentation overhead to remove in a subsequent change; no claim is made that the entire tracing path is now allocation-free.
+
+### Implemented
+- Added a fixed-capacity 512-sample presentation latency ring in the Test Lab camera/file/UVC activity. The single presentation worker writes primitive frame identity/timestamp/latency values; percentile sorting and formatting occur only when the diagnostics UI requests a snapshot.
+- The ring records router frameSequenceNumber, source timestamp, source delivery receivedAtNs, and monotonic host times around the native presentation call. It reports p50/p95 for receivedAtNs → successful vkQueuePresentKHR return and for the presentation call itself.
+- The metric is explicitly labelled received→present submit; it does not mislabel file PTS as elapsedRealtimeNanos, and it does not claim physical scanout latency. Source timestamps are retained alongside frame sequence for future source-clock normalization.
+- No changes to frame cadence, queues, presentation scheduling, GMC, YOLO, HTP, tracker, or buffer ownership. main remains unchanged; PR #22 remains Draft and unmerged.
+
+### Validation status
+- Implemented: committed on feature/unified-vulkan-video in f081aef and e1f472a.
+- CI passed: pending; no Android workflow was started.
+- Physical-device verified: not verified. Fold 7 logging must confirm populated samples and compare tracing overhead before/after. Full cross-stage fixed-ring tracing and removal of per-result diagnostic string construction remain outstanding.
