@@ -3830,3 +3830,27 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Implemented: commits `f046074` and `eb15df2` on `feature/unified-vulkan-video`.
 - CI passed: pending; no Android workflow was started.
 - Physical-device verified: not verified. The test must be run on Fold 7 and its output captured separately for each A/B condition. This test alone does not automate the Present × cadence matrix or establish the LK regression root cause.
+
+
+## GMC Present × cadence A/B diagnostics (2026-12-26)
+
+### Implemented
+- Added diagnostic controls to the shared CameraX/file/UVC video diagnostics panel: `Present ON/OFF` and cadence cycling `adaptive → 20/10 Hz → 15/5 Hz → adaptive` (tracker/detector).
+- Present OFF bypasses the native Vulkan presentation call while the source frame continues through the common AI pipeline; it is an intentional A/B condition, not a production fallback. Frames are still released normally. The panel reports intentional presentation skips separately from drops/failures.
+- Added fixed cadence overrides to `AdaptiveCvCadenceController`, limited to the explicit diagnostic setter. Default adaptive behavior is unchanged until the user selects a diagnostic cadence. Changing a condition resets cadence state and the presentation sample ring/counters.
+- Added the Test Lab `Performance → GPU steady-state` test: 30 one-second samples of KGSL current/max frequency, direct busy percentage, and devfreq busy/total counter deltas. It reports frequency histogram and integrated busy percentage; insufficient access yields SKIP. PASS means telemetry was captured, not that GMC performance passed.
+- The video diagnostic panel instructs the operator to keep source/resolution identical, use 128 LK points, discard warmup, and collect at least 300 samples with `lkExecuted=yes` for each condition. Run the 30-second GPU telemetry test separately for each Present × cadence condition.
+- No automatic pass/fail claim for LK performance is made. GMC point count, Vulkan queue topology, HTP, preprocessing, tracker implementation, and normal adaptive cadence defaults are unchanged.
+
+### A/B matrix
+1. Present ON + cadence 20/10 Hz.
+2. Present OFF + cadence 20/10 Hz.
+3. Present ON + cadence 15/5 Hz.
+4. Present OFF + cadence 15/5 Hz.
+
+Keep device/source/resolution/scene and thermal starting conditions comparable. For each cell: warm up, collect 300+ `lkExecuted=yes` samples at 128 points, record LK GPU timestamp, full GMC GPU interval, host fence wait, current/max GPU frequency and busy percentage. Do not compare first-frame/no-LK samples.
+
+### Validation status
+- Implemented: commits `f046074`, `eb15df2`, `33b5171`, `50654db`, `a174819`, `2286336`, `95d1160` on `feature/unified-vulkan-video`.
+- CI passed: pending; no Android workflow was started.
+- Physical-device verified: not verified. The A/B controls and telemetry test still require a Fold 7 run; no GMC regression fix is claimed.
