@@ -116,6 +116,20 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             activePresentationSurface = surface
             activePresentationWidth = width
             activePresentationHeight = height
+            val configuredViewport = cameraConfiguredViewportSize
+            if (configuredViewport != null && configuredViewport != Size(width, height) &&
+                cameraProvider != null && selectedVideoUri == null
+            ) {
+                AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_adaptive_reconfigure",
+                    "reason=surface_viewport_changed; previous=$configuredViewport; current=${width}x${height}; action=restart_camera_session")
+                // Recreate ImageAnalysis only after the new Surface has its final
+                // pixel extent; CameraX will then select the matching advertised YUV mode.
+                videoSurfaceView?.post {
+                    if (!isFinishing && !isDestroyed && selectedVideoUri == null && cameraProvider != null) {
+                        replaceCaptureSource(null, useUsb = false)
+                    }
+                }
+            }
             @Suppress("DEPRECATION")
             val displayRotation = videoSurfaceView?.display?.rotation ?: windowManager.defaultDisplay.rotation
             landscapeVideoTargetRotationDegrees = resolveLandscapeVideoTargetRotationDegrees(
@@ -1276,23 +1290,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         )
         if (selectedVideoUri != null) return
         val provider = cameraProvider ?: return
-        val currentViewport = videoSurfaceView?.let { view ->
-            if (view.width > 0 && view.height > 0) Size(view.width, view.height) else null
-        }
-        if (currentViewport != null && cameraConfiguredViewportSize != null &&
-            currentViewport != cameraConfiguredViewportSize
-        ) {
-            AppFileLogger.log(this, "phone_camera_adaptive_reconfigure",
-                "reason=fold_display_viewport_changed; previous=$cameraConfiguredViewportSize; current=$currentViewport; action=restart_camera_session")
-            // Recreate CameraX's ImageAnalysis use case with a newly negotiated
-            // exact stream size for the new display. The source remains phone camera.
-            videoSurfaceView?.post {
-                if (!isFinishing && !isDestroyed && selectedVideoUri == null && cameraProvider != null) {
-                    replaceCaptureSource(null, useUsb = false)
-                }
-            }
-            return
-        }
         val analysis = cameraAnalysisUseCase ?: return
         val targetRotation = surfaceRotationFromDegrees(landscapeVideoTargetRotationDegrees)
         try {
