@@ -51,7 +51,9 @@ internal object TestCatalog {
                         val now = SystemClock.elapsedRealtime()
                         val previous = lastSampleAt.get()
                         if (now - previous >= 1_000L && lastSampleAt.compareAndSet(previous, now)) {
-                            parseGpuSample(snapshot)?.let {
+                            val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+                            val thermal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) power.currentThermalStatus else -1
+                            parseGpuSample(snapshot, thermal)?.let {
                                 samples.add(it)
                                 latch.countDown()
                             }
@@ -111,9 +113,10 @@ internal object TestCatalog {
         val busyPercent: Double?,
         val busyTime: Long?,
         val totalTime: Long?,
+        val thermalStatus: Int,
     )
 
-    private fun parseGpuSample(raw: String): GpuSample? {
+    private fun parseGpuSample(raw: String, thermalStatus: Int): GpuSample? {
         val root = runCatching { JSONObject(raw) }.getOrNull() ?: return null
         val kgsl = root.optJSONObject("kgsl")
         fun longValue(value: String?): Long? = value?.trim()?.toLongOrNull()?.takeIf { it >= 0L }
@@ -134,12 +137,12 @@ internal object TestCatalog {
             totalTime = longValue(item.optString("totalTime"))
             if (current == null) {
                 val parsed = longValue(item.optString("curFreq"))
-                if (parsed != null) return GpuSample(parsed, maximum ?: longValue(item.optString("maxFreq")), busy, busyTime, totalTime)
+                if (parsed != null) return GpuSample(parsed, maximum ?: longValue(item.optString("maxFreq")), busy, busyTime, totalTime, thermalStatus)
             }
             break
         }
         if (current == null && busyTime == null && busy == null) return null
-        return GpuSample(current, maximum, busy, busyTime, totalTime)
+        return GpuSample(current, maximum, busy, busyTime, totalTime, thermalStatus)
     }
 
     private fun summarizeGpuSamples(samples: List<GpuSample>): String {
@@ -163,6 +166,9 @@ internal object TestCatalog {
             "min=${frequencies.minOrNull()};p50=${percentile(frequencies, 0.5)};max=${frequencies.maxOrNull()}"
         }
         val maxSummary = maxima.maxOrNull()?.toString() ?: "n/a"
+        val thermalHistogram = samples.groupingBy { thermalLabel(it.thermalStatus) }.eachCount().entries
+            .sortedBy { it.key }
+            .joinToString(",") { "${it.key}:${it.value}" }
         val counterPairs = samples.mapNotNull { sample ->
             val busyTime = sample.busyTime
             val totalTime = sample.totalTime
@@ -174,7 +180,7 @@ internal object TestCatalog {
             if (totalDelta > 0L) "%.1f%%".format(java.util.Locale.US, busyDelta * 100.0 / totalDelta) else "n/a"
         } else "n/a"
         return "curFreqHz[$currentSummary];maxFreqHz=$maxSummary;busyPct[$busySummary];" +
-            "counterBusyPct=$counterBusyPercent;frequencyHistogram={$frequencyHistogram};" +
+            "counterBusyPct=$counterBusyPercent;frequencyHistogram={$frequencyHistogram};thermalHistogram={$thermalHistogram};" +
             "devfreqCounterPairs=${counterPairs.size}"
     }
 
