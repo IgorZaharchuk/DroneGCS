@@ -602,16 +602,16 @@ class VisDroneDetector(
         if (closed) return
         closed = true
         initialized = false
+        cpuPostprocessExecutor.shutdown()
+        check(cpuPostprocessExecutor.awaitTermination(30, TimeUnit.SECONDS)) {
+            "CPU postprocess worker did not stop before tracker shutdown"
+        }
         synchronized(trackerLock) {
             tracker?.close()
             tracker = null
         }
         gmcExecutor.shutdown()
         yoloPreprocessExecutor.shutdown()
-        cpuPostprocessExecutor.shutdown()
-        check(cpuPostprocessExecutor.awaitTermination(30, TimeUnit.SECONDS)) {
-            "CPU postprocess worker did not stop before native shutdown"
-        }
         check(gmcExecutor.awaitTermination(30, TimeUnit.SECONDS)) {
             "GMC Vulkan worker did not stop before native shutdown"
         }
