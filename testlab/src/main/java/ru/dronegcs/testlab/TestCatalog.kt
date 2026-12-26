@@ -60,7 +60,7 @@ internal object TestCatalog {
                         }
                     }
                 }
-                val deadline = SystemClock.elapsedRealtime() + 32_000L
+                val deadline = SystemClock.elapsedRealtime() + 47_000L
                 while (latch.count > 0L && !shouldStop() && SystemClock.elapsedRealtime() < deadline) {
                     Thread.sleep(100L)
                 }
@@ -73,10 +73,10 @@ internal object TestCatalog {
                     TestStatus.SKIP,
                     "Cancelled after ${stableSamples.size}/30 samples; partial=${summarizeGpuSamples(stableSamples)}",
                 )
-            } else if (stableSamples.size < 10) {
+            } else if (stableSamples.size < 30) {
                 TestOutcome(
                     TestStatus.SKIP,
-                    "Insufficient RootCore KGSL samples (${stableSamples.size}/30). Confirm RootCore UID 0 and KGSL/devfreq access.",
+                    "Incomplete RootCore KGSL sample set (${stableSamples.size}/30). Confirm RootCore UID 0 and KGSL/devfreq access; rerun for a complete 30-second window.",
                 )
             } else {
                 val summary = summarizeGpuSamples(stableSamples)
