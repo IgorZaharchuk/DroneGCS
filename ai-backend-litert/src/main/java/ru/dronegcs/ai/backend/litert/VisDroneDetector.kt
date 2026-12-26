@@ -17,6 +17,7 @@ import ru.dronegcs.ai.yolo.VisDroneYolo26Profile
 import ru.dronegcs.ai.yolo.YoloOutputTensor
 import java.io.File
 import java.security.MessageDigest
+import java.util.concurrent.Callable
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
@@ -509,7 +510,7 @@ class VisDroneDetector(
         }
         val yoloCandidates = trackerCandidates + recoveryCandidates
         val trackerStartedNs = SystemClock.elapsedRealtimeNanos()
-        val tracked = cpuPostprocessExecutor.submit {
+        val tracked: List<NativeTrackedDetection> = cpuPostprocessExecutor.submit(Callable {
             synchronized(trackerLock) {
                 if (prepared.resetTrackerBeforeUpdate) requireNotNull(tracker).reset()
                 requireNotNull(tracker).update(
@@ -524,7 +525,7 @@ class VisDroneDetector(
                     classGroupIds = VisDroneLabels.canonicalGroupIds,
                 )
             }
-        }.get()
+        }).get()
         val trackerWallMs = (SystemClock.elapsedRealtimeNanos() - trackerStartedNs) / 1_000_000.0
         val resultMappingStartedNs = SystemClock.elapsedRealtimeNanos()
         val detections = tracked.mapNotNull { hit ->

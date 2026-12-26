@@ -3769,3 +3769,14 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Implemented: committed on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` unchanged.
 - CI passed: pending a fresh Android CI run for the CPU worker, overlap metric/test and CameraX compile correction.
 - Physical-device verified: not verified. Fold 7 telemetry must be captured with logging enabled to establish actual GPU/NPU overlap, stage occupancy, throughput and p95 frame age.
+
+
+## Kotlin tracker-worker compilation correction (2026-12-26)
+
+### Implemented
+- Made the Rust tracker worker submission use an explicit `Callable<List<NativeTrackedDetection>>` and declared the returned list type. This removes Kotlin SAM-overload/type-inference ambiguity at the `Future.get()` boundary without changing tracker behavior, ordering, queue policy, or AI cadence.
+
+### Validation status
+- Implemented: committed on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` unchanged.
+- CI passed: pending a fresh Android CI run. CI #1707 failed at `:ai-backend-litert:compileDebugKotlin` in `VisDroneDetector.kt:530`; the AI unit-test/build step stopped before APK assembly. The failure was a Kotlin receiver/type-inference error at `tracked.mapNotNull` after the executor submission.
+- Physical-device verified: not verified. No APK was produced by CI #1707.
