@@ -3706,22 +3706,24 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
         (event.gmc?gmcEvents:yoloEvents).push_back(&event);
     }
     uint64_t comparedPairs=0,overlapPairs=0,ambiguousPairs=0,mismatchedPairs=0;
-    uint64_t overlapTicksTotal=0;
     bool overlapMeasured=false;
     bool overlapDetected=false;
     double overlapMs=0.0;
     double gmcHostSubmitMs=0.0,yoloHostSubmitMs=0.0;
+    double gmcHostFenceWaitMs=0.0,yoloHostFenceWaitMs=0.0;
     uint64_t latestGmcDispatchId=0,latestYoloDispatchId=0;
     for(const auto* event:gmcEvents) {
         if(event->dispatchId>latestGmcDispatchId) {
             latestGmcDispatchId=event->dispatchId;
             gmcHostSubmitMs=double(event->hostSubmitEndNs-event->hostSubmitStartNs)/1.0e6;
+            gmcHostFenceWaitMs=double(event->hostFenceWaitEndNs-event->hostFenceWaitStartNs)/1.0e6;
         }
     }
     for(const auto* event:yoloEvents) {
         if(event->dispatchId>latestYoloDispatchId) {
             latestYoloDispatchId=event->dispatchId;
             yoloHostSubmitMs=double(event->hostSubmitEndNs-event->hostSubmitStartNs)/1.0e6;
+            yoloHostFenceWaitMs=double(event->hostFenceWaitEndNs-event->hostFenceWaitStartNs)/1.0e6;
         }
     }
     std::string overlapReason;
@@ -3748,7 +3750,6 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
                 if(pairOverlapTicks>0) {
                     overlapPairs++;
                     overlapDetected=true;
-                    overlapTicksTotal+=pairOverlapTicks;
                     overlapMs+=double(pairOverlapTicks)*gmcEvent->timestampPeriodNs/1.0e6;
                 }
             }
@@ -3771,6 +3772,19 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
           << ";gmcYoloSeparateVkQueues=yes"
           << ";gmcGpuIntervalMs=" << gmcMs
           << ";yoloGpuIntervalMs=" << yoloMs
+          << ";gmcGpuHistoryEvents=" << gmcEvents.size()
+          << ";yoloGpuHistoryEvents=" << yoloEvents.size()
+          << ";gmcYoloGpuComparedPairs=" << comparedPairs
+          << ";gmcYoloGpuOverlapPairs=" << overlapPairs
+          << ";gmcYoloGpuAmbiguousPairs=" << ambiguousPairs
+          << ";gmcYoloGpuTimestampMismatchPairs=" << mismatchedPairs
+          << ";gmcLatestGpuDispatchId=" << latestGmcDispatchId
+          << ";yoloLatestGpuDispatchId=" << latestYoloDispatchId
+          << ";gmcHostSubmitMs=" << gmcHostSubmitMs
+          << ";yoloHostSubmitMs=" << yoloHostSubmitMs
+          << ";gmcHostFenceWaitMs=" << gmcHostFenceWaitMs
+          << ";yoloHostFenceWaitMs=" << yoloHostFenceWaitMs
+          << ";gmcYoloGpuOverlapWindowMs=5000"
           << ";gmcQueueLockWaitMs=" << gmcQueueLockWaitMs
           << ";gmcSubmitCallMs=" << gmcSubmitCallMs
           << ";gmcFenceWaitMs=" << gmcFenceWaitMs
