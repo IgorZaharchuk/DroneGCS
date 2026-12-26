@@ -4,14 +4,35 @@
 
 ## Текущее состояние
 
-- Дата последнего обновления: 2026-12-25.
+- Дата последнего обновления: 2026-12-26.
 - Репозиторий: `IgorZaharchuk/DroneGCS`.
-- Рабочая ветка: `feature/tap-to-lock-target`.
-- HEAD до актуализации документации: `0c08133458a94d154571eee4dd9da5621c1cdbb3` (исправление CI #1360 и восстановление WORK_LOG).
-- Старый PR #15 закрыт; текущая рабочая ветка `feature/tap-to-lock-target` не сливается в `main` без отдельной команды пользователя «сливаем».
-- Слияние запрещено без отдельной команды пользователя: «сливаем».
+- Рабочая ветка: `feature/unified-vulkan-video`.
+- HEAD: `64116ccbfe73f93d36818a36b3beae9ac2394540`.
+- PR #22 остаётся Draft/open и не слит; `main` не изменялся. Слияние запрещено без отдельной команды пользователя «сливаем».
+- Android CI workflow `.github/workflows/android.yml` — только `workflow_dispatch`; постоянный push-trigger запрещён.
 - Сборки Android выполняются GitHub Actions; локальная Android/NDK-сборка не требуется.
 - Устройство для основной проверки: Samsung Galaxy Z Fold 7 (SM-F966B, Snapdragon 8 Elite / SM8750, Android 17). S21+ Exynos 2100 — вторичная совместимость.
+
+## Этап 2026-12-26 — устранение задержек MediaCodec video-file и исправление измерения GPU overlap
+
+### Сделано в исходниках (CI и устройство ещё не проверены)
+
+1. `VirtualVideoSource`: вместо миллионов абсолютных `ByteBuffer.get(index)` для каждого кадра используется bulk row copy для pixelStride=1 и bulk row read + stride extraction для interleaved chroma.
+2. Добавлен ограниченный пул direct YUV plane buffers (максимум 32 MiB pooled capacity). Буферы возвращаются в пул только из `VideoFrame.close()`, то есть после завершения всех shared-frame leases; двойное освобождение защищено AtomicBoolean.
+3. В диагностику источника добавлены allocation/reuse/pooled-bytes counters. Это направлено на снижение CPU overhead и churn direct/native memory при 1080p playback.
+4. В Test Lab добавлены lifecycle-события `onPause`, `onStop`, `onDestroy` и явный `SurfaceHolder.surfaceDestroyed` с состояниями finishing/configuration change, Surface validity и счётчиками кадров. Периодический video-file progress теперь содержит playback lag, состояние Surface и source timing summary.
+5. GPU overlap больше не сравнивает только два глобальных последних timestamp-интервала. Native runtime хранит bounded history до 256 GMC/YOLO dispatch intervals с уникальными dispatch IDs, GPU ticks, valid bits, timestamp period, host submit и fence-wait timestamps.
+6. Пересечение GMC↔YOLO рассчитывается по всем сопоставимым cross-queue парам в rolling 5-second window. Несопоставимые timestamp domains и неоднозначные wrap intervals исключаются и отражаются отдельными counters/reasons. Отображаются числа событий/пар, dispatch IDs и host submit/fence-wait durations.
+7. Не менялись видеогеометрия, shader/presentation path, CENTER_CROP, rotation, viewport, object overlays, GMC/YOLO алгоритмы, HTP, tracker, cadence и queue selection. GMC остаётся на Family 0 Queue 0, YOLO preprocessing — на Family 0 Queue 1; fallback не добавлялся.
+
+### Проверки
+
+- Implemented: изменения внесены в `VirtualVideoSource.kt`, `CameraAiTestActivity.kt` и `vulkan_yuv_preprocessor.cpp`; WORK_LOG актуализирован.
+- CI passed: **не проверено** для текущего HEAD; требуется полный Android CI.
+- Physical-device verified: **не проверено**. Нужны повторные длительные video-file runs на Galaxy Z Fold 7 и новый диагностический ZIP.
+- Причина предыдущего lifecycle завершения пока не доказана. Новые lifecycle-события должны отличить реальный Surface/Activity lifecycle transition от пользовательского выхода; оптимизация plane copy/pool должна проверить влияние на throughput и stale drops.
+- Нулевой GPU overlap до новой сборки не считается достоверным доказательством сериализации. Новый rolling-history metric ещё требует Fold 7 runtime measurements.
+
 
 ## Последний этап: raw UVC → YUYV → Vulkan / HTP
 
