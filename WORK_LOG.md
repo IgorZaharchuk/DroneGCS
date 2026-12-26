@@ -3734,6 +3734,7 @@ This extends the existing unified Vulkan/video and bounded-concurrency roadmap; 
 - Camera display remains at source resolution; AI crop remains unchanged. No CPU fallback, no queue sharing, no YOLO/HTP or cadence changes.
 
 ### Validation status
-- Implemented: pending Android CI on this commit.
-- CI passed: pending.
+- Implemented: committed on feature/unified-vulkan-video; CI run #1705 was triggered on the same source tree (trigger-only workflow commit does not change application sources).
+- CI passed: Android CI #1705 (run 51934070699) completed successfully. Adaptive GMC contract guard, AI core/preprocess/YOLO tests, native NDK build, Production and Test Lab Release APKs, native compile-flag inspection, HTP packaging and tracker parity all passed. Artifacts: Test Lab APK 17906782552; LiteRT-QNN release 17906463902; native compile commands 17906134873.
+- Physical-device verified: not verified.
 - Physical-device verified: not verified; retest Phone camera AI test on Fold 7 and confirm nonzero GMC pairs, detectorExecuted=true, YOLO boxes and tracks.
