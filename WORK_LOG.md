@@ -7,7 +7,7 @@
 - Дата последнего обновления: 2026-12-26.
 - Репозиторий: `IgorZaharchuk/DroneGCS`.
 - Рабочая ветка: `feature/unified-vulkan-video`.
-- Последний source HEAD до CI-документации: `861248a914ece8133f8c0f6d532bea9b9571a9ca`.
+- Последний source HEAD перед обновлением этой записи: `92eb0c2e397b3d7dc322418b94ba2633a8159733`.
 - PR #22 остаётся Draft/open и не слит; `main` не изменялся. Слияние запрещено без отдельной команды пользователя «сливаем».
 - Android CI workflow `.github/workflows/android.yml` — только `workflow_dispatch`; постоянный push-trigger запрещён.
 - Сборки Android выполняются GitHub Actions; локальная Android/NDK-сборка не требуется.
@@ -24,11 +24,12 @@
 5. GPU overlap больше не сравнивает только два глобальных последних timestamp-интервала. Native runtime хранит bounded history до 256 GMC/YOLO dispatch intervals с уникальными dispatch IDs, GPU ticks, valid bits, timestamp period, host submit и fence-wait timestamps.
 6. Пересечение GMC↔YOLO рассчитывается по всем сопоставимым cross-queue парам в rolling 5-second window. Несопоставимые timestamp domains и неоднозначные wrap intervals исключаются и отражаются отдельными counters/reasons. Отображаются числа событий/пар, dispatch IDs и host submit/fence-wait durations.
 7. Не менялись видеогеометрия, shader/presentation path, CENTER_CROP, rotation, viewport, object overlays, GMC/YOLO алгоритмы, HTP, tracker, cadence и queue selection. GMC остаётся на Family 0 Queue 0, YOLO preprocessing — на Family 0 Queue 1; fallback не добавлялся.
+8. Исправлена обработка неуспешного YOLO timestamp query: невалидные нулевые интервалы не попадают в rolling history.
 
 ### Проверки
 
 - Implemented: изменения внесены в `VirtualVideoSource.kt`, `CameraAiTestActivity.kt` и `vulkan_yuv_preprocessor.cpp`; WORK_LOG актуализирован.
-- CI run #1700 (`51916662125`) создан на push-коммите `387850b650625392bcbf74db4a524261c8b4e3f8`; на момент записи выполнялись unit tests. Он содержит изменения до последней синхронизации чтения pool counters (`861248a...`), поэтому точный latest HEAD ещё должен пройти отдельную сборку.
+- CI run #1700 (`51916662125`) создан на push-коммите `387850b650625392bcbf74db4a524261c8b4e3f8`; на момент записи выполнялись unit tests. Он содержит код до последней корректировки: YOLO timestamp interval теперь записывается в историю только при успешном `vkGetQueryPoolResults`; точный latest HEAD требует отдельной сборки.
 - CI passed: **не подтверждено**; результат #1700 ожидается, точный latest HEAD требует повторного запуска после завершения #1700.
 - Physical-device verified: **не проверено**. Нужны повторные длительные video-file runs на Galaxy Z Fold 7 и новый диагностический ZIP.
 - Причина предыдущего lifecycle завершения пока не доказана. Новые lifecycle-события должны отличить реальный Surface/Activity lifecycle transition от пользовательского выхода; оптимизация plane copy/pool должна проверить влияние на throughput и stale drops.
