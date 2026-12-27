@@ -4253,3 +4253,36 @@ Order of work:
 - Trigger commit: `bb29157d06acc2fb533a0d4cff200f07b36f5e0f`; Android CI run **#1728**, ID `52102050110`, initially queued.
 - Immediately restored `.github/workflows/android.yml` to `workflow_dispatch` only in commit `b9eb2a2514dc856185ed6acc84d4bb10acdb6afa`; re-fetched and verified the workflow has no push trigger.
 - CI #1728 result pending at journal time. The one-time trigger is disabled already.
+
+
+## 2026-12-27 — Correcting source-to-preprocess timing semantics
+
+### Audit finding from subgroup replay
+
+- Previous interpretation of `preprocessQueueWaitMs` as a Vulkan worker queue wait was incorrect. In `VisDroneDetector`, it was calculated as `preprocessStartedNs - frameReceivedNs`.
+- In Test Lab VIDEO_PTS, `VirtualVideoSource` stamps `receivedAtNs` when the MediaCodec output frame/plane views are materialized. `CameraAiTestActivity.beginVideoPlayback` then waits until the frame's PTS-derived presentation deadline before publishing it through `SharedVideoFrameRouter`. Thus decode-ready-to-preprocess included intentional playback pacing and downstream dispatch, not just queue wait.
+- In the subgroup archive, true inner GMC/YOLO worker submission waits were small: GMC worker queue median 0.084 ms (p90 0.383); YOLO worker queue median 0.177 ms (p90 0.632). These are separate from the outer bounded `LatestFrameProcessor` preprocess worker queue.
+- The outer `LatestFrameProcessor` has a single preprocess worker, one pending source-frame slot, and latest-frame replacement. The previous metric conflated decode-ready→publish/pacing + outer pending-frame wait + worker dispatch.
+- The UI's previous `Video queue` value was also `inferenceStartedNs - frameReceivedNs`, so it included PTS pacing, preprocessing, and prepared→inference scheduling. It was not a pure queue metric.
+
+### Implemented measurement correction
+
+- `VideoFrame` now carries processor-submission and preprocess-worker-start timestamps in addition to source frame-ready time.
+- `LatestFrameProcessor.submit` wraps each accepted frame with its processor-submission timestamp; the preprocess worker records the exact dequeue/start timestamp before invoking the detector. The wrapper preserves all source metadata, plane views, and close ownership.
+- `PreparedAiFrame` and `InferenceResult` carry those timestamps through the pipeline.
+- `VisDroneDetector` now reports distinct values:
+  - `sourceReadyToSubmitMs`: source frame-ready/decode output to AI processor acceptance (includes VIDEO_PTS pacing);
+  - `preprocessQueueWaitMs`: actual accepted-frame submit to outer preprocess worker dequeue;
+  - `preprocessWorkerDispatchMs`: worker dequeue to detector preprocess entry;
+  - `frameReadyToPreprocessMs`: aggregate source-ready to preprocess entry for continuity with the old measure;
+  - existing `gmcWorkerQueueWaitMs` / `yoloWorkerQueueWaitMs`: inner Vulkan worker queue waits.
+- Test Lab logs and UI now distinguish decode-ready→inference-start from actual preprocess queue wait, and expose source-ready→submit, preprocess queue, and worker→preprocess separately. The source timestamp documentation now explicitly identifies VIDEO_PTS as decode-ready before playback pacing.
+- Commits: `46a9af8` (VideoFrame timing metadata), `f08ae3a` (prepared-frame timing contract), `59bc03b` (InferenceResult timing), `ac47a4a` (LatestFrameProcessor submit/dequeue instrumentation), `49f4957` (VisDrone timing propagation/diagnostics), `addbf81` (Test Lab reporting), `bb802f5` (timestamp semantics), `a4df8a1` (remove stale aggregate UI variable).
+- This instrumentation is implemented on the feature branch but **not yet CI-built or device-verified**. Do not compare the new true queue metric with the old aggregate field as if they were the same quantity.
+
+### CI and next step
+
+- CI #1728 (run ID `52102050110`) was triggered before the measurement-instrumentation commits; it validates only the restored shared-tree VIDEO_PTS default, not the timestamp changes. Status was still in progress at this log update.
+- After #1728 completes, launch a fresh one-time CI for the current instrumentation head; restore Android workflow to manual-only immediately and verify it.
+- On Fold 7, replay the same local video and collect sourceReadyToSubmit, preprocessQueueWait, preprocessWorkerDispatch, frameReadyToPreprocess, inferenceQueueWait, GMC/YOLO worker queue waits, frame age, and p50/p95. Then determine whether delay is dominated by intentional PTS pacing or actual outer worker backlog.
+- Do not change queue topology, remove fences, or alter cadence until this corrected timing is physically observed. Keep main unchanged, PR #23 Draft/unmerged, GMC 128, Vulkan GPU-only/no CPU fallback, and VDS untouched.
