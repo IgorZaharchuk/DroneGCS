@@ -42,6 +42,10 @@ data class InferenceResult(
     val preprocessStartedNs: Long = 0L,
     /** Completion of source-frame preprocessing; 0 when unavailable. */
     val preprocessCompletedNs: Long = 0L,
+    /** LatestFrameProcessor acceptance time; 0 when unavailable. */
+    val processorSubmittedNs: Long = 0L,
+    /** Time the bounded preprocess worker selected this frame; 0 when unavailable. */
+    val preprocessWorkerStartedNs: Long = 0L,
     /** False when this frame only advanced GMC/tracking without running YOLO. */
     val detectorExecuted: Boolean = true,
     /** Mean valid GPU GMC flow displacement in half-resolution pixels. */
