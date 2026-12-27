@@ -743,7 +743,7 @@ class VisDroneDetector(
                     "level${level}_exit_not_run_or_invalid=${exitCounts[level][5]};" +
                     "level${level}_last_delta_p50=${percentile(deltas, 0.50)};" +
                     "level${level}_last_delta_p90=${percentile(deltas, 0.90)};" +
-                    "level${level}_last_delta_max=${if (deltas.isEmpty()) "na" else "%.4f".format(java.util.Locale.US, deltas.maxOrNull())}"
+                    "level${level}_last_delta_max=${percentile(deltas, 1.0)}"
             }
     }
 
