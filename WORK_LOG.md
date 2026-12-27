@@ -3854,3 +3854,16 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Implemented: commits `f046074`, `eb15df2`, `33b5171`, `50654db`, `a174819`, `2286336`, `95d1160`, `6df9b5a`, `fa55db0`, `8dfbbc8`, `20744bf`, `dcf3cd7`, `b061f51` and `1e80879` on `feature/unified-vulkan-video`.
 - CI passed: pending; no Android workflow was started.
 - Physical-device verified: not verified. The A/B controls and telemetry test still require a Fold 7 run; no GMC regression fix is claimed.
+
+
+## Remove temporary video A/B controls (2026-12-27)
+
+### Implemented
+- Removed the temporary `Present ON/OFF` and cadence-cycling buttons from the CameraX/file/UVC video diagnostics panel.
+- Restored the normal runtime behavior: Vulkan video presentation is always attempted, and `AdaptiveCvCadenceController` remains on its default adaptive policy. Diagnostic frame/presentation measurements remain visible; only the A/B controls and their condition labels were removed.
+- Change committed on `feature/unified-vulkan-video`: `68f46812d97cdc51f5b8b9a8e1882eae13be9302`.
+
+### Validation status
+- Implemented: yes; source checked to confirm no references to the removed control state or buttons remain.
+- CI passed: pending; no build was started.
+- Physical-device verified: not verified.
