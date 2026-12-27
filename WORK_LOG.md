@@ -4153,3 +4153,14 @@ Order of work:
 - Source check confirms the feature is plumbed through the native push constants, but this inspection did not yet verify the shader's exact convergence predicate or prove its numerical behavior. Therefore do not state that early-exit cannot affect tracking accuracy. It can stop LK iterations earlier by design; quality must be checked on the replay.
 - Decision: user wants it enabled by default. Next source change should set the production default to enabled without changing 128 points, LK workgroup (128), pyramid levels, queue topology or GPU-only policy. Preserve the 30-iteration maximum as a hard cap. Verify that enabling early-exit does not unintentionally force a different LK mode beyond the setter's documented reset behavior; preferably make the default change at runtime initialization rather than invoking the setter after GMC history has accumulated. Add/report actual early-exit iteration metrics, build CI, then repeat the same local video replay and compare flow/track continuity.
 - Status: source inspection complete; **no source change made**, no CI run for this request, and no new APK/device test. `main` unchanged; PR #23 remains Draft/unmerged.
+
+
+## LK convergence early-exit enabled by default (2026-12-27)
+
+- User approved enabling convergence early-exit by default after the source audit.
+- Changed only the native runtime default in `ai-preprocess/src/main/cpp/vulkan_yuv_preprocessor.cpp`: `gmcLkEarlyExit=0` → `gmcLkEarlyExit=1`.
+- The existing LK push-constant plumbing passes this flag to the Vulkan LK shader. The maximum iteration count remains 30; the change enables the shader's existing convergence-stop mode and does not raise or remove the cap.
+- Preserved GMC target 128, LK workgroup 128, four pyramid levels, shared-tree LK mode, tile mode 3, vectorized loads disabled, existing queue topology, HTP path and GPU-only/no-CPU-fallback policy. No runtime setter is invoked, so the setter's temporal-history reset is not introduced at startup.
+- No other source or configuration behavior was intentionally changed. The shader's exact convergence predicate was not independently audited in this change; early exit can alter per-point iteration counts and must be checked for flow/track quality.
+- **Verification pending:** inspect the resulting diff, run Android CI, then replay the same local intersection video and compare actual per-level LK iteration counts, valid/nonzero flow, track continuity, GMC p50/p95, frame age and queue waits. Do not call this harmless or a performance pass until those checks complete.
+- Status at edit time: source default changed; CI not run; APK/device verification not performed. `main` must remain unchanged, PR #23 Draft/unmerged, no VDS use.
