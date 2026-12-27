@@ -3931,3 +3931,27 @@ The performance work is grouped into four stages so related subsystems can be re
 - Physical device: intersection-video logs were supplied and reviewed. No new on-device test has been performed for the counter correction.
 - `main`: unchanged. PR #23 remains Draft and unmerged.
 - VDS: untouched; no upload, command or runtime operation performed.
+
+
+
+## 2026-12-27 — Stage 1 optimization: direct MediaCodec YUV plane leases
+
+### Implemented on `feature/video-file-deep-diagnostics`
+- Replaced the per-frame Y/U/V copy in `VirtualVideoSource.imageToYuv420` with direct `Image.Plane` ByteBuffer views. The views preserve the MediaCodec row stride, pixel stride, crop origin and direct-buffer positions expected by the existing Vulkan YUV/GMC entry points.
+- The decoded `Image` and its MediaCodec output buffer are now retained until the shared frame is closed by both display and AI consumers. Decoder teardown is deferred while image leases remain outstanding; the looping source waits for outstanding leases before restarting its decoder.
+- Removed the per-frame direct-buffer pool and chroma de-interleave copy from the video-file adapter. Source timing now distinguishes `yuvPlaneCopyMsAvg=0.00` (the adapter copy removed) from `yuvPlaneViewMsAvg`; this does **not** claim end-to-end zero-copy because the native Vulkan staging upload still performs its own memcpy.
+- Preserved YUV_420_888 plane order, crop geometry, row/pixel strides, source color metadata, PTS and the existing GMC 128-point configuration.
+
+### Source-level evidence and constraints
+- `VisDroneDetector` passes the plane ByteBuffer positions and row/pixel strides to both the GMC luma entry point and the Vulkan YUV-to-HTP preparation entry point.
+- Native `runVulkanYuv420ToSlot` and `nativeProcessGmcFrameDirect` accept direct plane buffers with explicit positions/strides; no format conversion or chroma repacking is required by these call sites.
+- `VideoFrameRouter` and `SharedVideoFrame` already provide reference-counted fan-out. The MediaCodec image is therefore retained until the presentation and AI leases close.
+- Remaining native staging memcpy and GPU upload costs are unchanged and must be measured separately after this adapter-copy removal.
+
+### Validation status
+- Implemented: direct plane views, output-buffer lease lifetime, deferred decoder teardown and updated copy/view timing fields are committed on this feature branch.
+- Source review: completed for the MediaCodec producer, shared frame router, AI YUV/GMC consumers and native Vulkan input validation.
+- CI/build: not run; compile and runtime behavior remain unverified.
+- Physical device: not verified. The next video-file replay must confirm stable decode cadence, unchanged image/color/crop output, no decoder starvation or leaked image leases, and compare `yuvPlaneViewMsAvg`, source FPS, AI FPS and frame age against the previous 14.57 ms copy baseline.
+- GMC remains at 128 points; no LK early-exit, subgroup, queue, cadence or model changes were made.
+- `main` unchanged; PR #23 remains Draft and unmerged. VDS untouched.
