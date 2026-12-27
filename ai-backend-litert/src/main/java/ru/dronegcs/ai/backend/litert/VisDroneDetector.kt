@@ -71,6 +71,7 @@ class VisDroneDetector(
         val detections: List<NativeTrackedDetection>,
         val workerStartedNs: Long,
         val workerCompletedNs: Long,
+        val nativeTimingInfo: String,
     )
     private data class ParallelPreprocessResult(
         val gmc: GmcTaskResult,
@@ -589,7 +590,8 @@ class VisDroneDetector(
                     classGroupIds = VisDroneLabels.canonicalGroupIds,
                 )
             }
-            TrackerTaskResult(trackedRows, workerStartedNs, SystemClock.elapsedRealtimeNanos())
+            val nativeTimingInfo = requireNotNull(tracker).lastTimingInfo()
+            TrackerTaskResult(trackedRows, workerStartedNs, SystemClock.elapsedRealtimeNanos(), nativeTimingInfo)
         })
         val trackerResult = trackerTask.get()
         val tracked = trackerResult.detections
@@ -599,6 +601,13 @@ class VisDroneDetector(
             (trackerResult.workerStartedNs - trackerSubmittedNs).coerceAtLeast(0L) / 1_000_000.0
         val trackerWorkerMs =
             (trackerResult.workerCompletedNs - trackerResult.workerStartedNs).coerceAtLeast(0L) / 1_000_000.0
+        val rustGmcRansacMs = Regex("rustGmcRansacMs=([0-9.]+)")
+            .find(trackerResult.nativeTimingInfo)?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: Double.NaN
+        val rustTrackerUpdateMs = Regex("rustTrackerUpdateMs=([0-9.]+)")
+            .find(trackerResult.nativeTimingInfo)?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: Double.NaN
+        val trackerOutsideRustCoreMs = if (rustGmcRansacMs.isFinite() && rustTrackerUpdateMs.isFinite()) {
+            (trackerWorkerMs - rustGmcRansacMs - rustTrackerUpdateMs).coerceAtLeast(0.0)
+        } else Double.NaN
         val resultMappingStartedNs = SystemClock.elapsedRealtimeNanos()
         val detections = tracked.mapNotNull { hit ->
             val sourceDetection = trackerCandidates.getOrNull(hit.detectionIndex)
@@ -636,6 +645,9 @@ class VisDroneDetector(
                 prepared.gmcWallMs,htpWallMs,decodeWallMs,p3WallMs,trackerWallMs,trackerExecutorQueueWaitMs,trackerWorkerMs,resultMappingWallMs,
             ))
             append(prepared.parallelDiagnostics).append(';')
+            append("trackerRustStages=${trackerResult.nativeTimingInfo};trackerOutsideRustCoreMs=%.3f;".format(
+                java.util.Locale.US, trackerOutsideRustCoreMs,
+            ))
             append(htpReport).append(";decode=$decodeReport;p3=$p3Report")
             append(";detectorRequested=${prepared.detectorRequested};detectorExecuted=$detectorExecuted;decoderCandidates=${decoded?.candidatesScanned ?: 0}")
             append(";aboveFloor=${decoded?.candidatesAboveThreshold ?: 0};trackerCandidates=${decoded?.trackerCandidates?.size ?: 0};recoveryCandidates=${decoded?.recoveryCandidates?.size ?: 0}")
