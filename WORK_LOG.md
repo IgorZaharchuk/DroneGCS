@@ -4286,3 +4286,11 @@ Order of work:
 - After #1728 completes, launch a fresh one-time CI for the current instrumentation head; restore Android workflow to manual-only immediately and verify it.
 - On Fold 7, replay the same local video and collect sourceReadyToSubmit, preprocessQueueWait, preprocessWorkerDispatch, frameReadyToPreprocess, inferenceQueueWait, GMC/YOLO worker queue waits, frame age, and p50/p95. Then determine whether delay is dominated by intentional PTS pacing or actual outer worker backlog.
 - Do not change queue topology, remove fences, or alter cadence until this corrected timing is physically observed. Keep main unchanged, PR #23 Draft/unmerged, GMC 128, Vulkan GPU-only/no CPU fallback, and VDS untouched.
+
+
+### One-time CI for corrected queue timing instrumentation
+
+- Temporarily enabled push trigger restricted to `feature/video-file-deep-diagnostics` for current measurement-instrumentation head.
+- Trigger commit: `151dc8291a37576d1ce1a5d569690edc8234e170`; Android CI run **#1729**, ID `52102522045`, initially pending.
+- Immediately restored `.github/workflows/android.yml` to `workflow_dispatch` only in commit `16d3937f1fc655309f878bd2b25d751ae8250574`; re-fetched and verified the workflow has no push trigger.
+- CI #1729 result pending. The one-time trigger is disabled already.
