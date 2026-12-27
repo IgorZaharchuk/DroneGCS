@@ -8,6 +8,8 @@ mod gmc;
 mod matching;
 mod ultralytics_tracker;
 
+use std::time::Instant;
+
 // Upstream tracker module expects this alias in its parent module.
 type Warp = [[f64; 3]; 2];
 
@@ -71,6 +73,8 @@ pub struct Tracker {
     last_pts_ns: Option<u64>,
     last_sequence_number: Option<u64>,
     gmc: gmc::Gmc,
+    last_gmc_ransac_ms: f64,
+    last_tracker_update_ms: f64,
 }
 
 impl Tracker {
@@ -81,7 +85,15 @@ impl Tracker {
         let mut inner = ultralytics_tracker::UltralyticsTracker::new();
         inner.conf = f64::from(confidence_threshold);
         inner.nms = Some((0.45, 100));
-        Ok(Self { inner, confidence_threshold, last_pts_ns: None, last_sequence_number: None, gmc: gmc::Gmc::default() })
+        Ok(Self {
+            inner,
+            confidence_threshold,
+            last_pts_ns: None,
+            last_sequence_number: None,
+            gmc: gmc::Gmc::default(),
+            last_gmc_ransac_ms: 0.0,
+            last_tracker_update_ms: 0.0,
+        })
     }
 
     pub fn reset(&mut self) {
@@ -90,6 +102,16 @@ impl Tracker {
         self.last_pts_ns = None;
         self.last_sequence_number = None;
         self.gmc = gmc::Gmc::default();
+        self.last_gmc_ransac_ms = 0.0;
+        self.last_tracker_update_ms = 0.0;
+    }
+
+    pub fn last_timing_info(&self) -> String {
+        format!(
+            "rustGmcRansacMs={:.3};rustTrackerUpdateMs={:.3}",
+            self.last_gmc_ransac_ms,
+            self.last_tracker_update_ms,
+        )
     }
 
     /// Process one source frame. A non-increasing PTS starts a fresh track epoch.
@@ -186,7 +208,10 @@ impl Tracker {
         ));
 
         let follow = !self.inner.is_empty();
+        let gmc_started = Instant::now();
         let warp = self.gmc.apply_external_flow(gmc_flow, follow).ok_or(TrackerError::InvalidGmcFlow)?;
+        let gmc_elapsed_ms = gmc_started.elapsed().as_secs_f64() * 1000.0;
+        let tracker_started = Instant::now();
         let hits = self.inner.update(
             (&boxes, &confidence, &classes),
             (frame_height, frame_width),
@@ -196,6 +221,9 @@ impl Tracker {
             features.as_ref().map(|f| (f, true)),
             recovery,
         );
+        let tracker_elapsed_ms = tracker_started.elapsed().as_secs_f64() * 1000.0;
+        self.last_gmc_ransac_ms = gmc_elapsed_ms;
+        self.last_tracker_update_ms = tracker_elapsed_ms;
 
         Ok(hits
             .into_iter()
@@ -368,6 +396,24 @@ pub extern "system" fn Java_ru_dronegcs_ai_backend_litert_UltralyticsTrackerNati
         // The handle is created by nativeCreate and destroyed exactly once by the session.
         unsafe { drop(Box::from_raw(handle as *mut Tracker)) };
     }
+}
+
+#[allow(non_snake_case)]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_ru_dronegcs_ai_backend_litert_UltralyticsTrackerNative_nativeGetLastTimingInfo(
+    mut env: jni::JNIEnv<'_>,
+    _class: jni::objects::JClass<'_>,
+    handle: jni::sys::jlong,
+) -> jni::sys::jstring {
+    if handle == 0 {
+        return env.new_string("tracker handle is closed")
+            .map(|value| value.into_raw())
+            .unwrap_or(std::ptr::null_mut());
+    }
+    let tracker = unsafe { &*(handle as *const Tracker) };
+    env.new_string(tracker.last_timing_info())
+        .map(|value| value.into_raw())
+        .unwrap_or(std::ptr::null_mut())
 }
 
 #[allow(non_snake_case)]
