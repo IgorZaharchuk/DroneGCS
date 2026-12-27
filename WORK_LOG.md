@@ -3923,3 +3923,19 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Confirmed the CPU-safe CUDA telemetry guards and both fresh-start/resume device-selection paths are present.
 - Checked the pinned Ultralytics `v8.4.90` source: `DetectionTrainer` is exported by the detection package; resume permits `device`, `batch` and `workers` overrides. The custom trainer explicitly turns AMP off for CPU resume because AMP is not in that version's resume override allowlist.
 - This is source/API inspection only. No Python cell execution, live CPU training, T4 training, checkpoint migration, or Colab Drive test has been performed.
+
+
+## Colab per-source automatic quality gate and early stopping (2026-12-28)
+
+### Implemented
+- Added a source-separated, deterministic epoch-validation sample with equal numbers of VisDrone and BDD100K images. The two sources are evaluated independently after each saved epoch, so one dataset cannot hide a weak result on the other.
+- Added a configurable quality gate: minimum epoch 20; per-source mAP50 >= 0.45, mAP50-95 >= 0.22, precision >= 0.40 and recall >= 0.40; all four metrics must pass on both sources for two consecutive epochs before early stopping.
+- Kept the hard maximum at 80 epochs and retained the ordinary plateau patience separately. The notebook disables Ultralytics' duplicate built-in validation and uses the source-specific quality callback instead, avoiding a third redundant validation pass each epoch.
+- Persists quality-gate streak/metrics and the best mean-mAP50-95 checkpoint to Drive. The final validation cell still evaluates each complete source validation split, not only the smaller per-epoch samples.
+- Training datasets, 50/50 source sampling, 1088 input size, crop/padding geometry, model, and GPU/CPU recovery policy are unchanged.
+
+### Validation status
+- Implemented: committed on `feature/colab-training-auto-recovery`; `main` unchanged.
+- Static validation: notebook re-fetched from GitHub and parsed as valid nbformat 4 JSON; 20 cells and 20 unique cell IDs. Verified presence of the source-separated gate, all thresholds, minimum epoch, two-epoch streak, early-stop flag, Drive state/best checkpoint, resume-time validation policy, and full-split final validation.
+- CI / Colab execution: not run. The first Colab run must confirm that the pinned Ultralytics 8.4.90 `on_model_save` callback runs after the epoch checkpoint is available, source-specific `val()` returns the expected metric keys, early stopping triggers correctly, and the gate state/checkpoint survive reconnect/resume. Do not treat the quality gate as runtime-verified until that test passes.
+- Physical-device verified: not applicable.
