@@ -61,7 +61,10 @@ class UltralyticsTrackerSession(
             // The native tracker starts a new epoch on non-increasing source PTS.
             sourceClassHistory.clear()
         }
-        require(gmcFlowRows.size <= 2000 && gmcFlowRows.size % 5 == 0) {
+        // The native GMC ABI may append 1600 LK iteration counters after the
+        // 400 x 5 flow records. Rust receives only the compact flow prefix.
+        val trackerGmcFlowRows = if (gmcFlowRows.size > 2000) gmcFlowRows.copyOf(2000) else gmcFlowRows
+        require(trackerGmcFlowRows.size <= 2000 && trackerGmcFlowRows.size % 5 == 0) {
             "GPU GMC flow must contain up to 400 five-float records"
         }
         if (classGroupIds != null) {
@@ -96,7 +99,7 @@ class UltralyticsTrackerSession(
         val outputRows = FloatArray(maxOf(detections.size, 100) * 7)
         val outputIds = LongArray(maxOf(detections.size, 100))
         val count = UltralyticsTrackerNative.nativeUpdate(
-            handle, ptsNs, sequenceNumber, frameWidth, frameHeight, rows, recoveryRows, features, gmcFlowRows, outputRows, outputIds,
+            handle, ptsNs, sequenceNumber, frameWidth, frameHeight, rows, recoveryRows, features, trackerGmcFlowRows, outputRows, outputIds,
         )
         check(count >= 0) { "Native Ultralytics tracker update failed" }
         lastPtsNs = ptsNs
