@@ -19,6 +19,10 @@ interface VideoFrame : AutoCloseable {
     val sequenceNumber: Long get() = 0L
     /** elapsedRealtimeNanos when the source delivered this frame to its analyzer; 0 when unavailable. */
     val receivedAtNs: Long get() = 0L
+    /** elapsedRealtimeNanos when the frame was accepted by LatestFrameProcessor; 0 when unavailable. */
+    val processorSubmittedNs: Long get() = 0L
+    /** elapsedRealtimeNanos when the preprocess worker dequeued this frame; 0 when unavailable. */
+    val preprocessWorkerStartedNs: Long get() = 0L
     /** Clockwise rotation needed to display the source frame upright. */
     val rotationDegrees: Int get() = 0
     /** 0 = BT.601, 1 = BT.709, 2 = source standard/transfer unsupported by the SDR shader. */
