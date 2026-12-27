@@ -3885,3 +3885,49 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Galaxy Z Fold 7 / video-file runtime: not run yet.
 - VDS: untouched; no upload, command or runtime operation performed there.
 - `main`: unchanged.
+
+
+## 2026-12-27 — Unified performance optimization plan and Stage 1 audit
+
+### Consolidated plan
+
+The performance work is grouped into four stages so related subsystems can be reviewed together while individual optimizations remain independently measurable.
+
+1. **Diagnostics and GPU scheduling audit**
+   - Verify GMC point/flow counters and LK iteration metrics.
+   - Inspect the complete native GMC command recording path, dispatch dimensions, pipeline selection, push constants, barriers and timestamp boundaries.
+   - Verify actual per-queue host synchronization on GMC, YOLO and presentation submissions.
+   - Determine whether the standalone Vulkan smoke backend creates a second live device in the Test Lab execution path.
+   - Review validation-layer availability and the truthfulness of synchronization-validation status.
+   - Check RootCore telemetry wiring, sample cadence and unavailable fields.
+2. **Compute-pipeline acceleration**
+   - Evaluate moving GMC out of synchronous detector preprocessing and joining GMC/HTP by frame sequence/PTS.
+   - Remove any proven cross-queue host serialization.
+   - Test LK early-exit and subgroup reductions independently, then assess previous-pyramid packing and tile scratch use.
+3. **Video path acceleration**
+   - Optimize YUV plane transfer/copy without changing plane order, strides, crop, color matrix or range.
+   - Evaluate sampled-image/hardware filtering for presentation and inspect presentation buffering.
+4. **Tracking, cadence and end-to-end validation**
+   - Verify GMC point reselection and track continuity, including class transitions.
+   - Correct cadence quantization if confirmed by frame-timestamp measurements.
+   - Run repeatable A/B replay on the same intersection file, then a separate 30-minute stability run.
+
+### Stage 1 — completed source audit; one diagnostic correction implemented
+
+- **GMC/YOLO queue locks:** the live GMC submit path takes `queueSubmitMutexFor(r, r->queue)`; the YOLO preprocess submit path takes `queueSubmitMutexFor(r, r->preprocessQueue)`. These are distinct per-queue mutexes. `QueueSubmitLocks` does acquire all three mutexes, but code references found in this file are presentation swapchain invalidation/destruction/recreation paths that call `vkDeviceWaitIdle`; it is not used by ordinary per-frame GMC/YOLO submits. Quinn's proposed steady-state queue-lock fix is therefore not justified by this code path.
+- **GMC counter defect:** `currentSelectedPoints` was formatted into `lastGmcGpuTimings` before `validFlowCount` was calculated and before `selectedCount` was assigned. The reported zero was stale/uninitialized diagnostic state, not evidence that current-frame point selection returned zero. The JNI return value is the number of valid LK flow pairs, not the number of newly selected points. The misleading field was removed. After flow readback/counting, the log now appends `currentValidFlowPairs` and `currentPointSlots` explicitly. The current point-slot count remains 128; actual selected-candidate cardinality is not separately read back by this path.
+- **LK iteration metrics:** the uploaded intersection-video logs show 128 samples at each of four levels, with average and maximum equal to 30 iterations. This supports the finding that the current configuration runs the full 30-iteration limit; it does not by itself prove why convergence is slow.
+- **GMC command recording:** inspected the complete `runGmcCornerPipeline` body. The LK dispatch uses `lp.pointCount` workgroups, the 128-lane pipeline when configured, and the subgroup pipeline only when `gmcLkMode==1`. The current push constants include levels, point count, tile cache, vectorized-load flag, early-exit flag and metrics flag. The command buffer records explicit compute/transfer/host barriers between dependent stages. GMC and YOLO submit calls have separate queue mutexes and separate fence waits.
+- **Validation layer:** runtime code requests `VK_LAYER_KHRONOS_validation` only when available; the device log says `REQUESTED_UNAVAILABLE`. Consequently, zero reported validation errors are not evidence of a clean synchronization-validation run. No validation-layer binary was added in this stage; a compatible Android layer package/version must be selected and packaged deliberately.
+- **Second Vulkan device:** `VulkanComputeBackend` contains a separate Vulkan instance/device and smoke-dispatch implementation. The class itself is present, but repository code search did not establish that it is invoked in the live video-file path. No removal or runtime-path change is made without a confirmed call site.
+- **RootCore:** source wiring uses a fixed read-only allowlist through RootCore UID 0 and a five-second scheduled sampler. Values absent or unreadable from the device remain unavailable. Runtime availability is established only for fields actually present in the uploaded device archive.
+- **No algorithm/performance changes:** this stage does not change GMC point count (remains 128), LK flags, queue topology, cadence, YUV conversion, presentation or tracker behavior.
+
+### Validation status
+
+- Implemented: corrected the stale/misnamed GMC flow counter on `feature/video-file-deep-diagnostics`.
+- CI: run #1723 succeeded for the preceding deep-diagnostics source revision (`150b023`); the current counter correction has not yet been built.
+- Artifact: run #1723 uploaded `DroneGCS-Test-Lab-release` (artifact ID `17964173508`, 130,036,887 bytes; expires 2027-01-10) and the Production release artifact. This is a build artifact, not proof of installation or Fold 7 verification.
+- Physical device: intersection-video logs were supplied and reviewed. No new on-device test has been performed for the counter correction.
+- `main`: unchanged. PR #23 remains Draft and unmerged.
+- VDS: untouched; no upload, command or runtime operation performed.
