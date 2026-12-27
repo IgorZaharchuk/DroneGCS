@@ -4217,3 +4217,31 @@ Order of work:
 - Trigger commit: `4f7068389b00507e9f7868da35d538190aa44a7b`; Android CI run **#1727**, ID `52099968198`.
 - Immediately restored `.github/workflows/android.yml` to `workflow_dispatch` only in commit `444f3aa049ba4dc3ce160c02b7b73069e309fecc`; re-fetched the workflow and verified no push trigger remains.
 - CI #1727 was in progress at the time of this journal update. Its result must be checked before calling the subgroup experiment buildable. The one-shot trigger is already disabled.
+
+
+## 2026-12-27 — Fold 7 subgroup LK replay result and decision
+
+### Replay archive: `DroneGCS-TestLab-20261227-142805.zip`
+
+- Same local video-file source and input geometry as the preceding shared-tree replay: MediaCodec YUV_420_888, VIDEO_PTS, 2520×1080, crop 1024×1024 at (748,56), rotation 0°. This is a local replay, not UVC or a flight test.
+- Archive contains 52 `capture_ai_metrics` snapshots and 3,153 track-history rows over 347 result sequence numbers / 42 unique track IDs. Excluding the first cold-start metric, 51 samples:
+  - capture FPS median 31.3 (p90 34.0); AI FPS median 11.7 (p90 14.8);
+  - frame age median 65.1 ms (p90 77.9; rolling p95 metric median 85.12 ms);
+  - preprocess queue wait median 31.84 ms (p90 39.78); preprocess wall median 28.79 ms;
+  - GMC GPU interval median 25.68 ms; LK GPU interval median 16.96 ms; GMC host fence wait median 26.21 ms;
+  - detector-executed samples: inference median 12.09 ms; HTP wall median 8.38 ms.
+- The active configuration explicitly reports subgroup arithmetic reductions, subgroupSize=64, earlyExit=1, LK workgroup=128, tile mode 3, vectorized loads off. Thus this replay exercised subgroup mode.
+- LK iteration counters were populated on 50 samples (2 initial/no-previous-frame skips); all four levels had avg=max=30. The subgroup path therefore also reached the 30-iteration cap at every measured point/level; early exit produced no observed iteration reduction.
+- For the 50 LK-executed samples, output valid flags and finite flow pairs were 128/128; non-zero pairs varied with a median of 53. GMC/YOLO calibrated GPU overlap was zero in all 52 snapshots. Host-worker overlap is not GPU overlap.
+- Adaptive tracking reported stable=true in 38/52 samples and stable=false in 14/52; cadence was 66.67/200 ms in 38 samples and tightened to 50/100 ms in 14. Final archive counters: detector runs 129, skips 205, forced 3. Track history is descriptive, not ground-truth accuracy: 42 IDs; 8 IDs show more than one source class/label, notably pedestrian/people and car/van flips. This is a candidate for later class-continuity analysis, not proof of tracker failure by itself.
+- Thermal status at the supplied live snapshot was NONE(0), battery 32.4°C. No thermal throttling inference is made.
+- Comparison with the prior shared-tree replay (22 steady-state samples, same file/crop): shared-tree medians were capture 31.45 FPS, AI 11.75 FPS, frame age 60.25 ms, preprocess queue wait 31.64 ms, GMC GPU 24.13 ms, LK GPU 15.43 ms. Subgroup replay medians were 31.3 / 11.7 FPS, 65.1 ms, 31.84 ms, 25.68 ms, and 16.96 ms respectively. The subgroup run is directionally slower (~10% LK GPU, ~6% GMC GPU, ~8% frame age) with no throughput gain; runs are sequential and not a paired benchmark, so this is not a statistically controlled proof.
+- Decision: do not make subgroup arithmetic the automatic VIDEO_PTS path. Restore Test Lab VIDEO_PTS to native shared-tree default (mode 0); retain the corrected subgroup shader and iteration diagnostics as experimental code for a future controlled test. This avoids keeping an unproven/slower variant active.
+
+### CI and source decision
+
+- Android CI #1727, run ID `52099968198`, for subgroup shader diagnostics and VIDEO_PTS subgroup selection: **completed / success**. Both release APK builds and workflow checks passed.
+- Artifacts: Test Lab release ID `17972836055`; LiteRT-QNN release ID `17972367433`; native compile commands ID `17972192973`. Artifact download expiry shown by GitHub: 2027-01-10.
+- Commit `b288c0ec02de05aa4c4faa54d16f0d915a52ccdf` removes the automatic subgroup selection from Test Lab VIDEO_PTS; native runtime default is shared-tree mode 0. Subgroup shader parity/metrics code remains in the branch. This revert is implemented but the new head is **not yet CI-built**.
+- Next: CI-build the restored shared-tree head, then continue Stage 2 by instrumenting the preprocess queue ownership/wait path and identifying why queue wait (median ~31.8 ms) remains comparable to or greater than preprocess wall time. Do not change queue topology or remove fences until wait ownership and GPU timestamps are proven. Separately investigate class continuity only after preserving the current tracker contract.
+- Keep GMC 128, Vulkan GPU-only/no CPU fallback, manual-only workflow, main unchanged, PR #23 Draft/unmerged, and no VDS use.
