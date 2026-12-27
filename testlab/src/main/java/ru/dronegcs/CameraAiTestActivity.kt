@@ -811,8 +811,14 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                             else Double.NaN
                         else -> Double.NaN
                     }
-                    val queueWaitMs = if (result.frameReceivedNs > 0L && result.inferenceStartedNs >= result.frameReceivedNs)
+                    val readyToInferenceStartMs = if (result.frameReceivedNs > 0L && result.inferenceStartedNs >= result.frameReceivedNs)
                         (result.inferenceStartedNs - result.frameReceivedNs) / 1_000_000.0 else Double.NaN
+                    val sourceReadyToSubmitMs = if (result.frameReceivedNs > 0L && result.processorSubmittedNs >= result.frameReceivedNs)
+                        (result.processorSubmittedNs - result.frameReceivedNs) / 1_000_000.0 else Double.NaN
+                    val preprocessQueueWaitMs = if (result.processorSubmittedNs > 0L && result.preprocessWorkerStartedNs >= result.processorSubmittedNs)
+                        (result.preprocessWorkerStartedNs - result.processorSubmittedNs) / 1_000_000.0 else Double.NaN
+                    val preprocessWorkerDispatchMs = if (result.preprocessWorkerStartedNs > 0L && result.preprocessStartedNs >= result.preprocessWorkerStartedNs)
+                        (result.preprocessStartedNs - result.preprocessWorkerStartedNs) / 1_000_000.0 else Double.NaN
                     val cameraToAnalyzerMs = if (
                         cameraTimestampSource == "REALTIME" && result.frameReceivedNs > 0L
                     ) (result.frameReceivedNs - result.frameTimestampNs).coerceAtLeast(0L) / 1_000_000.0
@@ -866,17 +872,19 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                             "rotation=${result.sourceRotationDegrees};presentation_rotation=${presentationRotationDegrees(result.sourceRotationDegrees)};yolo_candidates=${result.yoloCandidates.size};tracks=${detections.size};" +
                             "capture_frames=${captureFrameCount.get()};processor_submitted=$submitted;processor_replaced=$dropped;" +
                             "acquired=${acquiredFrameCount.get()};rejected=${rejectedFrameCount.get()};" +
-                            "frame_age_ms=${frameAgeMs.formatOrNA()};queue_wait_ms=${queueWaitMs.formatOrNA()};" +
+                            "frame_age_ms=${frameAgeMs.formatOrNA()};ready_to_inference_start_ms=${readyToInferenceStartMs.formatOrNA()};" +
+                            "source_ready_to_submit_ms=${sourceReadyToSubmitMs.formatOrNA()};preprocess_queue_wait_ms=${preprocessQueueWaitMs.formatOrNA()};preprocess_worker_dispatch_ms=${preprocessWorkerDispatchMs.formatOrNA()};" +
                             "candidate_boxes=$candidateTrace;track_boxes=$trackTrace;backend=${result.diagnostics ?: "n/a"}")
                     if (now - lastFileLogAtMs >= 1_000L) {
                         lastFileLogAtMs = now
                         val metrics = (
                             "source_fps=%.1f; ai_fps=%.1f; inference_ms=%.1f; preprocess_ms=%s; frame_age_ms=%s; " +
-                                "sensor_to_analyzer_ms=%s; analyzer_to_preprocess_ms=%s; preprocess_to_inference_ms=%s; " +
+                                "sensor_to_analyzer_ms=%s; source_ready_to_submit_ms=%s; preprocess_queue_wait_ms=%s; preprocess_worker_dispatch_ms=%s; preprocess_to_inference_ms=%s; " +
                                 "submitted=$submitted; replaced=$dropped; acquired=${acquiredFrameCount.get()}; rejected=${rejectedFrameCount.get()}; " +
                                 "detections=${detections.size}; frame=${result.sourceWidth}x${result.sourceHeight}; backend=${result.diagnostics ?: "n/a"}"
                             ).format(Locale.US, captureFps, fps, aiWorkMs, preprocessMs.formatOrNA(), frameAgeMs.formatOrNA(),
-                                cameraToAnalyzerMs.formatOrNA(), analyzerToPreprocessMs.formatOrNA(), preprocessToInferenceMs.formatOrNA())
+                                cameraToAnalyzerMs.formatOrNA(), sourceReadyToSubmitMs.formatOrNA(), preprocessQueueWaitMs.formatOrNA(),
+                                preprocessWorkerDispatchMs.formatOrNA(), preprocessToInferenceMs.formatOrNA())
                         AppFileLogger.log(this@CameraAiTestActivity, "capture_ai_metrics", metrics)
                     }
                     runOnUiThread {
@@ -885,10 +893,12 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                             "Capture: %.1f FPS | AI: %.1f FPS\n".format(captureFps, fps) +
                             "AI submitted: $submitted | replaced: $dropped\n" +
                             "Frame age: %.1f ms\n".format(frameAgeMs) +
-                            (if (cameraTimestampSource == "VIDEO_PTS") "Video queue: %.1f ms | decode→result: %.1f ms\n".format(queueWaitMs, frameAgeMs) else "") +
-                            "Age split ms: sensor→analyzer=%s | analyzer→prep=%s | prep=%s\n".format(
+                            (if (cameraTimestampSource == "VIDEO_PTS") "Decode-ready→inference start: %.1f ms | preprocess queue: %.1f ms | decode-ready→result: %.1f ms\n".format(readyToInferenceStartMs, preprocessQueueWaitMs, frameAgeMs) else "") +
+                            "Age split ms: sensor→analyzer=%s | source-ready→submit=%s | preprocess queue=%s | worker→prep=%s | prep=%s\n".format(
                                 cameraToAnalyzerMs.formatOrNA(),
-                                analyzerToPreprocessMs.formatOrNA(),
+                                sourceReadyToSubmitMs.formatOrNA(),
+                                preprocessQueueWaitMs.formatOrNA(),
+                                preprocessWorkerDispatchMs.formatOrNA(),
                                 preprocessMs.formatOrNA(),
                             ) +
                             "Pipeline ms: prep→inference=%s | inference=%s\n".format(
