@@ -3955,3 +3955,9 @@ The performance work is grouped into four stages so related subsystems can be re
 - Physical device: not verified. The next video-file replay must confirm stable decode cadence, unchanged image/color/crop output, no decoder starvation or leaked image leases, and compare `yuvPlaneViewMsAvg`, source FPS, AI FPS and frame age against the previous 14.57 ms copy baseline.
 - GMC remains at 128 points; no LK early-exit, subgroup, queue, cadence or model changes were made.
 - `main` unchanged; PR #23 remains Draft and unmerged. VDS untouched.
+
+
+### Follow-up native upload bounds
+- Updated the YUV420 Vulkan staging paths to copy only the active plane extent required by `width/height/rowStride/pixelStride`, rather than the entire remaining ByteBuffer tail. The plane offsets in the packed staging buffer now use those exact extents.
+- Updated the GMC luma staging copy to use the exact last-sample extent instead of copying a full final row. This also makes the direct MediaCodec plane view safe when the decoder crop origin or row padding leaves less than `height * rowStride` bytes after the plane position.
+- These changes preserve original row/pixel strides and do not alter the YUV shader sampling coordinates. Native staging copies still exist; the optimization removes excess bytes, not the staging upload itself.
