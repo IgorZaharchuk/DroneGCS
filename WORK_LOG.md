@@ -4175,3 +4175,37 @@ Order of work:
 - The one-time push trigger is therefore disabled again; no permanent automatic push builds remain.
 - Build result is pending. This run is for the branch containing the default LK early-exit change; do not report CI success until run #1726 completes. No APK installation or Fold 7 runtime verification has occurred.
 - `main` unchanged; PR #23 remains Draft/unmerged; VDS untouched.
+
+
+## 2026-12-27 — LK early-exit replay result and subgroup A/B preparation
+
+### Fold 7 replay archive: `DroneGCS-TestLab-20261227-140558.zip`
+
+- User supplied the archive and live panel from the same local MediaCodec video-file test (YUV_420_888, 2520×1080, VIDEO_PTS, crop 1024×1024 at (748,56), rotation 0°). This is not a UVC or flight test.
+- The archive contains 23 `capture_ai_metrics` samples. Excluding the first cold-start sample, 22 steady-state samples give:
+  - capture FPS median 31.45; AI FPS median 11.75;
+  - frame age median 60.25 ms, p90 72.44 ms;
+  - preprocess queue wait median 31.64 ms, p90 40.59 ms;
+  - GMC host wall median 25.78 ms; GPU interval median 24.13 ms; host fence wait median 24.07 ms.
+- All 22 steady-state samples report 128 output-valid flags and 128 finite pairs. Non-zero pairs vary (median 59); do not equate this with the valid-pair count.
+- Every sample reports 128 LK samples and avg/max = 30 iterations at each of the four levels, while `convergenceEarlyExit=1`. Thus the runtime flag is active but no observed point/level converged before the 30-iteration cap in this replay. The per-level counter is a real shader counter: it is initialized to zero per point/level, incremented once in lane 0 after each completed LK iteration, and written to the dedicated metrics region. The log does not reveal the final delta or why individual points failed the convergence predicate; do not infer a specific cause.
+- Calibrated GMC/YOLO GPU overlap is 0 ms in all 22 steady-state snapshots (0 overlap pairs); host-worker overlap must remain a separate metric.
+- Direct Y/U/V MediaCodec plane views remain active. Final cumulative adaptive cadence counters in the last snapshot: detector runs 103, cadence skips 185, forced runs 2. Tracker history contains 3,662 track rows over 296 result sequence numbers and 38 unique track IDs; this is descriptive only, not a GT-based tracking-accuracy metric.
+- Thermal snapshot: LIGHT(1), battery 35.6°C. This short replay does not satisfy the 30-minute stability target.
+
+### Source audit: LK early-exit and subgroup implementation
+
+- Audited `ai-preprocess/src/main/cpp/shaders/vulkan_gmc_lk.comp`. Its early-exit predicate is gated by `p.earlyExitMode`: either `dot(delta,delta) <= EPS*EPS` (`EPS=0.01)) or the opposite-step oscillation test after iteration 0. The loop hard cap remains 30.
+- The shader writes the actual completed iteration count per point/level; the 30/30 values in the archive are not merely a constant maximum copied into the log.
+- The subgroup shader previously differed in two ways relevant to a fair A/B: it applied early exit unconditionally (ignoring the runtime flag) and did not export per-level iteration counters. Its push-constant declaration also ended after `tileCache`, while the native pipeline layout/push operation uses the 72-byte shared `GmcLkParams` layout.
+- Implemented commit `bbd55afb692a1a2527f28c97afe61fa13f3613dd`: subgroup shader push constants now match the native 72-byte layout; early exit is gated by the same runtime flag; per-point/per-level iteration counters use the same output region and semantics as the shared-tree shader. This is diagnostic/behavior parity preparation; it does not select subgroup mode by itself.
+- Implemented commit `ae515006be4dc68d2b3f693341afbfa36aa49158`: Test Lab selects subgroup arithmetic mode (mode 1, 64-lane subgroup workgroup) only for the VIDEO_PTS local-file replay. If Vulkan subgroup arithmetic/pipeline support is unavailable, the video-file AI test stops with an explicit error rather than silently running shared-tree. UVC/phone-camera Test Lab paths and Production defaults remain unchanged. No removed diagnostic controls were reintroduced.
+- The subgroup experiment retains the same 128 points, four pyramid levels, tile mode 3, vectorized loads off, early-exit enabled, queue topology, HTP path and GPU-only GMC policy. The only intended compute variant is shared-tree 128-lane reduction versus subgroup arithmetic 64-lane reduction.
+- A/B acceptance: compare identical local file/crop/thermal start; require iteration counters to be populated for all four levels, 128/128 valid finite flow pairs, non-zero flow distribution, track continuity/history, GMC/LK p50/p95, frame age and queue waits. Do not claim a speedup or quality parity from shader source alone.
+
+### CI and branch status
+
+- Android CI run #1726, run ID `52096913770`, triggered by one-time push commit `d2de1214c8b5a24b2d6f9d42b7f6babaa250a678`: **completed / success**. Both Production and Test Lab release APK jobs and all listed checks passed.
+- Artifacts: `DroneGCS-Test-Lab-release` ID `17970958294`; `DroneGCS-LiteRT-QNN-release` ID `17970609773`; native compile commands ID `17970604882`. This CI run predates the subgroup diagnostics/selection commits above and does not validate them.
+- Current subgroup source changes are implemented but **not yet CI-built** and **not yet physically tested**. Next action: run Android CI for the new head; after success, install the Test Lab APK and replay the same local intersection file to collect subgroup iteration counters and comparable performance/quality metrics.
+- Keep workflow `.github/workflows/android.yml` manual-only after any approved one-shot trigger. `main` unchanged; PR #23 remains Draft/open/unmerged; GMC stays 128; no CPU fallback; VDS untouched.
