@@ -823,10 +823,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                         cameraTimestampSource == "REALTIME" && result.frameReceivedNs > 0L
                     ) (result.frameReceivedNs - result.frameTimestampNs).coerceAtLeast(0L) / 1_000_000.0
                     else Double.NaN
-                    val analyzerToPreprocessMs = if (
-                        result.frameReceivedNs > 0L && result.preprocessStartedNs > 0L
-                    ) (result.preprocessStartedNs - result.frameReceivedNs).coerceAtLeast(0L) / 1_000_000.0
-                    else Double.NaN
                     val preprocessMs = if (
                         result.preprocessStartedNs > 0L && result.preprocessCompletedNs > 0L
                     ) (result.preprocessCompletedNs - result.preprocessStartedNs).coerceAtLeast(0L) / 1_000_000.0
