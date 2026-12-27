@@ -3962,3 +3962,25 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - При запуске нужно проверить итоговый JSON selection report и полный source-separated validation; если качество проседает, выборку следует расширить/пересчитать и продолжить с checkpoint.
 
 - Follow-up static review clarified the persistence order: BDD annotation pickle caches are written while labels are indexed; adaptive selection JSON/report are written immediately after BDD train selection; the consolidated training index ZIP is created only after both source conversions and the balanced manifest/full-validation indexes exist. Fixed ZIP member paths so Drive-resident selection JSON/report are stored under training_cache/ rather than incorrectly applying OUT-relative paths.
+
+
+## 2026-12-28 — staged Drive persistence for Colab preprocessing
+
+### Implemented
+- Added independent Drive archives for each prepared source split:
+  - `training_cache/prepared_visdrone_train_stage_v1.zip`
+  - `training_cache/prepared_visdrone_val_stage_v1.zip`
+  - `training_cache/prepared_bdd_train_stage_v1.zip`
+  - `training_cache/prepared_bdd_val_stage_v1.zip`
+- Each stage archive contains the transformed 1088×1088 JPEGs, matching YOLO label files, and `stage_manifest.json` with source/configuration signature, file paths/sizes, split counts and preprocessing geometry.
+- VisDrone train is archived immediately after conversion, then VisDrone val. BDD train and full BDD validation are archived independently after their respective conversions. A Colab reconnect can restore each matching stage and skip its image conversion; missing, corrupt or signature-mismatched archives trigger a rebuild from the retained original source archives.
+- Stage ZIPs use ZIP CRC verification and file-size checks. They are written to a temporary Drive path, validated, then published with `os.replace`, so an existing valid stage archive is not replaced by a failed/incomplete new one.
+- Kept the consolidated `training_indexes_v2.zip` for text labels/indexes/manifests; it remains a separate, later step after both datasets and the balanced manifest are ready. The original source ZIPs remain untouched.
+- Updated the notebook's Drive persistence instructions and end-of-session storage audit. Added progress bars while archiving/restoring prepared files.
+
+### Validation status
+- Implemented: committed on `feature/colab-training-auto-recovery`; `main` unchanged.
+- Static validation: notebook re-fetched from GitHub and parsed as valid nbformat 4 JSON; 20 cells, 13 code cells and 20 unique cell IDs. Verified stage signature generation, per-split save/restore hooks for VisDrone and BDD100K, CRC validation, atomic publication, full BDD validation path and retention of the consolidated index archive.
+- Colab runtime: **not tested**. Archive sizes, Google Drive FUSE write/rename behavior, time/space requirements, interrupted upload recovery and actual reconnect/restore must be verified in the first Colab run. Prepared-data archives contain transformed images and can be large; sufficient Drive quota is required.
+- Python cells were not executed in this environment; static structure checks are not a substitute for a live Colab test.
+- CI passed: not run. Physical-device verified: not applicable.
