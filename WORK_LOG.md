@@ -3883,3 +3883,20 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Notebook JSON re-read from GitHub; 20 cells and 13 code cells present. All code cells are multiline; no flattened one-line code cells remain. Recovery/index/cache markers are present.
 - CI / Colab runtime training: not run. Python-cell execution, GPU training, Drive upload behavior, and resume-from-checkpoint still require a Colab runtime test.
 - Physical-device verified: not applicable.
+
+## Colab T4 training throughput tuning (2026-12-28)
+
+### Implemented
+- Kept the training geometry and data contract unchanged: YOLO26n, 1088×1088 input, 1080×1080 center crop with 4-pixel padding, all VisDrone + BDD100K training images, 50/50 source sampling, five canonical classes, AMP enabled, 80-epoch target, and COCO weights for initialization only.
+- Changed fresh-run Ultralytics batch selection from fixed 8 to automatic `batch=-1`, allowing Ultralytics to estimate a safe batch for the runtime GPU VRAM. A resumed checkpoint retains its saved training arguments; existing checkpoint state is not silently rewritten.
+- Selected DataLoader workers conservatively from the runtime CPU count, bounded to 2–4. Kept `cache=False` to avoid materializing the full 100k+ image set into Colab RAM/disk.
+- Added runtime GPU model/VRAM and CPU/worker diagnostics, plus per-epoch elapsed time, dataset sample throughput, and peak CUDA allocated/reserved memory telemetry.
+- CUDA remains mandatory; CPU fallback is explicitly rejected before training. Drive checkpoint/recovery behavior remains in place.
+- Updated the notebook's usage notes to explain the T4-oriented profile and telemetry.
+
+### Validation status
+- Implemented: committed on `feature/colab-training-auto-recovery` in commit `57e9ec259f6293b362790d42599d24e00fdd9053`; `main` unchanged.
+- Static notebook structure: update generated valid JSON from the existing 20-cell notebook and preserved all cell IDs; Python cell execution and Ultralytics callback/API compatibility have not been tested in Colab.
+- CI / Colab training: not run. Auto-batch memory fit, measured epoch speed, Drive upload reliability, and resume behavior require a live T4 Colab run.
+- Physical-device verified: not applicable.
+
