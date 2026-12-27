@@ -3984,3 +3984,20 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Colab runtime: **not tested**. Archive sizes, Google Drive FUSE write/rename behavior, time/space requirements, interrupted upload recovery and actual reconnect/restore must be verified in the first Colab run. Prepared-data archives contain transformed images and can be large; sufficient Drive quota is required.
 - Python cells were not executed in this environment; static structure checks are not a substitute for a live Colab test.
 - CI passed: not run. Physical-device verified: not applicable.
+
+
+## 2026-12-28 — verified source-archive cleanup and prepared-stage-only recovery
+
+### Implemented
+- Made the four transformed per-split stage ZIPs the canonical recovery inputs. On a new Colab session, the setup cell preflights their CRC and manifest/configuration before deciding whether original source ZIPs need to be downloaded/extracted.
+- VisDrone and BDD conversion now attempt a verified prepared-stage restore before accessing RAW source images or annotation files. A matching stage therefore restores without requiring the original image archives.
+- After both train and validation stages for a source are present and pass ZIP CRC plus manifest/configuration/pair-count checks, the notebook deletes only that source's known original Drive ZIPs (vis_train.zip, vis_val.zip; bdd_images.zip, bdd_labels.zip) and its temporary extracted /content RAW directory. If either stage is missing or invalid, deletion is refused and source archives are retained.
+- BDD annotation pickle caches, adaptive selection JSON/report, transformed stage archives, consolidated training indexes, and model checkpoints are retained. Full BDD validation and all existing training geometry/sampling/quality-gate settings are unchanged.
+- Added an end-of-session audit showing retained source ZIPs and verification status for all four prepared stages.
+- Replaced the deprecated Pillow getdata() use with get_flattened_data() where available, retaining a compatibility fallback.
+
+### Validation status
+- Implemented: notebook updated on feature/colab-training-auto-recovery; main unchanged.
+- Static validation: re-fetched and parsed as nbformat 4 JSON; 20 cells, 13 code cells, unique cell IDs. Verified source-stage preflight, guarded source deletion, restore-before-RAW access for both datasets, full BDD validation retention, and the Pillow compatibility change.
+- Colab runtime / Drive deletion / restore: NOT tested. The current already-running Colab kernel has the previous cell definitions loaded; this update will apply on the next execution of the notebook. Do not manually delete source archives until the current run's four stage archives are independently confirmed valid.
+- CI passed: not run. Physical-device verified: not applicable.
