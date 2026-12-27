@@ -15,6 +15,13 @@ import java.util.Locale
  * source/preprocess worker and a separate serial inference worker. At most one
  * source frame and one prepared frame wait; newer frames replace stale work.
  */
+private fun processorMonotonicNowNs(): Long = try {
+    SystemClock.elapsedRealtimeNanos()
+} catch (_: RuntimeException) {
+    // Android framework stubs throw in local JVM unit tests; nanoTime is monotonic there.
+    System.nanoTime()
+}
+
 private class ProcessorQueuedVideoFrame(
     private val delegate: VideoFrame,
     override val processorSubmittedNs: Long,
@@ -112,7 +119,7 @@ class LatestFrameProcessor(
 
     /** Transfers ownership of every submitted frame to this processor. */
     fun submit(frame: VideoFrame) {
-        val queuedFrame = ProcessorQueuedVideoFrame(frame, SystemClock.elapsedRealtimeNanos())
+        val queuedFrame = ProcessorQueuedVideoFrame(frame, processorMonotonicNowNs())
         var toClose: VideoFrame? = null
         var scheduleClassic = false
         var schedulePreprocess = false
@@ -276,7 +283,7 @@ class LatestFrameProcessor(
                 continue
             }
             val frame = selection.first ?: return
-            (frame as? ProcessorQueuedVideoFrame)?.markPreprocessWorkerStarted(SystemClock.elapsedRealtimeNanos())
+            (frame as? ProcessorQueuedVideoFrame)?.markPreprocessWorkerStarted(processorMonotonicNowNs())
 
             var prepared: PreparedAiFrame? = null
             val preprocessStageStartedNs = System.nanoTime()
