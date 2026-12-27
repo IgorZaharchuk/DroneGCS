@@ -4001,3 +4001,5 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Static validation: re-fetched and parsed as nbformat 4 JSON; 20 cells, 13 code cells, unique cell IDs. Verified source-stage preflight, guarded source deletion, restore-before-RAW access for both datasets, full BDD validation retention, and the Pillow compatibility change.
 - Colab runtime / Drive deletion / restore: NOT tested. The current already-running Colab kernel has the previous cell definitions loaded; this update will apply on the next execution of the notebook. Do not manually delete source archives until the current run's four stage archives are independently confirmed valid.
 - CI passed: not run. Physical-device verified: not applicable.
+
+- Follow-up static review: stage member names are materialized once per verification pass, avoiding repeated ZIP directory enumeration for every file in large dataset stages.
