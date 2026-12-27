@@ -4294,3 +4294,23 @@ Order of work:
 - Trigger commit: `151dc8291a37576d1ce1a5d569690edc8234e170`; Android CI run **#1729**, ID `52102522045`, initially pending.
 - Immediately restored `.github/workflows/android.yml` to `workflow_dispatch` only in commit `16d3937f1fc655309f878bd2b25d751ae8250574`; re-fetched and verified the workflow has no push trigger.
 - CI #1729 result pending. The one-time trigger is disabled already.
+
+
+
+## 2026-12-27 — CI #1729 failure and JVM-safe monotonic timing
+
+### CI #1729 result
+
+- Android CI run **#1729**, run ID `52102522045`, failed in `:ai-core:testDebugUnitTest`; APK build and later packaging steps were skipped.
+- `LatestFrameProcessorTest`: 13 of 49 tests failed. The failures span classic/pipelined processing, sequence propagation, frame replacement/closure, executor rejection, and pipeline timing.
+- The common failure point was the new call to `android.os.SystemClock.elapsedRealtimeNanos()` from local JVM unit tests. The Android framework stub throws at runtime in this test environment; the failure was not evidence of 13 separate queue/ownership regressions.
+- Other preceding checks (Vulkan queue separation, UVC ownership/copy contract, GMC analysis contract, tracker extraction) completed successfully; the unit-test gate correctly prevented APK packaging.
+
+### Fix implemented, verification pending
+
+- Commit `303bcddb639edbc2cbf471f2855aa5c97dbb5f0b` adds `processorMonotonicNowNs()`: use Android `SystemClock.elapsedRealtimeNanos()` on-device, and fall back to JVM `System.nanoTime()` only when the Android framework stub throws in local unit tests.
+- Both processor-submit and preprocess-worker-start timestamps now use this helper. The production Android clock domain is retained; no queue topology, frame ownership, GMC, detector cadence, or inference behavior was changed.
+- This fix is **implemented but not yet CI-verified**. Do not mark the timing instrumentation build-passed or device-verified until a fresh CI run and Fold 7 replay.
+- CI #1728 (run ID `52102050110`) completed **successfully**; it validates the shared-tree VIDEO_PTS rollback, not the later timing instrumentation or this clock fix.
+- Android workflow remains manual-only; the one-time push trigger has already been removed. Before the next CI, use a temporary push trigger restricted to `feature/video-file-deep-diagnostics`, trigger exactly one build, and immediately restore/verify `workflow_dispatch` only.
+- Keep main unchanged, PR #23 Draft/unmerged, GMC 128, Vulkan GPU-only/no CPU fallback, and VDS untouched.
