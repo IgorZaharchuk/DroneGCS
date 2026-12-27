@@ -3939,3 +3939,24 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Static validation: notebook re-fetched from GitHub and parsed as valid nbformat 4 JSON; 20 cells and 20 unique cell IDs. Verified presence of the source-separated gate, all thresholds, minimum epoch, two-epoch streak, early-stop flag, Drive state/best checkpoint, resume-time validation policy, and full-split final validation.
 - CI / Colab execution: not run. The first Colab run must confirm that the pinned Ultralytics 8.4.90 `on_model_save` callback runs after the epoch checkpoint is available, source-specific `val()` returns the expected metric keys, early stopping triggers correctly, and the gate state/checkpoint survive reconnect/resume. Do not treat the quality gate as runtime-verified until that test passes.
 - Physical-device verified: not applicable.
+
+## 2026-12-28 — адаптивное сокращение BDD100K в Colab
+
+### Сделано в ноутбуке (runtime ещё не проверен)
+
+- В ноутбук yolo26n-hybrid-colab/DroneGCS_YOLO26n_Hybrid_W8A8_1088_COLAB.ipynb добавлен Colab-этап анализа BDD100K train до преобразования изображений.
+- Выборка не ограничивается заранее заданным количеством. Алгоритм строит признаки по пяти целевым классам и трём диапазонам видимого размера объекта, учитывает фоновые кадры, затем ранжирует изображения по редкости покрытия и останавливается, когда достигаются доступные целевые уровни покрытия.
+- Для удаления почти одинаковых кадров используется 64-bit difference hash; сравнение выполняется только между изображениями с одинаковым набором class/scale признаков. В группе оставляется кадр с большим числом объектов.
+- Выбранный список и JSON-отчёт сохраняются в Google Drive (training_cache/bdd_adaptive_selection_v1.json и bdd_adaptive_selection_report.json) и повторно используются при совпадении сигнатуры исходных изображений и JSON-разметки.
+- Подготовленные старые BDD train-пары, не входящие в новую выборку, удаляются только из производного каталога prepared; исходные архивы и RAW-датасет не изменяются.
+- Полный BDD100K validation и полный VisDrone train/validation сохраняются. Полные validation YAML имеют собственные файлы и не перезаписываются уменьшенными epoch quality-gate YAML.
+- В архив derivative indexes добавлены selection manifest/report и отдельные full-validation index/YAML.
+- Баланс источников 50/50, разрешение 1088, классы, модель и целевой лимит 80 эпох не менялись.
+
+### Проверки и ограничения
+
+- Implemented: изменения внесены в feature branch feature/colab-training-auto-recovery; main не изменялся.
+- Static structure: notebook JSON повторно загружен и разобран; стабильные cell IDs сохранены. Проверены точки интеграции selection до BDD train conversion, очистка stale prepared train-файлов и раздельные full/quality validation YAML.
+- Colab runtime: **не проверен**. Фактическое число выбранных кадров, время анализа, корректность near-duplicate группировки и влияние на mAP должны быть получены при первом запуске Colab.
+- Нельзя обещать отсутствие потери качества до обучения и сравнения на полном validation. Пороговые уровни покрытия являются стартовой эвристикой, а не эмпирически подтверждённым оптимумом.
+- При запуске нужно проверить итоговый JSON selection report и полный source-separated validation; если качество проседает, выборку следует расширить/пересчитать и продолжить с checkpoint.
