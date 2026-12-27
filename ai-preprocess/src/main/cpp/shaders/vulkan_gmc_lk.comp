@@ -305,7 +305,17 @@ void main() {
     uint pointIndex=gl_WorkGroupID.x;
     uint lane=gl_LocalInvocationID.x;
     if(pointIndex>=uint(p.pointCount))return;
-    if(lane==0u)originalPoint=vec2(points.xy[pointIndex*2u],points.xy[pointIndex*2u+1u]);
+    if(lane==0u) {
+        originalPoint=vec2(points.xy[pointIndex*2u],points.xy[pointIndex*2u+1u]);
+        if(p.metricsEnabled!=0) {
+            for(uint level=0u;level<4u;level++) {
+                uint metricIndex=pointIndex*4u+level;
+                flow.values[2000u+metricIndex]=0.0;
+                flow.values[2512u+metricIndex]=5.0;
+                flow.values[3024u+metricIndex]=-1.0;
+            }
+        }
+    }
     barrier();
     if(any(isnan(originalPoint))||any(isinf(originalPoint))){
         if(lane==0u){uint b=pointIndex*5u;flow.values[b]=0.0;flow.values[b+1u]=0.0;flow.values[b+2u]=0.0;flow.values[b+3u]=0.0;flow.values[b+4u]=0.0;}
