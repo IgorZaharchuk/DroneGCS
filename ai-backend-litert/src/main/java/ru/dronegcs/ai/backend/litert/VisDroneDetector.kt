@@ -696,7 +696,7 @@ class VisDroneDetector(
         val iterationCounts = IntArray(4)
         val iterationSums = LongArray(4)
         val iterationMaxima = IntArray(4)
-        val exitCounts = Array(4) { IntArray(5) }
+        val exitCounts = Array(4) { IntArray(6) }
         val finalDeltaMagnitudes = Array(4) { ArrayList<Float>(128) }
         var pointsWithMetrics = 0
         for (point in 0 until 128) {
@@ -708,7 +708,7 @@ class VisDroneDetector(
                 val finalDelta = flow[3024 + metricIndex]
                 if (iterations.isFinite() && reason.isFinite()) {
                     val count = iterations.toInt().coerceIn(0, 30)
-                    val exitReason = reason.toInt().coerceIn(0, 4)
+                    val exitReason = reason.toInt().coerceIn(0, 5)
                     iterationCounts[level]++
                     iterationSums[level] += count
                     iterationMaxima[level] = maxOf(iterationMaxima[level], count)
@@ -740,6 +740,7 @@ class VisDroneDetector(
                     "level${level}_exit_oscillation=${exitCounts[level][2]};" +
                     "level${level}_exit_outside=${exitCounts[level][3]};" +
                     "level${level}_exit_low_texture=${exitCounts[level][4]};" +
+                    "level${level}_exit_not_run_or_invalid=${exitCounts[level][5]};" +
                     "level${level}_last_delta_p50=${percentile(deltas, 0.50)};" +
                     "level${level}_last_delta_p90=${percentile(deltas, 0.90)};" +
                     "level${level}_last_delta_max=${if (deltas.isEmpty()) "na" else "%.4f".format(java.util.Locale.US, deltas.maxOrNull())}"
