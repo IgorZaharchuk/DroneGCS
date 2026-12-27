@@ -3960,3 +3960,5 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Colab runtime: **не проверен**. Фактическое число выбранных кадров, время анализа, корректность near-duplicate группировки и влияние на mAP должны быть получены при первом запуске Colab.
 - Нельзя обещать отсутствие потери качества до обучения и сравнения на полном validation. Пороговые уровни покрытия являются стартовой эвристикой, а не эмпирически подтверждённым оптимумом.
 - При запуске нужно проверить итоговый JSON selection report и полный source-separated validation; если качество проседает, выборку следует расширить/пересчитать и продолжить с checkpoint.
+
+- Follow-up static review clarified the persistence order: BDD annotation pickle caches are written while labels are indexed; adaptive selection JSON/report are written immediately after BDD train selection; the consolidated training index ZIP is created only after both source conversions and the balanced manifest/full-validation indexes exist. Fixed ZIP member paths so Drive-resident selection JSON/report are stored under training_cache/ rather than incorrectly applying OUT-relative paths.
