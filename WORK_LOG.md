@@ -4347,3 +4347,34 @@ Order of work:
 3. Investigate why host fence wait tracks the ~24 ms GPU interval; do not remove fence waits or change queue topology without a proven safe synchronization alternative.
 4. GPU overlap remains unobserved despite host worker overlap; do not claim concurrent GPU execution.
 5. Keep shared-tree LK, GMC 128, GPU-only/no CPU fallback, main unchanged, PR #23 Draft/unmerged, workflow manual-only, and VDS untouched.
+
+
+## 2026-12-27 — LK early-exit shader audit (source-only)
+
+### Active shared-tree path and shader contract
+
+- Inspected `ai-preprocess/src/main/cpp/shaders/vulkan_gmc_lk.comp`. The shared-tree shader receives `earlyExitMode` as a push constant. The native `runGmcCornerPipeline` copies `Runtime.gmcLkEarlyExit` into `GmcLkParams.earlyExitMode` for every LK dispatch.
+- The production shared-tree 128-lane pipeline is built from this same GLSL source with `-DGMC_LK_LOCAL_SIZE=128` in `ai-preprocess/src/main/cpp/CMakeLists.txt`; native pipeline selection uses `gmcLk128Pipeline` when `gmcLkMode==0` and `gmcLkWorkgroupSize==128`. The subgroup shader is selected only when `gmcLkMode==1`. This matches the shared-tree/128 configuration reported by the latest Fold 7 replay.
+- The runtime default is `gmcLkEarlyExit=1`; the last Fold 7 replay reports `convergenceEarlyExit=1`. The source-level flag and active pipeline wiring are therefore present; this is not merely an unconnected Kotlin toggle.
+
+### Exact stopping predicates and counter semantics
+
+- The hard iteration cap is `ITERS=30`; the current epsilon is `EPS=0.01` pixels.
+- After each LK update, the first stop condition is `dot(delta, delta) <= EPS*EPS`, i.e. the current update magnitude is at most 0.01 px.
+- The second condition, after the first iteration, is `abs(delta.x + previousDelta.x) < EPS && abs(delta.y + previousDelta.y) < EPS`. This detects near-opposite consecutive updates (oscillation); it is not a generic small-difference test. On this path the shader backs up half the current update and accepts the adjusted point.
+- `iterationCount` is incremented once for each completed LK update, including the update that triggers either epsilon-based stop. It remains zero if the point exits before entering the update loop. Thus a reported count of 30 means all 30 update iterations ran; it is not an off-by-one count of 31.
+- The four-level iteration counters are written per point and level only when the diagnostic output has at least 3,600 floats. The active Test Lab path satisfies this condition; the first 2,000 floats remain the flow ABI.
+
+### Audit conclusion / decision
+
+- The last Fold 7 replay's avg=max=30 at all four levels is consistent with the actual shader behavior: neither the <=0.01 px update condition nor the near-opposite-update condition fired for the measured points before the hard cap. No evidence currently shows that the push constant is being dropped or that the wrong shared-tree shader is selected.
+- No shader threshold, convergence predicate, workgroup size, queue topology, point count, or flow contract was changed in this audit. In particular, do not silently loosen `EPS`: any threshold experiment must be isolated and evaluated against 128/128 finite flow pairs, nonzero-flow distribution, track continuity/history, and same-clip GMC/LK/frame-age p50/p95.
+- Next useful evidence before tuning is a controlled same-clip experiment that reports the distribution of final LK update magnitudes (and stop reason) by pyramid level. This will distinguish “threshold is simply too strict for this motion” from other causes without changing tracking behavior. Keep the 30-iteration cap and current shared-tree path until that evidence exists.
+
+### Validation state
+
+- Source audit: completed on `feature/video-file-deep-diagnostics` at the current PR #23 head.
+- Code changes: none; this entry records findings only.
+- CI: no new CI run required for a documentation-only audit entry; latest known successful build remains CI #1730 for the JVM-safe timing instrumentation.
+- Fold 7: latest supplied replay remains the only physical evidence; no new run performed in this audit.
+- `main` unchanged; PR #23 remains Draft/open/unmerged; workflow remains manual-only; GMC 128; Vulkan GPU-only/no CPU fallback; VDS untouched.
