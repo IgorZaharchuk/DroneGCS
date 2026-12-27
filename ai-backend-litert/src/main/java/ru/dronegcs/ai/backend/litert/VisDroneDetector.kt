@@ -189,6 +189,8 @@ class VisDroneDetector(
         override val sourceRotationDegrees: Int,
         override val preprocessStartedNs: Long,
         override val preprocessCompletedNs: Long,
+        override val processorSubmittedNs: Long,
+        override val preprocessWorkerStartedNs: Long,
         val crop: SourcePixelCrop,
         val gmcFlowRows: FloatArray,
         val gmcValidCount: Int,
@@ -264,6 +266,8 @@ class VisDroneDetector(
                 sourceRotationDegrees = frame.rotationDegrees,
                 preprocessStartedNs = preprocessStartedNs,
                 preprocessCompletedNs = SystemClock.elapsedRealtimeNanos(),
+                processorSubmittedNs = frame.processorSubmittedNs,
+                preprocessWorkerStartedNs = frame.preprocessWorkerStartedNs,
                 crop = crop,
                 gmcFlowRows = gmcFlow,
                 gmcValidCount = 0,
@@ -294,6 +298,8 @@ class VisDroneDetector(
             sourceRotationDegrees = frame.rotationDegrees,
             preprocessStartedNs = preprocessStartedNs,
             preprocessCompletedNs = preprocessCompletedNs,
+            processorSubmittedNs = frame.processorSubmittedNs,
+            preprocessWorkerStartedNs = frame.preprocessWorkerStartedNs,
             crop = crop,
             gmcFlowRows = gmcFlow,
             gmcValidCount = parallel.gmc.validCount,
@@ -633,15 +639,21 @@ class VisDroneDetector(
         val inferenceWallMs = (completedNs-inferenceStartedNs)/1_000_000.0
         val captureToResultMs = if(prepared.frameReceivedNs>0L&&completedNs>=prepared.frameReceivedNs)
             (completedNs-prepared.frameReceivedNs)/1_000_000.0 else Double.NaN
-        val preprocessQueueWaitMs = if(prepared.frameReceivedNs>0L&&prepared.preprocessStartedNs>=prepared.frameReceivedNs)
+        val sourceReadyToSubmitMs = if(prepared.frameReceivedNs>0L&&prepared.processorSubmittedNs>=prepared.frameReceivedNs)
+            (prepared.processorSubmittedNs-prepared.frameReceivedNs)/1_000_000.0 else Double.NaN
+        val preprocessQueueWaitMs = if(prepared.processorSubmittedNs>0L&&prepared.preprocessWorkerStartedNs>=prepared.processorSubmittedNs)
+            (prepared.preprocessWorkerStartedNs-prepared.processorSubmittedNs)/1_000_000.0 else Double.NaN
+        val preprocessWorkerDispatchMs = if(prepared.preprocessWorkerStartedNs>0L&&prepared.preprocessStartedNs>=prepared.preprocessWorkerStartedNs)
+            (prepared.preprocessStartedNs-prepared.preprocessWorkerStartedNs)/1_000_000.0 else Double.NaN
+        val frameReadyToPreprocessMs = if(prepared.frameReceivedNs>0L&&prepared.preprocessStartedNs>=prepared.frameReceivedNs)
             (prepared.preprocessStartedNs-prepared.frameReceivedNs)/1_000_000.0 else Double.NaN
         val inferenceQueueWaitMs = if(prepared.preprocessCompletedNs>0L&&inferenceStartedNs>=prepared.preprocessCompletedNs)
             (inferenceStartedNs-prepared.preprocessCompletedNs)/1_000_000.0 else Double.NaN
         val diagnostics = buildString {
             append(prepared.inputProbe).append(';')
-            append("pipelineMs=%.2f;preprocessMs=%.2f;inferenceMs=%.2f;captureToResultMs=%.2f;preprocessQueueWaitMs=%.2f;inferenceQueueWaitMs=%.2f;gmcWallMs=%.2f;htpWallMs=%.2f;decodeWallMs=%.2f;p3WallMs=%.2f;trackerWallMs=%.2f;trackerExecutorQueueWaitMs=%.2f;trackerWorkerMs=%.2f;resultMapMs=%.2f;".format(
+            append("pipelineMs=%.2f;preprocessMs=%.2f;inferenceMs=%.2f;captureToResultMs=%.2f;sourceReadyToSubmitMs=%.2f;preprocessQueueWaitMs=%.2f;preprocessWorkerDispatchMs=%.2f;frameReadyToPreprocessMs=%.2f;inferenceQueueWaitMs=%.2f;gmcWallMs=%.2f;htpWallMs=%.2f;decodeWallMs=%.2f;p3WallMs=%.2f;trackerWallMs=%.2f;trackerExecutorQueueWaitMs=%.2f;trackerWorkerMs=%.2f;resultMapMs=%.2f;".format(
                 java.util.Locale.US,
-                pipelineWallMs,preprocessWallMs,inferenceWallMs,captureToResultMs,preprocessQueueWaitMs,inferenceQueueWaitMs,
+                pipelineWallMs,preprocessWallMs,inferenceWallMs,captureToResultMs,sourceReadyToSubmitMs,preprocessQueueWaitMs,preprocessWorkerDispatchMs,frameReadyToPreprocessMs,inferenceQueueWaitMs,
                 prepared.gmcWallMs,htpWallMs,decodeWallMs,p3WallMs,trackerWallMs,trackerExecutorQueueWaitMs,trackerWorkerMs,resultMappingWallMs,
             ))
             append(prepared.parallelDiagnostics).append(';')
@@ -673,6 +685,10 @@ class VisDroneDetector(
             diagnostics = diagnostics,
             sourceRotationDegrees = prepared.sourceRotationDegrees,
             frameReceivedNs = prepared.frameReceivedNs,
+            processorSubmittedNs = prepared.processorSubmittedNs,
+            preprocessWorkerStartedNs = prepared.preprocessWorkerStartedNs,
+            preprocessStartedNs = prepared.preprocessStartedNs,
+            preprocessCompletedNs = prepared.preprocessCompletedNs,
         )
     }
     private fun formatGmcIterationMetrics(flow: FloatArray): String {
