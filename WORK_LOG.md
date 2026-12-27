@@ -3867,3 +3867,21 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Implemented: yes; source checked to confirm no references to the removed control state or buttons remain.
 - CI passed: pending; no build was started.
 - Physical-device verified: not verified.
+
+
+## 2026-12-27 — Deep diagnostics for the video-file intersection test
+
+### Implemented on `feature/video-file-deep-diagnostics` (not merged to main)
+- Added per-frame worker submission/start/completion timestamps for GMC and YOLO Vulkan preprocessing, executor queue-wait durations, host-task overlap duration/ratio, and signed start skew. The log now distinguishes measured host overlap from the mere use of separate executors.
+- Expanded the GMC JNI output array from 2,000 to 3,600 floats so the native LK shader's existing per-point/per-pyramid-level iteration counters are actually enabled. Preserved the first 2,000 floats as the flow ABI and truncate the diagnostic tail before passing flow rows to Rust.
+- Added per-frame LK iteration summaries (samples, average and maximum iterations for each of four levels).
+- Added CPU postprocess executor queue-wait and worker execution durations. Added Rust-side timings that separate external-flow GMC RANSAC from the Ultralytics tracker update; these are reported alongside the Kotlin worker wall time.
+- Expanded the fixed-path, read-only RootCore telemetry allowlist with CPU/memory/I/O pressure, load average, scheduler statistics, VM statistics, CPU policy limits/governors, battery/power-supply state, cooling-device state and CPU thermal-throttle counters. Device telemetry emits these values with the existing CPU/GPU/HTP frequencies, utilization, RAM and thermal snapshots.
+- Existing native Vulkan tracing already reports per-stage GMC GPU timestamps, queue-lock wait, submit-call and fence-wait durations, and calibrated cross-queue GPU overlap when the timestamp domains are comparable. The per-frame diagnostics already include this native timing report. Video-file source timing already includes MediaCodec decode/plane-copy timing and playback lag.
+
+### Validation status
+- Implemented in source on the feature branch.
+- CI/build: not run yet.
+- Galaxy Z Fold 7 / video-file runtime: not run yet.
+- VDS: untouched; no upload, command or runtime operation performed there.
+- `main`: unchanged.
