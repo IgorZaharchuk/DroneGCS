@@ -1559,7 +1559,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     const float flowToHalfScaleX=float(width)/(2.0f*float(halfWidth));
     const float flowToHalfScaleY=float(height)/(2.0f*float(halfHeight));
     const size_t required=size_t(height-1)*size_t(rowStride)+size_t(width-1)*size_t(pixelStride)+1u;
-    const size_t copyBytes=pixelStride==2?size_t(height)*size_t(rowStride):required;
+    const size_t copyBytes=required;
     if(inputBytes<required||copyBytes>inputBytes||copyBytes>UINT32_MAX){
         r->gmcError="GMC luma plane bounds or allocation overflow";return false;
     }
@@ -2173,6 +2173,11 @@ const uint8_t* v;jint vPosition,vLimit;jlong vCapacity;jint vRow,vPixel;
 jint width,height,rotation;float pad;
 };
 
+uint64_t yuvPlaneByteExtent(int width,int height,int rowStride,int pixelStride) {
+    return uint64_t(height-1)*uint64_t(rowStride)+
+        uint64_t(width-1)*uint64_t(pixelStride)+1u;
+}
+
 bool runVulkanYuyvToTensor(Runtime* r,const uint8_t* input,size_t inputBytes,
     int width,int height,int rowStride,int rotation,int inputSize,float pad) {
     if(!r)return false;
@@ -2213,7 +2218,7 @@ bool runVulkanYuv420ToTensor(Runtime* r,const Yuv420Input& f,int inputSize) {
     if(!fits(f.yPosition,f.yLimit,f.yCapacity,f.width,f.height,f.yRow,f.yPixel)||
        !fits(f.uPosition,f.uLimit,f.uCapacity,cw,ch,f.uRow,f.uPixel)||
        !fits(f.vPosition,f.vLimit,f.vCapacity,cw,ch,f.vRow,f.vPixel)){r->preprocessError="Invalid YUV420 plane bounds";return false;}
-    const uint64_t ys=uint64_t(f.yLimit-f.yPosition),us=uint64_t(f.uLimit-f.uPosition),vs=uint64_t(f.vLimit-f.vPosition),total=ys+us+vs;
+    const uint64_t ys=yuvPlaneByteExtent(f.width,f.height,f.yRow,f.yPixel),us=yuvPlaneByteExtent(cw,ch,f.uRow,f.uPixel),vs=yuvPlaneByteExtent(cw,ch,f.vRow,f.vPixel),total=ys+us+vs;
     if(!total||total>UINT32_MAX||ys>INT32_MAX||ys+us>INT32_MAX){r->preprocessError="YUV420 input size overflow";return false;}
     Params p{};p.width=f.width;p.height=f.height;p.yStride=f.yRow;p.yPixel=f.yPixel;p.uStride=f.uRow;p.uPixel=f.uPixel;p.vStride=f.vRow;p.vPixel=f.vPixel;
     p.yOffset=0;p.uOffset=static_cast<int32_t>(ys);p.vOffset=static_cast<int32_t>(ys+us);p.targetWidth=inputSize;p.targetHeight=inputSize;p.rotation=f.rotation;p.pad=f.pad;letterbox(&p);
@@ -2255,7 +2260,7 @@ bool runVulkanYuv420ToSlot(Runtime* r,PreprocessSlot* slot,const Yuv420Input& f,
     if(!fits(f.yPosition,f.yLimit,f.yCapacity,f.width,f.height,f.yRow,f.yPixel)||
        !fits(f.uPosition,f.uLimit,f.uCapacity,cw,ch,f.uRow,f.uPixel)||
        !fits(f.vPosition,f.vLimit,f.vCapacity,cw,ch,f.vRow,f.vPixel)){slot->error="Invalid YUV420 slot plane bounds";return false;}
-    const uint64_t ys=uint64_t(f.yLimit-f.yPosition),us=uint64_t(f.uLimit-f.uPosition),vs=uint64_t(f.vLimit-f.vPosition),total=ys+us+vs;
+    const uint64_t ys=yuvPlaneByteExtent(f.width,f.height,f.yRow,f.yPixel),us=yuvPlaneByteExtent(cw,ch,f.uRow,f.uPixel),vs=yuvPlaneByteExtent(cw,ch,f.vRow,f.vPixel),total=ys+us+vs;
     if(!total||total>UINT32_MAX||ys>INT32_MAX||ys+us>INT32_MAX){slot->error="YUV420 slot input size overflow";return false;}
     Params p{};
     p.width=f.width;p.height=f.height;p.yStride=f.yRow;p.yPixel=f.yPixel;p.uStride=f.uRow;p.uPixel=f.uPixel;p.vStride=f.vRow;p.vPixel=f.vPixel;
@@ -3524,19 +3529,22 @@ jint w,jint h,jint rotation,jfloatArray output,jint tw,jint th,jfloat pad) {
     };
     int cw=(w+1)/2,ch=(h+1)/2;
     if(!y||!u||!v||!fits(yp,yl,yc,w,h,yrs,yps)||!fits(up,ul,uc,cw,ch,urs,ups)||!fits(vp,vl,vc,cw,ch,vrs,vps))return JNI_FALSE;
-    uint64_t total=uint64_t(yl-yp)+uint64_t(ul-up)+uint64_t(vl-vp);
-    if(total>UINT32_MAX)return JNI_FALSE;
+    const uint64_t ys=yuvPlaneByteExtent(w,h,yrs,yps);
+    const uint64_t us=yuvPlaneByteExtent(cw,ch,urs,ups);
+    const uint64_t vs=yuvPlaneByteExtent(cw,ch,vrs,vps);
+    const uint64_t total=ys+us+vs;
+    if(total>UINT32_MAX || ys>INT32_MAX || ys+us>INT32_MAX)return JNI_FALSE;
     std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
     Runtime* r=nullptr;
     { std::lock_guard<std::mutex> runtimeLock(gMutex); r=runtime(); }
     if(!r)return JNI_FALSE;
     std::lock_guard<std::mutex> preprocessLock(r->preprocessMutex);
     Params p{}; p.width=w;p.height=h;p.yStride=yrs;p.yPixel=yps;p.uStride=urs;p.uPixel=ups;p.vStride=vrs;p.vPixel=vps;
-    p.yOffset=0;p.uOffset=yl-yp;p.vOffset=p.uOffset+(ul-up);p.targetWidth=tw;p.targetHeight=th;p.rotation=rotation;p.pad=pad;
+    p.yOffset=0;p.uOffset=static_cast<int32_t>(ys);p.vOffset=static_cast<int32_t>(ys+us);p.targetWidth=tw;p.targetHeight=th;p.rotation=rotation;p.pad=pad;
     letterbox(&p);
     if(!ensureBuffer(r,&r->input,total,0,&r->preprocessError))return JNI_FALSE;
     uint8_t* dst=static_cast<uint8_t*>(r->input.mapped);
-    std::memcpy(dst,y+yp,yl-yp);std::memcpy(dst+p.uOffset,u+up,ul-up);std::memcpy(dst+p.vOffset,v+vp,vl-vp);
+    std::memcpy(dst,y+yp,static_cast<size_t>(ys));std::memcpy(dst+p.uOffset,u+up,static_cast<size_t>(us));std::memcpy(dst+p.vOffset,v+vp,static_cast<size_t>(vs));
     if(!dispatch(r,p,uint32_t(total),output,env,&r->preprocessError))return JNI_FALSE;
     return JNI_TRUE;
 }
