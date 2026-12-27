@@ -693,30 +693,56 @@ class VisDroneDetector(
     }
     private fun formatGmcIterationMetrics(flow: FloatArray): String {
         if (flow.size < 3600) return "enabled=false;reason=flow_buffer_too_small;size=${flow.size}"
-        val counts = IntArray(4)
-        val sums = LongArray(4)
-        val maxima = IntArray(4)
+        val iterationCounts = IntArray(4)
+        val iterationSums = LongArray(4)
+        val iterationMaxima = IntArray(4)
+        val exitCounts = Array(4) { IntArray(5) }
+        val finalDeltaMagnitudes = Array(4) { ArrayList<Float>(128) }
         var pointsWithMetrics = 0
         for (point in 0 until 128) {
             var pointHasMetrics = false
             for (level in 0 until 4) {
-                val value = flow[2000 + point * 4 + level]
-                if (value.isFinite() && value > 0f) {
-                    val iterations = value.toInt().coerceAtLeast(0)
-                    counts[level]++
-                    sums[level] += iterations
-                    maxima[level] = maxOf(maxima[level], iterations)
+                val metricIndex = point * 4 + level
+                val iterations = flow[2000 + metricIndex]
+                val reason = flow[2512 + metricIndex]
+                val finalDelta = flow[3024 + metricIndex]
+                if (iterations.isFinite() && reason.isFinite()) {
+                    val count = iterations.toInt().coerceIn(0, 30)
+                    val exitReason = reason.toInt().coerceIn(0, 4)
+                    iterationCounts[level]++
+                    iterationSums[level] += count
+                    iterationMaxima[level] = maxOf(iterationMaxima[level], count)
+                    exitCounts[level][exitReason]++
                     pointHasMetrics = true
+                    if (finalDelta.isFinite() && finalDelta >= 0f) {
+                        finalDeltaMagnitudes[level].add(finalDelta)
+                    }
                 }
             }
             if (pointHasMetrics) pointsWithMetrics++
         }
         fun average(level: Int): String =
-            if (counts[level] == 0) "na"
-            else "%.2f".format(java.util.Locale.US, sums[level].toDouble() / counts[level])
+            if (iterationCounts[level] == 0) "na"
+            else "%.2f".format(java.util.Locale.US, iterationSums[level].toDouble() / iterationCounts[level])
+        fun percentile(values: List<Float>, fraction: Double): String {
+            if (values.isEmpty()) return "na"
+            val sorted = values.sorted()
+            val index = kotlin.math.ceil(fraction * sorted.size).toInt().coerceIn(1, sorted.size) - 1
+            return "%.4f".format(java.util.Locale.US, sorted[index])
+        }
         return "enabled=true;points=${pointsWithMetrics};" +
             (0..3).joinToString(";") { level ->
-                "level${level}_samples=${counts[level]};level${level}_avg=${average(level)};level${level}_max=${maxima[level]}"
+                val deltas = finalDeltaMagnitudes[level]
+                "level${level}_samples=${iterationCounts[level]};" +
+                    "level${level}_avg=${average(level)};level${level}_max=${iterationMaxima[level]};" +
+                    "level${level}_exit_cap=${exitCounts[level][0]};" +
+                    "level${level}_exit_delta_small=${exitCounts[level][1]};" +
+                    "level${level}_exit_oscillation=${exitCounts[level][2]};" +
+                    "level${level}_exit_outside=${exitCounts[level][3]};" +
+                    "level${level}_exit_low_texture=${exitCounts[level][4]};" +
+                    "level${level}_last_delta_p50=${percentile(deltas, 0.50)};" +
+                    "level${level}_last_delta_p90=${percentile(deltas, 0.90)};" +
+                    "level${level}_last_delta_max=${if (deltas.isEmpty()) "na" else "%.4f".format(java.util.Locale.US, deltas.maxOrNull())}"
             }
     }
 
