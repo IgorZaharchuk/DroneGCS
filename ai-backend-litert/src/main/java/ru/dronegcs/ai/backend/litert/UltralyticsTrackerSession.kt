@@ -161,6 +161,12 @@ class UltralyticsTrackerSession(
     }
 
     @Synchronized
+    fun lastTimingInfo(): String {
+        check(handle != 0L) { "Tracker session is closed" }
+        return UltralyticsTrackerNative.nativeGetLastTimingInfo(handle)
+    }
+
+    @Synchronized
     fun reset() {
         check(handle != 0L) { "Tracker session is closed" }
         UltralyticsTrackerNative.nativeReset(handle)
