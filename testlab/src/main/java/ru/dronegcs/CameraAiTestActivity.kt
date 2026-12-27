@@ -742,6 +742,25 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private fun createAiProcessor() {
         if (frameProcessor != null) return
         cvCadence.reset()
+        if (cameraTimestampSource == "VIDEO_PTS") {
+            if (!VulkanYuvPreprocessor.setGmcLkMode(1)) {
+                detectorReady = false
+                val message = "Video-file LK subgroup experiment unavailable: Vulkan subgroup arithmetic is not supported."
+                statusView.text = message
+                AppFileLogger.log(
+                    this@CameraAiTestActivity,
+                    "ai_start_rejected",
+                    "source=VIDEO_PTS; reason=LK subgroup mode unavailable",
+                    "WARN",
+                )
+                return
+            }
+            AppFileLogger.log(
+                this@CameraAiTestActivity,
+                "gmc_lk_experiment",
+                "source=VIDEO_PTS; mode=subgroup-arithmetic; workgroup=64; early_exit=enabled; iteration_metrics=enabled",
+            )
+        }
         val modelFile = VisDroneModelStore.modelFile(this@CameraAiTestActivity)
         if (!VisDroneModelStore.hasW8a8Model(this@CameraAiTestActivity)) {
             detectorReady = false
