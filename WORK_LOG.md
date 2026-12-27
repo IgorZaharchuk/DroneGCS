@@ -4140,3 +4140,16 @@ Order of work:
 - Stage 1 direct-plane implementation has now been exercised on the Fold 7 with the supplied local file: direct Y/U/V views and deferred decoder release were observed. Full visual/color/stride parity still needs a controlled reference comparison; no end-to-end speedup claim is recorded.
 - Stage 2 remains next: preserve the 128-point GPU-only contract and isolate the LK 30-iteration cost, then examine preprocess queue wait and actual GPU scheduling with the same file/configuration. Change one factor per experiment and retain flow/track quality parity.
 - Keep the 30-minute stability replay as a separate acceptance test. Do not change `main`, merge PR #23, use VDS, add removed diagnostic buttons, or enable CPU GMC fallback.
+
+
+## LK convergence early-exit source check (2026-12-27)
+
+- Inspected branch `feature/video-file-deep-diagnostics`, file `ai-preprocess/src/main/cpp/vulkan_yuv_preprocessor.cpp` (blob `a9f0178d789aced57ad31e35c6568786e49ec9d4`).
+- Native runtime default is explicitly `gmcLkEarlyExit=0` with comment `production: full 30-iteration LK`. The current production configuration therefore has convergence early-exit **disabled**.
+- The LK push-constant structure includes `earlyExitMode`; `runGmcCornerPipeline` copies `r->gmcLkEarlyExit` into that field before dispatch.
+- JNI setter `nativeSetGmcLkEarlyExit(enabled)` exists and updates the runtime flag. It also resets LK mode to shared-tree mode and clears previous GMC pyramid/point state. This reset is important: toggling it invalidates the temporal GMC history and requires normal reselection/reinitialization on subsequent frames.
+- Kotlin wrapper `VulkanYuvPreprocessor.setGmcLkEarlyExit(enabled)` exists in `ai-preprocess/src/main/java/ru/dronegcs/ai/preprocess/VulkanYuvPreprocessor.kt`; however, inspected runtime orchestration files `VisDroneDetector.kt`, `UltralyticsTrackerSession.kt` and `UltralyticsTrackerNative.java` contain no call to it. No evidence was found in those runtime files that early-exit is enabled at startup.
+- The supplied Fold 7 log independently reports `convergenceEarlyExit=0` and all four LK pyramid levels at average/max 30 iterations.
+- Source check confirms the feature is plumbed through the native push constants, but this inspection did not yet verify the shader's exact convergence predicate or prove its numerical behavior. Therefore do not state that early-exit cannot affect tracking accuracy. It can stop LK iterations earlier by design; quality must be checked on the replay.
+- Decision: user wants it enabled by default. Next source change should set the production default to enabled without changing 128 points, LK workgroup (128), pyramid levels, queue topology or GPU-only policy. Preserve the 30-iteration maximum as a hard cap. Verify that enabling early-exit does not unintentionally force a different LK mode beyond the setter's documented reset behavior; preferably make the default change at runtime initialization rather than invoking the setter after GMC history has accumulated. Add/report actual early-exit iteration metrics, build CI, then repeat the same local video replay and compare flow/track continuity.
+- Status: source inspection complete; **no source change made**, no CI run for this request, and no new APK/device test. `main` unchanged; PR #23 remains Draft/unmerged.
