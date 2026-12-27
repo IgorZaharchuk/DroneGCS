@@ -1,6 +1,9 @@
 name: Android CI
 
 on:
+  push:
+    branches:
+      - feature/video-file-deep-diagnostics
   workflow_dispatch:
 permissions:
   contents: read
