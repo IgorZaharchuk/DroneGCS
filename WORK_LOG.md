@@ -4022,3 +4022,9 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Python execution / Colab runtime: NOT tested. The selector's actual selected count, runtime, memory use, prepared-stage restore, and resulting per-source mAP must be measured in Colab. No training or quality improvement is claimed.
 - Important runtime note: the already-running Colab kernel retains its previously loaded code. These notebook changes apply only after reloading/re-executing the updated notebook. The currently running conversion/training session is not modified remotely.
 - CI passed: not run. Physical-device verified: not applicable.
+
+
+### Follow-up — BDD v2 prepared-stage restore safety
+- Fixed the reconnect path so BDD train/validation stages are restored before attempting to locate RAW source folders; this is required because the source archives and extracted RAW tree are intentionally removed after both prepared stages validate.
+- BDD train v2 manifests now carry the explicit selector version. Setup preflight, prepared-stage restore and stage verification reject a train archive with a missing/mismatched selector version. The old v1 train stage is removed only after the v2 archive has passed CRC and manifest checks.
+- Re-fetched the latest notebook and checked that setup preflight, stage writer/reader/verifier and BDD converter agree on the v2 archive/version contract. Colab execution remains untested.
