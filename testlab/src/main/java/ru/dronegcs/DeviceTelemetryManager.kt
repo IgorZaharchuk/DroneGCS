@@ -196,6 +196,15 @@ object DeviceTelemetryManager {
             it.endsWith("_scaling_cur_freq") || it.endsWith("_cpuinfo_cur_freq")
         }.entries.joinToString(",") { "${it.key}=${clean(it.value)}" }
         result += "cpu_freq_khz=${cpuFrequencies.ifBlank { "unavailable" }}"
+        val cpuPolicies = data.filterKeys {
+            it.matches(Regex("policy[0-9]+_(scaling_max_freq|scaling_min_freq|scaling_governor|cpuinfo_max_freq|related_cpus)"))
+        }.entries.joinToString("|") { "${it.key}=${clean(it.value)}" }
+        result += "cpu_policy_limits=${cpuPolicies.ifBlank { "unavailable" }}"
+        result += "cpu_loadavg=${data["proc_loadavg"]?.let(::clean) ?: "unavailable"}"
+        result += "cpu_pressure=${data["proc_pressure_cpu"]?.let(::clean) ?: "unavailable"}"
+        result += "memory_pressure=${data["proc_pressure_memory"]?.let(::clean) ?: "unavailable"}"
+        result += "io_pressure=${data["proc_pressure_io"]?.let(::clean) ?: "unavailable"}"
+        result += "vmstat_snapshot=${data["proc_vmstat"]?.let(::clean) ?: "unavailable"}"
 
         result += "gpu_model=${data["kgsl_gpu_model"]?.let(::clean) ?: "unavailable"}"
         val gpuDirect = data.entries.firstOrNull {
@@ -264,9 +273,15 @@ object DeviceTelemetryManager {
         result += "htp_devfreq=${if (htpFound) "present" else "unavailable"}"
         result += "htp_util_pct=${if (htpUtilFound) "available" else "unavailable"}"
 
-        val zones = data.filterKeys { it.startsWith("thermal_zone") }
-            .entries.joinToString(",") { "${it.key}=${clean(it.value)}" }
+        val zones = data.filterKeys { it.startsWith("thermal_zone") || it.startsWith("cooling_device") }
+            .entries.joinToString("|") { "${it.key}=${clean(it.value)}" }
         result += "thermal_sysfs=${zones.ifBlank { "unavailable" }}"
+        val battery = data.filterKeys { it.startsWith("power_supply_") }
+            .entries.joinToString("|") { "${it.key}=${clean(it.value)}" }
+        result += "power_supply_sysfs=${battery.ifBlank { "unavailable" }}"
+        val throttleCounters = data.filterKeys { it.contains("thermal_") && it.endsWith("_throttle_count") }
+            .entries.joinToString("|") { "${it.key}=${clean(it.value)}" }
+        result += "cpu_thermal_throttle_counters=${throttleCounters.ifBlank { "unavailable" }}"
 
         val memInfo = data["proc_meminfo"].orEmpty()
         val memTotal = Regex("MemTotal:\\s*(\\d+)").find(memInfo)?.groupValues?.getOrNull(1)
