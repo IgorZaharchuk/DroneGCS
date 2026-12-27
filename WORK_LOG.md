@@ -3867,3 +3867,19 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Implemented: yes; source checked to confirm no references to the removed control state or buttons remain.
 - CI passed: pending; no build was started.
 - Physical-device verified: not verified.
+
+
+## Repair Colab training notebook recovery (2026-12-27)
+
+### Implemented
+- Restored the notebook's Python cells as real multiline source; the prior branch version had collapsed each code cell into one line and was not runnable.
+- Added Drive-persisted BDD annotation-index cache and a validated archive of generated training labels/manifests.
+- Added in-process resumable Ultralytics checkpoints approximately every 120 seconds, atomic Drive publication, recovery ZIP validation/rotation, progress metadata, and dataset scan-cache archiving.
+- Updated the notebook instructions to distinguish source dataset ZIPs from actual model checkpoints and explain the recovery/restart behavior.
+- Committed on `feature/colab-training-auto-recovery`; `main` was not changed.
+
+### Validation status
+- Implemented: yes.
+- Notebook JSON re-read from GitHub; 20 cells and 13 code cells present. All code cells are multiline; no flattened one-line code cells remain. Recovery/index/cache markers are present.
+- CI / Colab runtime training: not run. Python-cell execution, GPU training, Drive upload behavior, and resume-from-checkpoint still require a Colab runtime test.
+- Physical-device verified: not applicable.
