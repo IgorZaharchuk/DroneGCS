@@ -3916,3 +3916,10 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Static validation: notebook JSON and cell structure checked after update; source-level checks cover AUTO device selection, CPU resume overrides, AMP disablement and CUDA telemetry guards.
 - CI / Colab execution: not run. The first live Colab test must verify CPU fresh-start, GPU-to-CPU checkpoint resume, optimizer/scaler restoration and Drive checkpoint publication. Do not treat fallback as runtime-verified until that test passes.
 - Physical-device verified: not applicable.
+
+
+### Follow-up validation — AUTO fallback notebook
+- Repaired the notebook cell-source serialization and re-read the committed notebook from GitHub: valid JSON, 20 cells, 13 code cells, all code cells retain multiline source.
+- Confirmed the CPU-safe CUDA telemetry guards and both fresh-start/resume device-selection paths are present.
+- Checked the pinned Ultralytics `v8.4.90` source: `DetectionTrainer` is exported by the detection package; resume permits `device`, `batch` and `workers` overrides. The custom trainer explicitly turns AMP off for CPU resume because AMP is not in that version's resume override allowlist.
+- This is source/API inspection only. No Python cell execution, live CPU training, T4 training, checkpoint migration, or Colab Drive test has been performed.
