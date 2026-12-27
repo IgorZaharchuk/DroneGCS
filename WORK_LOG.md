@@ -4028,3 +4028,10 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Fixed the reconnect path so BDD train/validation stages are restored before attempting to locate RAW source folders; this is required because the source archives and extracted RAW tree are intentionally removed after both prepared stages validate.
 - BDD train v2 manifests now carry the explicit selector version. Setup preflight, prepared-stage restore and stage verification reject a train archive with a missing/mismatched selector version. The old v1 train stage is removed only after the v2 archive has passed CRC and manifest checks.
 - Re-fetched the latest notebook and checked that setup preflight, stage writer/reader/verifier and BDD converter agree on the v2 archive/version contract. Colab execution remains untested.
+
+
+## 2026-12-28 — Repair malformed VisDrone notebook cell source
+- Fixed the notebook serialization bug that concatenated separate VisDrone Python statements into one physical line. The VisDrone cell source had been stored as an array of line strings without newline terminators; normalized it into a single multiline source string with explicit line breaks.
+- Found and repaired the same malformed line-array encoding in the cleanup code cell. Audited all 20 cells: no remaining multi-element source arrays with missing line separators.
+- Re-fetched the committed notebook and verified valid JSON, 20 cells, and the VisDrone function/statement boundaries (`VIS_NAMES`, `VIS_MAP`, `find_vis`, `convert_vis`) are on separate lines.
+- This is a notebook serialization/static check only. No Colab Python execution or training was run; user must reload the updated notebook and rerun the corrected cell.
