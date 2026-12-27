@@ -5,15 +5,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.dronegcs.ai.core.Detection
 import ru.dronegcs.ai.core.NormalizedBox
-import ru.dronegcs.ai.preprocess.Letterbox
-import ru.dronegcs.ai.preprocess.RgbTensor
+import ru.dronegcs.ai.preprocess.LetterboxTransform
 
 class YoloDecoderTest {
-    private val transform = Letterbox().apply(
-        RgbTensor(100, 100, FloatArray(100 * 100 * 3)),
-        100,
-        100,
-    ).transform
+    private val transform = LetterboxTransform.fit(100, 100, 100, 100)
+
+    @Test(expected = IllegalStateException::class)
+    fun productionDecoderRejectsUnsupportedLayoutInsteadOfFallingBackToKotlin() {
+        val output = tensor(intArrayOf(1, 1, 6), FloatArray(6))
+        YoloDecoder(YoloDecoderConfig(classCount = 2)).decode(output, transform)
+    }
 
     @Test
     fun decodesCandidatesFirstYoloV8StyleOutputAndRunsNms() {
@@ -46,6 +47,7 @@ class YoloDecoderTest {
         )
         val profile = YoloDecoder(
             YoloDecoderConfig(
+                allowGenericScoreFallbackForTests = true,
                 classCount = 1,
                 confidenceThreshold = 0.25f,
                 candidateConfidenceThreshold = 0.065f,
@@ -69,6 +71,7 @@ class YoloDecoderTest {
         )
         val profile = YoloDecoder(
             YoloDecoderConfig(
+                allowGenericScoreFallbackForTests = true,
                 classCount = 1,
                 confidenceThreshold = 0.25f,
                 candidateConfidenceThreshold = 0.065f,
@@ -113,6 +116,7 @@ class YoloDecoderTest {
             floatArrayOf(50f, 50f, 20f, 20f, 4f, 3f, -3f),
         )
         val config = YoloDecoderConfig(
+                allowGenericScoreFallbackForTests = true,
             classCount = 2,
             scoreFormat = YoloScoreFormat.OBJECTNESS_AND_CLASS_SCORES,
             scoreActivation = YoloScoreActivation.SIGMOID,
@@ -127,11 +131,7 @@ class YoloDecoderTest {
 
     @Test
     fun normalizedXyxyCoordinatesAreMappedAndPaddingIsIgnored() {
-        val letterbox = Letterbox().apply(
-            RgbTensor(200, 100, FloatArray(200 * 100 * 3)),
-            100,
-            100,
-        ).transform
+        val letterbox = LetterboxTransform.fit(200, 100, 100, 100)
         // Content occupies y=25..75. First candidate is in top padding.
         val output = tensor(
             intArrayOf(1, 2, 6),
@@ -141,6 +141,7 @@ class YoloDecoderTest {
             ),
         )
         val config = YoloDecoderConfig(
+                allowGenericScoreFallbackForTests = true,
             classCount = 2,
             boxFormat = YoloBoxFormat.LEFT_TOP_RIGHT_BOTTOM,
             coordinateUnits = YoloCoordinateUnits.NORMALIZED,
@@ -156,11 +157,7 @@ class YoloDecoderTest {
 
     @Test
     fun decodesNormalizedCenterXywhCoordinatesFromLiteRtYolo11() {
-        val letterbox = Letterbox().apply(
-            RgbTensor(200, 100, FloatArray(200 * 100 * 3)),
-            100,
-            100,
-        ).transform
+        val letterbox = LetterboxTransform.fit(200, 100, 100, 100)
         // YOLO11 LiteRT output uses center-x, center-y, width and height in [0, 1].
         // The 200x100 source is letterboxed into a 100x100 canvas (25px top/bottom).
         val output = tensor(
@@ -168,6 +165,7 @@ class YoloDecoderTest {
             floatArrayOf(0.5f, 0.5f, 0.5f, 0.5f, 0.9f, 0.1f),
         )
         val config = YoloDecoderConfig(
+                allowGenericScoreFallbackForTests = true,
             classCount = 2,
             classNames = listOf("person", "car"),
             boxFormat = YoloBoxFormat.CENTER_XY_WIDTH_HEIGHT,
@@ -200,6 +198,7 @@ class YoloDecoderTest {
         values[18 + 1] = 0.90f // people
         val profile = YoloDecoder(
             YoloDecoderConfig(
+                allowGenericScoreFallbackForTests = true,
                 classCount = 10,
                 classNames = VisDroneLabels.names,
                 confidenceThreshold = 0.25f,
@@ -252,6 +251,7 @@ class YoloDecoderTest {
     private fun decoder(layout: YoloOutputLayout = YoloOutputLayout.CANDIDATES_FIRST) =
         YoloDecoder(
             YoloDecoderConfig(
+                allowGenericScoreFallbackForTests = true,
                 classCount = 2,
                 classNames = listOf("person", "car"),
                 outputLayout = layout,

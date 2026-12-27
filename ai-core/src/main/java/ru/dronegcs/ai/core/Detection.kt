@@ -48,4 +48,6 @@ data class InferenceResult(
     val gmcMotionMagnitudePx: Float = 0f,
     /** YOLO candidates before Rust association; empty when neural inference was skipped. */
     val yoloCandidates: List<Detection> = emptyList(),
+    /** Router-assigned source frame identity; 0 when the frame bypassed the router. */
+    val frameSequenceNumber: Long = 0L,
 )

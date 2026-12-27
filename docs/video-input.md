@@ -11,13 +11,13 @@ At startup the app:
 3. Opens the first matching UVC device.
 4. Requests an MJPEG stream, with a 1920x1080 upper target, NORMAL rendering and raw-frame callbacks.
 5. Waits for real frames. If the camera reports an open error or no frame arrives within seven seconds, it restarts once requesting YUY2/YUYV.
-6. Delivers decoded NV21 frames to the app and displays measured callback FPS and frame dimensions.
+6. Delivers raw packed YUYV frames to the AI pipeline and displays measured callback FPS and frame dimensions.
 
-The requested format and the callback pixel format are different concepts. For example, an MJPEG UVC stream may be decoded by AUSBC into NV21 before the callback. Seeing NV21 in the callback does not mean that the USB transport itself is NV21.
+The requested format and the USB transport format are different concepts. MJPEG is decoded by the capture library for preview; the DroneGCS AI input remains the raw packed YUYV callback.
 
 ## Current limitation: actual negotiated USB format
 
-AUSBC 3.6.0 can internally retry the other UVC transport format when setting the requested preview format fails. Its public preview callback reports the decoded pixel format (NV21), but the public API does not expose which USB transport format was ultimately selected after this internal fallback.
+AUSBC 3.6.0 can internally retry the other UVC transport format when setting the requested preview format fails. Its public preview callback does not reliably expose the final USB transport format selected after this internal fallback. The AI path therefore uses the separately captured raw YUYV callback and does not route preview-decoded buffers into AI.
 
 For that reason the app must not persist or report the initially requested MJPEG/YUY2 mode as the confirmed negotiated mode. The current UI reports received frame format and dimensions; the transport format remains unconfirmed.
 

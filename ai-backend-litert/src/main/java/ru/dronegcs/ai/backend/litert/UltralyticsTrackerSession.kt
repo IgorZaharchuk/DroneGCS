@@ -31,6 +31,7 @@ class UltralyticsTrackerSession(
 ) : Closeable {
     private val sourceClassHistory = TrackClassHistory()
     private var lastPtsNs: Long? = null
+    private var lastSequenceNumber: Long? = null
     private var handle: Long = UltralyticsTrackerNative.nativeCreate(confidenceThreshold).also {
         check(it != 0L) { "Native Ultralytics tracker creation failed" }
     }
@@ -46,9 +47,16 @@ class UltralyticsTrackerSession(
         gmcFlowRows: FloatArray,
         /** Maps each source class ID to its canonical association group without mutating detections. */
         classGroupIds: List<Int>? = null,
+        sequenceNumber: Long = 0L,
     ): List<NativeTrackedDetection> {
         check(handle != 0L) { "Tracker session is closed" }
         require(frameWidth > 0 && frameHeight > 0)
+        require(sequenceNumber >= 0L) { "Frame sequence number must be non-negative" }
+        if (sequenceNumber > 0L && lastSequenceNumber != null) {
+            check(sequenceNumber > lastSequenceNumber!!) {
+                "Tracker received non-increasing frame sequence: $sequenceNumber after $lastSequenceNumber"
+            }
+        }
         if (lastPtsNs != null && ptsNs <= lastPtsNs!!) {
             // The native tracker starts a new epoch on non-increasing source PTS.
             sourceClassHistory.clear()
@@ -88,10 +96,11 @@ class UltralyticsTrackerSession(
         val outputRows = FloatArray(maxOf(detections.size, 100) * 7)
         val outputIds = LongArray(maxOf(detections.size, 100))
         val count = UltralyticsTrackerNative.nativeUpdate(
-            handle, ptsNs, frameWidth, frameHeight, rows, recoveryRows, features, gmcFlowRows, outputRows, outputIds,
+            handle, ptsNs, sequenceNumber, frameWidth, frameHeight, rows, recoveryRows, features, gmcFlowRows, outputRows, outputIds,
         )
         check(count >= 0) { "Native Ultralytics tracker update failed" }
         lastPtsNs = ptsNs
+        if (sequenceNumber > 0L) lastSequenceNumber = sequenceNumber
         return List(count) { index ->
             val base = index * 7
             val detectionIndex = outputRows[base].toInt()
@@ -154,6 +163,7 @@ class UltralyticsTrackerSession(
         UltralyticsTrackerNative.nativeReset(handle)
         sourceClassHistory.clear()
         lastPtsNs = null
+        lastSequenceNumber = null
     }
 
     @Synchronized
@@ -163,6 +173,7 @@ class UltralyticsTrackerSession(
             handle = 0L
             sourceClassHistory.clear()
             lastPtsNs = null
+            lastSequenceNumber = null
             UltralyticsTrackerNative.nativeDestroy(current)
         }
     }

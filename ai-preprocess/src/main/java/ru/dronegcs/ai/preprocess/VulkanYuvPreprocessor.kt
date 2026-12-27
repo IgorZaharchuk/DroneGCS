@@ -1,14 +1,104 @@
 package ru.dronegcs.ai.preprocess
 
+import android.view.Surface
 import java.nio.ByteBuffer
 
 /**
- * Vulkan compute preprocessing for Camera2 YUV_420_888 and UVC NV21.
+ * Vulkan compute preprocessing for CameraX/MediaCodec YUV_420_888 and packed UVC YUYV.
  * Input upload, dispatch, synchronization and CHW tensor readback are included
  * in each call. Native buffers, descriptor sets and pipeline are persistent.
  */
 object VulkanYuvPreprocessor {
     fun deviceInfo(): String = if (NativeYuvPreprocessor.available) nativeInfo() else "Native preprocessing library unavailable"
+    /** Must be called by Test Lab before the first Vulkan runtime/Surface is created. */
+    fun requestSynchronizationValidation(): String = if (NativeYuvPreprocessor.available) nativeRequestSynchronizationValidation() else "UNAVAILABLE | Native preprocessing library unavailable"
+
+    fun validationReport(): String = if (NativeYuvPreprocessor.available) nativeValidationReport() else "UNAVAILABLE | Native preprocessing library unavailable"
+
+    /**
+     * Attach the current Android Surface to the production Vulkan device.
+     * This creates/refreshes its swapchain; presentYuv420Frame/presentYuyvFrame submit source video.
+     */
+    fun attachPresentationSurface(surface: Surface, width: Int, height: Int): String =
+        if (NativeYuvPreprocessor.available) {
+            nativeAttachPresentationSurface(surface, width, height)
+        } else {
+            "UNAVAILABLE | Native Vulkan runtime unavailable"
+        }
+
+    fun detachPresentationSurface() {
+        if (NativeYuvPreprocessor.available) nativeDetachPresentationSurface()
+    }
+
+    /**
+     * Uploads YUV_420_888 planes into the bounded native storage buffer and draws
+     * the frame through the production Vulkan swapchain. Plane positions/limits
+     * are explicit because JNI direct-buffer addresses point at buffer base.
+     */
+    fun presentYuv420Frame(
+        yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
+        uBuffer: ByteBuffer, uPosition: Int, uLimit: Int, uRowStride: Int, uPixelStride: Int,
+        vBuffer: ByteBuffer, vPosition: Int, vLimit: Int, vRowStride: Int, vPixelStride: Int,
+        width: Int, height: Int, rotationDegrees: Int = 0, colorStandard: Int = 0, fullRange: Boolean = false,
+    ): String = if (NativeYuvPreprocessor.available &&
+        yBuffer.isDirect && uBuffer.isDirect && vBuffer.isDirect) {
+        nativePresentYuv420Frame(
+            yBuffer,yPosition,yLimit,yRowStride,yPixelStride,
+            uBuffer,uPosition,uLimit,uRowStride,uPixelStride,
+            vBuffer,vPosition,vLimit,vRowStride,vPixelStride,
+            width,height,rotationDegrees,colorStandard,if (fullRange) 1 else 0,
+        )
+    } else "UNAVAILABLE | Vulkan runtime or direct YUV420 buffers unavailable"
+
+    /**
+     * Copies a callback-scoped UVC frame into a bounded native-owned frame slot.
+     * The returned direct buffer remains valid until releaseUvcYuyvFrame().
+     * The copy is a native memcpy; Kotlin never copies the frame payload.
+     */
+    fun acquireUvcYuyvFrame(source: ByteBuffer, sourceOffset: Int, byteCount: Int): ByteBuffer? =
+        if (NativeYuvPreprocessor.available && source.isDirect && sourceOffset >= 0 && byteCount > 0) {
+            nativeAcquireUvcYuyvFrame(source, sourceOffset, byteCount)
+        } else null
+
+    fun releaseUvcYuyvFrame(frame: ByteBuffer): Boolean =
+        NativeYuvPreprocessor.available && frame.isDirect && nativeReleaseUvcYuyvFrame(frame)
+
+    private external fun nativeAcquireUvcYuyvFrame(
+        source: ByteBuffer, sourceOffset: Int, byteCount: Int,
+    ): ByteBuffer?
+
+    private external fun nativeReleaseUvcYuyvFrame(frame: ByteBuffer): Boolean
+
+    /** Uploads packed Y0-U-Y1-V bytes and draws the frame through the same Vulkan path. */
+    fun presentYuyvFrame(
+        input: ByteBuffer, position: Int, limit: Int, rowStride: Int,
+        width: Int, height: Int, rotationDegrees: Int = 0, colorStandard: Int = 0, fullRange: Boolean = false,
+    ): String = if (NativeYuvPreprocessor.available && input.isDirect) {
+        nativePresentYuyvFrame(
+            input,position,limit,rowStride,width,height,rotationDegrees,colorStandard,if (fullRange) 1 else 0,
+        )
+    } else "UNAVAILABLE | Vulkan runtime or direct YUYV buffer unavailable"
+
+    private external fun nativePresentYuv420Frame(
+        yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
+        uBuffer: ByteBuffer, uPosition: Int, uLimit: Int, uRowStride: Int, uPixelStride: Int,
+        vBuffer: ByteBuffer, vPosition: Int, vLimit: Int, vRowStride: Int, vPixelStride: Int,
+        width: Int, height: Int, rotationDegrees: Int, colorStandard: Int, fullRange: Int,
+    ): String
+
+    private external fun nativePresentYuyvFrame(
+        input: ByteBuffer, position: Int, limit: Int, rowStride: Int,
+        width: Int, height: Int, rotationDegrees: Int, colorStandard: Int, fullRange: Int,
+    ): String
+
+    /** Exercises the production acquire -> clear-render -> submit -> present path. */
+    fun presentClearFrame(): String =
+        if (NativeYuvPreprocessor.available) nativePresentClearFrame()
+        else "UNAVAILABLE | Native Vulkan runtime unavailable"
+
+    private external fun nativeAttachPresentationSurface(surface: Surface, width: Int, height: Int): String
+    private external fun nativeDetachPresentationSurface()
+    private external fun nativePresentClearFrame(): String
 
     fun managedTensorBufferInferenceInfo(
         modelPath: String,
@@ -22,42 +112,8 @@ object VulkanYuvPreprocessor {
     }
 
 
-    fun managedYuv420BufferInferenceInfo(
-        modelPath:String,nativeLibraryDir:String,inputSize:Int,inputBufferType:String,
-        yBuffer:ByteBuffer,yPosition:Int,yLimit:Int,yRowStride:Int,yPixelStride:Int,
-        uBuffer:ByteBuffer,uPosition:Int,uLimit:Int,uRowStride:Int,uPixelStride:Int,
-        vBuffer:ByteBuffer,vPosition:Int,vLimit:Int,vRowStride:Int,vPixelStride:Int,
-        width:Int,height:Int,rotationDegrees:Int,padValue:Float,
-    ):String=if(NativeYuvPreprocessor.available) nativeManagedYuv420BufferInferenceInfo(
-        modelPath,nativeLibraryDir,inputSize,inputBufferType,yBuffer,yPosition,yLimit,yRowStride,yPixelStride,
-        uBuffer,uPosition,uLimit,uRowStride,uPixelStride,vBuffer,vPosition,vLimit,vRowStride,vPixelStride,
-        width,height,rotationDegrees,padValue) else "Native preprocessing library unavailable"
-
     val available: Boolean
         get() = deviceInfo().startsWith("READY | ")
-
-    /**
-     * Converts a YUV_420_888 frame to tightly packed NV21 using the persistent Vulkan compute path.
-     * Plane positions/limits and row/pixel strides are honored; output must be a direct buffer.
-     */
-    fun convertYuv420ToNv21(
-        yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
-        uBuffer: ByteBuffer, uPosition: Int, uLimit: Int, uRowStride: Int, uPixelStride: Int,
-        vBuffer: ByteBuffer, vPosition: Int, vLimit: Int, vRowStride: Int, vPixelStride: Int,
-        width: Int, height: Int, output: ByteBuffer,
-    ): Boolean = NativeYuvPreprocessor.available && nativeConvertYuv420ToNv21(
-        yBuffer, yPosition, yLimit, yRowStride, yPixelStride,
-        uBuffer, uPosition, uLimit, uRowStride, uPixelStride,
-        vBuffer, vPosition, vLimit, vRowStride, vPixelStride,
-        width, height, output,
-    )
-
-    private external fun nativeConvertYuv420ToNv21(
-        yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
-        uBuffer: ByteBuffer, uPosition: Int, uLimit: Int, uRowStride: Int, uPixelStride: Int,
-        vBuffer: ByteBuffer, vPosition: Int, vLimit: Int, vRowStride: Int, vPixelStride: Int,
-        width: Int, height: Int, output: ByteBuffer,
-    ): Boolean
 
     fun processYuv420(
         yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
@@ -70,25 +126,6 @@ object VulkanYuvPreprocessor {
         uBuffer,uPosition,uLimit,uRowStride,uPixelStride,
         vBuffer,vPosition,vLimit,vRowStride,vPixelStride,
         width,height,rotationDegrees,output,targetWidth,targetHeight,padValue,
-    )
-
-    fun processNv21(
-        input: ByteArray, inputOffset: Int, inputLimit: Int, rowStride: Int,
-        width: Int, height: Int, rotationDegrees: Int,
-        output: FloatArray, targetWidth: Int, targetHeight: Int, padValue: Float,
-    ): Boolean = nativeProcessNv21(
-        input,inputOffset,inputLimit,rowStride,width,height,rotationDegrees,
-        output,targetWidth,targetHeight,padValue,
-    )
-
-    /** Direct-buffer NV21 path; avoids staging through a heap ByteArray. */
-    fun processNv21Direct(
-        input: ByteBuffer, inputOffset: Int, inputLimit: Int, rowStride: Int,
-        width: Int, height: Int, rotationDegrees: Int,
-        output: FloatArray, targetWidth: Int, targetHeight: Int, padValue: Float,
-    ): Boolean = input.isDirect && nativeProcessNv21Direct(
-        input,inputOffset,inputLimit,rowStride,width,height,rotationDegrees,
-        output,targetWidth,targetHeight,padValue,
     )
 
     fun resetGmcHistory() { if (NativeYuvPreprocessor.available) nativeResetGmcHistory() }
@@ -168,12 +205,6 @@ object VulkanYuvPreprocessor {
         width: Int, height: Int, flowOutput: FloatArray,
     ): Int
 
-    private external fun nativeProcessNv21Direct(
-        input: ByteBuffer, inputOffset: Int, inputLimit: Int, rowStride: Int,
-        width: Int, height: Int, rotationDegrees: Int,
-        output: FloatArray, targetWidth: Int, targetHeight: Int, padValue: Float,
-    ): Boolean
-
     @Synchronized
     fun shutdown() = nativeShutdown()
 
@@ -210,24 +241,6 @@ object VulkanYuvPreprocessor {
         nativeLibraryDir: String,
         inputSize: Int,
     ): String
-
-    /**
-     * Initializes and retains one Qualcomm HTP model plus input/output TensorBuffers.
-     * Must be called off the UI thread before reduced-copy frame processing.
-     */
-    fun initializeReducedCopyHtpSession(
-        modelPath: String,
-        nativeLibraryDir: String,
-        inputSize: Int = 960,
-        vtcmSizeMb: Int = 0,
-    ): String {
-        require(vtcmSizeMb == -1 || vtcmSizeMb == 0 || vtcmSizeMb == 8) { "Supported VTCM profiles are MAX, default or 8 MiB" }
-        return if (NativeYuvPreprocessor.available) {
-            nativeInitReducedCopyHtpSession(modelPath, nativeLibraryDir, inputSize, vtcmSizeMb)
-        } else {
-            "UNSUPPORTED | Native preprocessing library unavailable"
-        }
-    }
 
     /**
      * Initializes a persistent NPU-only HTP session with an explicitly allocated FastRPC input.
@@ -276,26 +289,6 @@ object VulkanYuvPreprocessor {
     fun sampleP3Features(points: FloatArray, features: FloatArray): String =
         nativeSampleP3Features(points, features)
 
-    /**
-     * NV21 direct buffer -> Vulkan CHW FP32 -> one memcpy into persistent HTP shared input
-     * -> HTP inference -> output tensor. The returned string contains native stage timings.
-     */
-    fun runReducedCopyNv21Htp(
-        input: ByteBuffer,
-        inputOffset: Int,
-        inputLimit: Int,
-        rowStride: Int,
-        width: Int,
-        height: Int,
-        rotationDegrees: Int,
-        outputSize: Int,
-        output: FloatArray,
-        padValue: Float = 114f / 255f,
-    ): String = nativeRunReducedCopyNv21Htp(
-        input, inputOffset, inputLimit, rowStride, width, height,
-        rotationDegrees, outputSize, padValue, output,
-    )
-
     /** Packed UVC YUYV -> Vulkan CHW FP32 -> one FastRPC HTP input copy. */
     fun runReducedCopyYuyvHtp(
         input: ByteBuffer, inputOffset: Int, inputLimit: Int, rowStride: Int,
@@ -314,7 +307,7 @@ object VulkanYuvPreprocessor {
         vBuffer: ByteBuffer, vPosition: Int, vLimit: Int, vRowStride: Int, vPixelStride: Int,
         width: Int, height: Int, rotationDegrees: Int, outputSize: Int, output: FloatArray,
         padValue: Float = 114f / 255f,
-    ): String = if (listOf(yBuffer, uBuffer, vBuffer).all { it.isDirect }) {
+    ): String = if (yBuffer.isDirect && uBuffer.isDirect && vBuffer.isDirect) {
         nativeRunReducedCopyYuv420Htp(
             yBuffer,yPosition,yLimit,yRowStride,yPixelStride,
             uBuffer,uPosition,uLimit,uRowStride,uPixelStride,
@@ -322,10 +315,6 @@ object VulkanYuvPreprocessor {
             width,height,rotationDegrees,outputSize,padValue,output,
         )
     } else "FAIL | YUV420 planes must be direct ByteBuffers"
-
-    private external fun nativeInitReducedCopyHtpSession(
-        modelPath: String, nativeLibraryDir: String, inputSize: Int, vtcmSizeMb: Int,
-    ): String
 
     private external fun nativeInitFastRpcReducedCopyHtpSession(
         modelPath: String, nativeLibraryDir: String, inputSize: Int, vtcmSizeMb: Int,
@@ -335,14 +324,68 @@ object VulkanYuvPreprocessor {
         modelPath: String, nativeLibraryDir: String, inputSize: Int, vtcmSizeMb: Int,
     ): String
 
-    private external fun nativeSampleP3Features(
-        points: FloatArray, features: FloatArray,
-    ): String
-
-    private external fun nativeRunReducedCopyNv21Htp(
+    /** Prepares one frame into a bounded Vulkan slot; null means both slots are currently owned. */
+    fun prepareReducedCopyYuyvHtp(
         input: ByteBuffer, inputOffset: Int, inputLimit: Int, rowStride: Int,
         width: Int, height: Int, rotationDegrees: Int, inputSize: Int,
-        padValue: Float, output: FloatArray,
+        timestampNs: Long, sequenceNumber: Long, padValue: Float = 114f / 255f,
+    ): Long? {
+        require(input.isDirect) { "YUYV input must be a direct ByteBuffer" }
+        val status = nativePrepareReducedCopyYuyvHtp(input,inputOffset,inputLimit,rowStride,width,height,
+            rotationDegrees,inputSize,padValue,timestampNs,sequenceNumber)
+        return parsePreparedSlotStatus(status)
+    }
+
+    fun prepareReducedCopyYuv420Htp(
+        yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
+        uBuffer: ByteBuffer, uPosition: Int, uLimit: Int, uRowStride: Int, uPixelStride: Int,
+        vBuffer: ByteBuffer, vPosition: Int, vLimit: Int, vRowStride: Int, vPixelStride: Int,
+        width: Int, height: Int, rotationDegrees: Int, inputSize: Int,
+        timestampNs: Long, sequenceNumber: Long, padValue: Float = 114f / 255f,
+    ): Long? {
+        require(yBuffer.isDirect && uBuffer.isDirect && vBuffer.isDirect) { "YUV420 planes must be direct ByteBuffers" }
+        val status = nativePrepareReducedCopyYuv420Htp(
+            yBuffer,yPosition,yLimit,yRowStride,yPixelStride,
+            uBuffer,uPosition,uLimit,uRowStride,uPixelStride,
+            vBuffer,vPosition,vLimit,vRowStride,vPixelStride,
+            width,height,rotationDegrees,inputSize,padValue,timestampNs,sequenceNumber,
+        )
+        return parsePreparedSlotStatus(status)
+    }
+
+    private fun parsePreparedSlotStatus(status: String): Long? = when {
+        status.startsWith("NO_SLOT | ") -> null
+        status.startsWith("READY | token=") -> status.substringAfter("READY | token=").toLong()
+        else -> error(status)
+    }
+
+    /** Consumes a READY slot, copies its tensor once to FastRPC, frees the slot, then runs HTP. */
+    fun runPreparedReducedCopyHtp(token: Long, timestampNs: Long, sequenceNumber: Long, output: FloatArray): String =
+        nativeRunPreparedReducedCopyHtp(token,timestampNs,sequenceNumber,output)
+
+    fun releasePreparedPreprocessSlot(token: Long): Boolean =
+        NativeYuvPreprocessor.available && nativeReleasePreparedPreprocessSlot(token)
+    private external fun nativePrepareReducedCopyYuyvHtp(
+        input: ByteBuffer, inputOffset: Int, inputLimit: Int, rowStride: Int,
+        width: Int, height: Int, rotationDegrees: Int, inputSize: Int, padValue: Float,
+        timestampNs: Long, sequenceNumber: Long,
+    ): String
+
+    private external fun nativePrepareReducedCopyYuv420Htp(
+        yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
+        uBuffer: ByteBuffer, uPosition: Int, uLimit: Int, uRowStride: Int, uPixelStride: Int,
+        vBuffer: ByteBuffer, vPosition: Int, vLimit: Int, vRowStride: Int, vPixelStride: Int,
+        width: Int, height: Int, rotationDegrees: Int, inputSize: Int, padValue: Float,
+        timestampNs: Long, sequenceNumber: Long,
+    ): String
+
+    private external fun nativeRunPreparedReducedCopyHtp(
+        token: Long, timestampNs: Long, sequenceNumber: Long, output: FloatArray,
+    ): String
+
+    private external fun nativeReleasePreparedPreprocessSlot(token: Long): Boolean
+    private external fun nativeSampleP3Features(
+        points: FloatArray, features: FloatArray,
     ): String
 
     private external fun nativeRunReducedCopyYuyvHtp(
@@ -359,6 +402,8 @@ object VulkanYuvPreprocessor {
         padValue: Float, output: FloatArray,
     ): String
 
+    private external fun nativeRequestSynchronizationValidation(): String
+    private external fun nativeValidationReport(): String
     private external fun nativeInfo(): String
     private external fun nativeManagedTensorBufferInferenceInfo(
         modelPath: String, nativeLibraryDir: String, inputSize: Int, inputTensor: FloatArray,
@@ -370,20 +415,17 @@ object VulkanYuvPreprocessor {
         uBuffer:ByteBuffer,uPosition:Int,uLimit:Int,uRowStride:Int,uPixelStride:Int,
         vBuffer:ByteBuffer,vPosition:Int,vLimit:Int,vRowStride:Int,vPixelStride:Int,
         width:Int,height:Int,rotationDegrees:Int,padValue:Float,
-    ):String=if(NativeYuvPreprocessor.available) nativeManagedVulkanYuv420BufferInferenceInfo(
-        modelPath,nativeLibraryDir,inputSize,route,inputBufferType,yBuffer,yPosition,yLimit,yRowStride,yPixelStride,
-        uBuffer,uPosition,uLimit,uRowStride,uPixelStride,vBuffer,vPosition,vLimit,vRowStride,vPixelStride,
-        width,height,rotationDegrees,padValue) else "Native preprocessing library unavailable"
+    ):String {
+        require(route == 1) { "Only the Vulkan-to-FastRPC single-copy route is supported" }
+        return if (NativeYuvPreprocessor.available) nativeManagedVulkanYuv420BufferInferenceInfo(
+            modelPath,nativeLibraryDir,inputSize,route,inputBufferType,yBuffer,yPosition,yLimit,yRowStride,yPixelStride,
+            uBuffer,uPosition,uLimit,uRowStride,uPixelStride,vBuffer,vPosition,vLimit,vRowStride,vPixelStride,
+            width,height,rotationDegrees,padValue
+        ) else "Native preprocessing library unavailable"
+    }
 
     private external fun nativeManagedVulkanYuv420BufferInferenceInfo(
         modelPath:String,nativeLibraryDir:String,inputSize:Int,route:Int,inputBufferType:String,
-        yBuffer:ByteBuffer,yPosition:Int,yLimit:Int,yRowStride:Int,yPixelStride:Int,
-        uBuffer:ByteBuffer,uPosition:Int,uLimit:Int,uRowStride:Int,uPixelStride:Int,
-        vBuffer:ByteBuffer,vPosition:Int,vLimit:Int,vRowStride:Int,vPixelStride:Int,
-        width:Int,height:Int,rotationDegrees:Int,padValue:Float,
-    ):String
-    private external fun nativeManagedYuv420BufferInferenceInfo(
-        modelPath:String,nativeLibraryDir:String,inputSize:Int,inputBufferType:String,
         yBuffer:ByteBuffer,yPosition:Int,yLimit:Int,yRowStride:Int,yPixelStride:Int,
         uBuffer:ByteBuffer,uPosition:Int,uLimit:Int,uRowStride:Int,uPixelStride:Int,
         vBuffer:ByteBuffer,vPosition:Int,vLimit:Int,vRowStride:Int,vPixelStride:Int,
@@ -393,11 +435,6 @@ object VulkanYuvPreprocessor {
         yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
         uBuffer: ByteBuffer, uPosition: Int, uLimit: Int, uRowStride: Int, uPixelStride: Int,
         vBuffer: ByteBuffer, vPosition: Int, vLimit: Int, vRowStride: Int, vPixelStride: Int,
-        width: Int, height: Int, rotationDegrees: Int,
-        output: FloatArray, targetWidth: Int, targetHeight: Int, padValue: Float,
-    ): Boolean
-    private external fun nativeProcessNv21(
-        input: ByteArray, inputOffset: Int, inputLimit: Int, rowStride: Int,
         width: Int, height: Int, rotationDegrees: Int,
         output: FloatArray, targetWidth: Int, targetHeight: Int, padValue: Float,
     ): Boolean

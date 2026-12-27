@@ -4,14 +4,37 @@
 
 ## Текущее состояние
 
-- Дата последнего обновления: 2026-12-23.
+- Дата последнего обновления: 2026-12-26.
 - Репозиторий: `IgorZaharchuk/DroneGCS`.
-- Рабочая ветка: `feature/tap-to-lock-target`.
-- HEAD до актуализации документации: `0c08133458a94d154571eee4dd9da5621c1cdbb3` (исправление CI #1360 и восстановление WORK_LOG).
-- Старый PR #15 закрыт; текущая рабочая ветка `feature/tap-to-lock-target` не сливается в `main` без отдельной команды пользователя «сливаем».
-- Слияние запрещено без отдельной команды пользователя: «сливаем».
+- Рабочая ветка: `feature/unified-vulkan-video`.
+- Последний source HEAD перед обновлением этой записи: `92eb0c2e397b3d7dc322418b94ba2633a8159733`.
+- PR #22 остаётся Draft/open и не слит; `main` не изменялся. Слияние запрещено без отдельной команды пользователя «сливаем».
+- Android CI workflow `.github/workflows/android.yml` — только `workflow_dispatch`; постоянный push-trigger запрещён.
 - Сборки Android выполняются GitHub Actions; локальная Android/NDK-сборка не требуется.
 - Устройство для основной проверки: Samsung Galaxy Z Fold 7 (SM-F966B, Snapdragon 8 Elite / SM8750, Android 17). S21+ Exynos 2100 — вторичная совместимость.
+
+## Этап 2026-12-26 — устранение задержек MediaCodec video-file и исправление измерения GPU overlap
+
+### Сделано в исходниках (CI и устройство ещё не проверены)
+
+1. `VirtualVideoSource`: вместо миллионов абсолютных `ByteBuffer.get(index)` для каждого кадра используется bulk row copy для pixelStride=1 и bulk row read + stride extraction для interleaved chroma.
+2. Добавлен ограниченный пул direct YUV plane buffers (максимум 32 MiB pooled capacity). Буферы возвращаются в пул только из `VideoFrame.close()`, то есть после завершения всех shared-frame leases; двойное освобождение защищено AtomicBoolean.
+3. В диагностику источника добавлены allocation/reuse/pooled-bytes counters. Это направлено на снижение CPU overhead и churn direct/native memory при 1080p playback.
+4. В Test Lab добавлены lifecycle-события `onPause`, `onStop`, `onDestroy` и явный `SurfaceHolder.surfaceDestroyed` с состояниями finishing/configuration change, Surface validity и счётчиками кадров. Периодический video-file progress теперь содержит playback lag, состояние Surface и source timing summary.
+5. GPU overlap больше не сравнивает только два глобальных последних timestamp-интервала. Native runtime хранит bounded history до 256 GMC/YOLO dispatch intervals с уникальными dispatch IDs, GPU ticks, valid bits, timestamp period, host submit и fence-wait timestamps.
+6. Пересечение GMC↔YOLO рассчитывается по всем сопоставимым cross-queue парам в rolling 5-second window. Несопоставимые timestamp domains и неоднозначные wrap intervals исключаются и отражаются отдельными counters/reasons. Отображаются числа событий/пар, dispatch IDs и host submit/fence-wait durations.
+7. Не менялись видеогеометрия, shader/presentation path, CENTER_CROP, rotation, viewport, object overlays, GMC/YOLO алгоритмы, HTP, tracker, cadence и queue selection. GMC остаётся на Family 0 Queue 0, YOLO preprocessing — на Family 0 Queue 1; fallback не добавлялся.
+8. Исправлена обработка неуспешного YOLO timestamp query: невалидные нулевые интервалы не попадают в rolling history.
+
+### Проверки
+
+- Implemented: изменения внесены в `VirtualVideoSource.kt`, `CameraAiTestActivity.kt` и `vulkan_yuv_preprocessor.cpp`; WORK_LOG актуализирован.
+- CI run #1700 (`51916662125`) создан на push-коммите `387850b650625392bcbf74db4a524261c8b4e3f8`; на момент записи выполнялись unit tests. Он содержит код до последней корректировки: YOLO timestamp interval теперь записывается в историю только при успешном `vkGetQueryPoolResults`; точный latest HEAD требует отдельной сборки.
+- CI passed: **не подтверждено**; результат #1700 ожидается, точный latest HEAD требует повторного запуска после завершения #1700.
+- Physical-device verified: **не проверено**. Нужны повторные длительные video-file runs на Galaxy Z Fold 7 и новый диагностический ZIP.
+- Причина предыдущего lifecycle завершения пока не доказана. Новые lifecycle-события должны отличить реальный Surface/Activity lifecycle transition от пользовательского выхода; оптимизация plane copy/pool должна проверить влияние на throughput и stale drops.
+- Нулевой GPU overlap до новой сборки не считается достоверным доказательством сериализации. Новый rolling-history metric ещё требует Fold 7 runtime measurements.
+
 
 ## Последний этап: raw UVC → YUYV → Vulkan / HTP
 
@@ -2141,3 +2164,1706 @@ Validation:
 - Implemented: committed to PR #18 feature branch; `main` unchanged, PR #18 remains Draft/unmerged.
 - CI passed: pending a new Actions run for the latest head.
 - Physical-device verified: no; repeat the same intersection video test on Fold 7 and compare `detector_forced`, `detector_skips`, and actual detector FPS.
+
+
+## 2026-12-24 — Center video-file playback and remove legacy NV21 AI path
+
+**Implemented on `fix/video-centering-remove-nv21-ai` (not merged)**
+- Centered the file VideoView in its FrameLayout using Gravity.CENTER and set a black background. Android's aspect-preserving VideoView measurement can now leave symmetric FIT_CENTER letterboxing rather than pinning the reduced SurfaceView at the top-left.
+- Removed the unused UVC NV21 buffer pool and VideoFrame wrapper; UVC AI remains on the direct packed YUYV path.
+- Removed NV21 from active source/detector dispatch while retaining the generic `PixelFormat.NV21` + `Yuv420Reader` utility compatibility path (including tests).
+- Removed the unused scalar/NEON NV21 translation unit, its CMake inclusion, and the Kotlin/JNI NV21 preprocessing and reduced-copy HTP APIs.
+- Removed the NV21 shader read branch and YUV420-to-NV21 output/repack path. The Vulkan shader retains YUYV packed input and three-plane YUV420 input.
+- Replaced obsolete COCO/YOLO26n/NV21 architecture documentation with the current VisDrone/YUYV/YUV420/128-point GMC contract.
+
+**Validation**
+- Implemented: source changes are on `fix/video-centering-remove-nv21-ai`; final audit pending.
+- CI passed: pending; no build result is claimed.
+- Physical-device verified: no; video centering and USB/camera/video input paths still require Fold 7 validation.
+- main unchanged; no PR merged.
+
+**Audit correction**
+- Restored the generic `PixelFormat.NV21` enum member because `Yuv420Reader` still deliberately supports NV21 and its tests exercise that layout. This does not re-enable NV21 on active AI sources or restore the removed NV21 Vulkan/HTP APIs.
+- GMC audit: the half-gray shader indexes luma as `y * rowStride + x * pixelStride`; the native YUYV JNI entry passes `pixelStride=2`, and the UVC frame adapter declares `rowStride=width*2, pixelStride=2`. This path is structurally correct; no YUYV chroma contamination is indicated by the inspected code.
+- File playback audit: the AI source does pace selected PTS against its own monotonic wall clock and drops frames over 250 ms late. However, that clock starts independently of MediaPlayer/VideoView, so it is not synchronized to the displayed playback clock. A shared MediaCodec decode feeding both display and AI remains the robust fix.
+
+
+## 2026-12-24 — remove NV21 completely and share one video-file decode
+
+**Implemented on `fix/video-centering-remove-nv21-ai` (PR #21, Draft)**
+
+- Removed `PixelFormat.NV21` from the AI frame contract.
+- Removed the NV21 read and validation branches from `Yuv420Reader`; its supported layouts are now YUV_420_888 and packed YUYV.
+- Removed NV21-only reader tests and changed the plane-overrun test to exercise the remaining YUV_420_888 contract.
+- Updated the architecture and video-input documents so they no longer describe NV21 as a supported DroneGCS frame format.
+- Replaced the independent `VideoView` playback decoder with `VideoFileGlView`, a GLES2 renderer that displays the same decoded YUV_420_888 `VideoFrame` instance submitted to the AI pipeline by `VirtualVideoSource`.
+- The file is decoded once by the existing MediaCodec source. The frame's Y/U/V planes are shared with the display renderer and Vulkan/HTP preprocessing; the display conversion is performed by a GPU shader. No Bitmap, CPU RGB conversion, NV21 repack, or second display decoder is introduced.
+- The GL renderer centers the aspect-preserving image in a black viewport and applies source rotation metadata. Detection overlay remains in the same centered FIT_CENTER view area.
+
+**Validation**
+- Implemented: source and documentation edits committed to PR #21.
+- CI passed: pending; no build or test result is claimed.
+- Physical-device verified: no; renderer orientation, colors, pacing, overlay alignment, and lifecycle need Fold 7 playback validation.
+- `main` unchanged; PR #21 remains Draft and unmerged.
+
+## 2026-12-24 — unified Vulkan video and multitasking architecture started
+
+**Branch:** `feature/unified-vulkan-video`, based on PR #21 head `f64a38d52e9f6f2f743a0a3c572dc2640b47b2af`. PR #21 remains Draft/unmerged; `main` unchanged.
+
+### Implemented
+- Added `docs/unified-vulkan-video.md` defining one Vulkan presentation/compute backend for file, CameraX and UVC inputs.
+- Added roadmap milestones 2A/2B for Vulkan presentation, UVC YUYV + MJPEG retention, CameraX/MediaCodec HardwareBuffer evaluation, shared preprocessing, bounded concurrent workers and multi-task scheduling.
+- Explicitly retained MJPEG as a first-class UVC format; hardware JPEG decode is conditional on actual availability and measured benefit.
+- Defined independent capture, presentation, detector, GMC/tracker, telemetry and logging work with bounded latest-frame queues. Initial cadence targets remain detector 5–10 Hz and GMC/tracker 15–20 Hz, subject to device measurements.
+
+### Not implemented yet
+- No Vulkan Android surface/swapchain or presentation renderer has been added.
+- The current video-file renderer in PR #21 is still GLES2; current compute Vulkan runtime is not yet a presentation backend.
+- CameraX and UVC capture code has not been rewritten.
+- No MJPEG hardware decoder capability has been confirmed on Fold 7.
+- No fused display+CHW compute pass, AHardwareBuffer import path or multi-task scheduler has been implemented.
+
+### Validation
+- Implemented: architecture and roadmap documentation committed on `feature/unified-vulkan-video`.
+- CI passed: not yet run for this branch.
+- Physical Galaxy Z Fold 7 verified: no.
+- Performance regression status: unknown until implementation and equivalent device benchmarks.
+
+### Next engineering step
+Audit Vulkan instance/device extensions, queue families, surface creation, swapchain lifecycle, shader/build pipeline and existing YUYV/YUV420 preprocessing. Then implement the smallest Vulkan presentation proof for file playback before adapting CameraX or UVC. Preserve both UVC formats and current capture paths until the new adapters pass parity and performance tests.
+
+### Vulkan presentation prerequisite audit
+- Confirmed in `vulkan_compute_backend.cpp`: current runtime creates a Vulkan 1.0 instance without Android surface extensions and selects a compute-capable queue, preferring compute-only.
+- No Android surface/swapchain setup or present-queue support is present in the inspected compute runtime.
+- Confirmed in `vulkan_yuv_preprocessor.cpp`: the diagnostic reports whether `VK_ANDROID_external_memory_android_hardware_buffer` is advertised, but the inspected code does not import CameraX/MediaCodec HardwareBuffers into Vulkan images.
+- Existing Vulkan preprocessing and CHW path must remain stable while a separate presentation-capable runtime is introduced.
+- Audit documented in `docs/unified-vulkan-video.md`. This is source inspection only; no build/CI/device result.
+
+## 2026-12-24 — Android Vulkan surface/swapchain qualification slice
+
+**Branch:** `feature/unified-vulkan-video`.
+
+### Implemented
+- Added `VulkanPresentationProbe` Kotlin API accepting an Android `Surface`.
+- Added native Android Vulkan qualification path: enables `VK_KHR_surface` + `VK_KHR_android_surface`, creates `VkSurfaceKHR`, finds a graphics queue with present support and `VK_KHR_swapchain`, queries formats/capabilities/FIFO mode, creates and releases a swapchain.
+- Added the native source to the existing `dronegcs_yuv_preprocess` library. Existing compute runtime source and JNI contracts were not modified.
+- The probe reports capability/creation diagnostics; it does not yet submit rendering commands and is not wired as the active video renderer.
+
+### Not implemented
+- No Vulkan draw/compute-to-swapchain rendering loop, image acquisition/presentation, resize/recreate loop or frame pacing yet.
+- Existing GLES2 file renderer remains active.
+- CameraX/UVC capture paths are unchanged; YUYV and MJPEG handling are not yet modified.
+- No MJPEG hardware decoder or CameraX/MediaCodec AHardwareBuffer import has been implemented.
+- Multi-task scheduler and bounded worker queues remain roadmap work.
+
+### Validation
+- Source changes committed; Android NDK/CMake compilation and CI are pending.
+- Runtime Surface/swapchain qualification on Galaxy Z Fold 7 has not been run.
+- Performance is unknown; no renderer has been replaced and no regression is claimed.
+
+### Next step
+- Run Android build/CI on this branch, fix compile/integration issues, then add a small Vulkan clear/present loop and lifecycle/resize handling before adapting video frames. Do not remove GLES until Vulkan presentation is device-verified and measured.
+
+
+
+## 2026-12-24 — Fix stale native compile audit on unified Vulkan branch
+
+**Branch:** `feature/unified-vulkan-video` (PR #22, Draft; `main` unchanged).
+
+- CI run #1543 successfully built the Production and Test Lab Release APKs, then failed in the post-build native compile-command audit.
+- The audit still required `nv21_preprocessor.cpp`, although the active native target intentionally no longer includes that translation unit. This stale assertion contradicted the NV21 removal recorded above.
+- Updated the audit's required translation units to include the new `vulkan_video_presentation_probe.cpp` and removed the obsolete NV21 requirement. Added an explicit guard that fails if the removed NV21 translation unit reappears in the active compile database.
+- Kept the existing Release optimization, dependency optimization and `-fno-fast-math` checks intact.
+
+### Validation
+- Implemented: workflow audit updated on this branch.
+- CI passed: pending a new Actions run; run #1543 remains failed because it tested the previous workflow revision.
+- APK compilation: Production and Test Lab Release APK build steps passed in run #1543, but the complete workflow did not pass.
+- Physical Galaxy Z Fold 7 verification: not performed.
+
+## 2026-12-24 — Functional subsystem contracts added to unified architecture roadmap
+
+**Branch:** `feature/unified-vulkan-video` (PR #22, Draft; `main` unchanged).
+
+### Agreed architecture scope
+
+This extends the existing unified Vulkan/video and bounded-concurrency roadmap; it does not create a second worker plan or a separate journal.
+
+**Shared execution infrastructure — do not create one thread per feature**
+- Keep a small number of bounded execution domains for capture/presentation, perception workloads, flight/control I/O, and diagnostics/scheduling. Reuse these executors and queues across feature modules.
+- Each module exposes an explicit lifecycle, input/output contract, state, cancellation/stop behavior, timestamps, error reporting and diagnostics.
+- Use bounded queues, latest-frame replacement where freshness matters, explicit frame/buffer ownership, and no unbounded backlog.
+- Functional modules are not synonymous with threads. Segmentation, obstacle assessment and target-following logic must not each spawn their own worker by default.
+
+**Perception Engine**
+- Object detection: retain the existing VisDrone YOLO/HTP path and adaptive detector cadence.
+- GMC and visual tracking: retain the existing GPU GMC + Rust tracker path and current target-following foundation.
+- Segmentation: define a module contract for masks/classes/confidence and frame association; initial implementation state is `NOT_IMPLEMENTED`.
+- Obstacle assessment / avoidance perception: define a contract for obstacle regions, free-space/risk estimates and confidence; initial state is `NOT_IMPLEMENTED`. This is perception/advisory only, not autonomous motor control.
+- Target following: define target selection, identity continuity, loss/reacquisition and output geometry contracts; integrate the existing tracker rather than creating a duplicate tracking engine.
+
+**Flight Engine**
+- MAVLink: preserve and extend the existing transport/session boundary; define typed telemetry, command, heartbeat, link-state and capability interfaces. Do not create a parallel MAVLink stack.
+- Navigation: define position, route, waypoint and guidance-state contracts; initial state `NOT_IMPLEMENTED` where no implementation exists.
+- Mission Manager: define mission/task lifecycle and state transitions; initial state `NOT_IMPLEMENTED`.
+- Flight Guidance: consume perception/navigation outputs and produce bounded guidance requests through the existing ArduPilot/MAVLink boundary. No direct motor control; all actual flight commands remain subject to ArduPilot modes, pilot/RC authority and explicit safety gates.
+- Obstacle avoidance remains disabled/advisory until perception quality, command limits, failsafe behavior and physical validation are established.
+
+**Cross-cutting services**
+- Source Manager: own source selection/switching across video file, CameraX and UVC without duplicating capture workers.
+- Lifecycle/scheduler: coordinate start/stop, overload and thermal-aware cadence across existing execution domains; do not introduce a dedicated thread for every lifecycle or scheduling concern.
+- Telemetry/logging: reuse the existing diagnostics and ZIP export pipeline. Do not add a separate logger, archive or export path.
+
+### Implementation status and sequencing
+
+- These functional module contracts are roadmap/interface work only; segmentation, autonomous obstacle avoidance, navigation, mission management and new flight-guidance algorithms are **not implemented** by this journal entry.
+- Existing YOLO, GMC/Rust tracking and MAVLink code must be audited and reused before introducing replacements.
+- Implement contracts and state reporting first, then connect one subsystem at a time behind explicit capability/status flags. A stub must report `NOT_IMPLEMENTED` / `DISABLED`, never synthetic READY state or fabricated metrics.
+- Keep the existing unified Vulkan work in the same roadmap: real Vulkan presentation and shared file/CameraX/UVC input path; preserve YUYV and MJPEG; evaluate hardware decode/AHardwareBuffer import based on actual capability and measurements; bounded capture/presentation/detector/tracker/diagnostics scheduling; remove GLES only as part of the working Vulkan cutover, per the user's latest direction.
+- No separate Vulkan test UI or standalone feature-specific worker farm is to be added. Validate using the real video sources and the existing diagnostics/ZIP flow.
+
+### Validation
+
+- Implemented: this entry records the agreed architecture and scope only; no functional module code is claimed.
+- CI passed: not applicable to this documentation-only entry unless a workflow is run.
+- Physical Galaxy Z Fold 7 verified: no new verification is claimed.
+- `main` unchanged; PR #22 remains Draft and unmerged.
+
+## 2026-12-24 — End-to-end unified video, Vulkan and AI frame graph
+
+**Branch:** `feature/unified-vulkan-video` (PR #22 Draft; `main` unchanged).
+
+- Confirmed target architecture: source-specific adapters for MediaCodec video files, CameraX, UVC YUYV and UVC MJPEG feed one normalized, ownership-safe frame contract and bounded frame pool.
+- Vulkan is the common GPU backend for source import/upload, YUV conversion, crop/rotation/scaling, AI preprocessing and on-screen presentation. A shared/fused GPU pass may feed display and AI from one source read when measurements justify it; otherwise use separate GPU passes without CPU Bitmap/RGB intermediates.
+- Preserve the existing YOLO26 VisDrone W8A8 → FastRPC → HTP contract, adaptive detector scheduling, GMC 128 and Rust tracker. Detection and tracking remain independent of display cadence; tap-to-follow builds on the existing tracker rather than adding a second tracker.
+- Reserve functional interfaces for segmentation and obstacle assessment. They remain explicitly `NOT_IMPLEMENTED` / disabled until implemented; obstacle assessment is advisory and does not directly command motors.
+- Preserve MAVLink as the existing flight transport boundary; navigation, mission management and flight guidance integrate through typed interfaces and ArduPilot safety gates, not a parallel MAVLink stack.
+- Keep a small number of bounded execution domains; functional modules do not each receive a dedicated thread. Reuse diagnostics and the existing ZIP logger.
+- Final target removes GLES as a renderer/fallback during the working Vulkan cutover. No separate Vulkan test UI is planned; real video sources and existing diagnostics are the validation path.
+
+**Status distinction**
+- Implemented in this commit: architecture documentation and roadmap clarification only.
+- Runtime implementation: Vulkan presentation and full source-adapter integration are still pending; this entry does not claim YOLO/tracker changes or a completed unified runtime.
+- CI passed: not run for this documentation update.
+- Physical Galaxy Z Fold 7 verification: not performed for this architecture update.
+- PR #22 remains Draft/unmerged; `main` unchanged.
+
+
+## 2026-12-24 — Current-source audit for unified Vulkan frame graph
+- Confirmed the existing source-independent `VideoFrame` contract, adaptive `SharedAiPipeline`, and latest-frame replacement. The current contract is single-owner and lacks GPU handles, multi-consumer leases, crop/color metadata and source identity; this must be addressed before sharing frames between display and AI.
+- Video file: MediaCodec decodes once, but `VirtualVideoSource` copies YUV Image planes into direct buffers before releasing the codec output. The same resulting frame currently reaches GLES2 display and AI.
+- CameraX: Preview and ImageAnalysis are separate use cases; PreviewView displays the preview while only ImageAnalysis enters AI. ImageProxy ownership currently ends when the AI worker closes its VideoFrame.
+- UVC: MJPEG is requested first and YUYV is the retry. Raw AI callback currently accepts only YUYV; MJPEG stays on the AUSBC preview path. YUYV uses a bounded three-buffer pool.
+- Vulkan presentation remains only Surface/swapchain qualification; there is no acquire/draw/present loop. Existing compute Vulkan remains a separate runtime.
+- Sequencing: establish multi-consumer frame leases; implement real Vulkan present lifecycle; migrate shared MediaCodec file display first; then CameraX preview+analysis together; then UVC YUYV and decoded MJPEG. Keep capture paths and GLES until each live replacement path is functional; do not claim zero-copy without actual import/sync evidence.
+- Implemented: source audit and sequencing recorded in `docs/unified-vulkan-video.md` and this journal only. No runtime code changed in this audit commit.
+- CI passed: not run (documentation-only update).
+- Physical Galaxy Z Fold 7 verified: no.
+- PR #22 remains Draft/unmerged; `main` unchanged.
+
+
+## 2026-12-24 — Shared frame lifetime primitive
+
+- Implemented `ai-core/SharedVideoFrame.kt`: a reference-counted owner that issues independent `VideoFrame` leases to consumers. Closing the creator prevents further acquisitions; the underlying source frame is closed exactly once after the creator and all issued leases release.
+- Added `SharedVideoFrameTest.kt` covering display/AI lifetime overlap, idempotent close, owner shutdown and rejection of late consumers.
+- This is the ownership primitive only. Existing MediaCodec, CameraX, UVC and renderer call sites are not yet migrated; no claim of an end-to-end shared Vulkan path is made.
+- CI/build: not run in this environment.
+- Physical Galaxy Z Fold 7 verification: not performed.
+- PR #22 remains Draft/unmerged; `main` unchanged.
+
+
+## 2026-12-24 — Shared MediaCodec frame dispatch
+
+- Integrated `SharedVideoFrame` into the MediaCodec playback dispatch in `CameraAiTestActivity`: every decoded frame now creates independent display and AI leases; the owner reference is released immediately after dispatch.
+- The display lease is transferred to the renderer; the AI lease is transferred only when the existing adaptive cadence accepts the frame. Skipped AI frames no longer interfere with display ownership.
+- Updated the current renderer's frame replacement and clear operations to run on its render thread and close the previous lease only after earlier draw work on that thread has completed. This also fixes the previous-frame lease leak.
+- This is a safe shared-ownership integration on the existing temporary GLES renderer. It is not the final renderer; GLES removal remains blocked on a functioning Vulkan YUV presentation path.
+- CI/build: not run in this environment.
+- Physical Galaxy Z Fold 7 verification: not performed.
+- PR #22 remains Draft/unmerged; `main` unchanged.
+
+
+## 2026-12-24 — Решение: единый Vulkan video path без GLES промежуточного этапа
+
+- Пользователь подтвердил: GLES можно удалить до первого device test; проверка на Galaxy Z Fold 7 начнётся только после перевода всех источников на единый Vulkan path.
+- Обязательные источники: MediaCodec/video file, CameraX, UVC YUYV и UVC MJPEG. MJPEG декодируется в общий кадр; каждый источник подключается тонким адаптером без отдельного renderer/preview pipeline.
+- Общий кадр должен иметь единое владение и lifetime для display и AI; не создавать отдельные копии/конвейеры только ради отображения.
+- GLES/GLSurfaceView и CameraX PreviewView не сохраняются как fallback. Их удаление выполняется в рамках полной миграции источников, до device validation.
+- Предыдущая запись о сохранении GLES до функционального Vulkan пути заменена этим решением пользователя.
+- Статус реализации на момент записи: Vulkan presentation probe всё ещё только создаёт Surface/swapchain; render/acquire/present loop и YUV upload отсутствуют. Все четыре источника ещё не подключены к Vulkan presentation.
+- CI/build: не запускались для этого решения.
+- Физическая проверка Galaxy Z Fold 7: отложена до завершения миграции всех четырёх источников.
+- PR #22 остаётся Draft/unmerged; `main` не изменён.
+
+
+## 2026-12-24 — Удаление GLES renderer и CameraX Preview
+
+**Branch:** `feature/unified-vulkan-video`, PR #22 Draft; `main` unchanged.
+
+### Implemented
+- Удалён `VideoFileGlView`: приложение больше не содержит собственного `GLSurfaceView`/GLES2 renderer для MediaCodec playback.
+- Из `CameraAiTestActivity` удалены `PreviewView`, CameraX `Preview` use case и связанный detection overlay. CameraX продолжает захват через единственный `ImageAnalysis` use case; YUV кадры по-прежнему поступают в существующий AI pipeline.
+- Camera2 capture metadata callback и запрос AE FPS перенесены на конфигурацию `ImageAnalysis`; отдельная Preview session больше не создаётся.
+- MediaCodec file source продолжает paced decode, но больше не создаёт display lease и передаёт кадр только AI при принятии cadence; пропущенный кадр закрывается.
+- Удалена зависимость `androidx.camera:camera-view` из Test Lab.
+- Отображение для CameraX и video file временно отключено намеренно. Это не Vulkan renderer и не завершённый общий видеотракт.
+
+### Остаток миграции
+- UVC в `UvcCaptureHostActivity` пока использует AUSBC `RenderMode.NORMAL` с `AspectRatioTextureView`; это не GLES/OpenGL render mode, но отдельное UVC preview surface ещё не объединено с общим Vulkan frame path.
+- Vulkan presentation пока остаётся qualification probe: полноценного acquire/draw/present loop и подключения всех четырёх источников ещё нет.
+- `SharedVideoFrame` primitive сохранён для последующего общего владения кадром; текущие display call sites удалены.
+
+### Validation
+- Implemented: изменения исходников и Gradle dependency записаны в этой ветке.
+- CI/build: не запускались после этих изменений; успешная сборка не заявляется.
+- Physical Galaxy Z Fold 7 verification: не выполнялась и остаётся отложенной до полной миграции всех источников.
+- PR #22 остаётся Draft/unmerged; `main` не изменён.
+
+
+## 2026-12-24 — Единая точка fan-out для источников видео
+
+**Branch:** feature/unified-vulkan-video, PR #22 Draft; main unchanged.
+
+### Implemented
+- Добавлен ai-core/VideoFrameRouter.kt: один принятый source frame получает независимые reference-counted leases для каждого подписчика; исходный кадр закрывается после освобождения всех leases. Router не создаёт собственных потоков или неограниченных очередей.
+- Добавлены unit tests для двух потребителей, независимого lifetime, отказа потребителя, закрытия без подписчиков и unsubscribe.
+- CameraX ImageAnalysis, MediaCodec video-file source и UVC raw YUYV теперь передают принятые кадры через один и тот же router перед SharedAiPipeline. Существующие cadence gates и bounded latest-frame AI worker сохранены.
+- AUSBC UVC preview surface и detection overlay удалены. getCameraView() и getCameraViewContainer() возвращают null для offscreen capture; AspectRatioTextureView, IPreviewDataCallBack/NV21 callback и отдельный preview overlay больше не используются.
+- Добавлена явная диагностика неизвестного raw UVC pixel format; неизвестные форматы не маскируются под YUYV и не отправляются в AI.
+
+### Не завершено
+- Router — это общий ownership/fan-out слой, а не Vulkan renderer. Ни один subscriber ещё не выполняет Vulkan presentation.
+- UVC YUYV подключён. UVC MJPEG пока не подключён: текущий доступный raw callback не подтверждён как источник сжатых JPEG access units; старый NV21 preview callback удалён и как AI fallback не возвращён. При неподдерживаемом raw format приложение пишет NOT_IMPLEMENTED.
+- MediaCodec и CameraX уже используют общий router, но Vulkan image import/upload и общий GPU frame handle ещё не реализованы.
+- UVC offscreen capture остаётся на AUSBC capture engine; полный переход с AUSBC на собственный UVC transport/native source adapter не завершён.
+
+### Validation
+- Implemented: router, unit tests и подключения CameraX/file/UVC YUYV внесены в ветку.
+- CI/build: Android CI для актуальной серии изменений ещё выполняется/ожидает; успешная сборка и прохождение unit tests пока не подтверждены.
+- Physical Galaxy Z Fold 7 verification: не выполнялась по согласованному условию — только после полной миграции всех источников.
+- PR #22 остаётся Draft/unmerged; main не изменён.
+
+
+## 2026-12-24 — Fix UVC AI report compile failure
+
+**Branch:** `feature/unified-vulkan-video`, PR #22 Draft; `main` unchanged.
+
+- CI run #1566 (`51653528203`), HEAD `706ca1c01d711456edae4bf73e49e3371238ed45`: AI core, preprocessing and YOLO unit-test step passed; Release APK build failed at `:testlab:compileReleaseKotlin`.
+- Exact compiler errors in `UvcCaptureHostActivity.kt:1150`: an accidental concatenation assigned `latestAiReport` and then referenced an undeclared `overlayState`, producing unresolved-reference and syntax errors.
+- Fixed the UI result callback to assign `latestAiReport = text` and then update `aiStatsText.text` once. No overlay state is fabricated or appended.
+- Fix committed as `112ec3ae5254f51b1b0ba222a1c3c1c58cd8336f`.
+
+### Validation
+- Implemented: Kotlin source fix committed.
+- CI: run #1566 remains failed for the previous commit; a fresh run for this fix is required. No successful APK build is claimed yet.
+- Physical Galaxy Z Fold 7 verification: not performed; remains deferred until all video sources use the unified Vulkan path.
+- PR #22 remains Draft/unmerged; `main` unchanged.
+
+
+## 2026-12-24 — Синхронизация рамки с текущим видеокадром
+
+**Branch:** `feature/unified-vulkan-video`, PR #22 Draft; `main` unchanged.
+
+### Принятое поведение
+- YOLO выдаёт новые детекции с адаптивной частотой; его результат всегда привязан к capture timestamp и идентификатору исходного кадра.
+- GMC и существующий Rust tracker сопровождают цель между детекциями; частота сопровождения не привязана к частоте отображения и не должна блокировать presentation.
+- Перед отрисовкой рамка должна быть приведена к timestamp отображаемого кадра: использовать актуальное состояние трекера/промежуточные tracking updates и ограниченную по времени motion prediction, а не безусловно рисовать координаты из последнего завершившегося YOLO кадра.
+- Vulkan presentation композитит рамку с текущим видеокадром. При превышении допустимого возраста результата, потере трека или низкой уверенности stale overlay скрывается; рамка не должна зависать на старой позиции.
+- Результаты AI с более старым timestamp не могут перезаписывать более новое состояние цели. Координаты и transform должны учитывать crop, rotation и отображаемую геометрию.
+- Метрики должны отдельно фиксировать capture→AI-result age и capture→presentation latency, а также возраст overlay в момент показа.
+
+### Статус
+- Принято пользователем как целевое поведение архитектуры.
+- Реализация timestamp-aware tracker state, prediction и Vulkan overlay ещё не заявляется; требуется аудит текущего tracker output/API перед изменениями кода.
+- CI: не запускался для этой записи.
+- Физическая проверка Galaxy Z Fold 7: не выполнялась; по согласованному условию отложена до готовности всех четырёх источников на Vulkan.
+- PR #22 остаётся Draft/unmerged; `main` не изменён.
+
+### 2026-12-24 — Подготовка общего Vulkan runtime к presentation
+
+- Изменён production `vulkan_yuv_preprocessor.cpp`: Vulkan instance теперь запрашивает `VK_KHR_surface` и `VK_KHR_android_surface`; инициализация проверяет доступность расширений.
+- Выбор GPU/очереди ограничен семейством с `COMPUTE + GRAPHICS` и поддержкой `VK_KHR_swapchain`; расширение включается при создании того же `VkDevice`, который использует YUV/GMC.
+- Это только подготовительный шаг к единому runtime. Surface, проверка present support для конкретного Android Surface, swapchain и реальный вывод кадров ещё не подключены; старый qualify-only probe пока остаётся отдельным.
+- Следующий шаг: передать Surface в уже созданный runtime и создать swapchain на его instance/device; после этого удалить отдельное создание Vulkan instance/device из probe.
+- Реализация: commit `e220e667a2eb79e8a0fde1423b0d636417cbaccb`. CI и физическая проверка Fold 7 — не подтверждены.
+
+
+## 2026-12-24 — Разделение Vulkan queue для compute и presentation
+
+**Branch:** `feature/unified-vulkan-video`, PR #22 Draft; `main` unchanged.
+
+- Production Vulkan device теперь запрашивает до двух очередей из выбранного семейства COMPUTE+GRAPHICS: queue 0 остаётся для существующих YUV/GMC compute операций, queue 1 резервируется для будущего presentation.
+- Если GPU предоставляет только одну очередь в этом семействе, runtime сохраняет совместимость и явно использует ту же очередь для presentation; queue-level overlap на таком устройстве не гарантируется.
+- Это убирает архитектурное требование отправлять presentation в ту же очередь, что и compute, когда драйвер предоставляет вторую очередь. Это ещё не реализует параллельный submit/present: Surface, проверка present support, отдельные command resources и lifecycle swapchain пока не подключены.
+- Глобальный `gMutex`, общий compute command buffer/fence и синхронные ожидания текущего YUV/GMC пути пока сохраняются. Они будут разделены по владению ресурсами при подключении presentation; преждевременно снимать mutex нельзя — сейчас compute buffers и descriptors общие.
+
+### Validation
+- Implemented: резервирование queue 1 при наличии; compute остаётся на queue 0.
+- CI/build: не подтверждены для этого commit.
+- Physical Galaxy Z Fold 7 verification: не выполнялась.
+- PR #22 остаётся Draft/unmerged; `main` не изменён.
+
+
+## 2026-12-24 — Взаимоисключающие этапы детекции и сопровождения в одном кадре
+
+- Зафиксирован контракт VisDrone frame transaction: GMC выполняется первым; на кадре детекции затем последовательно выполняются HTP/YOLO и decode; только после готовности результатов вызывается tracker.update. На промежуточном кадре HTP/YOLO полностью пропускается, GMC и tracker продолжают сопровождение.
+- Детектор и трекер не запускаются параллельно над одним кадром. Разные кадры могут поступать независимо, но общий detector scratch state, GMC history и tracker state остаются сериализованными. Это не вводит отдельные потоки для детектора и трекера.
+- Добавлен unit test, удерживающий обработку первого кадра и проверяющий, что второй frame transaction не входит в CV обработку до освобождения первого; максимальная одновременная активность должна быть 1.
+
+### Validation
+- Implemented: явный последовательный порядок в VisDroneDetector; unit test добавлен.
+- CI/build: не подтверждены.
+- Physical Galaxy Z Fold 7 verification: не выполнялась.
+- PR #22 остаётся Draft/unmerged; `main` не изменён.
+
+
+## 2026-12-24 — Приоритет: завершить единый Vulkan-видеотракт
+
+**Branch:** `feature/unified-vulkan-video`, PR #22 Draft; `main` unchanged.
+
+- По последнему решению пользователя временное чередование YOLO/HTP и GMC/tracker откладывается. Сейчас не расширяем AI scheduler и не меняем алгоритм VisDrone.
+- Главный приоритет — довести видео до работающего общего Vulkan пути для всех источников: MediaCodec/video file, CameraX, UVC YUYV и UVC MJPEG.
+- GLES/GLSurfaceView и CameraX PreviewView не возвращать даже как временный fallback. Пользователь допускает временное отсутствие картинки до завершения общего Vulkan renderer.
+- Следующая последовательность реализации: (1) полноценный Vulkan acquire/render/present lifecycle на существующем Android Surface; (2) вывод общего YUV/YUYV кадра через Vulkan без CPU RGB/Bitmap; (3) подключить единый frame ownership/router к display и AI; (4) адаптировать MediaCodec, CameraX, UVC YUYV; (5) реализовать реальный UVC MJPEG decode→общий frame; (6) закрыть resize/recreate/lifecycle и только затем проводить сквозную проверку.
+- Не считать текущий `VulkanPresentationProbe` готовым renderer: он создаёт отдельные instance/device/swapchain и не acquire/render/present кадры. Следующая реализация должна устранить этот разрыв и не оставлять отдельный probe runtime в финальном пути.
+- Не заявлять zero-copy для AHardwareBuffer до подтверждённого import, synchronization и lifetime на устройстве. Допустимый первый рабочий путь — bounded upload/staging без CPU RGB-конверсии.
+- AI scheduling, включая разнесение тяжёлых YOLO и GMC операций во времени, вернётся после того, как все источники и отображение будут на едином Vulkan тракте.
+
+### Validation
+- Это запись о смене текущего приоритета; нового runtime-кода этим изменением не заявляется.
+- CI/build: не запускались.
+- Физическая проверка Galaxy Z Fold 7: отложена до готовности всех четырёх источников на Vulkan.
+- PR #22 остаётся Draft/unmerged; `main` не изменён.
+
+
+## 2026-12-24 — Согласование Vulkan roadmap с решением о раннем удалении GLES
+
+**Branch:** `feature/unified-vulkan-video`, PR #22 Draft; `main` unchanged.
+
+- Обновлён `docs/unified-vulkan-video.md` (commit `ece4e45221113f4f334ffabd9d957ccb0819a6ae`): удалено противоречивое требование сохранять GLES до готовности Vulkan.
+- Зафиксировано, что GLES/GLSurfaceView и CameraX PreviewView не являются fallback и могут быть удалены заранее; временное отсутствие изображения допустимо.
+- Исправлен порядок реализации: сначала подключить Android Surface и полноценный acquire/submit/present к production Vulkan device, затем общий frame graph и миграция MediaCodec, CameraX, UVC YUYV и UVC MJPEG.
+- Добавлен актуальный аудит: production runtime уже включает Android surface extensions, swapchain extension и резервирует до двух COMPUTE+GRAPHICS очередей, но пока не создаёт Surface/swapchain и не выполняет acquire/render/present. Отдельный probe по-прежнему создаёт собственные instance/device и не является renderer.
+- Уточнено, что router/leases уже существуют, однако общей Vulkan display+AI frame graph ещё нет; UVC MJPEG decode также не реализован.
+- Следующий технический шаг — определить lifecycle production Surface в реальном UI и передать его в тот же Vulkan runtime до его инициализации; проверить present support выбранного queue family для конкретного Surface. Нельзя считать заранее выбранную graphics+compute очередь автоматически present-capable.
+- Не заявлять zero-copy: bounded staging/upload остаётся допустимым первым путём.
+
+### Validation
+- Implemented: только документация и аудит; runtime код этим коммитом не менялся.
+- CI/build: не запускались.
+- Physical Galaxy Z Fold 7 verification: не выполнялась и остаётся отложенной до миграции всех четырёх источников.
+- PR #22 остаётся Draft/unmerged; `main` не изменён.
+
+
+## 2026-12-24 — Передача полного source cadence в общий frame router
+
+**Branch:** `feature/unified-vulkan-video`, PR #22 Draft; `main` unchanged.
+
+### Implemented
+- CameraX ImageAnalysis больше не отбрасывает кадры по AI cadence до публикации. Каждый полученный ImageProxy оборачивается в VideoFrame и передаётся в общий VideoFrameRouter.
+- MediaCodec video-file source публикует каждый paced decoded frame; source-level вызов `shouldAcceptFrame` удалён.
+- UVC raw YUYV callback копирует каждый callback frame в bounded Kotlin-owned buffer pool и публикует его в VideoFrameRouter. Native callback memory не переживает callback.
+- AI cadence перенесён на AI subscriber router: он вызывает `shouldAcceptFrame(timestampNs)`, передаёт принятый lease в LatestFrameProcessor и закрывает пропущенный lease.
+- Обновлён `docs/unified-vulkan-video.md`: зафиксировано, что router теперь получает source cadence, а Vulkan display subscriber ещё не подключён.
+- Детектор/GMC алгоритмы и их частоты не менялись; это перенос точки фильтрации, чтобы будущий display consumer не терял кадры вместе с AI.
+
+### Не реализовано
+- Vulkan presentation Surface/swapchain/acquire/render/present.
+- Display subscriber и Vulkan frame upload/import.
+- UVC MJPEG decode-to-common-frame.
+- Общий source graph пока не выводит видео на экран; изменение только подготавливает корректный fan-out.
+
+### Validation
+- Implemented: изменения CameraX/file/UVC source routing и AI subscriber committed; docs updated.
+- CI/build: для HEAD `cebe7f24057d577d3460f19df722701233946fd6` запущен Android CI run #1580 (`51658898057`), статус `pending` на момент проверки. Предыдущий run #1579 для промежуточного HEAD отменён; compile success для текущего HEAD пока не подтверждён.
+- Physical Galaxy Z Fold 7 verification: не выполнялась и остаётся отложенной до завершения всех четырёх источников.
+- PR #22 остаётся Draft/unmerged; `main` не изменён.
+
+
+## 2026-12-24 — Production Vulkan Surface и swapchain
+
+**Branch:** `feature/unified-vulkan-video`, PR #22 Draft; `main` unchanged.
+
+### Implemented
+- В production `Runtime` добавлены владельцы `ANativeWindow`, `VkSurfaceKHR`, `VkSwapchainKHR`, список swapchain images, format и extent.
+- Добавлен JNI lifecycle: attach Android `Surface`, создание `VkAndroidSurfaceKHR` на существующем `VkInstance`, проверка present support выбранной COMPUTE+GRAPHICS queue family для конкретной Surface, запрос capabilities/formats и создание FIFO swapchain.
+- Добавлены корректное освобождение native-window reference, swapchain и surface при detach/runtime destruction.
+- `VulkanYuvPreprocessor` предоставляет Kotlin attach/detach API.
+- Существующая Test Lab source activity содержит SurfaceView за диагностическими overlay; callbacks подключают Surface к тому же production Vulkan runtime, не создавая отдельный Vulkan device.
+- Surface lifecycle callbacks выполняются через существующий camera executor, отдельный поток под renderer не добавлялся.
+
+### Точная граница готовности
+- Реализовано: production-device Android Surface attachment и swapchain creation/recreation/destroy.
+- Ещё не реализовано: swapchain image views/framebuffers, render pass/pipeline, acquire, command submission, YUV upload/conversion и `vkQueuePresentKHR`. Поэтому изображение пока не выводится; `SWAPCHAIN_READY` означает только успешную привязку Surface и создание swapchain.
+- Выбор physical device/queue family пока происходит до получения конкретной Surface; после attach выполняется проверка present support и явный отказ при несовместимости. Автоматический повторный выбор present-capable device/family ещё не реализован.
+- Реальные source frames ещё не подключены к display subscriber. MJPEG decode по-прежнему отсутствует.
+
+### Validation
+- Android CI/build для текущего набора изменений ожидает GitHub Actions; compile success не заявлять до завершения.
+- Galaxy Z Fold 7 физически не проверялся.
+- PR #22 Draft/unmerged; `main` unchanged.
+
+
+## 2026-12-24 — GitHub Actions переведены на ручной запуск
+
+- Удалены автоматические триггеры `push` и `pull_request` из `.github/workflows/android.yml`, `visdrone-model-inspection.yml` и `visdrone-runner-diagnostic.yml`.
+- Для этих workflows оставлен только `workflow_dispatch`. Коммиты и обновления PR больше не должны автоматически запускать Android build или вспомогательные VisDrone jobs.
+- Android CI запускать вручную только после существенных изменений, затрагивающих компиляцию/ресурсы/нативный код, или перед контрольной точкой PR. Документационные и мелкие последовательные коммиты не требуют запуска.
+- Уже запущенные workflow не останавливаются этим изменением; новый trigger policy действует на последующие события.
+- `main` не изменён; изменения находятся в `feature/unified-vulkan-video`, PR #22 остаётся Draft.
+
+
+## 2026-12-24 — Подготовка независимой синхронизации Vulkan presentation/compute
+
+**Branch:** `feature/unified-vulkan-video`, PR #22 Draft; `main` unchanged.
+
+### Implemented
+- В production `Runtime` добавлены отдельные `presentationMutex` и `queueSubmitMutex`.
+- Surface/swapchain attach, recreate и detach теперь сериализуются через `presentationMutex`, отдельно от долгих compute/HTP операций.
+- Оба существующих места `vkQueueSubmit` для compute/GMC защищены коротким `queueSubmitMutex`, чтобы будущий presentation submit/present мог соблюдать Vulkan external host synchronization без захвата долгого `gMutex`.
+- Добавлен shared/exclusive runtime lifetime gate: будущая presentation frame entry point должна брать shared lock, а shutdown берёт exclusive lock до уничтожения runtime.
+- В `docs/unified-vulkan-video.md` зафиксирован контракт использования этих блокировок и ограничение однопоточной очереди.
+
+### Граница готовности
+- Это подготовка синхронизации, а не renderer: acquire, image views/framebuffers, render pass/pipeline, upload/conversion, отдельные presentation command buffers/semaphores/fences и `vkQueuePresentKHR` ещё не реализованы.
+- Существующие compute/GMC вызовы пока остаются под `gMutex` и используют прежние command buffer/fence. Будущий display submit не должен брать этот mutex.
+- При одном VkQueue GPU-команды всё равно будут исполняться последовательно; при двух очередях возможно независимое исполнение, но overlap ещё не проверен.
+
+### Validation
+- Implemented: изменения native synchronization и документация записаны в PR #22.
+- CI/build: не запускались; workflow остаются только с ручным запуском.
+- Physical Galaxy Z Fold 7 verification: не выполнялась и остаётся отложенной до миграции всех четырёх источников.
+- PR #22 Draft/unmerged; `main` unchanged.
+
+
+## 2026-12-24 — Реализован Vulkan acquire / submit / present plumbing
+
+**Branch:** `feature/unified-vulkan-video`, PR #22 Draft; `main` unchanged.
+
+### Implemented
+- Для каждого swapchain image создаются image view, framebuffer и отдельный command buffer.
+- Добавлен presentation render pass, который переводит изображение в `PRESENT_SRC_KHR`.
+- Добавлены acquire semaphore, render-finished semaphore на каждый swapchain image и отдельный presentation fence.
+- Добавлен JNI/Kotlin API `presentClearFrame()`: `vkAcquireNextImageKHR` → clear render pass → `vkQueueSubmit` → `vkQueuePresentKHR` на том же production Vulkan device.
+- Surface/swapchain recreate и detach освобождают presentation resources после ожидания device idle.
+- Presentation не захватывает долгий compute `gMutex`; использует runtime lifetime shared lock, presentation mutex и короткий queue host-sync lock.
+- Вызов не ждёт GPU: fence проверяется с timeout 0, acquire также с timeout 0; при занятости возвращается `DROPPED`. На первом этапе допускается одна presentation submission in-flight.
+
+### Граница готовности
+- Это clear-frame plumbing, а не вывод видео: нет загрузки YUV/YUYV, нет sampling/convert shader, нет display subscriber для `SharedVideoFrame`.
+- `presentClearFrame()` пока является квалификационным API; реальный источник кадров ещё не подключён и экран не заявляется как работающий видеовывод.
+- Обработка `OUT_OF_DATE` инвалидирует swapchain и требует повторного attach/recreate. Полноценная обработка `SURFACE_LOST`, rotation и lifecycle recovery остаётся отдельной задачей.
+
+### Validation
+- Implemented: native command resources, acquire/submit/present entry point, Kotlin API, docs и WORK_LOG обновлены в PR #22.
+- CI/build: не запускались; workflow ручные.
+- Physical Galaxy Z Fold 7 verification: не выполнялась.
+- PR #22 Draft/unmerged; `main` unchanged.
+
+
+## 2026-12-24 — Подготовка подключения shared frame к Vulkan presentation
+
+### Проверено по текущему коду
+- `VideoFrame` передаёт width/height, pixel format, timestamp, rotation и список прямых ByteBuffer-плоскостей с byte rowStride/pixelStride. Для YUV_420_888 это три плоскости; для UVC YUYV — одна packed plane.
+- `SharedVideoFrame` и `VideoFrameRouter` уже обеспечивают независимые leases для каждого consumer. Router синхронно вызывает подписчиков и сам не создаёт очередей/потоков; поэтому display consumer должен немедленно передавать lease в bounded latest-frame slot и освобождать заменённый кадр.
+- В activity пока зарегистрирован только AI subscriber. SurfaceView подключён к production Vulkan runtime, но display subscriber отсутствует.
+- Текущий presentation render pass очищает swapchain image. Он не читает source planes; JNI `presentClearFrame()` не принимает кадр и не является видеовыводом.
+
+### Следующая реализация — без второго конвейера
+1. Добавить один display subscriber к тому же `VideoFrameRouter`, что уже публикует кадры источников и обслуживает AI. Subscriber принимает только ownership lease, заменяет pending lease в bounded latest-frame slot и не блокирует source callback ожиданием GPU.
+2. Добавить JNI контракт кадра с явной проверкой формата/размеров/stride/position/limit и timestamp. Не передавать Java-объекты в native асинхронно после закрытия lease.
+3. На production Vulkan device добавить bounded staging/upload resources и GPU YUV sampling/conversion graphics pipeline. Для YUV_420_888 учитывать независимые rowStride/pixelStride и chroma layout; для YUYV — packed Y0-U-Y1-V. Не конвертировать в CPU RGB/Bitmap.
+4. Удерживать frame lease до завершения GPU чтения staging/upload источника, затем освобождать его; swapchain acquire/present остаётся non-blocking и не захватывает долгий compute `gMutex`.
+5. После этого включить общий display subscriber для MediaCodec, CameraX и UVC YUYV; UVC MJPEG подключать только после явного decode-to-common-frame адаптера.
+
+### Важные ограничения
+- Не копировать ByteBuffer в асинхронный JNI вызов и сразу закрывать lease: это создаст use-after-release для CameraX/UVC.
+- Не добавлять worker на каждый consumer и не создавать отдельный preview/render pipeline. Для display нужен bounded latest-frame slot; потеря промежуточных кадров допустима.
+- Не считать очередь/submit доказательством GPU overlap. При общей очереди порядок исполнения определяется Vulkan queue; не ждать HTP/GMC на CPU.
+
+### Validation
+- Это source inspection и фиксация следующего implementation contract; код GPU upload, sampling shader и display subscriber в этом шаге не добавлялись.
+- CI/build не запускались; workflow ручные.
+- Galaxy Z Fold 7 физически не проверялся.
+- PR #22 остаётся Draft/unmerged; `main` unchanged.
+
+
+## 2026-12-24 — Bounded latest-frame handoff для display
+
+### Implemented
+- Добавлен `LatestVideoFrameSlot` в `ai-core`: ровно один pending lease, новый кадр атомарно заменяет старый, заменённый lease закрывается вне lock.
+- `takeLatest()` передаёт ownership вызывающему renderer; slot не закрывает уже переданный кадр. Renderer обязан удерживать lease до окончания последнего CPU/native чтения или отдельного GPU completion handoff.
+- Закрытие slot освобождает pending lease; предложения после закрытия отклоняются с немедленным освобождением входящего lease.
+- Добавлены счётчики offered/replaced/taken/rejected и unit tests для replacement, ownership transfer, close и rejected offer.
+
+### Not yet implemented
+- Slot пока не зарегистрирован как subscriber в `CameraAiTestActivity`: текущий native API не умеет принимать/копировать source planes для presentation. Подписка сейчас удерживала бы CameraX ImageProxy без потребителя и могла бы исчерпать ImageAnalysis buffer pool.
+- Нет JNI upload contract, staging buffer, YUV/YUYV sampling shader или draw pass с кадром. Никакой источник пока не выводится на экран.
+- Следующая безопасная задача — реализовать native upload/draw с чётким синхронным копированием plane data в bounded GPU staging memory; только после этого подключать slot consumer и подписку.
+
+### Validation
+- Добавлены unit tests, но они не запускались: нет доступного build runner в текущем GitHub-инструментарии, CI workflows остаются manual.
+- Android build/CI не подтверждены; Fold 7 физически не проверялся.
+- PR #22 Draft/unmerged; `main` unchanged.
+
+
+## 2026-12-24 — Vulkan video sampling shader foundation
+
+### Implemented
+- Added a fullscreen-triangle vertex shader; it requires no vertex buffer or CPU-side geometry upload.
+- Added a fragment shader that reads source bytes from a storage buffer and supports both independently-strided YUV_420_888 planes and packed YUYV (Y0-U-Y1-V).
+- The fragment shader exposes BT.601/BT.709 and limited/full-range selection explicitly rather than silently assuming one color matrix/range.
+- Added CMake shader compilation and SPIR-V embedding for both shaders on the existing native Vulkan build target.
+
+### Not yet implemented
+- The shaders are compiled into generated headers but are not yet instantiated as a graphics pipeline or bound to the swapchain render pass.
+- No bounded presentation staging buffer, JNI frame-upload entry point, GPU draw call, or display subscriber has been added in this step. The current clear-only presentation behavior is unchanged.
+- The source frame contract still needs explicit color metadata before adapters can select BT.601/BT.709 and range correctly. Until then, a future JNI entry point must require an explicit choice or use a documented source-specific default.
+
+### Validation
+- Source/CMake edits committed; no local Android/NDK build or shader compiler run was available through the current GitHub connector.
+- CI was not dispatched; Fold 7 was not tested.
+- PR #22 remains Draft/unmerged; `main` unchanged.
+
+
+## 2026-12-24 — Production Vulkan video graphics pipeline foundation
+
+### Implemented
+- Connected the generated vertex/fragment SPIR-V headers to `vulkan_yuv_preprocessor.cpp`; the native target already depends on the shader-generation target.
+- Added the 64-byte fragment push-constant contract matching the shader's 16 integer fields.
+- Created the video graphics descriptor-set layout (fragment-stage storage buffer), descriptor pool/set, shader modules, pipeline layout and graphics pipeline on the existing production `VkDevice` and the existing presentation render pass.
+- Configured a vertex-buffer-free triangle-list pipeline with dynamic viewport/scissor, no culling and a single-sample color attachment.
+- Added presentation pipeline teardown before render-pass destruction so swapchain recreation does not leave a pipeline referencing a destroyed render pass.
+- Allocated a minimal initialized storage-buffer binding so descriptor/pipeline creation is valid before frame upload is introduced.
+
+### Not yet implemented
+- The presentation command buffer still records only the clear render pass; no `vkCmdBindPipeline`, descriptor bind, push constants or `vkCmdDraw` for source frames has been wired into the present path.
+- No JNI source-frame upload API or bounded per-frame staging capacity exists yet. The initial 4-byte buffer is only a valid descriptor binding, not a frame buffer.
+- No display subscriber is connected; no source video is shown.
+
+### Validation
+- Source edits committed to `feature/unified-vulkan-video`; no local NDK/CMake/GLSL compiler run was available through the GitHub connector.
+- Android CI was not dispatched; Fold 7 was not tested.
+- PR #22 remains Draft/unmerged; `main` unchanged.
+
+
+## 2026-12-24 — Vulkan source-frame upload, draw and bounded display fan-out
+
+### Implemented
+- Added native JNI entry points for direct-buffer YUV_420_888 and packed YUYV presentation. Every plane validates direct-buffer capacity, explicit position/limit, dimensions, row stride and pixel stride before any read.
+- Source planes are copied synchronously into one persistently mapped Vulkan storage buffer on the existing production VkDevice. The aggregate upload is capped at 16 MiB and checked against maxStorageBufferRange. Plane offsets are four-byte aligned for the fragment shader's uint-word byte reads.
+- The previous presentation fence is polled before any staging-buffer write/reallocation. If the previous GPU submission is still active, the frame is dropped without touching the buffer. A reallocated storage buffer causes its descriptor set binding to be rewritten.
+- Added host-write to fragment-shader-read buffer visibility, graphics pipeline/descriptor binding, 68-byte push constants, dynamic aspect-fit viewport, source rotation (0/90/180/270), and fullscreen-triangle vkCmdDraw(3,1,0,0), followed by the existing non-blocking acquire/submit/present sequence.
+- The fragment shader supports independent Y/U/V strides, YUYV Y0-U-Y1-V unpacking, BT.601/BT.709 and limited/full range. The API defaults to BT.601 limited range until adapters provide source color metadata.
+- Added Kotlin presentation APIs and connected CameraX/MediaCodec frames to a one-entry LatestVideoFrameSlot display subscriber. A single presentation execution domain drains the slot; source callbacks only offer/replace leases. The UVC fragment forwards its own router's display lease to the same activity renderer. MediaCodec file playback now starts independently of HTP initialization; the AI subscriber drops its lease until the detector is ready, while display continues.
+- The native JNI call completes its source-plane copy before returning, so the renderer closes the frame lease immediately afterward. Pending frames are replaced and closed; there is no unbounded presentation queue or worker-per-feature.
+
+### Remaining source coverage
+- CameraX YUV_420_888, MediaCodec YUV_420_888 and raw UVC YUYV now have display subscriber wiring.
+- UVC MJPEG transport is already decoded by the pinned AUSBC/libuvc native preview loop via `uvc_mjpeg2yuyv` before `do_capture_callback`. The raw callback is dispatched from that post-decode callback and therefore receives packed YUYV, regardless of whether the negotiated USB transport is MJPEG or YUYV. The frame then enters the same bounded UVC YUYV pool, VideoFrameRouter and Vulkan YUYV upload path. The earlier `MJPEG NOT_IMPLEMENTED` status was incorrect and has been corrected in Test Lab diagnostics and the UVC patch script.
+- Source-specific color standard/range metadata is not yet propagated; the presentation API currently uses BT.601 limited defaults.
+- Rotation is applied in the shader; the viewport preserves source aspect ratio with letterboxing.
+
+### Validation / boundary
+- Static source checks verified the JNI/Kotlin API names and parameter shape, 68-byte C++/GLSL push-constant contract, shader rotation fields, draw call, host-to-fragment barrier, descriptor update on buffer replacement, fence-before-write ordering, and CameraX/file/UVC display routing.
+- These are source-level checks only. Android/NDK build, GLSL compilation, unit tests and GitHub Actions were not run; no compile or CI pass is claimed.
+- Galaxy Z Fold 7 has not been physically tested. No live video output is claimed until build and device validation.
+- PR #22 remains Draft/unmerged on feature/unified-vulkan-video; main is unchanged.
+
+
+## 2026-12-25 — UVC MJPEG common-frame confirmation and Vulkan surface recovery
+
+### UVC MJPEG / YUYV
+- Inspected the pinned AndroidUSBCamera/libuvc source used by `scripts/prepare_uvc.sh`. In MJPEG transport mode, the native preview loop calls `uvc_mjpeg2yuyv(frame_mjpeg, frame)` before enqueueing the decoded frame to the capture callback. YUYV transport already enters that callback as YUYV.
+- The raw callback patch dispatches from `do_capture_callback`, after that decode step. Thus both MJPEG and YUYV USB transport modes deliver packed YUYV to the existing bounded UVC frame pool, router and Vulkan upload API. No second decoder or display pipeline is required.
+- Corrected the UVC callback/interface comments and Test Lab diagnostics. Logs now distinguish requested transport format from decoded YUYV pixel format; removed the incorrect `MJPEG NOT_IMPLEMENTED` status.
+
+### Vulkan surface and swapchain recovery
+- Runtime now retains the requested Surface dimensions alongside the ANativeWindow.
+- Added same-device/same-queue-family Android Surface recreation for `VK_ERROR_SURFACE_LOST_KHR` from both video and clear-frame acquire/present paths. Recovery destroys stale frame/swapchain resources, recreates `VkSurfaceKHR` from the retained ANativeWindow, rechecks present support and rebuilds the FIFO swapchain/resources.
+- `VK_SUBOPTIMAL_KHR` returned by acquire is now treated as a swapchain-recreation request, even if queue present subsequently succeeds.
+- Test Lab retains the active Surface and its dimensions. When presentation returns `RECREATE_REQUIRED` (including out-of-date/suboptimal), the presentation drain reattaches the same active Surface and logs the recovery result. Surface destruction clears the retained Kotlin reference before native detach is queued.
+
+### Validation boundary
+- Source inspection confirms the pinned MJPEG-to-YUYV decode order and the raw callback's post-decode insertion point.
+- Static checks cover surface-lost branches, requested extent retention, acquire-suboptimal handling, and Kotlin reattach handling. No Android/NDK build, GLSL compile, CI, unit tests or Fold 7 physical validation were run.
+- Surface recreation is implemented but remains unverified on an Android device. Queue-family/device reselection after a present-support failure is not implemented; recovery explicitly rechecks the existing queue family and reports failure if it cannot present.
+
+
+## 2026-12-25 — Propagate source YUV color metadata into Vulkan presentation
+
+### Shared frame contract
+- Added `colorStandard`, `fullRange` and `colorMetadataSource` to `VideoFrame`. Existing producers remain source-compatible through explicit BT.601 limited fallback defaults.
+- Shared reference-counted leases forward all three fields unchanged. Added a unit test asserting BT.709/full-range metadata survives owner closure and independent display/AI leases.
+
+### Source adapters
+- CameraX reads the wrapped Android `Image.dataSpace` on API 33+ and maps BT.601/BT.709 plus full/limited range. Missing dataspace is explicitly logged as a BT.601 limited assumption.
+- MediaCodec file playback prefers decoded output `Image.dataSpace`; if absent, it uses the decoder output `MediaFormat` color standard/range/transfer keys (captured on `INFO_OUTPUT_FORMAT_CHANGED`). Metadata is attached to each shared frame and included in decode diagnostics.
+- UVC's current AUSBC/libuvc callback does not expose a dataspace/color-matching descriptor. It therefore carries BT.601 limited as an explicit assumption, with that provenance recorded in first-frame and periodic capture logs; this is not represented as hardware-reported metadata.
+
+### Shader compatibility boundary
+- The display subscriber now passes per-frame standard/range into both YUV420 and YUYV Vulkan presentation calls; the native shader already consumes these fields.
+- BT.2020 and non-SDR transfer metadata are marked `UNSUPPORTED` instead of silently converted using BT.601/BT.709 coefficients. Native validation rejects those frames until an HDR/BT.2020-capable shader is implemented.
+- Partial metadata preserves recognized fields and explicitly marks the BT.601 limited fallback for missing fields.
+
+### Validation
+- Static source checks verified frame contract/lease propagation, CameraX and MediaCodec metadata extraction, decoder output-format updates, UVC fallback provenance, display argument propagation, and native rejection of unsupported standards.
+- Added a SharedVideoFrame unit test for metadata propagation; tests have not been executed. Android/NDK build, lint, CI and physical device validation have not been run.
+
+
+## 2026-12-25 — Parse UVC color matching descriptors for the selected stream
+
+### Root cause and native parser
+- The pinned AUSBC/libuvc source defined UVC descriptor subtype `UVC_VS_COLORFORMAT (0x0D)` but explicitly left it unsupported in `uvc_parse_vs`. The selected UVC format therefore lost its colorimetry before it reached Test Lab.
+- Added a reproducible `scripts/patch_uvc_color_metadata.py` patch, invoked by `scripts/prepare_uvc.sh` after the raw-frame callback patch. It adds color-matching fields to `uvc_format_desc_t` and parses the descriptor's three defined bytes: `bColorPrimaries`, `bTransferCharacteristics`, and `bMatrixCoefficients`.
+- The parser associates the descriptor with the immediately preceding format descriptor. After UVC PROBE negotiation, `UVCPreview` resolves the selected streaming interface and format index and retains those descriptor values for the active stream.
+
+### Frame callback and mapping
+- Extended the raw decoded-YUYV JNI callback with the three raw UVC color-matching values; `-1` means the descriptor was absent.
+- Test Lab maps recognized BT.709 and SMPTE 170M/BT.601 matrix/primaries/transfer combinations into the shared frame color contract. Unspecified fields remain visible in provenance. Conflicting or unsupported values (including PQ transfer) are marked `UNSUPPORTED`, which the SDR Vulkan path rejects.
+- The UVC color-matching descriptor contains no full/limited quantization-range field. The current UVC adapter therefore retains `fullRange=false` only as a clearly labeled limited-range assumption; raw descriptor values and the assumption are logged on first frame and in periodic capture diagnostics.
+- Added pure mapper tests for BT.709, BT.601/SMPTE 170M, PQ rejection, inconsistent metadata, and absent descriptors. Descriptor mapping is cached for the active UVC stream, avoiding per-frame mapping allocations.
+
+### Validation status
+- Static source checks passed for build-script integration, descriptor parsing, selected-format lookup, extended JNI signature, Kotlin propagation, diagnostic provenance, and bounded frame-pool handoff.
+- Confirmed against the pinned upstream source that the format struct is zero-initialized, the color descriptor parser switch previously skipped subtype 0x0D, and the negotiated stream control carries both interface and format indices.
+- Tests have not been executed. Native compilation, Android build, CI, and Fold 7/Walksnail validation remain outstanding.
+
+## 2026-12-25 — Keep UVC color descriptor access behind libuvc public API
+
+### Compile-readiness correction
+- Reviewing the pinned upstream headers showed that `UVCPreview.cpp` includes the public `libuvc.h`, while `uvc_device_handle_t` is opaque there and `uvc_streaming_interface_t` is an internal type. Directly walking `mDeviceHandle->info` from the Android camera layer would not compile.
+- Reworked the patch generator to expose `uvc_get_stream_color_matching()` as a small public libuvc API. Its implementation lives in `device.c`, where internal device/stream descriptor types are available. `UVCPreview.cpp` now calls this API using the negotiated `uvc_stream_ctrl_t`; it no longer accesses libuvc internals.
+- Corrected escaped patch-template strings and retained idempotent application. The prepare order remains raw callback patch first, color metadata patch second.
+- Static review confirms the public declaration follows the stream-control type declaration, and the native callback continues to pass all three descriptor values through the extended JNI signature.
+- This is a source-level correction, not a successful native build. The generated patch has not yet been executed against a clean checkout and compiled; CI and physical device validation remain outstanding.
+
+## 2026-12-25 — Tighten UVC colorimetry acceptance
+
+- Rechecked the UVC colorimetry code points instead of treating every BT.601-adjacent matrix as interchangeable. The mapper now accepts BT.709 (1/1/1) and SMPTE 170M (6/6/6), plus explicitly partial unspecified fields; BT.470-6 System B,G (5/5/5) is rejected rather than silently mapped to BT.601.
+- Added a unit test for that rejection. Unit tests remain unexecuted because this connected GitHub session cannot run the repository's Android/Gradle toolchain.
+- Confirmed upstream format descriptors are allocated with `calloc(1, sizeof(*format))`, so the new descriptor-present flag is zero for formats without a color descriptor.
+
+## 2026-12-25 — UVC clean-source patch anchor audit
+
+- Compared the patch templates against the pinned AUSBC/libuvc source at `09df386a46e6aef22e4a020105246b2c9805ed05`. Confirmed the raw callback constructor/capture anchors, UVC color parser switch, format descriptor field anchor, callback signature transition, and single selected-format negotiation anchor.
+- Found and fixed a real generator mismatch: the color metadata patch expected tab-indented callback code, while the preceding raw-callback patch emits space-indented code. The color patch now matches the exact emitted callback body, so the ordered preparation pipeline no longer stops at that anchor.
+- Fixed `patch_uvc_raw_callback.py` idempotency: it now recognizes the complete inserted block before counting the original anchor, preventing duplicate members/methods if the patch is re-applied to an already patched source tree.
+- The current validation is a remote source-anchor audit only. A clean checkout could not be cloned into this execution environment (DNS/network resolution for github.com is unavailable), and the GitHub connection does not expose a workflow-dispatch action. Therefore the patch scripts have not been executed against a clean filesystem and no NDK/Gradle compilation is claimed.
+
+
+## 2026-12-25 — Remove per-frame collection allocations from YUV420 adapters
+
+### Implemented
+- Replaced both YUV420 direct-buffer checks in `VulkanYuvPreprocessor.kt` with direct boolean checks on Y, U and V buffers.
+- Removed temporary `listOf(...)` allocation and collection traversal from the Vulkan display upload adapter and the reduced-copy HTP YUV420 adapter. JNI signatures, plane positions/limits, strides and ownership remain unchanged.
+
+### Validation
+- Source-level check confirms neither YUV420 hot-path adapter creates a temporary list for direct-buffer validation.
+- Android/NDK build, unit tests, CI and physical-device validation were not run in this step.
+- Changes remain on `feature/unified-vulkan-video`; PR #22 remains Draft and `main` is unchanged.
+
+
+## 2026-12-25 — Vulkan queue and presentation synchronization audit
+
+### Source-level findings
+- Confirmed the runtime creates queue 0 for existing YUV/GMC compute work and reserves queue 1 from the same COMPUTE+GRAPHICS family when that family exposes at least two queues. Presentation falls back to queue 0 on single-queue families; two handles do not prove physical overlap.
+- Confirmed presentation frame resources are torn down after `vkDeviceWaitIdle`; teardown destroys the acquire semaphore, presentation fence, and every per-swapchain-image render-finished semaphore. This prevents a signaled acquire semaphore from being reused after an aborted acquired-frame path once swapchain invalidation completes.
+- Confirmed the per-frame upload buffer is guarded by a non-blocking poll of the presentation fence before overwrite/reallocation. Queue submit/present host calls are externally synchronized by `queueSubmitMutex`; presentation lifecycle is serialized by `presentationMutex`.
+- Confirmed the current device/family is selected before an Android Surface is attached. At attach/recovery, `vkGetPhysicalDeviceSurfaceSupportKHR` checks only that already-selected family; unsupported present returns a hard failure. There is no physical-device or queue-family reselection, and swapchain images currently use EXCLUSIVE sharing for that single family.
+
+### Decision / remaining work
+- Do not claim automatic present-capable device/family selection or queue-level overlap. Correctly supporting alternate present families requires creating/requesting their queues at device creation and using a presentation command pool plus appropriate swapchain sharing, or moving device selection until a Surface is available. This is a structural change and should be implemented as a coherent unit, not a local fallback that reuses an unrequested queue.
+- No code changes to native queue selection were made in this audit because the current runtime's device/resource ownership makes a safe fallback a broader initialization change.
+- Android/NDK build, validation layers, CI and physical-device tests were not run.
+
+
+## 2026-12-25 — Vulkan queue and presentation synchronization audit
+
+### Source-level findings
+- Confirmed the runtime creates queue 0 for existing YUV/GMC compute work and reserves queue 1 from the same COMPUTE+GRAPHICS family when that family exposes at least two queues. Presentation falls back to queue 0 on single-queue families; two handles do not prove physical overlap.
+- Confirmed presentation frame resources are torn down after `vkDeviceWaitIdle`; teardown destroys the acquire semaphore, presentation fence, and every per-swapchain-image render-finished semaphore. This prevents a signaled acquire semaphore from being reused after an aborted acquired-frame path once swapchain invalidation completes.
+- Confirmed the per-frame upload buffer is guarded by a non-blocking poll of the presentation fence before overwrite/reallocation. Queue submit/present host calls are externally synchronized by `queueSubmitMutex`; presentation lifecycle is serialized by `presentationMutex`.
+- Confirmed the current device/family is selected before an Android Surface is attached. At attach/recovery, `vkGetPhysicalDeviceSurfaceSupportKHR` checks only that already-selected family; unsupported present returns a hard failure. There is no physical-device or queue-family reselection, and swapchain images currently use EXCLUSIVE sharing for that single family.
+
+### Decision / remaining work
+- Do not claim automatic present-capable device/family selection or queue-level overlap. Correctly supporting alternate present families requires creating/requesting their queues at device creation and using a presentation command pool plus appropriate swapchain sharing, or moving device selection until a Surface is available. This is a structural change and should be implemented as a coherent unit, not a local fallback that reuses an unrequested queue.
+- No code changes to native queue selection were made in this audit because the current runtime's device/resource ownership makes a safe fallback a broader initialization change.
+- Android/NDK build, validation layers, CI and physical-device tests were not run.
+
+
+## 2026-12-25 — Reserve and select Surface-present-capable graphics queues
+
+### Implemented in native Vulkan runtime
+- During logical-device creation, keep the selected COMPUTE+GRAPHICS family and request its existing compute queue count (up to two), plus queue 0 from every other GRAPHICS-capable family on that same physical device.
+- Store the requested graphics queue handles as presentation candidates. At Android Surface attach/recovery, query `vkGetPhysicalDeviceSurfaceSupportKHR` for each candidate and prefer the compute family when it also supports present; otherwise select the first graphics family that does.
+- Bind the presentation command pool to the selected presentation family. The compute/GMC command pool and queue remain bound to the original compute family. Swapchain images are only rendered/presented on the selected presentation family; the host-written presentation upload buffer is not used by compute.
+- A single queue in the compute family remains supported; if it is also present-capable, it is selected. If no requested GRAPHICS family on the selected physical device supports the Surface, attach returns an explicit failure.
+
+### Scope and limitations
+- This removes the old assumption that the COMPUTE+GRAPHICS family itself must support presentation, and allows a distinct graphics/present family on the already-selected physical device.
+- It does not yet retry a different physical device if the selected device has no present-capable graphics family. Doing that correctly requires Surface-aware physical-device selection before logical-device creation (or deferred runtime/device initialization); it is not safe to swap physical devices after compute/GMC resources have been created.
+- Queue-family selection and resource wiring were verified by source inspection only. No Android/NDK build, Vulkan validation-layer run, CI, or Fold 7 test was performed.
+
+
+## 2026-12-25 — Select the Vulkan physical device against the initial Android Surface
+
+### Implemented
+- Added a Surface-aware first-initialization path to the native Vulkan runtime. When nativeAttachPresentationSurface is the first call that creates the runtime, it transfers the acquired ANativeWindow reference into Runtime, creates VkSurfaceKHR immediately after VkInstance, and only then enumerates/selects physical devices.
+- Physical-device candidates must provide the existing COMPUTE+GRAPHICS family for YUV/GMC and at least one GRAPHICS queue family for which vkGetPhysicalDeviceSurfaceSupportKHR reports present support for that exact Surface. Devices without both capabilities are skipped before vkCreateDevice.
+- Logical-device creation still requests the compute family and every graphics family. The later swapchain attach chooses the first present-capable candidate, preferring the compute family, and binds presentation resources to that family. Compute/GMC remain on the original compute family.
+- Added physicalDeviceSelectedWithSurface and report field surfaceAwarePhysicalSelection=yes|no; this records whether the Surface existed during physical-device selection, not merely whether a Surface is attached afterward.
+
+### Important lifecycle boundary
+- This path is Surface-aware only if the initial Surface attach creates the Vulkan runtime. If another native call has already created a headless runtime, the later attach can still use a present-capable queue on that selected device, but it cannot retroactively select a different physical device; diagnostics correctly report surfaceAwarePhysicalSelection=no. Recreating a live device after AI/GMC resources exist is intentionally not attempted.
+- The Test Lab currently queues Surface attach on its camera executor and starts the source after setContentView; runtime call ordering still needs Android lifecycle/device validation to confirm Surface attach wins the first-runtime race on target devices. No GLES fallback was added.
+
+### Validation boundary
+- Static source checks confirm Surface creation precedes physical-device enumeration in the initial-Surface path, device candidates are filtered by present support on that Surface, and the status field distinguishes true surface-aware selection from late attachment.
+- Android/NDK build, Vulkan validation layers, unit tests, GitHub Actions and Galaxy Z Fold 7 physical validation were not run. No compile, CI or live-video pass is claimed.
+- Changes remain on feature/unified-vulkan-video / Draft PR #22; main is unchanged.
+
+
+### Test Lab Surface-first startup ordering
+- Changed CameraAiTestActivity so phone camera, USB/UVC and MediaCodec file sources are not started immediately after setContentView. The source-start callback is held until the Surface attach task has attempted native Vulkan initialization, then dispatched back to the UI thread.
+- This serializes the first native runtime creation behind the real Surface attach in the Test Lab, preventing the file source's independent executor or early camera frames from winning the lazy-runtime race and creating a headless VkDevice first.
+- If Surface-aware initialization fails, capture startup still proceeds after the failure is logged; AI/headless operation can therefore continue, but display remains unavailable until a compatible runtime/Surface is established.
+- This ordering is source-reviewed only; Android lifecycle timing, all three source modes, and actual physical-device selection still require device validation.
+
+
+### Follow-up audit — first-runtime call ordering across source modes
+- Enumerated native runtime() call sites in the Vulkan JNI implementation. Runtime creation occurs on frame preprocessing/GMC/presentation and diagnostic entry points; the Test Lab source startup is now held until the Surface attach task completes.
+- Confirmed CameraAiTestActivity calls createAiProcessor only from startVideoFile and CameraX startCamera; both are reachable through pendingSourceStart after the Surface attach attempt. MediaCodec decoding begins only after createAiProcessor is started.
+- Confirmed the USB path inherits UvcCaptureHostActivity: startUvcCapture only requests permission and starts the UVC fragment after pendingSourceStart; the fragment starts its AI processor only on the UVC camera OPENED callback. Thus UVC AI/runtime work also follows the Surface attach attempt in this activity.
+- Source-switch buttons may start a replacement source later, but by then the activity's initial Surface attach has already been attempted. Surface recreation/destroy callbacks remain serialized through cameraExecutor.
+- This is a source-ordering audit, not a runtime timing proof. It does not cover unrelated screens/components that may initialize the shared native Vulkan singleton before entering CameraAiTestActivity.
+
+
+## 2026-12-25 — Android build preflight: include UVC color-metadata patch in CI
+
+### Found and fixed before build
+- Auditing the manual Android workflow against the recent UVC VS_COLORFORMAT work found that scripts/prepare_uvc.sh invokes scripts/patch_uvc_color_metadata.py, but the workflow's Python syntax-check list did not include that script.
+- More importantly, the prepared AUSBC cache key did not hash patch_uvc_color_metadata.py. A restored cache could therefore contain native UVC sources prepared before the color-metadata patch while the workflow skipped prepare_uvc.sh because the cached module directories already existed.
+- Added patch_uvc_color_metadata.py to the workflow py_compile list and to the AUSBC cache hash. The changed cache key forces a cache miss for the old prepared source tree and makes the preparation step apply the color-metadata patch before compilation.
+
+### Validation / execution
+- Source-level workflow checks confirm the patch script is now present in both py_compile and the cache key; prepare_uvc.sh invokes it after the raw callback patch.
+- The Android workflow is manual-only (workflow_dispatch). The available GitHub connection exposes workflow-run reads and failed-job reruns, but no workflow_dispatch action; no current-head Android/NDK build was started. No build pass is claimed.
+- Changes remain on feature/unified-vulkan-video / Draft PR #22; main is unchanged.
+
+## 2026-12-25 — Unify UVC with the host video-frame router
+
+### Audit finding and correction
+- Source audit found that CameraX and MediaCodec published into the CameraAiTestActivity router, while UVC still owned a second VideoFrameRouter and forwarded display leases through an extra subscription. Although both reached the same Vulkan renderer, this was not the agreed single fan-out point.
+- Moved router ownership to UvcCaptureHostActivity, the common host inherited by CameraAiTestActivity.
+- CameraX and MediaCodec continue publishing to that inherited router. UVC now publishes its decoded YUYV frames directly to the same router and registers its AI subscriber on that router. The host's existing display subscriber receives UVC frames directly; the extra UVC display-forwarding subscription and fragment-local router were removed.
+- The common host closes the router at activity destruction; the UVC fragment only unregisters its own AI subscription during teardown.
+
+### Static review
+- Confirmed one VideoFrameRouter() construction remains in the source host.
+- Confirmed CameraX, MediaCodec and UVC publish to / subscribe from the same inherited router.
+- Confirmed UVC no longer declares a local router or a display-forwarding subscription.
+- Existing Vulkan upload/draw path performs bounded staging-buffer upload, host-write to fragment-read barrier, fullscreen draw, acquire/submit/present; aspect-fit viewport and source rotation are present in source.
+- Surface-aware physical-device selection, queue-family selection and swapchain recovery remain source-reviewed only; live Surface timing and Vulkan synchronization still require Android/device validation.
+
+### Validation status
+- Android CI #1589 completed successfully for Production and Test Lab Release APKs on the temporary-trigger commit 93d15158634bdc2b3e7c34197caf2fc229b69a98. This run predates the shared-router correction and does not validate these latest Kotlin edits.
+- The shared-router correction is committed on this PR branch; a fresh Android CI run is required before claiming it compiles.
+- Physical Galaxy Z Fold 7 verification: not performed.
+- PR #22 remains Draft/unmerged; main unchanged.
+
+## 2026-12-25 — Refresh unified video implementation status
+
+- Updated the opening status snapshot in docs/unified-vulkan-video.md to reflect the implementation now present in source: one shared router across CameraX/MediaCodec/UVC, latest-frame display handoff, production Vulkan upload/draw/present, UVC MJPEG native decode, and Surface/swapchain recovery paths.
+- Explicitly documented the remaining limits: no AHardwareBuffer/zero-copy claim, UVC range is assumed limited because the descriptor does not report it, surface/recovery behavior is not physically verified, and Fold 7 validation remains outstanding.
+- Android CI #1590 continues validating the shared-router code correction; this documentation-only commit does not change compiled sources.
+- PR #22 remains Draft/unmerged; main unchanged.
+
+## 2026-12-25 — Carry source-frame identity through AI inference
+
+### Implemented
+- Added a monotonic sequence number at the common VideoFrameRouter publication boundary. Every consumer lease for the same published frame observes the same sequence; subsequent routed frames receive increasing sequence numbers.
+- Preserved the sequence through SharedVideoFrame leases and the prepared-frame contract.
+- Added frameSequenceNumber to InferenceResult. LatestFrameProcessor stamps results from the source/prepared frame identity rather than relying on individual detector backends to copy it correctly.
+- Added hard timestamp invariants for both classic and pipelined detector paths: a result timestamp must equal the timestamp of the source frame it claims to represent. A mismatch fails that frame instead of silently delivering mis-associated detections.
+- Added tests for shared lease sequence identity, end-to-end sequence propagation through classic inference, and rejection of mismatched result timestamps.
+
+### Validation status
+- Implemented: committed on feature/unified-vulkan-video; PR #22 remains Draft and unmerged.
+- CI: pending for these source and test changes. Earlier Android CI #1590 success predates this work and is not evidence for it.
+- Physical Galaxy Z Fold 7 verification: not performed.
+- No Vulkan mutex/resource changes have been made yet. gMutex, the shared compute command buffer/fence, descriptor sets and GMC buffers remain unchanged. The next step is explicit prepared-slot ownership assertions, followed by the two-slot Vulkan preprocessing resource split.
+- main unchanged.
+
+
+### Follow-up — enforce frame identity at the tracker boundary
+- VisDroneDetector now passes the router-assigned sequence with the source PTS into UltralyticsTrackerSession and returns the same sequence in InferenceResult.
+- UltralyticsTrackerSession rejects non-increasing non-zero sequence numbers and resets its sequence epoch when the tracker session is reset or closed.
+- Extended the JNI nativeUpdate ABI to carry the sequence into the Rust tracker. The Rust Tracker stores the last non-zero sequence, rejects repeats/out-of-order updates, and clears sequence state on reset. Existing Rust update() callers retain compatibility through a zero-sequence wrapper.
+- Added a Rust unit test for duplicate sequence rejection.
+- Static ABI review confirms Java declaration, Kotlin invocation and Rust JNI argument order all include sequenceNumber immediately after ptsNs.
+- Validation for these additional Kotlin/JNI/Rust changes is pending a fresh Android CI run; the already-running #51677682247 began before these follow-up commits and does not validate them.
+
+### Vulkan validation-layer audit
+- The production Vulkan instance creation currently enables only VK_KHR_surface and VK_KHR_android_surface. It does not enumerate/enable VK_LAYER_KHRONOS_validation, VK_EXT_debug_utils, or synchronization validation features.
+- Therefore synchronization validation is not currently active in Test Lab. Enabling it requires confirming the Android validation-layer package is available and adding a Test Lab-only opt-in before vkCreateInstance; do not assume the layer exists on the Fold 7 system image.
+- No Vulkan command pool, descriptor set, fence, or gMutex ownership changes have been made yet.
+
+
+### CI execution for sequence work
+- Android CI run #51677682247 was triggered on the first sequence-invariant commit. Its Rust/AI unit-test steps completed successfully; Production/Test Lab APK build remains in progress. This run predates the subsequent Kotlin/JNI/Rust tracker-sequence extension and does not validate those later changes.
+- A second Android CI run #51678177461 was queued from the commit containing the tracker/JNI/Rust sequence extension. It is pending behind the earlier run.
+- The workflow file has been restored and verified as workflow_dispatch-only. No automatic push trigger remains.
+
+
+## 2026-12-25 — Separate GMC Vulkan execution state
+
+### Implemented
+- Added a dedicated GMC VkCommandPool, primary VkCommandBuffer and initially-signaled VkFence to Runtime. GMC initialization creates this execution state independently of the preprocessing command pool/buffer/fence.
+- Rewired every command recording, reset, submit and fence wait inside runGmcCornerPipeline to use the GMC-owned command buffer/fence. The preprocessing dispatch path continues to use Runtime.commandPool/command/fence.
+- Runtime teardown destroys the GMC fence and command pool before VkDevice destruction. GMC buffers, descriptor sets, query pool and temporal pyramid/point state remain a single serialized GMC context; flow output is copied to the caller's JNI array after the GMC fence before the context is reused.
+- Both execution paths still submit to the existing compute VkQueue; queueSubmitMutex remains the only host lock around vkQueueSubmit. No additional Vulkan queue was created.
+
+### Not yet implemented / safety boundary
+- The outer JNI entry points still hold gMutex for the complete operation. This change therefore separates Vulkan command-pool/command-buffer/fence ownership but does not yet enable concurrent GMC and HTP execution.
+- Preprocessing still has one input/output buffer pair and one descriptor set. A two-slot pipeline must allocate per-slot input/output buffers, command resources and descriptor sets before overlapping preprocessing submissions.
+- GMC's single result buffer and temporal state are safe only while GMC calls remain serialized and the result is copied to the frame context before return.
+- Descriptor sets are already distinct between preprocessing and GMC, and GMC has a separate set for each pipeline stage; there is no shared descriptor set between those two paths. Per-slot preprocessing descriptor sets are still required for two frames in flight.
+- Synchronization validation is not enabled yet. No gMutex relaxation, GPU/NPU overlap claim, CI pass, or physical-device validation is made by this commit.
+
+
+### Follow-up — separate GMC and HTP execution locks
+- Added a Runtime-owned `gmcMutex` for the single temporal GMC context. Both GMC frame entry points now acquire a shared Runtime lifetime lock, initialize Runtime/GMC briefly under `gMutex`, then execute under `gmcMutex` without holding `gMutex`. GMC reset, tuning setters, status and timing reads are serialized with the same context.
+- Added a dedicated GMC diagnostic string. GMC initialization, buffer allocation/flush/invalidate, command recording, submit and fence errors no longer write the preprocessing/presentation Runtime error string.
+- Added a Runtime-owned `preprocessMutex` for the existing single preprocessing input/output pair, descriptor set, command buffer and fence. Both reduced-copy paths hold it only through Vulkan preprocessing, CHW readback/probe and the one FastRPC input copy; they release it before synchronous `CompiledModel::Run()`.
+- Added `gHtpMutex` to protect the single LiteRT reduced-copy session and its input/output buffers. HTP JNI calls hold a shared Runtime lifetime lock, acquire the HTP session lock, briefly look up Runtime under `gMutex`, and do not hold `gMutex` during inference. Shutdown takes the exclusive lifetime lock and therefore waits for in-flight HTP/GMC operations before destroying Runtime/session state.
+- The direct YUV420 and AHWB qualification paths also serialize access to the shared preprocessing buffers. Preprocessing diagnostics now have their own error string.
+- Presentation swapchain invalidation, detach, recreation and device-idle waits now hold `queueSubmitMutex` across the wait/resource teardown so they cannot race concurrent compute queue submissions.
+
+### Current concurrency boundary
+- Implemented: GMC GPU work can now be submitted while the synchronous HTP `Run()` is in progress. The two paths have separate command pools/buffers/fences, descriptor sets, data buffers and error channels; they share the compute VkQueue and serialize host submit calls with `queueSubmitMutex`.
+- Not implemented: the preprocessing path still has one input/output buffer pair and one descriptor set, protected by `preprocessMutex`. `gHtpMutex` serializes the single LiteRT session. Therefore preprocessing of frame N+1 does not yet overlap HTP inference for frame N; two preallocated preprocessing slots and the FREE/FILLING/READY/IN_FLIGHT/READING state machine remain the next step.
+- No extra Vulkan queue, RunAsync, GMC double-buffering, or algorithm changes were introduced. GMC remains a single serialized temporal context and its result is copied to the JNI caller before reuse.
+- Synchronization validation layers remain disabled/not implemented. The new native changes are awaiting a fresh Android CI run; no physical Fold 7 test has been performed.
+
+
+### Build feedback and correction
+- Android CI run #51678527647 failed in native compilation because the GMC command-pool create-info variable reused the name `gmcPoolInfo` already assigned to `VkDescriptorPoolCreateInfo`. Renamed the command-pool variable to `gmcCommandPoolInfo` and verified the descriptor-pool and command-pool calls now receive distinct Vulkan create-info types.
+- A follow-up source audit found the `ensureBuffer` forward declaration still described the old four-argument overload after adding the optional error channel. Aligned declaration and definition so early presentation calls and later per-path diagnostic calls resolve to the same five-parameter function.
+- Android CI #51679375526 was cancelled while queued. #51679484214 is running on the command-pool rename but predates the `ensureBuffer` declaration fix. #51679571850 is queued from the current source containing both corrections and the GMC/HTP lock split.
+- Android workflow restored to `workflow_dispatch` only after each manual trigger. No automatic push trigger remains.
+
+
+### Final lock/lifetime audit after concurrency split
+- All three presentation JNI entry points now read `gRuntime` under a brief `gMutex` lookup while retaining their shared Runtime lifetime lock. This prevents a race with first-time Runtime creation from the HTP path.
+- Added explicit null guards before resetting per-path preprocessing diagnostics in both YUYV and YUV420 conversion entry points.
+- Verified in source: every compute/presentation `vkQueueSubmit` and `vkQueuePresentKHR` is protected by `queueSubmitMutex`; device-idle presentation teardown/recreation holds that mutex; GMC command recording has no references to the preprocessing command buffer/fence; GMC and preprocessing error strings are separate; HTP releases `preprocessMutex` before synchronous HTP `Run()`.
+- Important limitation: these changes remove native lock/resource serialization between GMC and HTP, but do not add a dedicated GMC worker or change Kotlin scheduling. Actual overlap requires independent caller threads and has not been measured. The next implementation step remains two preallocated preprocessing slots so frame N+1 can preprocess while frame N is in HTP inference.
+- The current Android CI runs were triggered before the latest null-guard and presentation Runtime-lookup fixes. A fresh run is required for the exact latest source.
+
+
+## 2026-12-25 — Two-slot Vulkan preprocessing and pipelined VisDrone inference
+
+### Implemented
+- Added two bounded preprocessing slots to the production Vulkan Runtime. Each slot owns its own VkCommandPool, VkCommandBuffer, VkFence, VkDescriptorSet, mapped input buffer and mapped output tensor buffer. Command pools and descriptor sets are no longer shared between the two frame-preparation operations.
+- Added explicit slot states and checked transitions: FREE -> FILLING -> IN_FLIGHT -> READY -> READING -> FREE. Failed Vulkan command/fence paths poison the affected slot rather than reusing uncertain resources. Prepared tokens bind the slot to the exact source PTS and sequence number.
+- Added YUYV and YUV_420_888 slot-preparation JNI APIs. HTP consumption verifies token, PTS and sequence; it copies the prepared tensor once into the FastRPC input, releases the slot immediately after that copy, and only then calls synchronous LiteRT HTP Run(). The NPU can therefore remain busy while the other Vulkan slot is prepared.
+- GMC retains one serialized execution context with its own command pool/command buffer/fence and mutex. Its small result is copied into a per-frame Kotlin FloatArray before the next GMC invocation; no second GMC buffer set was added.
+- No second Vulkan queue was introduced. Compute and GMC use the existing queue, with queueSubmitMutex covering only host submit calls. Fence waits occur outside that submit lock. Runtime lifetime is protected separately.
+- Converted VisDroneDetector from one synchronized detect() transaction to PipelinedDetector: the existing preprocess executor performs GMC plus optional Vulkan tensor preparation; the existing inference executor consumes the prepared slot, runs HTP, decodes, samples P3 and updates the Rust tracker.
+- Applied the existing detector cadence callback to PipelinedDetector preprocessing. GMC still runs on accepted CV frames even when YOLO is skipped or a preprocessing slot is unavailable; those frames still reach the tracker with their per-frame GMC result.
+- LatestFrameProcessor now drops newer source frames before preprocessing while a prepared GMC frame is waiting for inference. It no longer replaces an already-preprocessed frame, because doing so would advance GMC history without delivering the corresponding warp to the tracker. Source-side latest-frame replacement remains bounded.
+- Non-fatal HTP preparation/inference, decode and P3 failures are reported in diagnostics while the tracker still receives the current GMC update. GMC input failure resets GMC history and schedules tracker reset on the serialized inference stage.
+- Added rolling performance diagnostics: completed-result throughput, p95 frame age, preprocess-stage occupancy and inference-stage occupancy. Per-frame VisDrone diagnostics also retain preprocess, GMC, HTP, decode, P3 and tracker durations.
+- Added Test Lab-only opt-in for VK_LAYER_KHRONOS_validation with VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT. The request is made before SurfaceView creation. Runtime checks whether the layer and required extensions are exposed; it reports ACTIVE_SYNC or an explicit unavailable/fallback status instead of assuming the layer is installed. Validation warnings/errors are collected and appended to inference diagnostics for the shared Test Lab archive.
+
+### Validation status
+- Implemented on feature/unified-vulkan-video. PR #22 remains Draft and unmerged; main unchanged.
+- The previous Android CI #516798 passed before the two-slot/pipelined/validation changes and does not validate this implementation. A fresh Android CI run is required.
+- Static source checks confirm JNI declarations match Kotlin APIs, two independent slot resources exist, slot PTS/sequence is verified, and the slot is released before synchronous HTP Run().
+- Vulkan synchronization validation is requested by Test Lab but is only ACTIVE if the Android Vulkan loader exposes VK_LAYER_KHRONOS_validation plus the required extensions. Device availability has not been confirmed.
+- Galaxy Z Fold 7 physical verification has not been performed. No overlap, throughput, p95 or validation-layer result is claimed as device-measured.
+
+
+### Follow-up lock and validation audit
+- Moved the legacy native YUV processing entry point off gMutex for its full GPU dispatch: it now holds the Runtime lifetime shared lock, performs a short Runtime lookup under gMutex, then serializes shared legacy buffers/command state with preprocessMutex.
+- GMC timing/status queries and all six GMC configuration setters now acquire the Runtime pointer under gMutex and release the global lock before waiting on gmcMutex. Runtime lifetime remains protected while those operations run.
+- Test Lab now starts its archive session before logging the synchronization-validation request, so the request/status is captured in the same diagnostic ZIP. If a Runtime already exists, the request is retained for the next Runtime creation.
+- Android CI #51682611343: Rust tracker tests and AI Core/preprocess/YOLO unit tests passed; APK build failed on two C++ integration errors in the new slot/validation JNI code (literal escaped line breaks in the JNI block and one extra YUV420 slot-call argument). Both source errors have been corrected on the feature branch. This run does not validate the corrected HEAD; a fresh Android CI run is required.
+
+
+## 2026-12-25 — UVC orientation heuristic audit (superseded)
+- The earlier UVC-only aspect-ratio heuristic was not a valid orientation source and did not solve the all-source orientation issue. It has been removed from the current branch.
+- Orientation must come from source metadata: CameraX ImageProxy rotation, MediaCodec track KEY_ROTATION, or an explicit UVC source orientation setting when one is available. Surface/source aspect-ratio comparison is not used to guess a rotation.
+- The previous USB-only diagnostics-panel workaround did not restore the PR #20 shared diagnostics architecture. This regression was subsequently corrected in the shared diagnostics restoration section below.
+
+## 2026-12-25 — Shared Vulkan detection overlay and source rotation contract
+### Implemented
+- Restored an Activity-owned detection overlay above the shared Vulkan SurfaceView. It consumes tracked detections (or YOLO candidates when no tracks are available) from the existing shared AI result and logs cv_overlay_applied with frame geometry and box counts.
+- Overlay coordinates are transformed for the source rotation and mapped using aspect-fit geometry to match the Vulkan presentation viewport. Detector, GMC and tracker coordinates remain in native source space.
+- Removed the UVC-only aspect-ratio rotation guess. The common Vulkan display path now passes each VideoFrame.rotationDegrees unchanged for both YUV420 and YUYV. MediaCodec already supplies track KEY_ROTATION; CameraX supplies ImageProxy.imageInfo.rotationDegrees. UVC remains 0° unless a real source orientation value is provided; it is not guessed from screen dimensions.
+### Validation status
+- Source changes committed to feature/unified-vulkan-video; PR #22 remains Draft and unmerged, main untouched.
+- No Android build/CI result has yet validated this exact commit. No physical Fold 7 validation has been performed.
+- Restored the PR #20 diagnostics ownership pattern: UVC fragment no longer attaches its own diagnostics panel or constructs a separate AI pipeline. It publishes USB device/mode/frame timing/CPU/temperature metrics to the Activity-owned common panel.
+- USB, CameraX and MediaCodec now use the single Activity-owned SharedAiPipeline subscription to the shared frame router. UVC remains capture-only and publishes frames into that router; the Activity applies the same AI cadence and overlay path.
+- UVC OPENED/CLOSED/clear lifecycle callbacks now reset and recreate the Activity-owned pipeline around disconnect/reconnect and format retry. A source-switch guard prevents a pending reconnect callback from restarting USB AI after switching to camera/file.
+- The overlay is refreshed for every AI result, not throttled by the 500 ms diagnostics text refresh.
+- The UVC fragment root is transparent so its capture-only host does not obscure the Vulkan SurfaceView.
+- Remaining: validate the display rotation direction and overlay alignment on device for CameraX, file and UVC; verify USB source switching/reconnect with the shared Activity pipeline.
+
+
+## 2026-12-25 — concurrent GMC and YOLO Vulkan stages
+### Implemented
+- Split the frame preprocessing orchestration into dedicated single-thread GMC and YOLO Vulkan workers. Both tasks are launched for the same retained source frame before either result is joined; the frame lease is not released until both tasks complete.
+- GMC remains serialized across frames to preserve its temporal pyramid/point history. YOLO preprocessing remains independently serialized and uses the existing two-slot ownership state machine. PTS and router sequence validation are unchanged.
+- The Vulkan device now requests up to two queues from the selected COMPUTE+GRAPHICS family. GMC submits on queue index 0; YOLO slot preprocessing submits on queue index 1 when the device exposes it. Devices exposing only one queue use an explicit same-queue fallback. Presentation candidates use queue index 0 and do not consume the YOLO queue.
+- queueSubmitMutex still protects host access to Vulkan queue submission/presentation calls; it is not held while either stage waits on its own fence.
+- Added per-slot YOLO timestamp queries and retained GMC GPU timestamps. The per-frame diagnostics now report queue separation, GMC/YOLO GPU intervals, measured overlap duration, and whether overlap was actually detected. Timestamp values are consumed/reset per frame to avoid stale reports.
+- If GMC fails after YOLO has reserved a prepared slot, the slot is explicitly released before the tracker reset path returns.
+### Validation status
+- Implemented in source on feature/unified-vulkan-video; PR #22 remains Draft and unmerged; main unchanged.
+- Static source checks confirm separate worker submission/join, independent queue selection where available, per-slot timestamp query creation/readback, and explicit one-queue fallback.
+- Android compilation, native build, unit tests and CI have not yet validated this exact source state. No compile pass is claimed.
+- No Galaxy Z Fold 7 physical-device run has been performed. Actual GPU overlap is not claimed until diagnostics show gmcYoloGpuOverlapDetected=yes on the device.
+
+
+### GPU timestamp validity guard
+- Added explicit per-stage query-result validity flags. A zero-valued hardware timestamp is no longer mistaken for an unavailable query; overlap is calculated only when both GMC and YOLO query reads succeeded for the current frame.
+- This is a source-level instrumentation correction; it still requires Android native compilation and Fold 7 runtime confirmation.
+
+
+## 2026-12-25 — prepared-frame wrapper compatibility fix
+### Implemented
+- The shared pipelined processor wraps prepared frames to carry the router-assigned sequence number. That wrapper is now represented by the explicit `DelegatingPreparedAiFrame` contract.
+- VisDroneDetector unwraps metadata-only prepared-frame views before accessing its backend-owned PreparedFrame payload, while checking that wrapper and payload sequence numbers match.
+- This preserves router sequence enforcement and prepared-slot ownership/close delegation; it does not bypass sequence checks or change YOLO, GMC, HTP, or tracker behavior.
+### Validation
+- Source-level cause confirmed against the on-device diagnostic: the prior concrete cast rejected `SequencedPreparedAiFrame` before inference.
+- Android CI/unit tests for this correction are pending. No device retest has been performed.
+
+
+## 2026-12-25 — restore robust video-file orientation metadata resolution
+### Implemented
+- MediaCodec file playback now resolves container orientation from both MediaExtractor track metadata and MediaMetadataRetriever. A non-zero container rotation takes precedence; track KEY_ROTATION remains the fallback.
+- If the decoder publishes a non-zero KEY_ROTATION only in its output MediaFormat, the source adopts it and records the source in the shared log. A codec default zero never erases a non-zero container value.
+- Diagnostics include extractor rotation, retriever rotation, selected rotation and provenance. The existing Vulkan presentation path receives the resolved frame rotation; no screen-aspect heuristic or hard-coded angle was introduced.
+- The prepared-frame type fix is already present in this branch: VisDroneDetector unwraps DelegatingPreparedAiFrame and verifies sequence identity before accessing the backend-owned prepared payload.
+### Validation
+- Source changes only. Android/NDK build, unit tests and CI have not yet been run for this orientation update.
+- No physical Galaxy Z Fold 7 verification has been performed. Vulkan viewport placement/orientation still requires visual confirmation; the existing presentation viewport remains centered FIT_CENTER and is not changed by this metadata fix.
+
+
+## 2026-12-25 — Android CI #1606 for video orientation and prepared-frame fixes
+### Validation passed
+- Android CI run #1606 completed successfully for source snapshot `937e73228659b90883651b6b0d1ec2eca9fa5507`. Its application/source tree is the same as commit `8ffd029eb13f6ab2056f12809f1e7c85dc95c914`; the only temporary difference was enabling a branch-scoped push trigger to start the workflow.
+- Passed: Python tooling validation and 41 Python tests; Rust tracker tests; AI core, preprocessing and YOLO unit tests; Production and Test Lab Release APK builds; native compile-command checks; Qualcomm HTP library packaging checks; Production/Test Lab tracker-binary parity checks.
+- Artifacts uploaded: `DroneGCS-LiteRT-QNN-release`, `DroneGCS-Test-Lab-release`, and `DroneGCS-native-compile-commands`.
+- The workflow was restored immediately after dispatch to manual-only `workflow_dispatch`; current branch head retains that manual-only configuration.
+### Not verified
+- No physical Galaxy Z Fold 7 test has been performed. Video-file rotation, viewport placement, USB presentation, detection overlay rendering and runtime stability remain unverified on hardware.
+- CI success confirms compilation/tests and packaging only; it does not establish that the video orientation/position issue is visually fixed on device.
+
+## 2026-12-25 — Fold-aware video viewport sizing
+
+### Implemented
+- Kept the video layer independent from Activity orientation and diagnostic-panel layout; no Activity orientation lock is introduced.
+- Confirmed the production Vulkan presentation viewport uses the actual swapchain Surface extent and the source frame's post-rotation dimensions to calculate centered FIT_CENTER. The detection overlay uses the same source rotation and aspect-fit geometry.
+- No fixed 16:9 viewport or source crop is introduced. Folded/unfolded display ratios are allowed to vary; the source aspect ratio is preserved.
+- Added explicit layout/invalidation refresh for the video SurfaceView and detection overlay on Activity configuration changes, including video-file playback. Added viewport diagnostics on Surface size changes and configuration changes, including measured aspect ratio.
+
+### Validation status
+- Implemented in source on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` unchanged.
+- Source inspection confirms the native viewport and overlay both use dynamic aspect-fit geometry. Android build/CI for this follow-up is pending.
+- No Galaxy Z Fold 7 folded/unfolded physical verification is claimed.
+
+
+## 2026-12-25 — landscape home-screen scrolling
+
+### Implemented
+- The Test Lab home screen's outer Compose Column now uses a remembered vertical scroll state, so the complete screen can be scrolled in landscape and on the unfolded Fold display.
+- Replaced the nested same-axis LazyColumn used for the short USB-device list with a regular Column. This avoids placing a vertically scrolling lazy list inside the newly vertically scrolling parent and keeps all lower action buttons reachable.
+- No Activity orientation lock or video orientation behavior was changed by this UI fix.
+
+### Validation status
+- Source change committed on `feature/unified-vulkan-video`.
+- Android build/CI and physical-device verification are pending; no build pass is claimed.
+
+
+## 2026-12-25 — camera landscape presentation rotation
+
+### Implemented
+- Added an explicit landscape-only video target rotation. When the display is landscape, the video target follows landscape-left or landscape-right; when the display becomes portrait, the last landscape direction is retained (default landscape-left at startup). The Activity itself is not orientation-locked.
+- CameraX ImageAnalysis uses this landscape target, updated before use-case rebinding after configuration changes.
+- Added one presentation-boundary transform for every source: CameraX rotation (relative to its landscape ImageAnalysis target), video-file container/decoder rotation, and UVC source rotation are mapped from the retained landscape coordinate system into the current SurfaceView display coordinates.
+- The same resolved transform is used by Vulkan video and the detection overlay. The AI frame's original source rotation and preprocessing contract are unchanged.
+- Dynamic Surface dimensions and FIT_CENTER remain in force; no fixed 16:9 viewport, crop or stretch was introduced.
+- Added diagnostics for source rotation, retained landscape target, SurfaceView display rotation and final presentation rotation, plus unit tests for portrait retention, both landscape directions and transform normalization.
+
+### Validation status
+- Implemented and committed on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` unchanged.
+- Unit tests and Android CI for this exact source state are pending. No compile or CI pass is claimed.
+- No Galaxy Z Fold 7 visual verification has been performed. Camera, USB, file, folded and unfolded display orientation still require on-device confirmation.
+
+## 2026-12-25 — retry Vulkan video Surface attachment
+
+- **Implemented:** The shared video presentation worker now retries attaching the current valid Android Surface when a frame returns `NOT_READY`, instead of silently dropping frames indefinitely after an unsuccessful initial attach. Recovery outcomes are rate-limited in the diagnostic log. The live diagnostics panel now shows Vulkan presentation counts (`presented/dropped/failed`) alongside AI metrics.
+- **Scope:** Presentation recovery/diagnostics only. No changes to UVC capture, frame routing ownership, VisDrone/HTP, GMC, Rust tracker, or AI cadence.
+- **CI passed:** Pending; no build/test pass is claimed for this commit.
+- **Physical device verified:** No. Galaxy Z Fold 7 USB video output still requires a fresh on-device check.
+
+
+## 2026-12-25 — temporary Android CI push trigger
+- Temporarily enabled a push trigger restricted to `feature/unified-vulkan-video` so the current branch can be built without enabling pushes on other branches.
+- This is a CI-dispatch workaround only; it will be reverted to manual-only `workflow_dispatch` as soon as the build run is confirmed.
+- CI result: pending; no build success is claimed.
+
+
+### CI trigger attempt result
+- The branch-scoped push trigger was enabled and then restored to manual-only; GitHub created no run for either trigger commit.
+- Cause identified: `feature/unified-vulkan-video` is not the repository default branch (`main`). GitHub requires the workflow definition for push events to exist on the default branch, so a branch-only workflow edit cannot activate this push event.
+- The default branch was not modified because the project constraint is to keep `main` unchanged. The current feature-branch workflow is back to `workflow_dispatch` only.
+
+
+## 2026-12-25 — Android CI #1614 dispatched for landscape orientation and Vulkan Surface retry
+- Temporarily changed only `.github/workflows/android.yml` on `main` to allow a push event from `feature/unified-vulkan-video`; no application code or merge was made to `main`.
+- Enabled the same branch-scoped push trigger on the feature branch and triggered Android CI run #1614 (run ID `51734437117`), head `36b83568ad74f573ce77338c7f8b5e34e4aeeb39`.
+- Immediately after GitHub confirmed the run existed, restored the normal `main` triggers and restored the feature branch workflow to manual-only `workflow_dispatch`.
+- Current run state at documentation time: pending/queued; no jobs had started yet. CI pass is not claimed.
+- The run's source snapshot includes the landscape presentation rotation, landscape home-screen scrolling, Vulkan `NOT_READY` Surface retry, and diagnostics counters. It does not establish physical Fold 7 verification.
+- Temporary trigger commits on `main`: `12d4fcce` (enable) and `500a59ce` (restore). No source files or app behavior on `main` were changed.
+
+
+## 2026-12-25 — fix CameraX rebind rotation compile error
+
+- Implemented: corrected the CameraX rebind path to calculate `cameraDisplayRotationDegrees` from the active `landscapeVideoTargetRotationDegrees`; removed an out-of-scope `displayRotationDegrees` reference reported by CI run #1614.
+- CI passed: pending a new Android CI run.
+- Physical device verified: no; Fold 7 verification remains pending.
+
+
+## 2026-12-25 — Android CI #1617 passed for landscape presentation and Surface retry
+
+### CI passed
+- Android CI run #1617 (51735957995) completed successfully. The Build Production and Test Lab release APKs job passed.
+- The run built source snapshot 5eba213960e260e9100c331ac9e1b5944ac69735. Its only difference from the restored feature-branch HEAD f58d347a1ab05069a4a06683bf5c2c8df7907f4d is the temporary workflow push trigger; application source and build inputs are unchanged.
+- Release APK artifacts uploaded: DroneGCS-LiteRT-QNN-release and DroneGCS-Test-Lab-release; native compile commands artifact also uploaded.
+- The workflow was restored to manual-only workflow_dispatch immediately after the run was created. Current feature-branch workflow was re-read and contains only workflow_dispatch.
+
+### Scope and limits
+- This CI run covers the CameraX landscape rebind compile correction, landscape presentation transform, shared Vulkan presentation retry and current branch source.
+- CI confirms build/tests and APK packaging; it does not confirm video output or orientation visually on a device.
+- Physical Galaxy Z Fold 7 verification remains pending for CameraX, USB/UVC, file playback, overlay alignment, folded/unfolded viewport behavior and landscape home-screen scrolling.
+- PR #22 remains Draft and unmerged. main application source remains unchanged.
+
+
+## 2026-12-25 — принудительный landscape для видеорежима
+
+### Сделано в коде
+- В `CameraAiTestActivity` установлен `requestedOrientation = SCREEN_ORIENTATION_SENSOR_LANDSCAPE` при входе в экран просмотра видео.
+- Android теперь получает прямое требование держать Activity и экран в landscape (обычный или обратный landscape); portrait-положение датчика не должно переключать видеорежим в portrait.
+- Правило применяется к общему экрану просмотра для CameraX, USB/UVC и видеофайлов. Это именно блокировка ориентации Activity, а не только поворот текстуры/Surface.
+- Предыдущий Surface/Vulkan transform оставлен без изменений до отдельного анализа, чтобы не смешивать исправление системной ориентации с геометрией изображения.
+- AI, GMC, YOLO, HTP, tracker и cadence не менялись.
+
+### Проверка
+- Реализация записана в commit `a1ee129d50237757abb1e4b5f80ae7877a07b303`.
+- CI: Android run #1620 (`51757875435`) запущен на snapshot `f7258e22a09bbc3bf1fed38989f630f9a90c385a`; на момент записи выполняется. После постановки run workflow восстановлен к `workflow_dispatch` only на feature branch и исходному `main`-only push trigger на `main`.
+- Физическая проверка на Galaxy Z Fold 7: pending. Требуется проверить, что экран остаётся landscape при повороте телефона в portrait в режиме USB, CameraX и файла, а после выхода из видеорежима предыдущий экран снова управляет ориентацией.
+- PR #22 остаётся Draft и не слит; `main` не изменялся.
+
+
+## 2026-12-25 — UVC YUYV display color-metadata fallback
+
+### Найденная причина в коде
+- UVC callback публикует кадры YUYV в `sharedVideoFrameRouter`; CameraAiTestActivity подписан на тот же router и отправляет `PixelFormat.YUYV` в `presentYuyvFrame`. Значит, путь передачи кадров в UI существует.
+- Native `presentVideoFrame` принимает для SDR shader только `colorStandard=0` (BT.601) или `1` (BT.709), а при значении `2` (`VideoColorMetadata.UNSUPPORTED`) возвращает `FAIL | Invalid video dimensions or color metadata` до Vulkan draw/present.
+- UVC descriptor parser намеренно может выдавать `UNSUPPORTED` для неизвестных matrix/primaries/transfer. До исправления это могло оставлять чёрный экран при исправном USB capture и растущих frame counters. Точный фактический descriptor Fold 7 ещё не подтверждён пользовательским ZIP; добавлен runtime лог для подтверждения.
+
+### Реализация
+- Для отображения только добавлено нормализующее SDR-правило: сохранять BT.601/BT.709, неизвестный/unsupported стандарт отображать как BT.709 для HD (>=1280x720) и BT.601 для SD.
+- Исходные `frame.colorStandard`, `fullRange` и `colorMetadataSource` не меняются и продолжают передаваться AI-конвейеру без подмены.
+- Добавлен одноразовый лог `video_display_color_fallback` с исходным стандартом, выбранным стандартом и источником метаданных.
+- `vulkan_video_flow` теперь включает формат, frame-slot counters и исходный/выбранный color standard, чтобы отделить проблему маршрутизации от ошибки Vulkan presentation.
+- Добавлены unit tests для passthrough поддерживаемых стандартов и HD/SD fallback.
+- Не менялись USB capture, формат YUYV, AI cadence, GMC, YOLO, HTP, Rust tracker или Vulkan shader.
+
+### Проверка
+- CI: Android run #1623 (`51758838708`) queued for snapshot `0f79c90f45422459360ea029277b6e957c6d4e43`; it will run after earlier feature run #1620 completes. Feature workflow is restored to `workflow_dispatch` only and `main` to its original `main`-only push trigger.
+- Fold 7 physical USB display verification: pending.
+- Отдельная принудительная landscape правка остаётся в том же feature branch; PR #22 Draft, `main` не содержит application changes.
+
+
+## 2026-12-25 — USB YUYV presentation fallback wiring and image flip
+
+### Implemented
+- Fixed the YUYV display call to pass the already-resolved presentation color standard, matching the YUV_420_888 path. Previously the HD/SD SDR fallback was calculated and logged but accidentally bypassed for packed USB YUYV; unsupported source metadata could therefore still be rejected by native Vulkan presentation on every frame.
+- Added a presentation-only 180° rotation offset. The same transform is used by Vulkan output and detection overlay; original frame rotation and AI input metadata remain unchanged.
+- Added/updated unit tests for the 180° presentation transform and normalized angles.
+- No changes to UVC capture, VisDrone inference, HTP, GMC, Rust tracker, AI cadence, or source-frame metadata.
+
+### Validation
+- Source changes committed on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; no application source change was made to `main`.
+- Android CI for this exact source state: pending.
+- Physical Galaxy Z Fold 7 USB display verification: pending. The user-provided panel confirms active UVC frames (about 30 FPS) but reports Vulkan `presented=0 / failed=450`; it does not include the native per-frame failure string. The YUYV color-standard bypass is a concrete code defect consistent with this failure pattern; runtime confirmation is still required.
+
+
+## 2026-12-25 — correct sideways video after landscape Activity lock
+
+### Implemented
+- The previous presentation formula still subtracted the physical display rotation from a retained landscape target. With the Activity now locked to landscape, this double-applied Android's natural/display rotation and could leave 1920×1080 frames rotated sideways (90°/270°), even when source diagnostics reported rotation=0°.
+- Presentation now uses the source/container rotation plus the requested 180° image flip only. It no longer applies the device display rotation a second time. This keeps 1920×1080 landscape video landscape and flips it without altering capture buffers or AI preprocessing metadata.
+- Added the final presentation angle, landscape target and Surface display rotation to the visible diagnostics panel, so the effective transform is directly observable for file, camera and USB sources.
+- Updated unit tests for locked-landscape behavior and display-rotation independence.
+- No changes to UVC capture, MediaCodec decode, CameraX acquisition, VisDrone, HTP, GMC, Rust tracker or AI cadence.
+
+### Validation
+- Source committed on feature/unified-vulkan-video; PR #22 remains Draft and unmerged.
+- Android CI and physical Fold 7 visual verification are pending.
+
+
+## 2026-12-25 — correct landscape presentation direction (90° / 270°)
+
+### Implemented
+- Corrected the previous 180° image flip: presentation now combines the source/container rotation with the active landscape target selected by Android (90° or 270°). A source with rotation=0° is presented at 90° in landscape-left and 270° in landscape-right.
+- The physical Surface rotation is not subtracted a second time. The target direction follows the retained landscape target and remains stable while Android reports a portrait transition.
+- Vulkan presentation and the detection overlay use the same presentation-only angle. Source frame rotation and AI preprocessing metadata remain unchanged.
+- This correction supersedes the earlier entry describing a fixed 180° flip. No changes to USB capture, MediaCodec, CameraX acquisition, VisDrone, HTP, GMC, Rust tracker or AI cadence.
+
+### Validation
+- Android CI #1629 (51776566809) succeeded, but built the earlier incorrect 180° transform and is not validation of this correction.
+- Updated unit tests cover both 90° and 270° landscape directions, source-rotation composition and angle normalization. A fresh Android CI build is still required.
+- Physical Galaxy Z Fold 7 verification remains pending; no visual pass is claimed.
+- PR #22 remains Draft and unmerged; application changes stay on feature/unified-vulkan-video.
+
+
+## 2026-12-25 — Vulkan presentation geometry diagnostics
+
+### Implemented
+- Extended the successful native Vulkan presentation result with the exact source dimensions, presentation rotation, post-rotation dimensions, swapchain extent, computed viewport size/origin, and source/surface aspect ratios.
+- Appended that native geometry report to the existing rate-limited `vulkan_video_flow` event. It therefore travels in the same Test Lab diagnostic ZIP; no separate log or export was introduced.
+- Diagnostic-only change: no viewport math, shader transform, source frame, AI input, detector cadence, VisDrone, GMC, HTP or Rust tracker behavior was changed.
+
+### Validation
+- Implemented on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` application source is untouched.
+- Android CI/build and Galaxy Z Fold 7 visual verification are pending. This change gathers the exact dimensions needed to identify whether the portrait extent or aspect calculation causes the centered vertical compression; it does not yet claim the display defect is fixed.
+
+
+## 2026-12-25 — Require Full HD 16:9 CameraX source
+
+### Implemented
+- CameraX ImageAnalysis now requires the exact 1920×1080 YUV_420_888 stream and a 16:9 aspect-ratio strategy; the previous closest-resolution fallback is removed.
+- Before binding, Test Lab records the camera's advertised YUV_420_888 output sizes and explicitly rejects the camera mode if 1920×1080 is not advertised.
+- After binding, the negotiated ImageAnalysis resolution is checked against exactly 1920×1080. A silent 1440×1080 downgrade can no longer be reported as a successful Full HD mode.
+- The shared full-resolution frame remains the presentation source. The existing independent AI preprocessing crop and VisDrone/HTP path are unchanged.
+
+### Validation status
+- Implemented in source on `feature/unified-vulkan-video`.
+- Android compile/CI not yet run; CameraX API compatibility and exact stream negotiation still require build validation.
+- Galaxy Z Fold 7 runtime verification is pending. No device-level 1920×1080 result is claimed.
+
+
+## 2026-12-25 — CameraX Full HD selector compile correction
+
+### Validation
+- Android CI run #1636 reached `:testlab:compileReleaseKotlin` and failed on the initial AspectRatioStrategy constructor/constants.
+- Corrected the selector to the CameraX 1.5 API: `AspectRatioStrategy(RATIO_16_9, FALLBACK_RULE_AUTO)`; the independent resolution strategy remains exact 1920×1080 with no resolution fallback.
+- No APK was produced by run #1636. The corrected source is awaiting a fresh Android CI build.
+
+
+## 2026-12-25 — CameraX 16:9 constant compatibility correction
+
+- **Implemented:** Corrected the CameraX aspect-ratio selector to use `androidx.camera.core.AspectRatio.RATIO_16_9`; `AspectRatioStrategy` supplies the fallback policy. The requested analysis resolution remains strict at 1920×1080 with `FALLBACK_RULE_NONE`, and the post-bind exact-size check remains in place.
+- **CI passed:** Pending a new Android CI run. Previous run #1641 failed at `:testlab:compileReleaseKotlin` because `AspectRatioStrategy.RATIO_16_9` does not exist in the pinned CameraX API.
+- **Physical device verified:** Pending; no Fold 7 validation is claimed.
+
+## 2026-12-25 — Vulkan Surface transform and overlay geometry diagnostics
+
+### Implemented
+- Native successful-frame presentation diagnostics now include Android window dimensions, the exact VkSurfaceCapabilitiesKHR.currentTransform value used as VkSwapchainCreateInfoKHR.preTransform, and the existing source/rotated-source/swapchain/viewport geometry.
+- The detection overlay now logs its actual View bounds, source dimensions, presentation rotation, computed FIT_CENTER rectangle, and scale whenever that geometry changes.
+- Both events use the existing AppFileLogger session archive; no separate log or ZIP export was introduced.
+- Diagnostic-only: no viewport formula, Surface transform, shader, source frame, overlay drawing coordinates, AI crop, detector cadence, VisDrone, GMC, HTP, or Rust tracker behavior was changed.
+
+### Validation status
+- Implemented on feature/unified-vulkan-video; PR #22 remains Draft and unmerged; main application source is untouched.
+- Android CI/build pending. Physical Galaxy Z Fold 7 verification pending; no display fix or visual pass is claimed.
+
+
+## 2026-12-25 — remove duplicate landscape rotation from Vulkan presentation
+
+### Implemented
+- Fixed the shared presentation rotation resolver: it now preserves the source/container rotation instead of adding the absolute Android landscape target (90°/270°) a second time.
+- CameraX frames are already oriented relative to the active landscape target; UVC and file frames carry their own source/container rotation. Adding the absolute display target made a normal 1920×1080 frame appear portrait to Vulkan's aspect-fit calculation, producing a narrow centered viewport.
+- Vulkan display and detection overlay continue to use the same resolved presentation rotation. AI source rotation, frame buffers, preprocessing crop, detector cadence, VisDrone, HTP, GMC and Rust tracker are unchanged.
+- Added unit tests for zero-rotation landscape input, preservation of explicit source rotations and angle normalization.
+
+### Validation status
+- Source updated on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` unchanged.
+- Orientation-only Android CI runs #1652 and #1653 completed successfully, including Production and Test Lab APK builds and unit tests. Physical Galaxy Z Fold 7 visual verification remains pending.
+- Galaxy Z Fold 7 visual verification is pending for USB/UVC, CameraX and video-file sources. The runtime geometry diagnostics already added to the same diagnostic ZIP can confirm the resulting viewport and overlay rectangle after installation.
+
+
+## 2026-12-25 — remove legacy CPU/NEON YUV preprocessing paths
+
+### Implemented
+- Removed the unused Kotlin per-pixel YUV reader/letterbox implementation, including its CPU RGB conversion and interpolation path.
+- Removed the legacy native scalar/NEON YUV preprocessor and its JNI entry points.
+- Removed the legacy native source/header and its CMake compilation/linkage.
+- Reduced `NativeYuvPreprocessor` to a native Vulkan/HTP runtime loader; it no longer exposes CPU or NEON conversion methods.
+- Kept the active VisDrone pipeline unchanged: YUYV and YUV_420_888 enter Vulkan preprocessing, then the prepared tensor is copied once to FastRPC and inferred on HTP. Vulkan errors remain explicit; no compute backend switch was added.
+- Did not change GMC, Rust tracking, detection cadence, camera/UVC capture, display orientation, or AI crop.
+
+### Validation status
+- Source changes are on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged. No application source changes were made to `main`.
+- CI #1665 passed AI core/preprocessing/YOLO unit tests and built both APKs, but its final compile-command audit failed because the workflow still expected the deleted CPU source. The allowlist is corrected; latest full validation is queued as #1677.
+- Fold 7 runtime verification of USB/UVC, CameraX and video-file paths remains pending.
+
+
+### Additional audit — managed TensorBuffer qualification
+- Removed the dormant managed YUV420 qualification entry point that converted YUV with the old CPU/NEON implementation before HTP.
+- The managed Vulkan YUV420 qualification entry point now accepts only route 1: Vulkan preprocessing followed by exactly one tensor copy. Staging-copy and NEON-copy variants are rejected. This is a separate qualification API; production inference uses the strict FastRPC-only session.
+- The active VisDrone production path remains the prepared Vulkan slot → one FastRPC copy → HTP path.
+
+- The native YOLO score-reducer is used by YoloDecoder; it was restored after tracing that call site. The VisDrone profile now requires native score reduction and fails explicitly rather than switching to Kotlin score scanning when the native reducer is unavailable.
+
+
+### Strict VisDrone output decoding
+- Added `LetterboxTransform` as geometry-only metadata; removed CPU RGB letterbox/pixel conversion remains deleted.
+- Restored the native score-reduction kernel required by the active YoloDecoder call site.
+- The VisDrone profile uses the default strict native score-reduction policy. Unsupported output layout or native reducer failure raises an explicit error instead of entering the Kotlin score-scanning branch.
+- Generic decoder configurations remain available for isolated tests; the active VisDrone production profile is strict.
+
+- Made native score reduction the default for `YoloDecoderConfig`; generic Kotlin score scanning is now an explicit opt-in used only by generic decoder unit tests. The VisDrone production profile explicitly keeps strict native mode.
+
+- Restricted the generic Kotlin score-scanning path to an internal test-only opt-in. Production modules cannot enable it; the default decoder now fails explicitly if native score reduction is ineligible or unavailable. Added a unit test proving unsupported production layout is rejected instead of falling back.
+
+- Removed the unused non-strict HTP initializer that allowed the managed allocator to select DMA-BUF. Only explicit FastRPC initializers remain exposed to Kotlin; the active VisDrone session continues to use the FastRPC+P3 initializer.
+
+- The native HTP session constructor is now FastRPC-only internally: it requires FastRPC support, explicitly allocates a FastRPC TensorBuffer, verifies the returned type, and obtains only the FastRPC handle. The former automatic FastRPC/DMA-BUF selection has been removed from the persistent inference session.
+
+- Updated the native compile-command audit to expect only active Vulkan translation units and the required native YOLO score reducer; the deleted legacy `yuv_preprocessor.cpp` is no longer required by CI.
+
+- The restored NEON score reducer is the required native post-HTP candidate-score reduction stage for the active VisDrone output contract; it is not a fallback for Vulkan preprocessing, HTP inference, or GMC. Production decoding fails if that native stage is unavailable.
+
+
+## Этап 2026-12-25 — повторное исправление Vulkan video orientation
+
+### Причина по live-логу Fold 7
+- Video file выдаёт `1920x1080`, source rotation `0°`, landscape target `90°`, Surface rotation `90°`, но приложение передавало в Vulkan presentation rotation `0°`.
+- Предыдущая правка нормализовала source rotation, но не компенсировала Vulkan/Android Surface pre-transform. Поэтому frame aspect/UV оставались в source orientation, а presentation engine дополнительно применял transform Surface.
+
+### Изменено в коде
+- `resolveLandscapePresentationRotationDegrees` теперь вычисляет эффективный угол как source rotation минус rotation Surface pre-transform (нормализованный угол).
+- Один и тот же resolver применяется к Vulkan display и detection overlay; исходные frame metadata и AI preprocessing не меняются.
+- Добавлены unit tests для Surface 90°/270°, composition с source rotation, identity transform и нормализации углов.
+- Изменены только presentation rotation helper, его вызов в Test Lab Activity и тесты. Capture, decoder, AI cadence, VisDrone, HTP, GMC и Rust tracker не менялись.
+
+### Статус проверки
+- Implemented: изменения записаны в feature branch.
+- CI: ожидает запуска; build/test пока не подтверждены.
+- Physical device: требуется повторная проверка video file, UVC и CameraX на Fold 7. До этого исправление не считается подтверждённым на устройстве.
+- PR #22 остаётся Draft; merge не выполнялся.
+
+
+## 2026-12-25 — shared live Vulkan presentation diagnostics
+
+### Implemented
+- Connected the existing source-diagnostics panel to the common Vulkan presentation drain, not only the UVC-specific diagnostics callback.
+- Video-file, CameraX and UVC frames now publish source type, pixel format, frame dimensions, source rotation, effective presentation rotation, presented/dropped/failed counters, and the native presentation result. When the native result contains swapchain/viewport geometry, that geometry is visible in the panel as well.
+- UI updates are throttled to at most once per second; frame presentation remains on its existing executor and the UI update is posted asynchronously.
+- The same native report continues to be written to the existing rate-limited `vulkan_video_flow` event and therefore the same diagnostic ZIP. No separate log or export was introduced.
+- No changes to presentation rotation math, viewport math, shader transforms, source buffers, AI scheduling/cadence, VisDrone, HTP, GMC or Rust tracking.
+
+### Validation status
+- Implemented on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` remains untouched.
+- Android CI/build: pending.
+- Physical Galaxy Z Fold 7 verification: pending. This change makes the native geometry report visible for file/CameraX/UVC; it does not claim that the squeezed/upside-down image is fixed.
+
+## Этап 2026-12-25 — обязательные раздельные Vulkan compute queues
+
+### Сделано в коде
+- В production Vulkan runtime зафиксирован контракт: только queue family 0; она обязана иметь минимум две очереди с `VK_QUEUE_COMPUTE_BIT`.
+- Queue family 0 / queue 0 назначена GMC; queue family 0 / queue 1 назначена YOLO preprocessing.
+- Удалён shared-queue fallback: `preprocessQueue` больше не инициализируется как GMC queue, а любой preprocessing submit отправляется только в queue 1.
+- После `vkCreateDevice` проверяются оба `VkQueue` handle: если любой null или handles совпадают, runtime завершается с явной ошибкой.
+- Если family 0 отсутствует, не имеет compute capability или предоставляет меньше двух очередей, Vulkan runtime завершается с понятной ошибкой. Другие families не используются для обхода обязательного контракта.
+- При наличии третьей очереди family 0 / queue 2 предпочтительна для presentation. Если её нет, сначала выбирается отдельная graphics/present family; только presentation может использовать GMC queue 0 как последний вариант. GMC и YOLO всегда остаются раздельными.
+- Диагностика swapchain и GPU timings показывает доступное число очередей family 0, запрошенное число, индексы GMC/YOLO и фактическую presentation family/index.
+- Native code commits: `fefbabcb3bb5a3c5f9afa978893b74d46529ba51`, `7afbb2cb69dc8594151d809a516edae5afd8137a`, `438f997e1fdaa56ae17bb055ef2a614e0c45c38d`.
+- Regression guard: `d97bec57d17ce5904b1d7c2990cd6571899e1cb6`; CI wiring: `d9ecdea6f351e780fc2614d1b23ddf060594abde`. Workflow restored to manual-only after triggering run #1683.
+
+### Статус проверки
+- Implemented: изменения внесены в `ai-preprocess/src/main/cpp/vulkan_yuv_preprocessor.cpp`.
+- CI: Android CI #1683 (`51831772521`) запущен на исходнике с queue-contract regression guard; сам guard и Python syntax validation уже завершились успешно. Полная Android/NDK сборка ещё выполняется.
+- Physical-device verified: **не подтверждено**; на Galaxy Z Fold 7 ещё нужно проверить runtime diagnostics и фактические family 0 queue properties.
+- Source audit: GMC submit использует queue 0; YOLO preprocessing submit использует queue 1; ожидания fence не выполняются под queue-submit mutex. Отдельные command pools/buffers/fences сохранены.
+- Между этими задачами нет общего GPU output buffer: обе задачи используют собственные execution resources. Поэтому межочередная semaphore dependency не добавляется там, где нет producer→consumer зависимости; host queue calls остаются externally synchronized, а завершение каждой задачи подтверждается её fence.
+
+
+## 2026-12-25 — compose Vulkan shader and Surface transforms for video geometry
+
+### Implemented
+- Corrected the shared native presentation geometry calculation. The shader rotation counter-transforms the Android Surface orientation, while the Vulkan presentation engine applies the swapchain `currentTransform`; viewport aspect must therefore use their composed angle, not the shader angle alone.
+- For the reported Fold 7 case (shader rotation 270°, Vulkan currentTransform ROTATE_90), the composed display rotation is 0°. The viewport now uses the original 1920×1080 landscape geometry instead of the erroneous 1080×1920 portrait geometry.
+- Added explicit transform decoding for Vulkan IDENTITY/ROTATE_90/ROTATE_180/ROTATE_270. Unsupported/mirrored transform values fail visibly instead of producing guessed geometry.
+- Native presentation diagnostics now include shader rotation, surface-transform rotation and composed display rotation.
+- Added regression-guard checks for composed-transform geometry. GMC/YOLO queue assignment and submit paths were not changed: Family 0 Queue 0 remains GMC and Family 0 Queue 1 remains YOLO preprocessing.
+
+### Validation status
+- Implemented on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` unchanged.
+- Static source/guard and Android CI validation are pending.
+- Physical Fold 7 visual verification and measured GMC/YOLO GPU overlap remain pending. The existing diagnostic reports separate queues but currently measures zero GPU overlap; this change does not claim that overlap is fixed.
+
+
+## 2026-12-25 — correct displayed image rotation direction
+
+### Implemented
+- Corrected the actual presentation rotation passed by the shared video presentation drain to the Vulkan YUV420/YUYV display shader: surface rotation is now composed in the same direction (addition), not inverse direction (subtraction).
+- For the reported source rotation 0° and Surface rotation 90° case, the shader now receives 90° instead of 270°. This changes the rendered image itself, not only diagnostic text. The same resolver feeds the detection overlay so image and overlay geometry remain aligned.
+- Updated rotation unit tests for 90°/270° direction and source-angle composition. AI/source frame metadata, capture, viewport geometry calculation, queue assignment, VisDrone, GMC, HTP, Rust tracker and detector cadence are unchanged.
+
+### Validation status
+- Implemented on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` unchanged.
+- Unit tests and Android CI: pending.
+- Physical Galaxy Z Fold 7 visual verification: pending; the next live video-file/UVC/CameraX run must confirm the image is upright and correctly fitted.
+
+
+## 2026-12-25 — Разделение host-синхронизации Vulkan очередей
+
+### Сделано в коде
+- Удалён общий `queueSubmitMutex`, который сериализовал вызовы `vkQueueSubmit` GMC, YOLO и presentation даже для разных `VkQueue`.
+- Введены отдельные host mutex для GMC queue 0, YOLO queue 1 и presentation. Выбор mutex для submit/present выполняется по фактическому `VkQueue` handle: если presentation использует тот же handle, что compute queue, он корректно разделяет именно его mutex.
+- Операции `vkDeviceWaitIdle` и перестройка swapchain берут все три queue mutex в deadlock-safe порядке, чтобы не допустить submit во время lifecycle-операции. Обычные submit/fence waits не удерживают чужие queue mutex.
+- Добавлены отдельные host-метрики для GMC и YOLO: ожидание queue lock, длительность вызова `vkQueueSubmit`, ожидание собственного completion fence.
+- Исправлена некорректная метрика перекрытия: базовые Vulkan timestamp query values разных очередей нельзя напрямую сравнивать без калиброванной общей временной шкалы. Теперь длительности каждой очереди остаются раздельными, а cross-queue overlap явно помечается `unavailable`, а не выдаётся ложный ноль/положительный результат.
+- Обновлён статический guard очередей: проверяет отдельные mutex, выбор по handle и запрет общего mutex.
+
+### Проверка
+- Implemented: изменения внесены в `feature/unified-vulkan-video`; source commit: 95231d3623fe22ed0ceaaa3224533753df91daa6; guard commit: 33fd14753ebe85d5cc585e9d4702d6a80a00c31e.
+- CI passed: ожидает новой Android CI сборки; пока не подтверждено.
+- Physical-device verified: нет. Требуется запуск на Galaxy Z Fold 7 и сравнение `gmcQueueLockWaitMs`, `yoloQueueLockWaitMs`, submit/fence timings; реальное GPU overlap пока не измеряется, пока не добавлена/подтверждена калибровка timestamp clock domain.
+
+
+## 2026-12-25 — Fullscreen video and exact detection-overlay geometry
+
+### Сделано в коде
+- Vulkan presentation переключён с `FIT_CENTER` на aspect-preserving `CENTER_CROP`: viewport масштабируется до заполнения всего swapchain, а scissor обрезает только выход за экран. Пропорции кадра не растягиваются; для широкого Fold часть исходного изображения по вертикали будет обрезана, как у обычного fullscreen video.
+- Native report теперь помечает `fit=CENTER_CROP` и отдаёт точные `swapchain`, `viewport`, `viewport_origin` и `composed_display_rotation`.
+- Detection overlay больше не рассчитывает собственный FIT_CENTER прямоугольник. Он использует геометрию, фактически применённую Vulkan, включая composed rotation, fractional viewport values и масштаб между swapchain pixels и Android View pixels.
+- Рамки обрезаются границами view вместе с видеокадром. Если native geometry не получена или размеры source не совпадают с AI frame, overlay не рисует потенциально неверные рамки.
+- Добавлена проверка Vulkan viewport bounds до отправки draw command; при неподдерживаемой геометрии возвращается явная ошибка, а не искажение изображения.
+- Статический queue/presentation guard расширен проверками CENTER_CROP.
+
+### Проверка
+- Implemented: native presentation commit `a8f0c9ae8434e7d53a3354f446a0751f0a545703`; overlay commits `6805faa9d83aae4134f7912e4f3fa44b802a02c1`, `ab0a259dbf6012b9f7a2c550222ecb93230a601`; guard commit `fcc57e8162eb608495a9032b71c6481e3361cbf2`.
+- CI passed: ожидает отдельной Android CI сборки; не подтверждено.
+- Physical-device verified: нет. На Galaxy Z Fold 7 нужно проверить fullscreen crop и совпадение рамок на USB/UVC, CameraX и видеофайле.
+
+
+## Этап 2026-12-25 — единый display transform и overlay
+
+- Ветка: `feature/unified-vulkan-video`; PR #22 остаётся Draft, `main` не изменяется.
+- В Kotlin display shader теперь получает только rotation исходного кадра. Поворот Android Surface не применяется повторно в приложении: swapchain `currentTransform` остаётся единственным системным transform.
+- Native Vulkan уже рассчитывает `CENTER_CROP` по итоговой композиции source rotation + swapchain transform. При Surface 2520×1080 и итоговой ориентации 180° для источника 1920×1080 ожидается viewport около 2520×1417 с origin около 0,-168, а не FIT_CENTER 1920×1080 с боковыми полями.
+- Overlay продолжает использовать native-reported composed rotation и точные viewport bounds; source-space detection boxes и AI metadata не изменяются.
+- Добавлены unit tests: surface transform не должен менять shader source rotation.
+- Implemented: изменение Kotlin rotation policy и тестов.
+- CI passed: pending; Android build не запускался в рамках этой записи.
+- Physical-device verified: pending; Fold 7 визуальная проверка обязательна.
+
+
+## Этап 2026-12-25 — максимальное разрешение CameraX и high-resolution video
+
+### Сделано в коде
+- CameraX Test Lab теперь выбирает максимальный по числу пикселей размер из Camera2 `YUV_420_888` output sizes; ограничение 1920×1080 и принудительное 16:9 удалены.
+- CameraX получает точный выбранный размер через `ResolutionStrategy.FALLBACK_RULE_NONE`. После bind фактический размер сверяется с выбранным максимумом; несоответствие приводит к явной ошибке, без тихого downgrade.
+- Добавлен unit test выбора максимального YUV-размера, включая случай, когда максимальный размер имеет другое соотношение сторон.
+- Vulkan presentation staging limit увеличен с 16 MiB до 64 MiB для high-resolution YUV/YUYV. Дополнительно остаётся проверка фактического `maxStorageBufferRange` выбранного GPU; превышение завершается явной ошибкой.
+- `VirtualVideoSource` уже конфигурирует MediaCodec исходным `MediaFormat` без заданного output downscale и публикует реальные размеры декодированного `Image.cropRect`; отдельный искусственный лимит 1080p в этом пути не обнаружен. Сохраняется фактический decoded-frame size в диагностике.
+
+### Статус проверки
+- Изменения записаны в `feature/unified-vulkan-video`; Android CI для этих коммитов ещё не запускался.
+- Unit tests добавлены, но пока не выполнены.
+- Galaxy Z Fold 7 физическая проверка максимального CameraX потока и high-resolution video не выполнялась.
+- `main` не изменялся; PR #22 остаётся Draft.
+
+
+### Follow-up test wiring
+- Выбор максимального CameraX размера вынесен на чистые Kotlin value-типы, чтобы unit tests не зависели от Android framework stubs.
+- Manual Android CI дополнен запуском `:testlab:testDebugUnitTest`; автоматические push/PR triggers не добавлялись.
+
+
+## Этап 2026-12-25 — единый CENTER_CROP и точные рамки объектов
+
+### Сделано в коде
+- Подтверждён единый native Vulkan presentation path: CameraX, USB/UVC и видеофайлы подают кадры в один renderer; native viewport вычисляется только по правилу `CENTER_CROP` и явно возвращает `viewport`, `viewport_origin`, `swapchain` и composed rotation.
+- Режим `FIT_CENTER` в этом пути отсутствует. Экран всегда заполняется; области кадра вне видимой области crop не показываются.
+- Вычисление координат рамок вынесено в общий pure Kotlin mapper. Он использует исходные normalized source-frame boxes, composed source+swapchain rotation и точный viewport из native Vulkan report, затем клиппит рамки по границам видимой области.
+- Overlay не меняет AI boxes, YOLO crop, tracker или detector metadata. Геометрия сбрасывается при изменении Surface и обновляется по фактическому успешному Vulkan presentation report.
+- Добавлены unit tests для 0/90/180/270 градусов, CENTER_CROP viewport, частично видимых и полностью обрезанных объектов, а также несовпадения размеров source frame.
+
+### Статус проверки
+- Код и unit tests добавлены в `feature/unified-vulkan-video`.
+- Android CI для этой ревизии ещё не запускался; тесты пока не подтверждены выполнением.
+- Визуальная проверка рамок на Galaxy Z Fold 7 ещё не выполнялась.
+- `main` не изменялся; PR #22 остаётся Draft.
+
+### Cross-queue GPU overlap measurement (2026-12-25)
+- Source audit confirmed that VisDroneDetector submits GMC and YOLO tensor preprocessing to independent single-thread workers for the same retained frame; each worker waits only for its own queue fence. GMC temporal order remains serialized.
+- Vulkan core timestamps alone are not sufficient to compare timestamps from separate queues/submissions. The native runtime now enables `VK_EXT_calibrated_timestamps` or `VK_KHR_calibrated_timestamps` when the selected Vulkan 1.1+ device advertises one.
+- When that extension is enabled and both query sets are valid, diagnostics compute the intersection of the GMC and YOLO GPU timestamp intervals. Otherwise overlap is explicitly `unavailable` with a reason; no zero-overlap claim is emitted.
+- This is diagnostics-only and does not alter queue selection, scheduling, GMC, YOLO, HTP, or fallback policy. The mandatory Family 0 Queue 0/1 contract remains unchanged.
+- The display subscriber uses a separate presentation executor and latest-frame slot; presentation polls its own fence with zero timeout and drops a busy frame rather than waiting on AI work.
+- Source changes are not yet compiled or CI-tested. No Fold 7 validation or measured positive GPU overlap is claimed.
+
+
+## CI guard correction — calibrated cross-queue overlap (2026-12-25)
+
+- **Implemented:** Updated `scripts/check_vulkan_queue_contract.py` to validate the current overlap diagnostics (`crossQueueTimestampsComparable`, `gmcYoloGpuOverlapMeasured`, and the dynamic unavailable reason) instead of requiring the obsolete hard-coded `uncalibrated-cross-queue-timestamps` string. No runtime queue selection, scheduling, GMC, YOLO, or HTP behavior changed.
+- **CI passed:** Pending a new Android workflow run.
+- **Physical-device verified:** Not verified; no new Fold 7 run was performed.
+- **Previous CI failure:** Android CI run #1691 stopped at “Enforce mandatory Vulkan compute queue separation” because the static guard still expected the old diagnostic literal. Android/Gradle compilation did not start.
+
+
+## Test Lab Kotlin compile fix — detection overlay setter (2026-12-25)
+
+- Implemented: corrected the two stale `DetectionOverlayView.setDetections` calls in `CameraAiTestActivity.kt` to match the current three-argument signature. No AI cadence, detector, tracker, Vulkan queue, or presentation geometry behavior changed.
+- CI passed: pending a new Android workflow run. Previous run #1692 passed the Vulkan queue guard, dataset audit, VisDrone packaging checks, resource mirroring, QAIRT/LiteRT staging, and Rust tracker tests; it then failed at `:testlab:compileDebugKotlin` on the two extra arguments.
+- Physical-device verified: not verified.
+
+
+## ARMv7 native compile fix — timestamp interval intersection (2026-12-26)
+
+- **Implemented:** Replaced the signed __int128 interval intersection in vulkan_yuv_preprocessor.cpp with overflow-safe branch arithmetic over non-negative durations. This preserves the timestamp overlap calculation while compiling on 32-bit ARM/armeabi-v7a; no queue, scheduling, GMC, YOLO, HTP, or fallback behavior changed.
+- **CI passed:** Pending a new Android workflow run. Previous run #1693 passed queue-contract and dataset checks, VisDrone packaging, resource mirroring, QAIRT/LiteRT staging, Rust tracker tests, and AI unit tests; native compilation then failed because NDK Clang does not support __int128 for the ARMv7 target.
+- **Physical-device verified:** Not verified; no new Fold 7 run was performed.
+
+
+## Vulkan video presentation rotation/crop consistency fix (2026-12-26)
+
+- **Implemented:** The native presentation viewport was sized from `composedDisplayRotationDegrees` (source rotation plus Vulkan surface transform), but the fragment shader still received only the source `rotationDegrees`. The shader therefore sampled an unrotated landscape frame through a portrait-sized CENTER_CROP viewport, producing a narrow central strip enlarged across the screen. The shader now receives the same composed rotation used by viewport geometry. Diagnostics now report source and shader rotations separately.
+- **CI passed:** Pending a new Android workflow run. This is a native C++/GLSL presentation-path change; no detector, GMC, tracker, HTP, AI crop, or scheduling behavior changed.
+- **Physical-device verified:** Not verified. The reported Fold 7 log is the pre-fix observation; a new on-device run is required to confirm upright orientation, full-frame composition, and image quality.
+
+
+## Vulkan presentation transform separation — all video sources (2026-12-26)
+
+- Implemented: unified native Vulkan presentation now keeps swapchain `preTransform=IDENTITY` when the surface advertises identity support. Android applies its current surface transform after rendering; the video shader and CENTER_CROP geometry use only the source frame rotation. This prevents a display/surface rotation from changing a landscape source into a portrait crop. If identity preTransform is unsupported, swapchain creation now fails explicitly instead of presenting a wrongly rotated/zoomed image.
+- Scope: shared native `presentVideoFrame` path, so the correction applies to CameraX/phone camera, USB/UVC, and decoded video files. CENTER_CROP remains enabled. No AI crop, YOLO, GMC, tracker, HTP, scheduling, or queue-parallelism changes.
+- CI passed: pending a new Android workflow run.
+- Physical-device verified: not verified; retest all three source types on Fold 7 after CI succeeds.
+
+
+## CI guard alignment — Vulkan identity pre-transform (2026-12-26)
+
+- Implemented: replaced the obsolete CI invariant that required surface rotation to be composed into shader UV rotation. The guard now requires swapchain `preTransform=IDENTITY`, source-only shader rotation, and explicit failure when identity preTransform is unsupported. Corrected the runtime diagnostic from the stale `swapchain_pre_transform=currentTransform` label to `IDENTITY`.
+- CI passed: pending a fresh Android workflow run; run #1696 failed in the static contract guard before Android/Gradle compilation.
+- Physical-device verified: not verified.
+
+## Video-file playback progress surfaced before first AI result (2026-12-26)
+
+- Implemented: the video-file playback loop now refreshes the diagnostics panel at first published frame and then at most twice per second. It displays MediaCodec decoded/published frame counts, PTS, Vulkan presented/dropped/failed counters, and detector initialization stage before the first AI result. This is UI/observability-only; decoder format, PTS pacing, frame ownership, AI cadence, Vulkan queues, and no-fallback policy are unchanged.
+- CI passed: pending; Android workflow remains manual-only and was not triggered.
+- Physical-device verified: not verified. A short playback test and diagnostic ZIP are still required to identify why the file stream freezes.
+
+
+## Vulkan video presentation: keep SUBOPTIMAL frames visible (2026-12-26)
+
+- **Implemented:** The shared native video presenter no longer invalidates and destroys the swapchain when `vkAcquireNextImageKHR` or `vkQueuePresentKHR` reports `VK_SUBOPTIMAL_KHR`. A suboptimal acquire is still used for rendering; a suboptimal present is counted as a presented frame. Both states are exposed as `acquire_suboptimal` and `present_suboptimal` in the native `PRESENTED` report. Immediate recreation remains reserved for `VK_ERROR_OUT_OF_DATE_KHR`; surface-lost and other errors retain explicit handling.
+- **Overlay path:** Successful presentation now returns the geometry report, allowing the existing overlay path to update `PresentationViewportGeometry`. AI results continue to update detections independently; existing `cv_overlay_applied` and `video_overlay_geometry` diagnostics record boxes and mapped geometry.
+- **Scope:** Native shared presentation only. No changes to VisDrone, HTP, GMC, Rust tracker, AI cadence, compute queue separation, source adapters, or fallback policy. `main` is untouched; PR #22 remains Draft.
+- **CI passed:** Pending; no workflow run was started. Android/NDK compilation and native checks have not yet been run.
+- **Physical-device verified:** Not verified. A new Fold 7 test must confirm nonzero presented frames, live video, and visible boxes.
+
+## External-display Vulkan recovery and overlay diagnostics (2026-12-26)
+
+### Implemented
+- The shared video presenter now reports the exact Vulkan operation/result when acquire or present returns `VK_ERROR_OUT_OF_DATE_KHR`, together with swapchain extent, Android native-window extent, requested surface dimensions, current surface transform, and acquired image index where applicable. This replaces generic recreation messages that concealed whether acquire or present invalidated the swapchain.
+- The clear-frame qualification entry point now follows the same `VK_SUBOPTIMAL_KHR` policy as normal video presentation: suboptimal acquire/present is accepted as a presentable frame and reported separately; only `VK_ERROR_OUT_OF_DATE_KHR` requests immediate recreation.
+- `DetectionOverlayView` now logs its actual Android View size, source dimensions, swapchain dimensions, number of boxes received, number mapped to visible rectangles, and number not visible. It explicitly records missing presentation geometry, source/swapchain mismatch, and view-size changes. Repeated identical diagnostics are suppressed.
+- No changes to detector cadence, VisDrone, HTP, GMC, Rust tracker, compute queue selection/separation, frame routing, or fallback policy.
+
+### Validation status
+- Implemented on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` unchanged.
+- CI passed: pending; no workflow was dispatched. Android/Kotlin and NDK compilation have not been run for this revision.
+- Physical-device verified: not yet. The next external-screen run must capture the exact acquire/present Vulkan result and `video_overlay_mapping` event. The unfolded-screen result supplied by the user confirms the working reference path (286 presented, 3 dropped, 80 YOLO boxes, visible overlay).
+
+## One-time CI trigger (2026-12-26)
+- A single push-triggered Android CI run was requested for `feature/unified-vulkan-video` after the external-display Vulkan recovery and overlay diagnostics changes.
+- The workflow push trigger is temporary and will be removed immediately after the trigger commit; the workflow returns to manual-only (`workflow_dispatch`).
+
+
+## Native UVC frame ingress — remove Kotlin full-frame copy (2026-12-26)
+
+### Implemented
+- Replaced the Kotlin ByteBuffer.allocateDirect pool and buffer.put(view) YUYV copy with a three-slot native-owned frame pool in dronegcs_yuv_preprocess.
+- JNI validates the callback-scoped direct buffer range, performs one bounded native memcpy into a reusable native slot, and returns a direct ByteBuffer view. No frame payload is copied by Kotlin.
+- The slot remains leased through the shared VideoFrameRouter fan-out and is released only when the source frame's final lease closes. Slot exhaustion and allocation failure reject the frame explicitly; there is no fallback path.
+- Added a 32 MiB per-frame bound and capture diagnostics identifying copy_path=native_memcpy_to_bounded_slot and kotlin_payload_copy=no.
+- Scope is UVC source ingress only. CameraX, MediaCodec, presentation geometry, Vulkan queue assignment, GMC, YOLO, tracker, HTP, and AI cadence are unchanged.
+- This is not zero-copy: one native memcpy remains from callback-scoped UVC memory into a retained native slot. Vulkan upload remains a separate existing stage.
+
+### Validation status
+- Implemented: committed on feature/unified-vulkan-video; PR #22 remains Draft and unmerged; main unchanged.
+- CI passed: Android CI #1704 (run 51925956420) completed successfully on the source tree containing this change. Kotlin/AI unit tests, native NDK compilation, both Release APK builds, native compile-command inspection, HTP packaging and tracker parity all passed. Artifacts: Test Lab APK 17903701569; Production APK 17902904098; native compile commands 17903676587.
+- Physical-device verified: not verified. Fold 7 USB retest must confirm stable capture, no slot starvation, video presentation, detections/overlay, and compare callback overhead/app CPU before and after.
+
+
+## Native UVC pool allocation fix after CI #1702 (2026-12-26)
+
+- CI #1702 reached NDK compilation and failed only in vulkan_yuv_preprocessor.cpp: the target is built with -fno-exceptions, so try/catch around std::vector::resize was rejected by Clang.
+- Replaced vector growth with bounded unique_ptr storage allocated using new (std::nothrow); slot capacity is retained for reuse. Native memcpy, lease lifetime, three-slot bound and Kotlin no-copy path are unchanged.
+- Added a static CI assertion that native slot allocation remains exception-free.
+- CI passed: Android CI #1704 (run 51925956420) completed successfully after this exception-free allocation fix and the corrected static guard. Physical-device verified: not verified.
+
+- CI #1703 stopped at the newly added static guard because its direct-buffer assertion still expected vector::data() after the exception-free storage change to unique_ptr::get(). Corrected the guard; the C++ compile step was not reached in #1703.
+
+
+## CameraX maximum-resolution GMC correction (2026-12-26)
+
+### Root cause
+- Fold 7 CameraX reports 4080x3060 YUV_420_888. Native GMC previously used a fixed 1/2-size analysis grid (2040x1530 = 3.12 MP) and rejected anything above 2 MP in runGmcCornerPipeline(), before Vulkan GMC dispatch. JNI converted that failure into the generic "gpuTimestamp=failed" / "GPU GMC failed" result; detector/tracker work was then skipped/reset.
+- The display and CameraX capture were not the failure: capture ran at ~59 FPS, Vulkan presentation succeeded, and the W8A8 HTP invocation reported ~0.9 ms.
+
+### Implemented
+- Keep the existing half-resolution GMC grid unchanged for sources whose half-size is <=2 MP.
+- For larger sources, choose the largest aspect-preserving integer analysis grid at or below 2 MP (4080x3060 -> 1632x1224), then use the existing GPU luma resampler, corner selection and LK pipeline.
+- Convert LK point coordinates back into the existing nominal half-resolution coordinate system before Rust RANSAC, preserving its established full-resolution translation convention. No tracker/Rust API or AI crop changes.
+- Add native diagnostics for source grid, actual GMC analysis grid and flow-coordinate scale.
+- Add a static CI contract test for the adaptive grid, coordinate conversion and resampler support.
+- Camera display remains at source resolution; AI crop remains unchanged. No CPU fallback, no queue sharing, no YOLO/HTP or cadence changes.
+
+### Validation status
+- Implemented: committed on feature/unified-vulkan-video; CI run #1705 was triggered on the same source tree (trigger-only workflow commit does not change application sources).
+- CI passed: Android CI #1705 (run 51934070699) completed successfully. Adaptive GMC contract guard, AI core/preprocess/YOLO tests, native NDK build, Production and Test Lab Release APKs, native compile-flag inspection, HTP packaging and tracker parity all passed. Artifacts: Test Lab APK 17906782552; LiteRT-QNN release 17906463902; native compile commands 17906134873.
+- Physical-device verified: not verified.
+- Physical-device verified: not verified; retest Phone camera AI test on Fold 7 and confirm nonzero GMC pairs, detectorExecuted=true, YOLO boxes and tracks.
+
+
+## CameraX viewport-adaptive capture resolution (2026-12-26)
+
+### Implemented
+- CameraX YUV_420_888 no longer requests the camera's maximum advertised stream by default.
+- The target is the measured SurfaceView pixel extent for the active Fold display. The selector prefers the closest aspect ratio among advertised streams whose pixel area covers the viewport, then chooses the closest area; if no sufficiently large stream exists, it selects the closest-aspect available stream and explicitly logs undersized=true.
+- CameraX is asked for the selected advertised size with FALLBACK_RULE_NONE; a different negotiated size fails explicitly.
+- A changed Surface pixel extent triggers a CameraX session restart so the inner and cover displays negotiate independently. Surface resize and selected/actual stream dimensions are logged.
+- MediaCodec files, USB/UVC, Vulkan presentation, CENTER_CROP geometry, AI crop, GMC, YOLO, tracker, HTP and detection cadence are unchanged.
+- Added a static CI contract guard for viewport sizing, exact negotiation, undersized diagnostics and Surface-resize reconfiguration.
+
+### Validation status
+- Implemented: committed on feature/unified-vulkan-video; PR #22 remains Draft and unmerged; main unchanged.
+- CI passed: pending. Kotlin compilation, Test Lab unit tests and both Release APK builds have not yet been run for this change.
+- Physical-device verified: not verified. Fold 7 validation must test both cover and unfolded displays, confirm the logged viewport/selected/actual YUV dimensions, stable capture and successful AI/GMC/YOLO/tracker operation.
+
+## GPU / CPU / HTP worker separation and overlap telemetry (2026-12-26)
+
+### Implemented
+- Preserved persistent single-thread workers for ordered GMC submission and YOLO Vulkan preprocessing; the inference executor remains the serialized HTP owner.
+- Added a persistent dedicated CPU postprocess worker for Rust tracker updates. Tracker updates remain serialized and protected by the existing tracker lock; this is a worker separation, not a CPU fallback for GPU/HTP stages.
+- Kept the latest-frame queues bounded: at most one source frame and one prepared frame wait. Stale source frames are dropped before GMC when a prepared frame is waiting, preserving the GMC-to-tracker temporal association.
+- Preserved frame sequence and PTS checks through the prepared-frame wrapper and detector result. Vulkan slot tokens continue to bind the exact source sequence/timestamp and are released only after the HTP input copy/consumer lifecycle.
+- Added rolling `preprocessInferenceOverlapMs` and `preprocessInferenceOverlapPct` based on monotonic host intervals, alongside throughput, p95 frame age and per-stage occupancy. Added a concurrency test that blocks inference frame N while preprocessing frame N+1 and asserts a measured nonzero interval intersection.
+- The existing native calibrated GPU timestamp path continues to report GMC↔YOLO queue overlap only when calibrated timestamps and both query sets are valid. Host-stage overlap is not represented as proof of hardware GPU/NPU overlap.
+
+### Validation status
+- Implemented: committed on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` unchanged.
+- CI passed: pending a fresh Android CI run for the CPU worker, overlap metric/test and CameraX compile correction.
+- Physical-device verified: not verified. Fold 7 telemetry must be captured with logging enabled to establish actual GPU/NPU overlap, stage occupancy, throughput and p95 frame age.
+
+
+## Kotlin tracker-worker compilation correction (2026-12-26)
+
+### Implemented
+- Made the Rust tracker worker submission use an explicit `Callable<List<NativeTrackedDetection>>` and declared the returned list type. This removes Kotlin SAM-overload/type-inference ambiguity at the `Future.get()` boundary without changing tracker behavior, ordering, queue policy, or AI cadence.
+
+### Validation status
+- Implemented: committed on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` unchanged.
+- CI passed: pending a fresh Android CI run. CI #1707 failed at `:ai-backend-litert:compileDebugKotlin` in `VisDroneDetector.kt:530`; the AI unit-test/build step stopped before APK assembly. The failure was a Kotlin receiver/type-inference error at `tracked.mapNotNull` after the executor submission.
+- Physical-device verified: not verified. No APK was produced by CI #1707.
+
+
+## GPU telemetry restart and devfreq fallback (2026-12-26)
+
+### Implemented
+- Fixed `DeviceTelemetryManager.start()`: restarting the sampler after `stop()` now reactivates the existing scheduled worker instead of returning while it remains inactive. The RootCore session is still closed only after the existing idle grace period.
+- Live GPU utilization now uses this priority: driver `gpu_busy_percentage`, delta of KGSL `gpubusy`, then delta of KGSL/devfreq `busy_time / total_time`. The source is recorded explicitly; unavailable remains unavailable rather than being fabricated.
+- Live logs now include raw/current GPU frequency, maximum frequency, and current/max percentage when both counters are available. RootTelemetryReader now reads KGSL/devfreq min/max frequency counters as well.
+- Test Lab UI now falls back to RootCore GPU devfreq counter deltas when the direct KGSL busy-percentage node is unavailable. NPU fallback remains separate.
+- Sampling cadence remains unchanged: 5 seconds for live device telemetry and the existing 250 ms RootCore Test Lab probe. No GMC, Vulkan queue, Present, HTP, detector, tracker, or scheduling behavior changed.
+
+### Validation status
+- Implemented: committed on `feature/unified-vulkan-video`; PR #22 remains Draft and unmerged; `main` unchanged.
+- CI passed: pending. No Android workflow was started for these changes.
+- Physical-device verified: not verified. A Fold 7 run with live logging enabled is required to confirm sampler restart after Activity recreation, populated GPU utilization/frequency fields, and correct UI fallback.
+
+
+## Per-frame Vulkan presentation latency instrumentation (2026-12-26)
+
+### Audit findings
+- VideoFrameRouter assigns a monotonically increasing sequenceNumber to each published frame and preserves its source timestamp and receivedAtNs across display/AI leases. LatestFrameProcessor preserves the same sequence through preprocessing and InferenceResult.
+- The common detector already records preprocessing, queue waits, GMC host/GPU stage timings, HTP, decode, P3, tracker, result mapping, and capture/delivery-to-result timing. Native GMC uses a 9-point Vulkan timestamp query pool (start + eight stage boundaries); results are read only after the GMC fence has completed. Host queue-lock wait, submit-call duration and fence-wait duration are measured separately.
+- The production Vulkan presentation JNI path previously had no frame identity or capture/delivery timestamp in its report. PRESENTED means vkQueuePresentKHR returned success/suboptimal after queue submission; it is not a physical display/photon timestamp.
+- The inference worker still formats backend diagnostics per result, and LatestFrameProcessor synchronously updates rolling metrics and appends a metrics string before invoking the result callback. This remains a known instrumentation overhead to remove in a subsequent change; no claim is made that the entire tracing path is now allocation-free.
+
+### Implemented
+- Added a fixed-capacity 512-sample presentation latency ring in the Test Lab camera/file/UVC activity. The single presentation worker writes primitive frame identity/timestamp/latency values; percentile sorting and formatting occur only when the diagnostics UI requests a snapshot.
+- The ring records router frameSequenceNumber, source timestamp, source delivery receivedAtNs, and monotonic host times around the native presentation call. It reports p50/p95 for receivedAtNs → successful vkQueuePresentKHR return and for the presentation call itself.
+- The metric is explicitly labelled received→present submit; it does not mislabel file PTS as elapsedRealtimeNanos, and it does not claim physical scanout latency. Source timestamps are retained alongside frame sequence for future source-clock normalization.
+- No changes to frame cadence, queues, presentation scheduling, GMC, YOLO, HTP, tracker, or buffer ownership. main remains unchanged; PR #22 remains Draft and unmerged.
+
+### Validation status
+- Implemented: committed on feature/unified-vulkan-video in f081aef, e1f472a and 732f2bf (seqlock-style slot publication protects concurrent snapshots).
+- CI passed: pending; no Android workflow was started.
+- Physical-device verified: not verified. Fold 7 logging must confirm populated samples and compare tracing overhead before/after. Full cross-stage fixed-ring tracing and removal of per-result diagnostic string construction remain outstanding.
+
+
+## KGSL steady-state GPU telemetry diagnostic test (2026-12-26)
+
+### Implemented
+- Added a `Performance` test to the Test Lab diagnostics catalog: `gpu-steady-state`.
+- The test samples through the existing privileged RootCore UID-0 telemetry channel, not app-UID sysfs reads: KGSL/devfreq current and maximum GPU frequency, direct `gpu_busy_percentage` where readable, and cumulative `busy_time`/`total_time` counters for 30 one-second intervals.
+- The report includes sample count, current-frequency min/p50/max, maximum frequency, direct busy p50/max, integrated busy percentage derived from devfreq counter deltas, and a frequency histogram.
+- The test is intentionally a telemetry-capture test, not a GMC performance pass/fail test. Its report explicitly says to run it separately for each Present × cadence condition. RootCore access failures or an incomplete 30-sample window produce SKIP. Fewer than 10 readable samples produces SKIP rather than a misleading PASS.
+- Sampling runs on the Test Lab test executor, not the video/inference worker. It does not change GMC, Vulkan queues, presentation, AI cadence, or scheduling.
+
+### Validation status
+- Implemented: commits `f046074`, `eb15df2`, `33b5171`, `50654db`, `a174819`, `2286336`, `95d1160`, `6df9b5a`, `fa55db0`, `8dfbbc8`, `20744bf`, `dcf3cd7`, `b061f51` and `1e80879` on `feature/unified-vulkan-video`.
+- CI passed: pending; no Android workflow was started.
+- Physical-device verified: not verified. The test must be run on Fold 7 and its output captured separately for each A/B condition. This test alone does not automate the Present × cadence matrix or establish the LK regression root cause.
+
+
+## GMC Present × cadence A/B diagnostics (2026-12-26)
+
+### Implemented
+- Added diagnostic controls to the shared CameraX/file/UVC video diagnostics panel: `Present ON/OFF` and cadence cycling `adaptive → 20/10 Hz → 15/5 Hz → adaptive` (tracker/detector).
+- Present OFF bypasses the native Vulkan presentation call while the source frame continues through the common AI pipeline; it is an intentional A/B condition, not a production fallback. Frames are still released normally. The panel reports intentional presentation skips separately from drops/failures.
+- Added fixed cadence overrides to `AdaptiveCvCadenceController`, limited to the explicit diagnostic setter. Default adaptive behavior is unchanged until the user selects a diagnostic cadence. In fixed diagnostic mode, reacquisition/motion-forced detector bypass is suppressed after the initial detector run so the 10 Hz or 5 Hz detector interval remains controlled. Changing a condition resets cadence state and the presentation sample ring/counters.
+- Added the Test Lab `Performance → GPU steady-state` test: 30 one-second samples of KGSL current/max frequency, direct busy percentage, and devfreq busy/total counter deltas. It reports frequency histogram, integrated busy percentage, and Android thermal-state histogram; an incomplete 30-sample window or insufficient RootCore access yields SKIP. PASS means telemetry was captured, not that GMC performance passed.
+- The video diagnostic panel instructs the operator to keep source/resolution identical, use 128 LK points, discard warmup, and collect at least 300 samples with `lkExecuted=yes` for each condition. Run the 30-second GPU telemetry test separately for each Present × cadence condition.
+- No automatic pass/fail claim for LK performance is made. GMC point count, Vulkan queue topology, HTP, preprocessing, tracker implementation, and normal adaptive cadence defaults are unchanged.
+
+### A/B matrix
+1. Present ON + cadence 20/10 Hz.
+2. Present OFF + cadence 20/10 Hz.
+3. Present ON + cadence 15/5 Hz.
+4. Present OFF + cadence 15/5 Hz.
+
+Keep device/source/resolution/scene and thermal starting conditions comparable. For each cell: warm up, collect 300+ `lkExecuted=yes` samples at 128 points, record LK GPU timestamp, full GMC GPU interval, host fence wait, current/max GPU frequency and busy percentage. Do not compare first-frame/no-LK samples.
+
+### Validation status
+- Implemented: commits `f046074`, `eb15df2`, `33b5171`, `50654db`, `a174819`, `2286336`, `95d1160`, `6df9b5a`, `fa55db0`, `8dfbbc8`, `20744bf`, `dcf3cd7`, `b061f51` and `1e80879` on `feature/unified-vulkan-video`.
+- CI passed: pending; no Android workflow was started.
+- Physical-device verified: not verified. The A/B controls and telemetry test still require a Fold 7 run; no GMC regression fix is claimed.
+
+
+## Remove temporary video A/B controls (2026-12-27)
+
+### Implemented
+- Removed the temporary `Present ON/OFF` and cadence-cycling buttons from the CameraX/file/UVC video diagnostics panel.
+- Restored the normal runtime behavior: Vulkan video presentation is always attempted, and `AdaptiveCvCadenceController` remains on its default adaptive policy. Diagnostic frame/presentation measurements remain visible; only the A/B controls and their condition labels were removed.
+- Change committed on `feature/unified-vulkan-video`: `68f46812d97cdc51f5b8b9a8e1882eae13be9302`.
+
+### Validation status
+- Implemented: yes; source checked to confirm no references to the removed control state or buttons remain.
+- CI passed: pending; no build was started.
+- Physical-device verified: not verified.

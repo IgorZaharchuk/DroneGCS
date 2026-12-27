@@ -12,9 +12,9 @@ def edit(rel, transform):
         path.write_text(updated)
 
 def replace_once(source, old, new, label):
-    count = source.count(old)
-    if count == 0 and new in source:
+    if new in source:
         return source
+    count = source.count(old)
     if count != 1:
         raise SystemExit(f"{label}: expected one anchor, found {count}")
     return source.replace(old, new)
@@ -122,7 +122,8 @@ void UVCPreview::dispatchRawFrame(JNIEnv *env, uvc_frame_t *frame) {
         return;
     }
 
-    const jint format = 0; // Every callback frame is packed YUYV.
+    // do_capture_callback receives the post-decode frame: MJPEG has already passed through uvc_mjpeg2yuyv.
+    const jint format = 0; // IRawFrameCallback.FORMAT_YUYV.
     const size_t minimumBytes = static_cast<size_t>(frame->width) *
         static_cast<size_t>(frame->height) * 2u;
     if (frame->actual_bytes < minimumBytes) {
@@ -220,7 +221,7 @@ def patch_java(s):
         "        \tnativeSetFrameCallback(mNativePtr, callback, pixelFormat);\n"
         "    \t}\n"
         "    }\n\n"
-        "    /** Installs a callback for original MJPEG or packed YUYV transport frames. */\n"
+        "    /** Installs a callback for decoded packed YUYV frames from MJPEG or YUYV transport. */\n"
         "    public void setRawFrameCallback(final IRawFrameCallback callback) {\n"
         "        if (mNativePtr != 0) nativeSetRawFrameCallback(mNativePtr, callback);\n"
         "    }\n",
@@ -295,11 +296,11 @@ contents = """package com.jiangdg.uvc;
 
 import java.nio.ByteBuffer;
 
-/** Original UVC transport frame. The ByteBuffer is valid only during onFrame. */
+/** Decoded UVC frame. MJPEG transport is decoded to packed YUYV before onFrame; the ByteBuffer is callback-scoped. */
 public interface IRawFrameCallback {
     int FORMAT_YUYV = 0;
 
-    /** Receives a packed YUYV frame; data is valid only during this callback. */
+    /** Receives decoded packed YUYV pixels; data is valid only during this callback. */
     void onFrame(ByteBuffer data, int format, int width, int height, long timestampNs, int actualBytes);
 }
 """

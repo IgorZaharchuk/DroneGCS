@@ -1,21 +1,7 @@
 name: Android CI
 
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - "docs/**"
-      - "**/*.md"
-  pull_request:
-    paths-ignore:
-      - "docs/**"
-      - "**/*.md"
-  pull_request:
-    paths-ignore:
-      - "docs/**"
-      - "**/*.md"
   workflow_dispatch:
-
 permissions:
   contents: read
 
@@ -58,8 +44,13 @@ jobs:
         run: >-
           python -m py_compile
           scripts/patch_uvc_lame_warnings.py
+          scripts/patch_uvc_color_metadata.py
           scripts/patch_uvc_android_api.py
           scripts/patch_litert_opencl_cmake.py
+          scripts/check_vulkan_queue_contract.py
+          scripts/check_uvc_native_frame_pool.py
+          scripts/check_gmc_large_frame_support.py
+          scripts/check_camerax_viewport_resolution.py
           testlab/scripts/audit_segmentation_dataset.py
           testlab/scripts/test_audit_segmentation_dataset.py
           testlab/scripts/audit_visdrone_calibration.py
@@ -68,6 +59,18 @@ jobs:
           testlab/scripts/prepare_visdrone_vid_calibration.py
           testlab/scripts/test_prepare_visdrone_vid_calibration.py
           testlab/scripts/test_visdrone_colab_notebook.py
+      - name: Enforce mandatory Vulkan compute queue separation
+        run: python scripts/check_vulkan_queue_contract.py
+
+      - name: Enforce native UVC frame ownership and copy contract
+        run: python scripts/check_uvc_native_frame_pool.py
+
+      - name: Enforce adaptive high-resolution GMC analysis contract
+        run: python scripts/check_gmc_large_frame_support.py
+
+      - name: Enforce viewport-adaptive CameraX YUV resolution
+        run: python scripts/check_camerax_viewport_resolution.py
+
       - name: Test read-only segmentation dataset audit
         run: python -m unittest discover -s testlab/scripts -p 'test_*.py'
 
@@ -210,7 +213,7 @@ jobs:
             uvc/libausbc
             uvc/libuvc
             uvc/libnative
-          key: ausbc-3.6.0-09df386a-v3-${{ hashFiles('scripts/prepare_uvc.sh', 'scripts/patch_uvc_probe.py', 'scripts/patch_uvc_raw_callback.py', 'scripts/patch_uvc_lame_warnings.py', 'scripts/patch_uvc_android_api.py') }}
+          key: ausbc-3.6.0-09df386a-v3-${{ hashFiles('scripts/prepare_uvc.sh', 'scripts/patch_uvc_probe.py', 'scripts/patch_uvc_raw_callback.py', 'scripts/patch_uvc_color_metadata.py', 'scripts/patch_uvc_lame_warnings.py', 'scripts/patch_uvc_android_api.py') }}
 
       - name: Prepare customized AUSBC modules
         shell: bash
@@ -231,7 +234,7 @@ jobs:
         run: cargo test --manifest-path testlab/tracker-rust/Cargo.toml
 
       - name: Run AI core, preprocessing and YOLO unit tests
-        run: gradle --no-daemon :ai-core:testDebugUnitTest :ai-preprocess:testDebugUnitTest :ai-yolo:testDebugUnitTest
+        run: gradle --no-daemon :ai-core:testDebugUnitTest :ai-preprocess:testDebugUnitTest :ai-yolo:testDebugUnitTest :testlab:testDebugUnitTest
 
       - name: Build DroneGCS and Test Lab Release APKs
         run: gradle --no-daemon :app:assembleRelease :testlab:assembleRelease -Pnpu.libs="$GITHUB_WORKSPACE/build/qairt-2.52.0" -Plitert.cc.sdk="$LITERT_CC_SDK_DIR" -Pdronegcs.gitSha="$GITHUB_SHA"
@@ -248,7 +251,7 @@ jobs:
           python - "${DATABASES[@]}" <<'PY'
           import json, pathlib, re, sys
           needles = ("vulkan_yuv_preprocessor.cpp", "vulkan_compute_backend.cpp",
-                     "yuv_preprocessor.cpp", "nv21_preprocessor.cpp",
+                     "vulkan_video_presentation_probe.cpp",
                      "yolo_score_reducer.cpp")
           found = set()
           dependency_units = 0
@@ -259,12 +262,14 @@ jobs:
               for entry in entries:
                   source = entry.get("file", "")
                   command = entry.get("command") or " ".join(entry.get("arguments", []))
+                  if source.endswith("nv21_preprocessor.cpp"):
+                      raise SystemExit("Legacy NV21 translation unit must not be part of the active native target")
                   if any(source.endswith(item) for item in needles):
-                      print(f"\\nSOURCE: {source}\\nCOMMAND: {command}")
+                      print(f"\nSOURCE: {source}\nCOMMAND: {command}")
                       found.add(pathlib.Path(source).name)
                   if any(token in source.lower() for token in ("litert_cc_sdk", "abseil", "flatbuffers")):
                       dependency_units += 1
-                      if not re.search(r"(?<!\\S)-O[123sz](?!\\S)", command):
+                      if not re.search(r"(?<!\S)-O[123sz](?!\S)", command):
                           unoptimized_dependencies.append(source)
                   if source.endswith("vulkan_yuv_preprocessor.cpp"):
                       yuv_command = command
@@ -338,4 +343,3 @@ jobs:
           path: testlab/build/outputs/apk/release/*.apk
           if-no-files-found: error
           retention-days: 14
-

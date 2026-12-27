@@ -1,6 +1,6 @@
 #include <jni.h>
 #include <android/hardware_buffer.h>
-#include "yuv_preprocessor.h"
+#include <android/native_window_jni.h>
 #ifndef VK_USE_PLATFORM_ANDROID_KHR
 #define VK_USE_PLATFORM_ANDROID_KHR
 #endif
@@ -18,20 +18,22 @@
 #include "vulkan_gmc_lk_32_spv.h"
 #include "vulkan_gmc_lk_128_spv.h"
 #include "vulkan_gmc_lk_subgroup_spv.h"
+#include "vulkan_video_vertex_spv.h"
+#include "vulkan_video_fragment_spv.h"
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <cstdint>
+#include <cstddef>
 #include <cstring>
 #include <cmath>
 #include <limits>
 #include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <vector>
 #include <new>
 #include <memory>
-#if defined(__aarch64__)
-#include <arm_neon.h>
-#endif
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -51,6 +53,16 @@
 #endif
 
 namespace {
+struct NativeUvcFrameSlot {
+    std::unique_ptr<uint8_t[]> bytes;
+    size_t capacity = 0;
+    bool inUse = false;
+};
+constexpr size_t kNativeUvcFrameSlotCount = 3;
+constexpr size_t kNativeUvcFrameMaxBytes = 32u * 1024u * 1024u;
+std::array<NativeUvcFrameSlot, kNativeUvcFrameSlotCount> gNativeUvcFrameSlots;
+std::mutex gNativeUvcFramePoolMutex;
+
 struct Buffer {
     VkBuffer handle = VK_NULL_HANDLE;
     VkDeviceMemory memory = VK_NULL_HANDLE;
@@ -59,23 +71,104 @@ struct Buffer {
     void* mapped = nullptr;
     bool coherent = false;
 };
+enum class PreprocessSlotState : uint8_t { FREE, FILLING, READY, IN_FLIGHT, READING, FAILED };
+struct PreprocessSlot {
+    VkCommandPool commandPool=VK_NULL_HANDLE;
+    VkCommandBuffer command=VK_NULL_HANDLE;
+    VkFence fence=VK_NULL_HANDLE;
+    VkQueryPool timestampPool=VK_NULL_HANDLE;
+    VkDescriptorSet descriptorSet=VK_NULL_HANDLE;
+    Buffer input,output;
+    PreprocessSlotState state=PreprocessSlotState::FREE;
+    uint64_t token=0;
+    int64_t timestampNs=0;
+    int64_t sequenceNumber=0;
+    std::string error;
+};
 struct Params {
     int32_t width,height,yStride,yPixel,uStride,uPixel,vStride,vPixel;
     int32_t yOffset,uOffset,vOffset,targetWidth,targetHeight;
-    int32_t resizedWidth,resizedHeight,left,top,rotation,nv21;
-    int32_t nv21Stride,nv21Offset;
+    int32_t resizedWidth,resizedHeight,left,top,rotation,packedYuyv;
+    int32_t packedStride,packedOffset;
     float pad;
-    int32_t outputNv21;
 };
-static_assert(sizeof(Params)==92, "Vulkan push constant layout mismatch");
+static_assert(sizeof(Params)==88, "Vulkan push constant layout mismatch");
 
+struct PresentationParams { int32_t width,height,yStride,yPixelStride,uStride,uPixelStride,vStride,vPixelStride; int32_t yOffset,uOffset,vOffset,packedStride,packedOffset,packedYuyv,colorStandard,fullRange,rotationDegrees; };
+static_assert(sizeof(PresentationParams)==68, "Video presentation push-constant layout mismatch");
+struct PresentationImageResources {
+    VkImageView view=VK_NULL_HANDLE;
+    VkFramebuffer framebuffer=VK_NULL_HANDLE;
+    VkCommandBuffer command=VK_NULL_HANDLE;
+    VkSemaphore renderFinished=VK_NULL_HANDLE;
+};
+struct PresentationQueueCandidate { uint32_t family=0; uint32_t index=0; VkQueue queue=VK_NULL_HANDLE; };
+struct Runtime;
+void destroyPresentationFrameResources(Runtime* r);
+struct GpuIntervalRecord {
+    uint64_t dispatchId=0;
+    uint64_t startTick=0,endTick=0;
+    uint32_t validBits=0;
+    double timestampPeriodNs=0.0;
+    bool gmc=false;
+    int64_t hostSubmitStartNs=0,hostSubmitEndNs=0;
+    int64_t hostFenceWaitStartNs=0,hostFenceWaitEndNs=0;
+    int64_t hostCompletionNs=0;
+};
 struct Runtime {
     VkInstance instance=VK_NULL_HANDLE;
+    VkDebugUtilsMessengerEXT validationMessenger=VK_NULL_HANDLE;
+    std::string validationStatus="DISABLED";
+    std::atomic<uint64_t> validationErrorCount{0},validationWarningCount{0};
+    std::mutex validationMutex;
+    std::vector<std::string> validationMessages;
     VkPhysicalDevice physical=VK_NULL_HANDLE;
     VkPhysicalDeviceMemoryProperties memory{};
     VkDevice device=VK_NULL_HANDLE;
-    VkQueue queue=VK_NULL_HANDLE;
+    VkQueue queue=VK_NULL_HANDLE; // queue 0: serialized temporal GMC compute context
+    VkQueue preprocessQueue=VK_NULL_HANDLE; // mandatory family 0 queue 1: independent YOLO tensor preprocessing
+    VkQueue presentationQueue=VK_NULL_HANDLE;
+    uint32_t presentationQueueFamily=UINT32_MAX;
+    uint32_t presentationQueueIndex=UINT32_MAX;
+    std::vector<PresentationQueueCandidate> presentationQueueCandidates;
+    // Presentation has independent command/swapchain ownership. These locks are deliberately
+    // narrower than gMutex so frame submission does not wait behind HTP/GMC host work.
+    std::mutex presentationMutex;
+    std::mutex preprocessMutex;
+    std::mutex preprocessSlotsMutex;
+    std::mutex gmcMutex;
+    PreprocessSlot preprocessSlots[2];
+    uint64_t nextPreparedToken=1;
+    // Vulkan requires external host synchronization per VkQueue handle. Independent queues
+    // must not share a host mutex; presentation aliases the matching compute lock only if
+    // the selected VkQueue handle is actually the same.
+    std::mutex gmcQueueSubmitMutex;
+    std::mutex preprocessQueueSubmitMutex;
+    std::mutex presentationQueueSubmitMutex;
+    VkSurfaceKHR presentationSurface=VK_NULL_HANDLE;
+    VkSwapchainKHR presentationSwapchain=VK_NULL_HANDLE;
+    ANativeWindow* presentationWindow=nullptr;
+    bool physicalDeviceSelectedWithSurface=false;
+    uint32_t presentationRequestedWidth=0,presentationRequestedHeight=0;
+    std::vector<VkImage> presentationImages;
+    VkFormat presentationFormat=VK_FORMAT_UNDEFINED;
+    VkExtent2D presentationExtent{};
+    VkSurfaceTransformFlagBitsKHR presentationCurrentTransform=VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    VkRenderPass presentationRenderPass=VK_NULL_HANDLE;
+    VkShaderModule presentationVertexShader=VK_NULL_HANDLE,presentationFragmentShader=VK_NULL_HANDLE;
+    VkDescriptorSetLayout presentationDescriptorLayout=VK_NULL_HANDLE;
+    VkPipelineLayout presentationPipelineLayout=VK_NULL_HANDLE;
+    VkPipeline presentationPipeline=VK_NULL_HANDLE;
+    VkDescriptorPool presentationDescriptorPool=VK_NULL_HANDLE;
+    VkDescriptorSet presentationDescriptorSet=VK_NULL_HANDLE;
+    Buffer presentationSource;
+    VkCommandPool presentationCommandPool=VK_NULL_HANDLE;
+    VkSemaphore presentationImageAvailable=VK_NULL_HANDLE;
+    VkFence presentationFence=VK_NULL_HANDLE;
+    std::vector<PresentationImageResources> presentationFrames;
     uint32_t queueFamily=0;
+    uint32_t queueCount=2;
+    uint32_t queueFamilyAvailableCount=0;
     uint32_t apiVersion=VK_API_VERSION_1_0;
     VkCommandPool commandPool=VK_NULL_HANDLE;
     VkCommandBuffer command=VK_NULL_HANDLE;
@@ -87,13 +180,16 @@ struct Runtime {
     VkDescriptorPool descriptorPool=VK_NULL_HANDLE;
     VkDescriptorSet descriptorSet=VK_NULL_HANDLE;
     Buffer input,output;
-    // GMC resources share this Runtime's device, queue, command buffer and fence.
+    // GMC owns one serialized execution context (separate pool/command/fence); its small result is copied per frame.
     VkShaderModule gmcLk32Shader=VK_NULL_HANDLE,gmcLk128Shader=VK_NULL_HANDLE;
     VkShaderModule gmcHalfShader=VK_NULL_HANDLE,gmcCornerShader=VK_NULL_HANDLE,gmcCompactShader=VK_NULL_HANDLE,gmcSortShader=VK_NULL_HANDLE,gmcSortLocalShader=VK_NULL_HANDLE,gmcSelectShader=VK_NULL_HANDLE,gmcPyrdownShader=VK_NULL_HANDLE,gmcScharrShader=VK_NULL_HANDLE,gmcLkShader=VK_NULL_HANDLE,gmcLkSubgroupShader=VK_NULL_HANDLE;
     VkDescriptorSetLayout gmcHalfDescriptorLayout=VK_NULL_HANDLE,gmcCornerDescriptorLayout=VK_NULL_HANDLE,gmcCompactDescriptorLayout=VK_NULL_HANDLE,gmcSortDescriptorLayout=VK_NULL_HANDLE,gmcSelectDescriptorLayout=VK_NULL_HANDLE,gmcPyrdownDescriptorLayout=VK_NULL_HANDLE,gmcScharrDescriptorLayout=VK_NULL_HANDLE,gmcLkDescriptorLayout=VK_NULL_HANDLE;
     VkPipelineLayout gmcHalfPipelineLayout=VK_NULL_HANDLE,gmcCornerPipelineLayout=VK_NULL_HANDLE,gmcCompactPipelineLayout=VK_NULL_HANDLE,gmcSortPipelineLayout=VK_NULL_HANDLE,gmcSelectPipelineLayout=VK_NULL_HANDLE,gmcPyrdownPipelineLayout=VK_NULL_HANDLE,gmcScharrPipelineLayout=VK_NULL_HANDLE,gmcLkPipelineLayout=VK_NULL_HANDLE;
     VkPipeline gmcLk32Pipeline=VK_NULL_HANDLE,gmcLk128Pipeline=VK_NULL_HANDLE;
     VkPipeline gmcHalfPipeline=VK_NULL_HANDLE,gmcCornerPipeline=VK_NULL_HANDLE,gmcCompactPipeline=VK_NULL_HANDLE,gmcSortPipeline=VK_NULL_HANDLE,gmcSortLocalPipeline=VK_NULL_HANDLE,gmcSelectPipeline=VK_NULL_HANDLE,gmcPyrdownPipeline=VK_NULL_HANDLE,gmcScharrPipeline=VK_NULL_HANDLE,gmcLkPipeline=VK_NULL_HANDLE,gmcLkSubgroupPipeline=VK_NULL_HANDLE;
+    VkCommandPool gmcCommandPool=VK_NULL_HANDLE;
+    VkCommandBuffer gmcCommand=VK_NULL_HANDLE;
+    VkFence gmcFence=VK_NULL_HANDLE;
     VkDescriptorPool gmcDescriptorPool=VK_NULL_HANDLE;
     VkDescriptorSet gmcHalfDescriptorSet=VK_NULL_HANDLE,gmcCornerDescriptorSet=VK_NULL_HANDLE,gmcCompactDescriptorSet=VK_NULL_HANDLE,gmcSortDescriptorSet=VK_NULL_HANDLE,gmcSelectDescriptorSet=VK_NULL_HANDLE,gmcPyrdownDescriptorSet=VK_NULL_HANDLE,gmcScharrDescriptorSet=VK_NULL_HANDLE,gmcLkDescriptorSet=VK_NULL_HANDLE;
     Buffer gmcLuma,gmcHalf,gmcScores,gmcMaximum,gmcCandidates,gmcCandidateCount;
@@ -112,11 +208,33 @@ struct Runtime {
     VkQueryPool gmcTimestampPool=VK_NULL_HANDLE;
     uint32_t gmcTimestampValidBits=0;
     double gmcTimestampPeriodNs=0.0;
+    uint32_t computeTimestampValidBits=0;
+    double computeTimestampPeriodNs=0.0;
+    bool crossQueueTimestampsEnabled=false;
+    std::string crossQueueTimestampExtension="unavailable";
+    std::mutex gpuTraceMutex;
+    double lastGmcQueueLockWaitMs=0.0,lastGmcSubmitCallMs=0.0,lastGmcFenceWaitMs=0.0;
+    double lastYoloQueueLockWaitMs=0.0,lastYoloSubmitCallMs=0.0,lastYoloFenceWaitMs=0.0;
+    uint64_t lastGmcGpuStartTick=0,lastGmcGpuEndTick=0;
+    uint64_t lastYoloGpuStartTick=0,lastYoloGpuEndTick=0;
+    bool lastGmcGpuTimestampsValid=false,lastYoloGpuTimestampsValid=false;
+    uint64_t nextGpuIntervalDispatchId=1;
+    std::vector<GpuIntervalRecord> gpuIntervalHistory;
     std::string lastGmcGpuTimings="gpuTimestamp=not-run";
+    std::string gmcError;
+    std::string preprocessError;
     std::string error;
     ~Runtime() {
         if(device) {
             vkDeviceWaitIdle(device);
+            destroyPresentationFrameResources(this);
+            if(presentationPipeline) vkDestroyPipeline(device,presentationPipeline,nullptr);
+            if(presentationPipelineLayout) vkDestroyPipelineLayout(device,presentationPipelineLayout,nullptr);
+            if(presentationDescriptorPool) vkDestroyDescriptorPool(device,presentationDescriptorPool,nullptr);
+            if(presentationDescriptorLayout) vkDestroyDescriptorSetLayout(device,presentationDescriptorLayout,nullptr);
+            if(presentationVertexShader) vkDestroyShaderModule(device,presentationVertexShader,nullptr);
+            if(presentationFragmentShader) vkDestroyShaderModule(device,presentationFragmentShader,nullptr);
+            if(presentationSwapchain) vkDestroySwapchainKHR(device,presentationSwapchain,nullptr);
             if(gmcHalfPipeline) vkDestroyPipeline(device,gmcHalfPipeline,nullptr);
             if(gmcCornerPipeline) vkDestroyPipeline(device,gmcCornerPipeline,nullptr);
             if(gmcCompactPipeline) vkDestroyPipeline(device,gmcCompactPipeline,nullptr);
@@ -169,30 +287,661 @@ struct Runtime {
                 if(b.handle) vkDestroyBuffer(device,b.handle,nullptr);
                 if(b.memory) vkFreeMemory(device,b.memory,nullptr);
             };
-            release(input); release(output);
+            for(auto& slot:preprocessSlots) {
+                release(slot.input); release(slot.output);
+                if(slot.timestampPool) vkDestroyQueryPool(device,slot.timestampPool,nullptr);
+                if(slot.fence) vkDestroyFence(device,slot.fence,nullptr);
+                if(slot.commandPool) vkDestroyCommandPool(device,slot.commandPool,nullptr);
+            }
+            release(input); release(output); release(presentationSource);
             release(gmcLuma); release(gmcHalf); release(gmcScores); release(gmcMaximum); release(gmcCandidates); release(gmcCandidateCount);
             release(gmcPyramid[0]); release(gmcPyramid[1]); release(gmcGradients[0]); release(gmcGradients[1]);
             release(gmcPoints[0]); release(gmcPoints[1]); release(gmcFlow);
+            if(gmcFence) vkDestroyFence(device,gmcFence,nullptr);
+            if(gmcCommandPool) vkDestroyCommandPool(device,gmcCommandPool,nullptr);
             if(fence) vkDestroyFence(device,fence,nullptr);
             if(commandPool) vkDestroyCommandPool(device,commandPool,nullptr);
             vkDestroyDevice(device,nullptr);
         }
+        if(presentationSurface && instance) vkDestroySurfaceKHR(instance,presentationSurface,nullptr);
+        if(presentationWindow) ANativeWindow_release(presentationWindow);
+        if(instance && validationMessenger) {
+            auto destroyMessenger=reinterpret_cast<PFN_vkDestroyDebugUtilsMessengerEXT>(vkGetInstanceProcAddr(instance,"vkDestroyDebugUtilsMessengerEXT"));
+            if(destroyMessenger)destroyMessenger(instance,validationMessenger,nullptr);
+        }
         if(instance) vkDestroyInstance(instance,nullptr);
     }
 };
+
+int64_t steadyClockNs(std::chrono::steady_clock::time_point value) {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(value.time_since_epoch()).count();
+}
+
+void recordGpuInterval(Runtime* r,bool gmc,uint64_t startTick,uint64_t endTick,
+    uint32_t validBits,double timestampPeriodNs,
+    std::chrono::steady_clock::time_point submitStart,
+    std::chrono::steady_clock::time_point submitEnd,
+    std::chrono::steady_clock::time_point fenceWaitStart,
+    std::chrono::steady_clock::time_point fenceWaitEnd) {
+    if(!r->crossQueueTimestampsEnabled || validBits==0 || timestampPeriodNs<=0.0) return;
+    const auto completed=std::chrono::steady_clock::now();
+    std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
+    GpuIntervalRecord record;
+    record.dispatchId=r->nextGpuIntervalDispatchId++;
+    record.startTick=startTick;
+    record.endTick=endTick;
+    record.validBits=validBits;
+    record.timestampPeriodNs=timestampPeriodNs;
+    record.gmc=gmc;
+    record.hostSubmitStartNs=steadyClockNs(submitStart);
+    record.hostSubmitEndNs=steadyClockNs(submitEnd);
+    record.hostFenceWaitStartNs=steadyClockNs(fenceWaitStart);
+    record.hostFenceWaitEndNs=steadyClockNs(fenceWaitEnd);
+    record.hostCompletionNs=steadyClockNs(completed);
+    r->gpuIntervalHistory.push_back(record);
+    constexpr size_t kGpuIntervalHistoryLimit=256;
+    if(r->gpuIntervalHistory.size()>kGpuIntervalHistoryLimit) {
+        r->gpuIntervalHistory.erase(r->gpuIntervalHistory.begin(),
+            r->gpuIntervalHistory.begin()+static_cast<std::ptrdiff_t>(
+                r->gpuIntervalHistory.size()-kGpuIntervalHistoryLimit));
+    }
+}
 std::mutex gMutex;
+std::mutex gHtpMutex;
+
+std::mutex& queueSubmitMutexFor(Runtime* r,VkQueue queue) {
+    if(queue==r->queue) return r->gmcQueueSubmitMutex;
+    if(queue==r->preprocessQueue) return r->preprocessQueueSubmitMutex;
+    return r->presentationQueueSubmitMutex;
+}
+
+struct QueueSubmitLocks {
+    std::unique_lock<std::mutex> gmc;
+    std::unique_lock<std::mutex> preprocess;
+    std::unique_lock<std::mutex> presentation;
+    explicit QueueSubmitLocks(Runtime* r)
+        : gmc(r->gmcQueueSubmitMutex,std::defer_lock),
+          preprocess(r->preprocessQueueSubmitMutex,std::defer_lock),
+          presentation(r->presentationQueueSubmitMutex,std::defer_lock) {
+        std::lock(gmc,preprocess,presentation);
+    }
+    void unlock() {
+        presentation.unlock();
+        preprocess.unlock();
+        gmc.unlock();
+    }
+};
+bool gValidationRequested=false;
+// Runtime operations that outlive the short gMutex lookup hold a shared lifetime lock; shutdown takes the exclusive lock.
+std::shared_mutex gRuntimeLifetimeMutex;
 Runtime* gRuntime=nullptr;
+VKAPI_ATTR VkBool32 VKAPI_CALL onVulkanValidationMessage(
+    VkDebugUtilsMessageSeverityFlagBitsEXT severity,VkDebugUtilsMessageTypeFlagsEXT,
+    const VkDebugUtilsMessengerCallbackDataEXT* data,void* userData) {
+    auto* r=static_cast<Runtime*>(userData);
+    if(!r)return VK_FALSE;
+    if(severity&VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT)r->validationErrorCount.fetch_add(1,std::memory_order_relaxed);
+    else r->validationWarningCount.fetch_add(1,std::memory_order_relaxed);
+    const std::string message=(data&&data->pMessageIdName?std::string(data->pMessageIdName)+": ":std::string())+
+        (data&&data->pMessage?data->pMessage:"(no validation message)");
+    {
+        std::lock_guard<std::mutex> lock(r->validationMutex);
+        if(r->validationMessages.size()>=8)r->validationMessages.erase(r->validationMessages.begin());
+        r->validationMessages.push_back(message);
+    }
+    return VK_FALSE;
+}
 std::string vkError(const char* op,VkResult r) {
     return std::string(op)+" VkResult="+std::to_string(static_cast<int>(r));
 }
 std::string vkError(const std::string& op,VkResult r) {
     return op+" VkResult="+std::to_string(static_cast<int>(r));
 }
-bool createBuffer(Runtime* r,Buffer* b,VkDeviceSize size,VkBufferUsageFlags extraUsage=0) {
+bool hasInstanceExtension(const char* name) {
+    uint32_t count=0;
+    if(vkEnumerateInstanceExtensionProperties(nullptr,&count,nullptr)!=VK_SUCCESS)return false;
+    std::vector<VkExtensionProperties> extensions(count);
+    if(vkEnumerateInstanceExtensionProperties(nullptr,&count,extensions.data())!=VK_SUCCESS)return false;
+    for(const auto& extension:extensions)if(std::strcmp(extension.extensionName,name)==0)return true;
+    return false;
+}
+bool hasInstanceLayer(const char* name) {
+    uint32_t count=0;
+    if(vkEnumerateInstanceLayerProperties(&count,nullptr)!=VK_SUCCESS)return false;
+    std::vector<VkLayerProperties> layers(count);
+    if(vkEnumerateInstanceLayerProperties(&count,layers.data())!=VK_SUCCESS)return false;
+    for(const auto& layer:layers)if(std::strcmp(layer.layerName,name)==0)return true;
+    return false;
+}
+bool hasLayerExtension(const char* layerName,const char* extensionName) {
+    uint32_t count=0;
+    if(vkEnumerateInstanceExtensionProperties(layerName,&count,nullptr)!=VK_SUCCESS)return false;
+    std::vector<VkExtensionProperties> extensions(count);
+    if(vkEnumerateInstanceExtensionProperties(layerName,&count,extensions.data())!=VK_SUCCESS)return false;
+    for(const auto& extension:extensions)if(std::strcmp(extension.extensionName,extensionName)==0)return true;
+    return false;
+}
+bool hasDeviceExtension(VkPhysicalDevice physical,const char* name) {
+    uint32_t count=0;
+    if(vkEnumerateDeviceExtensionProperties(physical,nullptr,&count,nullptr)!=VK_SUCCESS)return false;
+    std::vector<VkExtensionProperties> extensions(count);
+    if(vkEnumerateDeviceExtensionProperties(physical,nullptr,&count,extensions.data())!=VK_SUCCESS)return false;
+    for(const auto& extension:extensions)if(std::strcmp(extension.extensionName,name)==0)return true;
+    return false;
+}
+
+// Core Vulkan timestamps from different queues/submissions are not generally comparable.
+// The calibrated-timestamps device extension makes VK_TIME_DOMAIN_DEVICE monotonic across
+// submissions on the logical device, allowing exact interval intersection for queues 0 and 1.
+bool timestampIntervalsOverlapTicks(uint64_t aStart,uint64_t aEnd,uint64_t bStart,uint64_t bEnd,
+    uint32_t validBits,uint64_t* overlapTicks) {
+    if(!overlapTicks || validBits==0 || validBits>64) return false;
+    const uint64_t mask=validBits==64?UINT64_MAX:((uint64_t(1)<<validBits)-1u);
+    const uint64_t aDuration=(aEnd-aStart)&mask;
+    const uint64_t bDuration=(bEnd-bStart)&mask;
+    int64_t bStartOffset=0;
+    if(validBits<64) {
+        const uint64_t modulus=uint64_t(1)<<validBits;
+        const uint64_t forward=(bStart-aStart)&mask;
+        bStartOffset=forward<=modulus/2
+            ? static_cast<int64_t>(forward)
+            : -static_cast<int64_t>(modulus-forward);
+    } else {
+        const uint64_t forward=bStart-aStart;
+        if(forward<=static_cast<uint64_t>(INT64_MAX)) {
+            bStartOffset=static_cast<int64_t>(forward);
+        } else {
+            const uint64_t magnitude=(~forward)+1u;
+            if(magnitude>static_cast<uint64_t>(INT64_MAX)) return false;
+            bStartOffset=-static_cast<int64_t>(magnitude);
+        }
+    }
+    if(aDuration>static_cast<uint64_t>(INT64_MAX) || bDuration>static_cast<uint64_t>(INT64_MAX)) return false;
+    // Intersect B with A=[0,aDuration] without signed addition: this remains
+    // well-defined on 32-bit ARM, where the compiler does not support __int128.
+    if(bStartOffset>=0) {
+        const uint64_t start=static_cast<uint64_t>(bStartOffset);
+        *overlapTicks=start>=aDuration?0u:std::min(bDuration,aDuration-start);
+    } else {
+        const uint64_t magnitude=static_cast<uint64_t>(-bStartOffset);
+        *overlapTicks=magnitude>=bDuration?0u:std::min(aDuration,bDuration-magnitude);
+    }
+    return true;
+}
+
+bool ensureBuffer(Runtime* r,Buffer* b,VkDeviceSize needed,VkBufferUsageFlags extraUsage=0,std::string* errorOut=nullptr);
+bool flush(Runtime* r,Buffer& b,std::string* errorOut=nullptr);
+
+void destroyPresentationFrameResources(Runtime* r) {
+    if(!r || !r->device) return;
+    if(r->presentationPipeline) {
+        vkDestroyPipeline(r->device,r->presentationPipeline,nullptr);
+        r->presentationPipeline=VK_NULL_HANDLE;
+    }
+    for(auto& frame:r->presentationFrames) {
+        if(frame.framebuffer) vkDestroyFramebuffer(r->device,frame.framebuffer,nullptr);
+        if(frame.view) vkDestroyImageView(r->device,frame.view,nullptr);
+        if(frame.renderFinished) vkDestroySemaphore(r->device,frame.renderFinished,nullptr);
+    }
+    if(r->presentationCommandPool) {
+        std::vector<VkCommandBuffer> commands;
+        for(const auto& frame:r->presentationFrames) if(frame.command) commands.push_back(frame.command);
+        if(!commands.empty()) vkFreeCommandBuffers(r->device,r->presentationCommandPool,
+            static_cast<uint32_t>(commands.size()),commands.data());
+        vkDestroyCommandPool(r->device,r->presentationCommandPool,nullptr);
+        r->presentationCommandPool=VK_NULL_HANDLE;
+    }
+    if(r->presentationImageAvailable) {
+        vkDestroySemaphore(r->device,r->presentationImageAvailable,nullptr);
+        r->presentationImageAvailable=VK_NULL_HANDLE;
+    }
+    if(r->presentationFence) {
+        vkDestroyFence(r->device,r->presentationFence,nullptr);
+        r->presentationFence=VK_NULL_HANDLE;
+    }
+    if(r->presentationRenderPass) {
+        vkDestroyRenderPass(r->device,r->presentationRenderPass,nullptr);
+        r->presentationRenderPass=VK_NULL_HANDLE;
+    }
+    r->presentationFrames.clear();
+}
+
+bool createPresentationGraphicsPipeline(Runtime* r) {
+    if(!r->presentationVertexShader) {
+        VkShaderModuleCreateInfo shaderInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+        shaderInfo.codeSize=sizeof(dronegcs::vulkan::VulkanVideoVertexSpirv);
+        shaderInfo.pCode=dronegcs::vulkan::VulkanVideoVertexSpirv;
+        VkResult vr=vkCreateShaderModule(r->device,&shaderInfo,nullptr,&r->presentationVertexShader);
+        if(vr!=VK_SUCCESS){r->error=vkError("vkCreateShaderModule(video vertex)",vr);return false;}
+        shaderInfo.codeSize=sizeof(dronegcs::vulkan::VulkanVideoFragmentSpirv);
+        shaderInfo.pCode=dronegcs::vulkan::VulkanVideoFragmentSpirv;
+        vr=vkCreateShaderModule(r->device,&shaderInfo,nullptr,&r->presentationFragmentShader);
+        if(vr!=VK_SUCCESS){r->error=vkError("vkCreateShaderModule(video fragment)",vr);return false;}
+    }
+    if(!r->presentationDescriptorLayout) {
+        VkDescriptorSetLayoutBinding binding{};
+        binding.binding=0; binding.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        binding.descriptorCount=1; binding.stageFlags=VK_SHADER_STAGE_FRAGMENT_BIT;
+        VkDescriptorSetLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        layoutInfo.bindingCount=1; layoutInfo.pBindings=&binding;
+        VkResult vr=vkCreateDescriptorSetLayout(r->device,&layoutInfo,nullptr,&r->presentationDescriptorLayout);
+        if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDescriptorSetLayout(video)",vr);return false;}
+        VkPushConstantRange push{}; push.stageFlags=VK_SHADER_STAGE_FRAGMENT_BIT; push.offset=0; push.size=sizeof(PresentationParams);
+        VkPipelineLayoutCreateInfo pipelineLayoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        pipelineLayoutInfo.setLayoutCount=1; pipelineLayoutInfo.pSetLayouts=&r->presentationDescriptorLayout;
+        pipelineLayoutInfo.pushConstantRangeCount=1; pipelineLayoutInfo.pPushConstantRanges=&push;
+        vr=vkCreatePipelineLayout(r->device,&pipelineLayoutInfo,nullptr,&r->presentationPipelineLayout);
+        if(vr!=VK_SUCCESS){r->error=vkError("vkCreatePipelineLayout(video)",vr);return false;}
+        VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1};
+        VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        poolInfo.maxSets=1; poolInfo.poolSizeCount=1; poolInfo.pPoolSizes=&poolSize;
+        vr=vkCreateDescriptorPool(r->device,&poolInfo,nullptr,&r->presentationDescriptorPool);
+        if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDescriptorPool(video)",vr);return false;}
+        VkDescriptorSetAllocateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        setInfo.descriptorPool=r->presentationDescriptorPool; setInfo.descriptorSetCount=1;
+        setInfo.pSetLayouts=&r->presentationDescriptorLayout;
+        vr=vkAllocateDescriptorSets(r->device,&setInfo,&r->presentationDescriptorSet);
+        if(vr!=VK_SUCCESS){r->error=vkError("vkAllocateDescriptorSets(video)",vr);return false;}
+        if(!ensureBuffer(r,&r->presentationSource,4,0))return false;
+        std::memset(r->presentationSource.mapped,0,4);
+        if(!flush(r,r->presentationSource))return false;
+        VkDescriptorBufferInfo bufferInfo{r->presentationSource.handle,0,r->presentationSource.size};
+        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        write.dstSet=r->presentationDescriptorSet; write.dstBinding=0; write.descriptorCount=1;
+        write.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; write.pBufferInfo=&bufferInfo;
+        vkUpdateDescriptorSets(r->device,1,&write,0,nullptr);
+    }
+    if(r->presentationPipeline) vkDestroyPipeline(r->device,r->presentationPipeline,nullptr);
+    VkPipelineShaderStageCreateInfo stages[2]{};
+    stages[0].sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[0].stage=VK_SHADER_STAGE_VERTEX_BIT; stages[0].module=r->presentationVertexShader; stages[0].pName="main";
+    stages[1].sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    stages[1].stage=VK_SHADER_STAGE_FRAGMENT_BIT; stages[1].module=r->presentationFragmentShader; stages[1].pName="main";
+    VkPipelineVertexInputStateCreateInfo vertexInput{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    assembly.topology=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    viewport.viewportCount=1; viewport.scissorCount=1;
+    VkDynamicState dynamicStates[]={VK_DYNAMIC_STATE_VIEWPORT,VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    dynamic.dynamicStateCount=2; dynamic.pDynamicStates=dynamicStates;
+    VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    raster.polygonMode=VK_POLYGON_MODE_FILL; raster.cullMode=VK_CULL_MODE_NONE;
+    raster.frontFace=VK_FRONT_FACE_COUNTER_CLOCKWISE; raster.lineWidth=1.0f;
+    VkPipelineMultisampleStateCreateInfo multisample{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    multisample.rasterizationSamples=VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineColorBlendAttachmentState blendAttachment{};
+    blendAttachment.colorWriteMask=VK_COLOR_COMPONENT_R_BIT|VK_COLOR_COMPONENT_G_BIT|VK_COLOR_COMPONENT_B_BIT|VK_COLOR_COMPONENT_A_BIT;
+    VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    blend.attachmentCount=1; blend.pAttachments=&blendAttachment;
+    VkGraphicsPipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    pipelineInfo.stageCount=2; pipelineInfo.pStages=stages; pipelineInfo.pVertexInputState=&vertexInput;
+    pipelineInfo.pInputAssemblyState=&assembly; pipelineInfo.pViewportState=&viewport;
+    pipelineInfo.pRasterizationState=&raster; pipelineInfo.pMultisampleState=&multisample;
+    pipelineInfo.pColorBlendState=&blend; pipelineInfo.pDynamicState=&dynamic;
+    pipelineInfo.layout=r->presentationPipelineLayout; pipelineInfo.renderPass=r->presentationRenderPass;
+    pipelineInfo.subpass=0;
+    VkResult vr=vkCreateGraphicsPipelines(r->device,VK_NULL_HANDLE,1,&pipelineInfo,nullptr,&r->presentationPipeline);
+    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateGraphicsPipelines(video)",vr);return false;}
+    return true;
+}
+
+bool createPresentationFrameResources(Runtime* r) {
+    if(!r || !r->device || r->presentationImages.empty() ||
+       r->presentationFormat==VK_FORMAT_UNDEFINED ||
+       r->presentationExtent.width==0 || r->presentationExtent.height==0) {
+        if(r) r->error="Cannot create presentation resources without a valid swapchain";
+        return false;
+    }
+    destroyPresentationFrameResources(r);
+    VkCommandPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+    poolInfo.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    poolInfo.queueFamilyIndex=r->presentationQueueFamily;
+    VkResult vr=vkCreateCommandPool(r->device,&poolInfo,nullptr,&r->presentationCommandPool);
+    if(vr!=VK_SUCCESS) { r->error=vkError("vkCreateCommandPool(presentation)",vr); return false; }
+
+    VkAttachmentDescription attachment{};
+    attachment.format=r->presentationFormat;
+    attachment.samples=VK_SAMPLE_COUNT_1_BIT;
+    attachment.loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;
+    attachment.storeOp=VK_ATTACHMENT_STORE_OP_STORE;
+    attachment.stencilLoadOp=VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    attachment.stencilStoreOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    attachment.initialLayout=VK_IMAGE_LAYOUT_UNDEFINED;
+    attachment.finalLayout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    VkAttachmentReference colorReference{};
+    colorReference.attachment=0;
+    colorReference.layout=VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    VkSubpassDescription subpass{};
+    subpass.pipelineBindPoint=VK_PIPELINE_BIND_POINT_GRAPHICS;
+    subpass.colorAttachmentCount=1;
+    subpass.pColorAttachments=&colorReference;
+    VkSubpassDependency dependency{};
+    dependency.srcSubpass=VK_SUBPASS_EXTERNAL;
+    dependency.dstSubpass=0;
+    dependency.srcStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dependency.dstStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dependency.dstAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    VkRenderPassCreateInfo renderPassInfo{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+    renderPassInfo.attachmentCount=1;
+    renderPassInfo.pAttachments=&attachment;
+    renderPassInfo.subpassCount=1;
+    renderPassInfo.pSubpasses=&subpass;
+    renderPassInfo.dependencyCount=1;
+    renderPassInfo.pDependencies=&dependency;
+    vr=vkCreateRenderPass(r->device,&renderPassInfo,nullptr,&r->presentationRenderPass);
+    if(vr!=VK_SUCCESS) {
+        r->error=vkError("vkCreateRenderPass(presentation)",vr);
+        destroyPresentationFrameResources(r);
+        return false;
+    }
+    if(!createPresentationGraphicsPipeline(r)) {
+        destroyPresentationFrameResources(r);
+        return false;
+    }
+
+    VkSemaphoreCreateInfo semaphoreInfo{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    vr=vkCreateSemaphore(r->device,&semaphoreInfo,nullptr,&r->presentationImageAvailable);
+    if(vr!=VK_SUCCESS) {
+        r->error=vkError("vkCreateSemaphore(presentation acquire)",vr);
+        destroyPresentationFrameResources(r);
+        return false;
+    }
+    VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    fenceInfo.flags=VK_FENCE_CREATE_SIGNALED_BIT;
+    vr=vkCreateFence(r->device,&fenceInfo,nullptr,&r->presentationFence);
+    if(vr!=VK_SUCCESS) {
+        r->error=vkError("vkCreateFence(presentation)",vr);
+        destroyPresentationFrameResources(r);
+        return false;
+    }
+
+    const uint32_t imageCount=static_cast<uint32_t>(r->presentationImages.size());
+    std::vector<VkCommandBuffer> commands(imageCount,VK_NULL_HANDLE);
+    VkCommandBufferAllocateInfo commandInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    commandInfo.commandPool=r->presentationCommandPool;
+    commandInfo.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    commandInfo.commandBufferCount=imageCount;
+    vr=vkAllocateCommandBuffers(r->device,&commandInfo,commands.data());
+    if(vr!=VK_SUCCESS) {
+        r->error=vkError("vkAllocateCommandBuffers(presentation)",vr);
+        destroyPresentationFrameResources(r);
+        return false;
+    }
+    r->presentationFrames.resize(imageCount);
+    for(uint32_t i=0;i<imageCount;i++) {
+        auto& frame=r->presentationFrames[i];
+        frame.command=commands[i];
+        VkImageViewCreateInfo viewInfo{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+        viewInfo.image=r->presentationImages[i];
+        viewInfo.viewType=VK_IMAGE_VIEW_TYPE_2D;
+        viewInfo.format=r->presentationFormat;
+        viewInfo.components={VK_COMPONENT_SWIZZLE_IDENTITY,VK_COMPONENT_SWIZZLE_IDENTITY,
+                             VK_COMPONENT_SWIZZLE_IDENTITY,VK_COMPONENT_SWIZZLE_IDENTITY};
+        viewInfo.subresourceRange.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;
+        viewInfo.subresourceRange.baseMipLevel=0;
+        viewInfo.subresourceRange.levelCount=1;
+        viewInfo.subresourceRange.baseArrayLayer=0;
+        viewInfo.subresourceRange.layerCount=1;
+        vr=vkCreateImageView(r->device,&viewInfo,nullptr,&frame.view);
+        if(vr!=VK_SUCCESS) {
+            r->error=vkError("vkCreateImageView(presentation)",vr);
+            destroyPresentationFrameResources(r);
+            return false;
+        }
+        VkFramebufferCreateInfo framebufferInfo{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+        framebufferInfo.renderPass=r->presentationRenderPass;
+        framebufferInfo.attachmentCount=1;
+        framebufferInfo.pAttachments=&frame.view;
+        framebufferInfo.width=r->presentationExtent.width;
+        framebufferInfo.height=r->presentationExtent.height;
+        framebufferInfo.layers=1;
+        vr=vkCreateFramebuffer(r->device,&framebufferInfo,nullptr,&frame.framebuffer);
+        if(vr!=VK_SUCCESS) {
+            r->error=vkError("vkCreateFramebuffer(presentation)",vr);
+            destroyPresentationFrameResources(r);
+            return false;
+        }
+        vr=vkCreateSemaphore(r->device,&semaphoreInfo,nullptr,&frame.renderFinished);
+        if(vr!=VK_SUCCESS) {
+            r->error=vkError("vkCreateSemaphore(presentation render-finished)",vr);
+            destroyPresentationFrameResources(r);
+            return false;
+        }
+    }
+    r->error.clear();
+    return true;
+}
+
+void invalidatePresentationSwapchain(Runtime* r) {
+    if(!r || !r->device) return;
+    QueueSubmitLocks queueLocks(r);
+    vkDeviceWaitIdle(r->device);
+    destroyPresentationFrameResources(r);
+    if(r->presentationSwapchain) {
+        vkDestroySwapchainKHR(r->device,r->presentationSwapchain,nullptr);
+        r->presentationSwapchain=VK_NULL_HANDLE;
+    }
+    r->presentationImages.clear();
+    r->presentationFormat=VK_FORMAT_UNDEFINED;
+    r->presentationExtent={};
+}
+
+void destroyPresentation(Runtime* r) {
+    QueueSubmitLocks queueLocks(r);
+    if(r->device) vkDeviceWaitIdle(r->device);
+    destroyPresentationFrameResources(r);
+    if(r->presentationSwapchain && r->device) {
+        vkDestroySwapchainKHR(r->device,r->presentationSwapchain,nullptr);
+        r->presentationSwapchain=VK_NULL_HANDLE;
+        r->presentationImages.clear();
+    }
+    if(r->presentationSurface && r->instance) {
+        vkDestroySurfaceKHR(r->instance,r->presentationSurface,nullptr);
+        r->presentationSurface=VK_NULL_HANDLE;
+    }
+    if(r->presentationWindow) {
+        ANativeWindow_release(r->presentationWindow);
+        r->presentationWindow=nullptr;
+    }
+    r->presentationFormat=VK_FORMAT_UNDEFINED;
+    r->presentationExtent={};
+    r->presentationQueueFamily=UINT32_MAX;
+    r->presentationQueueIndex=UINT32_MAX;
+    r->presentationQueue=VK_NULL_HANDLE;
+    r->presentationRequestedWidth=0;
+    r->presentationRequestedHeight=0;
+}
+
+bool createPresentationSwapchain(Runtime* r,uint32_t requestedWidth,uint32_t requestedHeight) {
+    if(!r->presentationSurface || !r->device) {
+        r->error="Presentation surface or Vulkan device is missing";
+        return false;
+    }
+    VkResult vr=VK_SUCCESS;
+    bool foundPresentQueue=false;
+    for(const auto& candidate:r->presentationQueueCandidates) {
+        VkBool32 supported=VK_FALSE;
+        vr=vkGetPhysicalDeviceSurfaceSupportKHR(r->physical,candidate.family,r->presentationSurface,&supported);
+        if(vr!=VK_SUCCESS) {
+            r->error=vkError("vkGetPhysicalDeviceSurfaceSupportKHR",vr);
+            return false;
+        }
+        if(supported) {
+            r->presentationQueue=candidate.queue;
+            r->presentationQueueFamily=candidate.family;
+            r->presentationQueueIndex=candidate.index;
+            foundPresentQueue=true;
+            break; // prefer a queue independent from GMC before the queue-0 presentation fallback
+        }
+    }
+    if(!foundPresentQueue) {
+        r->error="Selected Vulkan device has no requested GRAPHICS queue family that can present to this Android Surface";
+        return false;
+    }
+    VkSurfaceCapabilitiesKHR capabilities{};
+    vr=vkGetPhysicalDeviceSurfaceCapabilitiesKHR(r->physical,r->presentationSurface,&capabilities);
+    if(vr!=VK_SUCCESS) { r->error=vkError("vkGetPhysicalDeviceSurfaceCapabilitiesKHR",vr); return false; }
+    if(!(capabilities.supportedUsageFlags&VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) {
+        r->error="Android Surface swapchain does not support COLOR_ATTACHMENT usage";
+        return false;
+    }
+    uint32_t formatCount=0;
+    vr=vkGetPhysicalDeviceSurfaceFormatsKHR(r->physical,r->presentationSurface,&formatCount,nullptr);
+    if(vr!=VK_SUCCESS || formatCount==0) {
+        r->error=vr==VK_SUCCESS ? "Android Surface exposes no swapchain formats"
+                                : vkError("vkGetPhysicalDeviceSurfaceFormatsKHR",vr);
+        return false;
+    }
+    std::vector<VkSurfaceFormatKHR> formats(formatCount);
+    vr=vkGetPhysicalDeviceSurfaceFormatsKHR(r->physical,r->presentationSurface,&formatCount,formats.data());
+    if(vr!=VK_SUCCESS) { r->error=vkError("vkGetPhysicalDeviceSurfaceFormatsKHR(list)",vr); return false; }
+    VkSurfaceFormatKHR selected=formats.front();
+    if(formats.size()==1 && formats.front().format==VK_FORMAT_UNDEFINED) {
+        selected={VK_FORMAT_B8G8R8A8_UNORM,VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
+    } else {
+        for(const auto& candidate:formats) {
+            if(candidate.format==VK_FORMAT_B8G8R8A8_UNORM &&
+               candidate.colorSpace==VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) { selected=candidate; break; }
+            if(candidate.format==VK_FORMAT_R8G8B8A8_UNORM &&
+               candidate.colorSpace==VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) selected=candidate;
+        }
+    }
+    VkExtent2D extent=capabilities.currentExtent;
+    if(extent.width==UINT32_MAX) {
+        const uint32_t width=requestedWidth ? requestedWidth :
+            static_cast<uint32_t>(std::max(1,ANativeWindow_getWidth(r->presentationWindow)));
+        const uint32_t height=requestedHeight ? requestedHeight :
+            static_cast<uint32_t>(std::max(1,ANativeWindow_getHeight(r->presentationWindow)));
+        extent.width=std::clamp(width,capabilities.minImageExtent.width,capabilities.maxImageExtent.width);
+        extent.height=std::clamp(height,capabilities.minImageExtent.height,capabilities.maxImageExtent.height);
+    }
+    if(extent.width==0 || extent.height==0) {
+        r->error="Android Surface has zero drawable extent";
+        return false;
+    }
+    uint32_t imageCount=capabilities.minImageCount+1;
+    if(capabilities.maxImageCount>0) imageCount=std::min(imageCount,capabilities.maxImageCount);
+    VkCompositeAlphaFlagBitsKHR composite=VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    if(!(capabilities.supportedCompositeAlpha&composite)) {
+        const VkCompositeAlphaFlagBitsKHR choices[]={
+            VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
+            VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR,
+            VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR
+        };
+        bool found=false;
+        for(auto choice:choices) if(capabilities.supportedCompositeAlpha&choice) {
+            composite=choice; found=true; break;
+        }
+        if(!found) { r->error="Android Surface exposes no supported composite-alpha mode"; return false; }
+    }
+    // Keep swapchain images in the surface's displayed orientation. Let the
+    // Android presentation engine apply currentTransform; the video shader
+    // must rotate only by the source's own metadata. Mixing currentTransform
+    // into source UVs rotates a landscape frame into portrait before CENTER_CROP.
+    if((capabilities.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)==0) {
+        r->error="Android Surface does not support identity preTransform; refusing ambiguous video orientation";
+        return false;
+    }
+    VkSwapchainCreateInfoKHR ci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
+    ci.surface=r->presentationSurface;
+    ci.minImageCount=imageCount;
+    ci.imageFormat=selected.format;
+    ci.imageColorSpace=selected.colorSpace;
+    ci.imageExtent=extent;
+    ci.imageArrayLayers=1;
+    ci.imageUsage=VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    ci.imageSharingMode=VK_SHARING_MODE_EXCLUSIVE;
+    ci.preTransform=VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+    ci.compositeAlpha=composite;
+    ci.presentMode=VK_PRESENT_MODE_FIFO_KHR;
+    ci.clipped=VK_TRUE;
+    ci.oldSwapchain=r->presentationSwapchain;
+    VkSwapchainKHR replacement=VK_NULL_HANDLE;
+    vr=vkCreateSwapchainKHR(r->device,&ci,nullptr,&replacement);
+    if(vr!=VK_SUCCESS) { r->error=vkError("vkCreateSwapchainKHR",vr); return false; }
+    uint32_t actualCount=0;
+    vr=vkGetSwapchainImagesKHR(r->device,replacement,&actualCount,nullptr);
+    if(vr!=VK_SUCCESS || actualCount==0) {
+        vkDestroySwapchainKHR(r->device,replacement,nullptr);
+        r->error=vr==VK_SUCCESS ? "Created swapchain contains no images"
+                                : vkError("vkGetSwapchainImagesKHR",vr);
+        return false;
+    }
+    std::vector<VkImage> images(actualCount);
+    vr=vkGetSwapchainImagesKHR(r->device,replacement,&actualCount,images.data());
+    if(vr!=VK_SUCCESS) {
+        vkDestroySwapchainKHR(r->device,replacement,nullptr);
+        r->error=vkError("vkGetSwapchainImagesKHR(list)",vr);
+        return false;
+    }
+    QueueSubmitLocks queueLocks(r);
+    if(r->device) vkDeviceWaitIdle(r->device);
+    destroyPresentationFrameResources(r);
+    if(r->presentationSwapchain) vkDestroySwapchainKHR(r->device,r->presentationSwapchain,nullptr);
+    r->presentationSwapchain=replacement;
+    r->presentationImages=std::move(images);
+    r->presentationFormat=selected.format;
+    r->presentationExtent=extent;
+    r->presentationCurrentTransform=capabilities.currentTransform;
+    if(!createPresentationFrameResources(r)) {
+        const std::string failure=r->error;
+        queueLocks.unlock();
+        invalidatePresentationSwapchain(r);
+        r->error=failure;
+        return false;
+    }
+    r->error.clear();
+    return true;
+}
+
+bool recreatePresentationSurface(Runtime* r) {
+    if(!r || !r->instance || !r->device || !r->presentationWindow) {
+        if(r) r->error="Cannot recreate Android Surface without the retained window and Vulkan device";
+        return false;
+    }
+    {
+    QueueSubmitLocks queueLocks(r);
+        vkDeviceWaitIdle(r->device);
+        destroyPresentationFrameResources(r);
+    if(r->presentationSwapchain) {
+        vkDestroySwapchainKHR(r->device,r->presentationSwapchain,nullptr);
+        r->presentationSwapchain=VK_NULL_HANDLE;
+    }
+    r->presentationImages.clear();
+    r->presentationFormat=VK_FORMAT_UNDEFINED;
+    r->presentationExtent={};
+    if(r->presentationSurface) {
+        vkDestroySurfaceKHR(r->instance,r->presentationSurface,nullptr);
+        r->presentationSurface=VK_NULL_HANDLE;
+    }
+    }
+    VkAndroidSurfaceCreateInfoKHR surfaceInfo{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
+    surfaceInfo.window=r->presentationWindow;
+    VkResult vr=vkCreateAndroidSurfaceKHR(r->instance,&surfaceInfo,nullptr,&r->presentationSurface);
+    if(vr!=VK_SUCCESS) {
+        r->error=vkError("vkCreateAndroidSurfaceKHR(recovery)",vr);
+        return false;
+    }
+    if(!createPresentationSwapchain(r,r->presentationRequestedWidth,r->presentationRequestedHeight)) {
+        const std::string failure=r->error;
+        if(r->presentationSurface) {
+            vkDestroySurfaceKHR(r->instance,r->presentationSurface,nullptr);
+            r->presentationSurface=VK_NULL_HANDLE;
+        }
+        r->error="Surface recreation failed: "+failure;
+        return false;
+    }
+    r->error.clear();
+    return true;
+}
+
+bool createBuffer(Runtime* r,Buffer* b,VkDeviceSize size,VkBufferUsageFlags extraUsage=0,std::string* errorOut=nullptr) {
+    std::string& error=errorOut?*errorOut:r->error;
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
     bi.size=size; bi.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|extraUsage; bi.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
     VkResult vr=vkCreateBuffer(r->device,&bi,nullptr,&b->handle);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateBuffer",vr);return false;}
+    if(vr!=VK_SUCCESS){error=vkError("vkCreateBuffer",vr);return false;}
     VkMemoryRequirements req{}; vkGetBufferMemoryRequirements(r->device,b->handle,&req);
     uint32_t selected=UINT32_MAX; int best=-1;
     for(uint32_t i=0;i<r->memory.memoryTypeCount;i++){
@@ -202,35 +951,35 @@ bool createBuffer(Runtime* r,Buffer* b,VkDeviceSize size,VkBufferUsageFlags extr
         int score=(f&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT?100:0)+(f&VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT?10:0);
         if(score>best){best=score;selected=i;}
     }
-    if(selected==UINT32_MAX){r->error="No host-visible Vulkan memory type";return false;}
+    if(selected==UINT32_MAX){error="No host-visible Vulkan memory type";return false;}
     VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     ai.allocationSize=req.size; ai.memoryTypeIndex=selected;
     vr=vkAllocateMemory(r->device,&ai,nullptr,&b->memory);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkAllocateMemory",vr);return false;}
+    if(vr!=VK_SUCCESS){error=vkError("vkAllocateMemory",vr);return false;}
     b->allocation=req.size; b->size=size;
     auto flags=r->memory.memoryTypes[selected].propertyFlags;
     b->coherent=(flags&VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)!=0;
     vr=vkBindBufferMemory(r->device,b->handle,b->memory,0);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkBindBufferMemory",vr);return false;}
+    if(vr!=VK_SUCCESS){error=vkError("vkBindBufferMemory",vr);return false;}
     vr=vkMapMemory(r->device,b->memory,0,VK_WHOLE_SIZE,0,&b->mapped);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkMapMemory",vr);return false;}
+    if(vr!=VK_SUCCESS){error=vkError("vkMapMemory",vr);return false;}
     return true;
 }
-bool ensureBuffer(Runtime* r,Buffer* b,VkDeviceSize needed,VkBufferUsageFlags extraUsage=0) {
+bool ensureBuffer(Runtime* r,Buffer* b,VkDeviceSize needed,VkBufferUsageFlags extraUsage,std::string* errorOut) {
     if(b->handle && b->size>=needed) return true;
     if(b->mapped && b->memory) vkUnmapMemory(r->device,b->memory);
     if(b->handle) vkDestroyBuffer(r->device,b->handle,nullptr);
     if(b->memory) vkFreeMemory(r->device,b->memory,nullptr);
     *b=Buffer{};
     VkDeviceSize capacity=(std::max<VkDeviceSize>(65536,needed)+3u)&~VkDeviceSize(3u);
-    return createBuffer(r,b,capacity,extraUsage);
+    return createBuffer(r,b,capacity,extraUsage,errorOut);
 }
-void updateDescriptors(Runtime* r) {
-    VkDescriptorBufferInfo infos[2]={{r->input.handle,0,r->input.size},{r->output.handle,0,r->output.size}};
+void updateDescriptors(Runtime* r,VkDescriptorSet set,Buffer& input,Buffer& output) {
+    VkDescriptorBufferInfo infos[2]={{input.handle,0,input.size},{output.handle,0,output.size}};
     VkWriteDescriptorSet writes[2]{};
     for(uint32_t i=0;i<2;i++){
         writes[i].sType=VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writes[i].dstSet=r->descriptorSet; writes[i].dstBinding=i;
+        writes[i].dstSet=set; writes[i].dstBinding=i;
         writes[i].descriptorCount=1; writes[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         writes[i].pBufferInfo=&infos[i];
     }
@@ -243,7 +992,7 @@ bool createGmcComputeStage(
     VkShaderModuleCreateInfo si{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     si.codeSize=codeBytes; si.pCode=code;
     VkResult vr=vkCreateShaderModule(r->device,&si,nullptr,shader);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateShaderModule(GMC)",vr);return false;}
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkCreateShaderModule(GMC)",vr);return false;}
     VkDescriptorSetLayoutBinding bindings[8]{};
     for(uint32_t i=0;i<bindingCount;i++){
         bindings[i].binding=i; bindings[i].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -252,18 +1001,18 @@ bool createGmcComputeStage(
     VkDescriptorSetLayoutCreateInfo dli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     dli.bindingCount=bindingCount; dli.pBindings=bindings;
     vr=vkCreateDescriptorSetLayout(r->device,&dli,nullptr,descriptorLayout);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDescriptorSetLayout(GMC)",vr);return false;}
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkCreateDescriptorSetLayout(GMC)",vr);return false;}
     VkPushConstantRange range{}; range.stageFlags=VK_SHADER_STAGE_COMPUTE_BIT; range.offset=0; range.size=pushBytes;
     VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     pli.setLayoutCount=1; pli.pSetLayouts=descriptorLayout; pli.pushConstantRangeCount=1; pli.pPushConstantRanges=&range;
     vr=vkCreatePipelineLayout(r->device,&pli,nullptr,pipelineLayout);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkCreatePipelineLayout(GMC)",vr);return false;}
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkCreatePipelineLayout(GMC)",vr);return false;}
     VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
     stage.stage=VK_SHADER_STAGE_COMPUTE_BIT; stage.module=*shader; stage.pName="main";
     VkComputePipelineCreateInfo cpi{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     cpi.stage=stage; cpi.layout=*pipelineLayout;
     vr=vkCreateComputePipelines(r->device,VK_NULL_HANDLE,1,&cpi,nullptr,pipeline);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateComputePipelines(GMC)",vr);return false;}
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkCreateComputePipelines(GMC)",vr);return false;}
     return true;
 }
 bool init(Runtime* r) {
@@ -275,32 +1024,191 @@ bool init(Runtime* r) {
     app.pApplicationName="DroneGCS Vulkan YUV";
     app.apiVersion=std::min(loaderApiVersion,VK_API_VERSION_1_1);
     r->apiVersion=app.apiVersion;
+    // The runtime owns the Android-capable instance. When first initialization is
+    // entered from nativeAttachPresentationSurface, its window is retained and a
+    // VkSurfaceKHR is created before physical-device selection.
+    if(!hasInstanceExtension(VK_KHR_SURFACE_EXTENSION_NAME) ||
+       !hasInstanceExtension(VK_KHR_ANDROID_SURFACE_EXTENSION_NAME)) {
+        r->error="Android Vulkan surface extensions unavailable";
+        return false;
+    }
+    const char* baseInstanceExtensions[]={VK_KHR_SURFACE_EXTENSION_NAME,VK_KHR_ANDROID_SURFACE_EXTENSION_NAME};
+    std::vector<const char*> enabledInstanceExtensions{baseInstanceExtensions[0],baseInstanceExtensions[1]};
+    std::vector<const char*> enabledInstanceLayers;
+    VkValidationFeatureEnableEXT syncValidationFeature=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT;
+    VkValidationFeaturesEXT validationFeatures{VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT};
+    validationFeatures.enabledValidationFeatureCount=1;
+    validationFeatures.pEnabledValidationFeatures=&syncValidationFeature;
+    VkDebugUtilsMessengerCreateInfoEXT debugMessengerInfo{VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT};
+    debugMessengerInfo.messageSeverity=VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT|VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+    debugMessengerInfo.messageType=VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT|VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT|VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT;
+    debugMessengerInfo.pfnUserCallback=onVulkanValidationMessage;
+    debugMessengerInfo.pUserData=r;
+    bool enableSyncValidation=false;
+    if(gValidationRequested) {
+        const bool layerAvailable=hasInstanceLayer("VK_LAYER_KHRONOS_validation");
+        const bool debugUtilsAvailable=hasInstanceExtension(VK_EXT_DEBUG_UTILS_EXTENSION_NAME)||
+            (layerAvailable&&hasLayerExtension("VK_LAYER_KHRONOS_validation",VK_EXT_DEBUG_UTILS_EXTENSION_NAME));
+        const bool validationFeaturesAvailable=hasInstanceExtension(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME)||
+            (layerAvailable&&hasLayerExtension("VK_LAYER_KHRONOS_validation",VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME));
+        if(!layerAvailable) r->validationStatus="REQUESTED_UNAVAILABLE | VK_LAYER_KHRONOS_validation not installed";
+        else if(!debugUtilsAvailable) r->validationStatus="REQUESTED_UNAVAILABLE | VK_EXT_debug_utils not exposed";
+        else if(!validationFeaturesAvailable) r->validationStatus="REQUESTED_UNAVAILABLE | VK_EXT_validation_features not exposed";
+        else {
+            enableSyncValidation=true;
+            enabledInstanceLayers.push_back("VK_LAYER_KHRONOS_validation");
+            enabledInstanceExtensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+            enabledInstanceExtensions.push_back(VK_EXT_VALIDATION_FEATURES_EXTENSION_NAME);
+            validationFeatures.pNext=&debugMessengerInfo;
+            r->validationStatus="REQUESTED | synchronization validation enabled at instance creation";
+        }
+    }
     VkInstanceCreateInfo ii{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ii.pApplicationInfo=&app;
+    ii.enabledExtensionCount=static_cast<uint32_t>(enabledInstanceExtensions.size());
+    ii.ppEnabledExtensionNames=enabledInstanceExtensions.data();
+    ii.enabledLayerCount=static_cast<uint32_t>(enabledInstanceLayers.size());
+    ii.ppEnabledLayerNames=enabledInstanceLayers.empty()?nullptr:enabledInstanceLayers.data();
+    ii.pNext=enableSyncValidation?&validationFeatures:nullptr;
     VkResult vr=vkCreateInstance(&ii,nullptr,&r->instance);
+    if(vr!=VK_SUCCESS&&enableSyncValidation) {
+        r->validationStatus="REQUESTED_CREATE_FAILED | validation instance creation failed; retrying without layer: "+vkError("vkCreateInstance(validation)",vr);
+        ii.pNext=nullptr;ii.enabledLayerCount=0;ii.ppEnabledLayerNames=nullptr;
+        ii.enabledExtensionCount=2;ii.ppEnabledExtensionNames=baseInstanceExtensions;
+        vr=vkCreateInstance(&ii,nullptr,&r->instance);
+        enableSyncValidation=false;
+    }
     if(vr!=VK_SUCCESS){r->error=vkError("vkCreateInstance",vr);return false;}
+    if(enableSyncValidation) {
+        auto createMessenger=reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(
+            vkGetInstanceProcAddr(r->instance,"vkCreateDebugUtilsMessengerEXT"));
+        if(createMessenger&&createMessenger(r->instance,&debugMessengerInfo,nullptr,&r->validationMessenger)==VK_SUCCESS)
+            r->validationStatus="ACTIVE_SYNC | VK_LAYER_KHRONOS_validation + synchronization validation";
+        else r->validationStatus="ACTIVE_SYNC | validation layer active; debug messenger unavailable";
+    }
+    // When the Android window is supplied on first initialization, create the
+    // VkSurfaceKHR before selecting a physical device. Present support is a
+    // property of the device + queue family + surface tuple, not of a GPU alone.
+    if(r->presentationWindow) {
+        VkAndroidSurfaceCreateInfoKHR surfaceInfo{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
+        surfaceInfo.window=r->presentationWindow;
+        vr=vkCreateAndroidSurfaceKHR(r->instance,&surfaceInfo,nullptr,&r->presentationSurface);
+        if(vr!=VK_SUCCESS){r->error=vkError("vkCreateAndroidSurfaceKHR(initial selection)",vr);return false;}
+        r->physicalDeviceSelectedWithSurface=true;
+    }
     uint32_t count=0; vr=vkEnumeratePhysicalDevices(r->instance,&count,nullptr);
     if(vr!=VK_SUCCESS||!count){r->error="No Vulkan physical device";return false;}
     std::vector<VkPhysicalDevice> devices(count); vkEnumeratePhysicalDevices(r->instance,&count,devices.data());
     for(auto d:devices){
+        if(!hasDeviceExtension(d,VK_KHR_SWAPCHAIN_EXTENSION_NAME)) continue;
         uint32_t qc=0; vkGetPhysicalDeviceQueueFamilyProperties(d,&qc,nullptr);
         std::vector<VkQueueFamilyProperties> q(qc); vkGetPhysicalDeviceQueueFamilyProperties(d,&qc,q.data());
-        for(uint32_t i=0;i<qc;i++) if(q[i].queueCount && (q[i].queueFlags&VK_QUEUE_COMPUTE_BIT)){
-            r->physical=d; r->queueFamily=i; break;
+        bool hasSurfacePresentGraphics=false;
+        if(r->presentationSurface) {
+            for(uint32_t i=0;i<qc;i++) {
+                if(!q[i].queueCount || !(q[i].queueFlags&VK_QUEUE_GRAPHICS_BIT)) continue;
+                VkBool32 supported=VK_FALSE;
+                if(vkGetPhysicalDeviceSurfaceSupportKHR(d,i,r->presentationSurface,&supported)==VK_SUCCESS && supported) {
+                    hasSurfacePresentGraphics=true;
+                    break;
+                }
+            }
+            if(!hasSurfacePresentGraphics) continue;
         }
-        if(r->physical) break;
+        // DroneGCS requires two independent compute queues from queue family 0:
+        // index 0 is GMC and index 1 is YOLO preprocessing. A third queue is
+        // reserved for presentation when family 0 exposes it. Never select a
+        // different family or collapse the two compute stages onto one queue.
+        if(qc==0 || q[0].queueCount<2 ||
+           (q[0].queueFlags&VK_QUEUE_COMPUTE_BIT)==0) continue;
+        r->physical=d;
+        r->queueFamily=0;
+        r->queueFamilyAvailableCount=q[0].queueCount;
+        r->queueCount=q[0].queueCount>=3 ? 3u : 2u;
+        break;
     }
-    if(!r->physical){r->error="No Vulkan compute queue";return false;}
+    if(!r->physical){
+        r->error=r->presentationSurface
+            ? "Vulkan queue-family contract failed: family 0 must expose at least two COMPUTE queues, and a GRAPHICS family must present to the Android Surface"
+            : "Vulkan queue-family contract failed: family 0 must expose at least two COMPUTE queues";
+        return false;
+    }
     vkGetPhysicalDeviceMemoryProperties(r->physical,&r->memory);
-    float priority=1.0f;
-    VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
-    qi.queueFamilyIndex=r->queueFamily; qi.queueCount=1; qi.pQueuePriorities=&priority;
+    VkPhysicalDeviceProperties timestampDeviceProperties{};
+    vkGetPhysicalDeviceProperties(r->physical,&timestampDeviceProperties);
+    r->computeTimestampPeriodNs=timestampDeviceProperties.limits.timestampPeriod;
+    uint32_t familyCount=0;
+    vkGetPhysicalDeviceQueueFamilyProperties(r->physical,&familyCount,nullptr);
+    std::vector<VkQueueFamilyProperties> familyProperties(familyCount);
+    vkGetPhysicalDeviceQueueFamilyProperties(r->physical,&familyCount,familyProperties.data());
+    if(r->queueFamily<familyProperties.size())r->computeTimestampValidBits=familyProperties[r->queueFamily].timestampValidBits;
+    std::vector<uint32_t> requestedFamilies{r->queueFamily};
+    std::vector<uint32_t> requestedCounts{r->queueCount};
+    for(uint32_t i=0;i<familyCount;i++) {
+        if(!familyProperties[i].queueCount || !(familyProperties[i].queueFlags&VK_QUEUE_GRAPHICS_BIT)) continue;
+        if(std::find(requestedFamilies.begin(),requestedFamilies.end(),i)==requestedFamilies.end()) {
+            requestedFamilies.push_back(i);
+            requestedCounts.push_back(1);
+        }
+    }
+    std::vector<std::vector<float>> prioritiesByFamily;
+    prioritiesByFamily.reserve(requestedFamilies.size());
+    for(uint32_t requested:requestedCounts) prioritiesByFamily.emplace_back(requested,1.0f);
+    std::vector<VkDeviceQueueCreateInfo> queueCreateInfos;
+    queueCreateInfos.reserve(requestedFamilies.size());
+    for(size_t i=0;i<requestedFamilies.size();i++) {
+        VkDeviceQueueCreateInfo queueInfo{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+        queueInfo.queueFamilyIndex=requestedFamilies[i];
+        queueInfo.queueCount=requestedCounts[i];
+        queueInfo.pQueuePriorities=prioritiesByFamily[i].data();
+        queueCreateInfos.push_back(queueInfo);
+    }
     VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
-    di.queueCreateInfoCount=1;
-    di.pQueueCreateInfos=&qi;
+    di.queueCreateInfoCount=static_cast<uint32_t>(queueCreateInfos.size());
+    di.pQueueCreateInfos=queueCreateInfos.data();
+    std::vector<const char*> deviceExtensions{VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    // Optional diagnostics capability only: accelerated execution remains mandatory and
+    // never changes backend/queue selection when cross-queue timestamp comparison is absent.
+    if(r->apiVersion>=VK_API_VERSION_1_1 && timestampDeviceProperties.apiVersion>=VK_API_VERSION_1_1) {
+        if(hasDeviceExtension(r->physical,"VK_EXT_calibrated_timestamps")) {
+            deviceExtensions.push_back("VK_EXT_calibrated_timestamps");
+            r->crossQueueTimestampsEnabled=true;
+            r->crossQueueTimestampExtension="VK_EXT_calibrated_timestamps";
+        } else if(hasDeviceExtension(r->physical,"VK_KHR_calibrated_timestamps")) {
+            deviceExtensions.push_back("VK_KHR_calibrated_timestamps");
+            r->crossQueueTimestampsEnabled=true;
+            r->crossQueueTimestampExtension="VK_KHR_calibrated_timestamps";
+        }
+    }
+    di.enabledExtensionCount=static_cast<uint32_t>(deviceExtensions.size());
+    di.ppEnabledExtensionNames=deviceExtensions.data();
     vr=vkCreateDevice(r->physical,&di,nullptr,&r->device);
     if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDevice",vr);return false;}
     vkGetDeviceQueue(r->device,r->queueFamily,0,&r->queue);
+    vkGetDeviceQueue(r->device,r->queueFamily,1,&r->preprocessQueue);
+    if(!r->queue || !r->preprocessQueue || r->queue==r->preprocessQueue) {
+        r->error="Vulkan queue-family contract failed: family 0 did not create two distinct compute queue handles";
+        return false;
+    }
+    // Prefer a third queue from family 0 for presentation. If it is unavailable,
+    // prefer another graphics/present family; only then may presentation share
+    // queue 0. GMC and YOLO never share a queue under any circumstance.
+    r->presentationQueueCandidates.clear();
+    auto addPresentationCandidate=[&](uint32_t family,uint32_t index) {
+        VkQueue candidateQueue=VK_NULL_HANDLE;
+        vkGetDeviceQueue(r->device,family,index,&candidateQueue);
+        if(candidateQueue) r->presentationQueueCandidates.push_back({family,index,candidateQueue});
+    };
+    if(r->queueCount>=3 &&
+       (familyProperties[r->queueFamily].queueFlags&VK_QUEUE_GRAPHICS_BIT))
+        addPresentationCandidate(r->queueFamily,2u);
+    for(size_t i=1;i<requestedFamilies.size();i++)
+        addPresentationCandidate(requestedFamilies[i],0u);
+    if(familyProperties[r->queueFamily].queueFlags&VK_QUEUE_GRAPHICS_BIT)
+        addPresentationCandidate(r->queueFamily,0u);
+    r->presentationQueue=r->queue;
+    r->presentationQueueFamily=r->queueFamily;
+    r->presentationQueueIndex=0;
     VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pi.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT; pi.queueFamilyIndex=r->queueFamily;
     vr=vkCreateCommandPool(r->device,&pi,nullptr,&r->commandPool);
@@ -333,17 +1241,46 @@ bool init(Runtime* r) {
     cpi.stage=stage; cpi.layout=r->pipelineLayout;
     vr=vkCreateComputePipelines(r->device,VK_NULL_HANDLE,1,&cpi,nullptr,&r->pipeline);
     if(vr!=VK_SUCCESS){r->error=vkError("vkCreateComputePipelines",vr);return false;}
-    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,2};
+    // One legacy descriptor set plus one independent set per bounded preprocessing slot.
+    VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,6};
     VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    dpi.maxSets=1; dpi.poolSizeCount=1; dpi.pPoolSizes=&ps;
+    dpi.maxSets=3; dpi.poolSizeCount=1; dpi.pPoolSizes=&ps;
     vr=vkCreateDescriptorPool(r->device,&dpi,nullptr,&r->descriptorPool);
     if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDescriptorPool",vr);return false;}
+    VkDescriptorSetLayout setLayouts[3]={r->descriptorLayout,r->descriptorLayout,r->descriptorLayout};
+    VkDescriptorSet allocatedSets[3]{};
     VkDescriptorSetAllocateInfo dsi{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    dsi.descriptorPool=r->descriptorPool; dsi.descriptorSetCount=1; dsi.pSetLayouts=&r->descriptorLayout;
-    vr=vkAllocateDescriptorSets(r->device,&dsi,&r->descriptorSet);
+    dsi.descriptorPool=r->descriptorPool; dsi.descriptorSetCount=3; dsi.pSetLayouts=setLayouts;
+    vr=vkAllocateDescriptorSets(r->device,&dsi,allocatedSets);
     if(vr!=VK_SUCCESS){r->error=vkError("vkAllocateDescriptorSets",vr);return false;}
+    r->descriptorSet=allocatedSets[0];
+    for(uint32_t i=0;i<2;i++) {
+        auto& slot=r->preprocessSlots[i];
+        slot.descriptorSet=allocatedSets[i+1];
+        VkCommandPoolCreateInfo slotPoolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+        slotPoolInfo.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+        slotPoolInfo.queueFamilyIndex=r->queueFamily;
+        vr=vkCreateCommandPool(r->device,&slotPoolInfo,nullptr,&slot.commandPool);
+        if(vr!=VK_SUCCESS){r->error=vkError("vkCreateCommandPool(preprocess slot)",vr);return false;}
+        VkCommandBufferAllocateInfo slotCommandInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        slotCommandInfo.commandPool=slot.commandPool;
+        slotCommandInfo.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        slotCommandInfo.commandBufferCount=1;
+        vr=vkAllocateCommandBuffers(r->device,&slotCommandInfo,&slot.command);
+        if(vr!=VK_SUCCESS){r->error=vkError("vkAllocateCommandBuffers(preprocess slot)",vr);return false;}
+        VkFenceCreateInfo slotFenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        slotFenceInfo.flags=VK_FENCE_CREATE_SIGNALED_BIT;
+        vr=vkCreateFence(r->device,&slotFenceInfo,nullptr,&slot.fence);
+        if(vr!=VK_SUCCESS){r->error=vkError("vkCreateFence(preprocess slot)",vr);return false;}
+        if(r->computeTimestampValidBits>0) {
+            VkQueryPoolCreateInfo queryInfo{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+            queryInfo.queryType=VK_QUERY_TYPE_TIMESTAMP;
+            queryInfo.queryCount=2;
+            vr=vkCreateQueryPool(r->device,&queryInfo,nullptr,&slot.timestampPool);
+            if(vr!=VK_SUCCESS){r->error=vkError("vkCreateQueryPool(preprocess slot)",vr);return false;}
+        }
+    }
 
-    return true;
     return true;
 }
 bool initGmc(Runtime* r) {
@@ -369,7 +1306,7 @@ bool initGmc(Runtime* r) {
        properties.limits.maxComputeWorkGroupInvocations<256 ||
        properties.limits.maxComputeWorkGroupSize[0]<256 ||
        properties.limits.maxComputeWorkGroupSize[1]<16) {
-        r->error="Vulkan device limits do not support the Test Lab GMC LK pipeline";
+        r->gmcError="Vulkan device limits do not support the Test Lab GMC LK pipeline";
         return false;
     }
     uint32_t queueCount=0;
@@ -408,13 +1345,13 @@ bool initGmc(Runtime* r) {
         VkShaderModuleCreateInfo si{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         si.codeSize=codeSize; si.pCode=code;
         VkResult result=vkCreateShaderModule(r->device,&si,nullptr,module);
-        if(result!=VK_SUCCESS){r->error=vkError(std::string("vkCreateShaderModule(")+label+")",result);return false;}
+        if(result!=VK_SUCCESS){r->gmcError=vkError(std::string("vkCreateShaderModule(")+label+")",result);return false;}
         VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
         stage.stage=VK_SHADER_STAGE_COMPUTE_BIT; stage.module=*module; stage.pName="main";
         VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
         ci.stage=stage; ci.layout=r->gmcLkPipelineLayout;
         result=vkCreateComputePipelines(r->device,VK_NULL_HANDLE,1,&ci,nullptr,pipeline);
-        if(result!=VK_SUCCESS){r->error=vkError(std::string("vkCreateComputePipelines(")+label+")",result);return false;}
+        if(result!=VK_SUCCESS){r->gmcError=vkError(std::string("vkCreateComputePipelines(")+label+")",result);return false;}
         return true;
     };
     if(!createLkVariant(dronegcs::vulkan::VulkanGmcLk32Spirv,sizeof(dronegcs::vulkan::VulkanGmcLk32Spirv),
@@ -426,7 +1363,7 @@ bool initGmc(Runtime* r) {
     localSortShaderInfo.codeSize=sizeof(dronegcs::vulkan::VulkanGmcCandidateSortLocalSpirv);
     localSortShaderInfo.pCode=dronegcs::vulkan::VulkanGmcCandidateSortLocalSpirv;
     vr=vkCreateShaderModule(r->device,&localSortShaderInfo,nullptr,&r->gmcSortLocalShader);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateShaderModule(GMC local sort)",vr);return false;}
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkCreateShaderModule(GMC local sort)",vr);return false;}
     VkPipelineShaderStageCreateInfo localSortStage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
     localSortStage.stage=VK_SHADER_STAGE_COMPUTE_BIT;
     localSortStage.module=r->gmcSortLocalShader;
@@ -435,14 +1372,14 @@ bool initGmc(Runtime* r) {
     localSortPipelineInfo.stage=localSortStage;
     localSortPipelineInfo.layout=r->gmcSortPipelineLayout;
     vr=vkCreateComputePipelines(r->device,VK_NULL_HANDLE,1,&localSortPipelineInfo,nullptr,&r->gmcSortLocalPipeline);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateComputePipelines(GMC local sort)",vr);return false;}
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkCreateComputePipelines(GMC local sort)",vr);return false;}
 
     if(r->gmcSubgroupArithmetic) {
         VkShaderModuleCreateInfo subgroupShaderInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         subgroupShaderInfo.codeSize=sizeof(dronegcs::vulkan::VulkanGmcLkSubgroupSpirv);
         subgroupShaderInfo.pCode=dronegcs::vulkan::VulkanGmcLkSubgroupSpirv;
         vr=vkCreateShaderModule(r->device,&subgroupShaderInfo,nullptr,&r->gmcLkSubgroupShader);
-        if(vr!=VK_SUCCESS){r->error=vkError("vkCreateShaderModule(GMC LK subgroup)",vr);return false;}
+        if(vr!=VK_SUCCESS){r->gmcError=vkError("vkCreateShaderModule(GMC LK subgroup)",vr);return false;}
         VkPipelineShaderStageCreateInfo subgroupStage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
         subgroupStage.stage=VK_SHADER_STAGE_COMPUTE_BIT;
         subgroupStage.module=r->gmcLkSubgroupShader;
@@ -451,31 +1388,47 @@ bool initGmc(Runtime* r) {
         subgroupPipelineInfo.stage=subgroupStage;
         subgroupPipelineInfo.layout=r->gmcLkPipelineLayout;
         vr=vkCreateComputePipelines(r->device,VK_NULL_HANDLE,1,&subgroupPipelineInfo,nullptr,&r->gmcLkSubgroupPipeline);
-        if(vr!=VK_SUCCESS){r->error=vkError("vkCreateComputePipelines(GMC LK subgroup)",vr);return false;}
+        if(vr!=VK_SUCCESS){r->gmcError=vkError("vkCreateComputePipelines(GMC LK subgroup)",vr);return false;}
     }
 
     VkDescriptorPoolSize gmcPoolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,22};
     VkDescriptorPoolCreateInfo gmcPoolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     gmcPoolInfo.maxSets=8; gmcPoolInfo.poolSizeCount=1; gmcPoolInfo.pPoolSizes=&gmcPoolSize;
     vr=vkCreateDescriptorPool(r->device,&gmcPoolInfo,nullptr,&r->gmcDescriptorPool);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDescriptorPool(GMC)",vr);return false;}
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkCreateDescriptorPool(GMC)",vr);return false;}
     VkDescriptorSetLayout gmcLayouts[8]={r->gmcHalfDescriptorLayout,r->gmcCornerDescriptorLayout,r->gmcCompactDescriptorLayout,r->gmcSortDescriptorLayout,r->gmcSelectDescriptorLayout,r->gmcPyrdownDescriptorLayout,r->gmcScharrDescriptorLayout,r->gmcLkDescriptorLayout};
     VkDescriptorSet gmcSets[8]{};
     VkDescriptorSetAllocateInfo gmcSetInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     gmcSetInfo.descriptorPool=r->gmcDescriptorPool; gmcSetInfo.descriptorSetCount=8; gmcSetInfo.pSetLayouts=gmcLayouts;
     vr=vkAllocateDescriptorSets(r->device,&gmcSetInfo,gmcSets);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkAllocateDescriptorSets(GMC)",vr);return false;}
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkAllocateDescriptorSets(GMC)",vr);return false;}
     if(r->gmcTimestampValidBits>0 && r->gmcTimestampPeriodNs>0.0){
         VkQueryPoolCreateInfo queryInfo{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
         queryInfo.queryType=VK_QUERY_TYPE_TIMESTAMP; queryInfo.queryCount=9;
         vr=vkCreateQueryPool(r->device,&queryInfo,nullptr,&r->gmcTimestampPool);
-        if(vr!=VK_SUCCESS){r->error=vkError("vkCreateQueryPool(GMC timestamps)",vr);return false;}
+        if(vr!=VK_SUCCESS){r->gmcError=vkError("vkCreateQueryPool(GMC timestamps)",vr);return false;}
     }
     r->gmcHalfDescriptorSet=gmcSets[0]; r->gmcCornerDescriptorSet=gmcSets[1]; r->gmcCompactDescriptorSet=gmcSets[2];
     r->gmcSortDescriptorSet=gmcSets[3]; r->gmcSelectDescriptorSet=gmcSets[4];
     r->gmcPyrdownDescriptorSet=gmcSets[5]; r->gmcScharrDescriptorSet=gmcSets[6]; r->gmcLkDescriptorSet=gmcSets[7];
-    r->gmcInitialized=true;
-    return true;
+    // GMC owns an independent command pool, command buffer and fence and submits only
+    // to family 0 queue 0. YOLO preprocessing submits only to family 0 queue 1.
+    VkCommandPoolCreateInfo gmcCommandPoolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+    gmcCommandPoolInfo.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    gmcCommandPoolInfo.queueFamilyIndex=r->queueFamily;
+    vr=vkCreateCommandPool(r->device,&gmcCommandPoolInfo,nullptr,&r->gmcCommandPool);
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkCreateCommandPool(GMC)",vr);return false;}
+    VkCommandBufferAllocateInfo gmcCommandInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    gmcCommandInfo.commandPool=r->gmcCommandPool;
+    gmcCommandInfo.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    gmcCommandInfo.commandBufferCount=1;
+    vr=vkAllocateCommandBuffers(r->device,&gmcCommandInfo,&r->gmcCommand);
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkAllocateCommandBuffers(GMC)",vr);return false;}
+    VkFenceCreateInfo gmcFenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    gmcFenceInfo.flags=VK_FENCE_CREATE_SIGNALED_BIT;
+    vr=vkCreateFence(r->device,&gmcFenceInfo,nullptr,&r->gmcFence);
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkCreateFence(GMC)",vr);return false;}
+    r->gmcInitialized=true;    return true;
 }
 Runtime* runtime() {
     if(gRuntime) return gRuntime;
@@ -483,17 +1436,67 @@ Runtime* runtime() {
     if(!init(r)){delete r;return nullptr;}
     gRuntime=r; return r;
 }
-bool flush(Runtime* r,Buffer& b) {
+PreprocessSlot* findPreprocessSlotLocked(Runtime* r,uint64_t token) {
+    if(!r||token==0)return nullptr;
+    for(auto& slot:r->preprocessSlots)if(slot.token==token)return &slot;
+    return nullptr;
+}
+uint64_t reservePreprocessSlot(Runtime* r,int64_t timestampNs,int64_t sequenceNumber,PreprocessSlot** selected) {
+    if(selected)*selected=nullptr;
+    if(!r||!selected)return 0;
+    std::lock_guard<std::mutex> lock(r->preprocessSlotsMutex);
+    for(auto& slot:r->preprocessSlots) {
+        if(slot.state!=PreprocessSlotState::FREE)continue;
+        uint64_t token=r->nextPreparedToken++;
+        if(token==0||token>static_cast<uint64_t>(std::numeric_limits<int64_t>::max())){r->nextPreparedToken=2;token=1;}
+        slot.state=PreprocessSlotState::FILLING;
+        slot.token=token;
+        slot.timestampNs=timestampNs;
+        slot.sequenceNumber=sequenceNumber;
+        slot.error.clear();
+        *selected=&slot;
+        return token;
+    }
+    return 0;
+}
+void releaseFillingPreprocessSlot(Runtime* r,uint64_t token) {
+    if(!r||token==0)return;
+    std::lock_guard<std::mutex> lock(r->preprocessSlotsMutex);
+    PreprocessSlot* slot=findPreprocessSlotLocked(r,token);
+    if(!slot||slot->state!=PreprocessSlotState::FILLING)return;
+    slot->state=PreprocessSlotState::FREE;slot->token=0;slot->timestampNs=0;slot->sequenceNumber=0;
+}
+bool releaseReadyPreprocessSlot(Runtime* r,uint64_t token) {
+    if(!r||token==0)return false;
+    std::lock_guard<std::mutex> lock(r->preprocessSlotsMutex);
+    PreprocessSlot* slot=findPreprocessSlotLocked(r,token);
+    if(!slot)return true; // idempotent close after the HTP consumer already released it.
+    if(slot->state!=PreprocessSlotState::READY)return false;
+    slot->state=PreprocessSlotState::FREE;slot->token=0;slot->timestampNs=0;slot->sequenceNumber=0;
+    return true;
+}
+Runtime* runtimeForInitialSurface(ANativeWindow** window) {
+    if(gRuntime || !window || !*window) return gRuntime;
+    Runtime* r=new Runtime();
+    r->presentationWindow=*window;
+    *window=nullptr; // Runtime owns the ANativeWindow reference from this point.
+    if(!init(r)){delete r;return nullptr;}
+    gRuntime=r;
+    return r;
+}
+bool flush(Runtime* r,Buffer& b,std::string* errorOut) {
+    std::string& error=errorOut?*errorOut:r->error;
     if(b.coherent)return true;
     VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE}; range.memory=b.memory; range.offset=0; range.size=VK_WHOLE_SIZE;
     VkResult vr=vkFlushMappedMemoryRanges(r->device,1,&range);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkFlushMappedMemoryRanges",vr);return false;} return true;
+    if(vr!=VK_SUCCESS){error=vkError("vkFlushMappedMemoryRanges",vr);return false;} return true;
 }
-bool invalidate(Runtime* r,Buffer& b) {
+bool invalidate(Runtime* r,Buffer& b,std::string* errorOut=nullptr) {
+    std::string& error=errorOut?*errorOut:r->error;
     if(b.coherent)return true;
     VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE}; range.memory=b.memory; range.offset=0; range.size=VK_WHOLE_SIZE;
     VkResult vr=vkInvalidateMappedMemoryRanges(r->device,1,&range);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkInvalidateMappedMemoryRanges",vr);return false;} return true;
+    if(vr!=VK_SUCCESS){error=vkError("vkInvalidateMappedMemoryRanges",vr);return false;} return true;
 }
 struct GmcHalfParams { int32_t width,height,rowStride,pixelStride,halfWidth,halfHeight,dstOffset; };
 struct GmcCornerParams { int32_t width,height,stride,srcOffset; };
@@ -511,24 +1514,56 @@ static_assert(sizeof(GmcHalfParams)==28 && sizeof(GmcCornerParams)==16 && sizeof
 
 bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     int width,int height,int rowStride,int pixelStride,JNIEnv* env,int* selectedCount,jfloatArray flowOutput) {
-    if(!initGmc(r))return false;
-    r->error.clear();
+    r->gmcError.clear();
+    { std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex); r->lastGmcGpuStartTick=0; r->lastGmcGpuEndTick=0; r->lastGmcGpuTimestampsValid=false; }
     const auto hostStart=std::chrono::steady_clock::now();
     auto hostBuffersReady=hostStart, hostInputReady=hostStart, hostDescriptorsReady=hostStart;
     auto hostCommandStart=hostStart, hostCommandEnded=hostStart;
     auto hostFenceSignaled=hostStart, hostQueryReadback=hostStart;
-    const int halfWidth=width/2,halfHeight=height/2;
+    constexpr uint64_t kGmcMaxAnalysisPixels=2000000ull;
+    int halfWidth=width/2,halfHeight=height/2;
     if(!luma||width<6||height<6||(pixelStride!=1&&pixelStride!=2)||
-       uint64_t(width)*uint64_t(pixelStride)>uint64_t(rowStride)||halfWidth<3||halfHeight<3||
-       uint64_t(halfWidth)*uint64_t(halfHeight)>2000000ull) {
-        r->error="Invalid GMC luma dimensions or frame exceeds 2M half-resolution pixels"; return false;
+       uint64_t(width)*uint64_t(pixelStride)>uint64_t(rowStride)||halfWidth<3||halfHeight<3) {
+        r->gmcError="Invalid GMC luma dimensions or row stride"; return false;
     }
+    // Preserve the original half-resolution path for ordinary sources. For high-resolution
+    // CameraX/UVC frames, adaptively resample to the largest aspect-preserving grid <=2M.
+    if(uint64_t(halfWidth)*uint64_t(halfHeight)>kGmcMaxAnalysisPixels) {
+        int a=width,b=height;
+        while(b!=0){const int remainder=a%b;a=b;b=remainder;}
+        const int divisor=std::max(1,a);
+        const int baseWidth=width/divisor,baseHeight=height/divisor;
+        const uint64_t basePixels=uint64_t(baseWidth)*uint64_t(baseHeight);
+        int multiplier=basePixels>0
+            ? static_cast<int>(std::sqrt(double(kGmcMaxAnalysisPixels)/double(basePixels))) : 0;
+        while(multiplier>0 &&
+              basePixels*uint64_t(multiplier)*uint64_t(multiplier)>kGmcMaxAnalysisPixels) --multiplier;
+        while(basePixels*uint64_t(multiplier+1)*uint64_t(multiplier+1)<=kGmcMaxAnalysisPixels) ++multiplier;
+        if(multiplier>=3) {
+            halfWidth=baseWidth*multiplier;
+            halfHeight=baseHeight*multiplier;
+        } else {
+            const double scale=std::sqrt(double(kGmcMaxAnalysisPixels)/
+                (double(width)*double(height)));
+            halfWidth=std::max(3,static_cast<int>(std::floor(double(width)*scale)));
+            halfHeight=std::max(3,static_cast<int>(std::floor(double(height)*scale)));
+            while(uint64_t(halfWidth)*uint64_t(halfHeight)>kGmcMaxAnalysisPixels) {
+                if(double(halfWidth)/double(width)>=double(halfHeight)/double(height)) --halfWidth;
+                else --halfHeight;
+            }
+        }
+    }
+    if(uint64_t(halfWidth)*uint64_t(halfHeight)>kGmcMaxAnalysisPixels) {
+        r->gmcError="Adaptive GMC analysis grid exceeds 2M pixel bound"; return false;
+    }
+    const float flowToHalfScaleX=float(width)/(2.0f*float(halfWidth));
+    const float flowToHalfScaleY=float(height)/(2.0f*float(halfHeight));
     const size_t required=size_t(height-1)*size_t(rowStride)+size_t(width-1)*size_t(pixelStride)+1u;
     const size_t copyBytes=pixelStride==2?size_t(height)*size_t(rowStride):required;
     if(inputBytes<required||copyBytes>inputBytes||copyBytes>UINT32_MAX){
-        r->error="GMC luma plane bounds or allocation overflow";return false;
+        r->gmcError="GMC luma plane bounds or allocation overflow";return false;
     }
-    if(!flowOutput||env->GetArrayLength(flowOutput)<2000){r->error="GMC flow output must contain at least 2000 floats";return false;}
+    if(!flowOutput||env->GetArrayLength(flowOutput)<2000){r->gmcError="GMC flow output must contain at least 2000 floats";return false;}
 
     int widths[4]={halfWidth,0,0,0},heights[4]={halfHeight,0,0,0},offsets[4]={0,0,0,0};
     int levels=1;
@@ -540,23 +1575,23 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     }
     size_t totalPixels=0;
     for(int i=0;i<levels;i++){
-        if(totalPixels>INT32_MAX){r->error="GMC pyramid offset overflow";return false;}
+        if(totalPixels>INT32_MAX){r->gmcError="GMC pyramid offset overflow";return false;}
         offsets[i]=static_cast<int>(totalPixels);
         totalPixels+=size_t(widths[i])*size_t(heights[i]);
     }
-    if(totalPixels>SIZE_MAX/sizeof(uint32_t)){r->error="GMC pyramid allocation overflow";return false;}
+    if(totalPixels>SIZE_MAX/sizeof(uint32_t)){r->gmcError="GMC pyramid allocation overflow";return false;}
     const size_t pixels=size_t(halfWidth)*size_t(halfHeight);
     const int previousSlot=r->gmcPreviousSlot;
     const int slot=previousSlot<0?0:1-previousSlot;
-    if(!ensureBuffer(r,&r->gmcLuma,copyBytes)||
-       !ensureBuffer(r,&r->gmcScores,pixels*sizeof(uint32_t))||
-       !ensureBuffer(r,&r->gmcMaximum,sizeof(uint32_t))||
-       !ensureBuffer(r,&r->gmcCandidates,32768u*sizeof(uint32_t)*2u,VK_BUFFER_USAGE_TRANSFER_DST_BIT)||
-       !ensureBuffer(r,&r->gmcCandidateCount,sizeof(uint32_t),VK_BUFFER_USAGE_TRANSFER_DST_BIT)||
-       !ensureBuffer(r,&r->gmcPyramid[slot],((totalPixels+3u)&~size_t(3u))*sizeof(uint32_t))||
-       !ensureBuffer(r,&r->gmcGradients[slot],totalPixels*sizeof(uint32_t))||
-       !ensureBuffer(r,&r->gmcPoints[slot],128u*2u*sizeof(float))||
-       !ensureBuffer(r,&r->gmcFlow,400u*9u*sizeof(float),VK_BUFFER_USAGE_TRANSFER_DST_BIT))return false;
+    if(!ensureBuffer(r,&r->gmcLuma,copyBytes,0,&r->gmcError)||
+       !ensureBuffer(r,&r->gmcScores,pixels*sizeof(uint32_t),0,&r->gmcError)||
+       !ensureBuffer(r,&r->gmcMaximum,sizeof(uint32_t),0,&r->gmcError)||
+       !ensureBuffer(r,&r->gmcCandidates,32768u*sizeof(uint32_t)*2u,VK_BUFFER_USAGE_TRANSFER_DST_BIT,&r->gmcError)||
+       !ensureBuffer(r,&r->gmcCandidateCount,sizeof(uint32_t),VK_BUFFER_USAGE_TRANSFER_DST_BIT,&r->gmcError)||
+       !ensureBuffer(r,&r->gmcPyramid[slot],((totalPixels+3u)&~size_t(3u))*sizeof(uint32_t),0,&r->gmcError)||
+       !ensureBuffer(r,&r->gmcGradients[slot],totalPixels*sizeof(uint32_t),0,&r->gmcError)||
+       !ensureBuffer(r,&r->gmcPoints[slot],128u*2u*sizeof(float),0,&r->gmcError)||
+       !ensureBuffer(r,&r->gmcFlow,400u*9u*sizeof(float),VK_BUFFER_USAGE_TRANSFER_DST_BIT,&r->gmcError))return false;
     hostBuffersReady=std::chrono::steady_clock::now();
 
     const char* lkSkipReason = !flowOutput ? "flow_output_missing" :
@@ -573,12 +1608,12 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
                 runLk=false; lkSkipReason="pyramid_dimensions_changed";
             }
         }
-        if(runLk&&!ensureBuffer(r,&r->gmcPoints[previousSlot],128u*2u*sizeof(float)))return false;
+        if(runLk&&!ensureBuffer(r,&r->gmcPoints[previousSlot],128u*2u*sizeof(float),0,&r->gmcError))return false;
     }
 
     std::memcpy(r->gmcLuma.mapped,luma,copyBytes);
     *static_cast<uint32_t*>(r->gmcMaximum.mapped)=0u;
-    if(!flush(r,r->gmcLuma)||!flush(r,r->gmcMaximum))return false;
+    if(!flush(r,r->gmcLuma,&r->gmcError)||!flush(r,r->gmcMaximum,&r->gmcError))return false;
     hostInputReady=std::chrono::steady_clock::now();
 
     Buffer& pyramid=r->gmcPyramid[slot];
@@ -621,16 +1656,16 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     vkUpdateDescriptorSets(r->device,runLk?22:17,writes,0,nullptr);
     hostDescriptorsReady=std::chrono::steady_clock::now();
 
-    VkResult vr=vkWaitForFences(r->device,1,&r->fence,VK_TRUE,UINT64_MAX);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkWaitForFences(GMC)",vr);return false;}
-    vr=vkResetFences(r->device,1,&r->fence);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkResetFences(GMC)",vr);return false;}
-    vr=vkResetCommandBuffer(r->command,0);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkResetCommandBuffer(GMC)",vr);return false;}
+    VkResult vr=vkWaitForFences(r->device,1,&r->gmcFence,VK_TRUE,UINT64_MAX);
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkWaitForFences(GMC)",vr);return false;}
+    vr=vkResetFences(r->device,1,&r->gmcFence);
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkResetFences(GMC)",vr);return false;}
+    vr=vkResetCommandBuffer(r->gmcCommand,0);
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkResetCommandBuffer(GMC)",vr);return false;}
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vr=vkBeginCommandBuffer(r->command,&begin);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkBeginCommandBuffer(GMC)",vr);return false;}
+    vr=vkBeginCommandBuffer(r->gmcCommand,&begin);
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkBeginCommandBuffer(GMC)",vr);return false;}
     hostCommandStart=std::chrono::steady_clock::now();
 
     VkBufferMemoryBarrier hostBarriers[2]{};
@@ -643,11 +1678,11 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
         barrier.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
         barrier.buffer=hostBuffers[i]->handle; barrier.offset=0; barrier.size=hostBuffers[i]->size;
     }
-    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+    vkCmdPipelineBarrier(r->gmcCommand,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
         0,0,nullptr,hostCount,hostBarriers,0,nullptr);
     if(r->gmcTimestampPool){
-        vkCmdResetQueryPool(r->command,r->gmcTimestampPool,0,9);
-        vkCmdWriteTimestamp(r->command,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,r->gmcTimestampPool,0);
+        vkCmdResetQueryPool(r->gmcCommand,r->gmcTimestampPool,0,9);
+        vkCmdWriteTimestamp(r->gmcCommand,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,r->gmcTimestampPool,0);
     }
 
     VkBufferMemoryBarrier reuseBarriers[5]{};
@@ -659,7 +1694,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
         barrier.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
         barrier.buffer=reuseBuffers[i]->handle; barrier.offset=0; barrier.size=reuseBuffers[i]->size;
     }
-    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_HOST_BIT,
+    vkCmdPipelineBarrier(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_HOST_BIT,
         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,5,reuseBarriers,0,nullptr);
     VkBufferMemoryBarrier candidateReuse[2]{};
     Buffer* candidateReuseBuffers[2]={&r->gmcCandidates,&r->gmcCandidateCount};
@@ -672,10 +1707,10 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
         candidateReuse[i].buffer=candidateReuseBuffers[i]->handle;
         candidateReuse[i].offset=0; candidateReuse[i].size=candidateReuseBuffers[i]->size;
     }
-    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
+    vkCmdPipelineBarrier(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,0,0,nullptr,2,candidateReuse,0,nullptr);
-    vkCmdFillBuffer(r->command,r->gmcCandidates.handle,0,r->gmcCandidates.size,0u);
-    vkCmdFillBuffer(r->command,r->gmcCandidateCount.handle,0,sizeof(uint32_t),0u);
+    vkCmdFillBuffer(r->gmcCommand,r->gmcCandidates.handle,0,r->gmcCandidates.size,0u);
+    vkCmdFillBuffer(r->gmcCommand,r->gmcCandidateCount.handle,0,sizeof(uint32_t),0u);
     VkBufferMemoryBarrier candidateInit[2]{};
     Buffer* candidateInitBuffers[2]={&r->gmcCandidates,&r->gmcCandidateCount};
     for(int i=0;i<2;i++){
@@ -687,9 +1722,9 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
         candidateInit[i].buffer=candidateInitBuffers[i]->handle;
         candidateInit[i].offset=0; candidateInit[i].size=candidateInitBuffers[i]->size;
     }
-    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+    vkCmdPipelineBarrier(r->gmcCommand,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
         0,0,nullptr,2,candidateInit,0,nullptr);
-    vkCmdFillBuffer(r->command,r->gmcFlow.handle,2000u*sizeof(float),1600u*sizeof(float),0u);
+    vkCmdFillBuffer(r->gmcCommand,r->gmcFlow.handle,2000u*sizeof(float),1600u*sizeof(float),0u);
     VkBufferMemoryBarrier flowMetricsInit{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
     flowMetricsInit.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT;
     flowMetricsInit.dstAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
@@ -698,31 +1733,31 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     flowMetricsInit.buffer=r->gmcFlow.handle;
     flowMetricsInit.offset=2000u*sizeof(float);
     flowMetricsInit.size=1600u*sizeof(float);
-    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+    vkCmdPipelineBarrier(r->gmcCommand,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
         0,0,nullptr,1,&flowMetricsInit,0,nullptr);
 
     GmcHalfParams hp{width,height,rowStride,pixelStride,halfWidth,halfHeight,offsets[0]};
-    vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcHalfPipeline);
-    vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcHalfPipelineLayout,0,1,
+    vkCmdBindPipeline(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcHalfPipeline);
+    vkCmdBindDescriptorSets(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcHalfPipelineLayout,0,1,
         &r->gmcHalfDescriptorSet,0,nullptr);
-    vkCmdPushConstants(r->command,r->gmcHalfPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(hp),&hp);
-    vkCmdDispatch(r->command,(halfWidth+15)/16,(halfHeight+15)/16,1);
-    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,1);
+    vkCmdPushConstants(r->gmcCommand,r->gmcHalfPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(hp),&hp);
+    vkCmdDispatch(r->gmcCommand,(halfWidth+15)/16,(halfHeight+15)/16,1);
+    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,1);
 
     VkBufferMemoryBarrier pyramidReady{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
     pyramidReady.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT; pyramidReady.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
     pyramidReady.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; pyramidReady.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
     pyramidReady.buffer=pyramid.handle; pyramidReady.offset=0; pyramidReady.size=pyramid.size;
-    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+    vkCmdPipelineBarrier(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
         0,0,nullptr,1,&pyramidReady,0,nullptr);
 
     GmcCornerParams cp{halfWidth,halfHeight,halfWidth,offsets[0]};
-    vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcCornerPipeline);
-    vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcCornerPipelineLayout,0,1,
+    vkCmdBindPipeline(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcCornerPipeline);
+    vkCmdBindDescriptorSets(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcCornerPipelineLayout,0,1,
         &r->gmcCornerDescriptorSet,0,nullptr);
-    vkCmdPushConstants(r->command,r->gmcCornerPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(cp),&cp);
-    vkCmdDispatch(r->command,(halfWidth+15)/16,(halfHeight+15)/16,1);
-    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,2);
+    vkCmdPushConstants(r->gmcCommand,r->gmcCornerPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(cp),&cp);
+    vkCmdDispatch(r->gmcCommand,(halfWidth+15)/16,(halfHeight+15)/16,1);
+    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,2);
 
     VkBufferMemoryBarrier scoreBarriers[2]{};
     Buffer* scoreBuffers[2]={&r->gmcScores,&r->gmcMaximum};
@@ -732,15 +1767,15 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
         barrier.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
         barrier.buffer=scoreBuffers[i]->handle; barrier.offset=0; barrier.size=scoreBuffers[i]->size;
     }
-    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+    vkCmdPipelineBarrier(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
         0,0,nullptr,2,scoreBarriers,0,nullptr);
-    vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcCompactPipeline);
-    vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcCompactPipelineLayout,0,1,
+    vkCmdBindPipeline(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcCompactPipeline);
+    vkCmdBindDescriptorSets(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcCompactPipelineLayout,0,1,
         &r->gmcCompactDescriptorSet,0,nullptr);
     GmcCompactParams compactParams{halfWidth,halfHeight,halfWidth};
-    vkCmdPushConstants(r->command,r->gmcCompactPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(compactParams),&compactParams);
-    vkCmdDispatch(r->command,(halfWidth+15)/16,(halfHeight+15)/16,1);
-    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,3);
+    vkCmdPushConstants(r->gmcCommand,r->gmcCompactPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(compactParams),&compactParams);
+    vkCmdDispatch(r->gmcCommand,(halfWidth+15)/16,(halfHeight+15)/16,1);
+    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,3);
 
     VkBufferMemoryBarrier compactReady{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
     compactReady.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT; compactReady.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
@@ -748,92 +1783,92 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     compactReady.buffer=r->gmcCandidates.handle; compactReady.offset=0; compactReady.size=r->gmcCandidates.size;
     VkBufferMemoryBarrier countReady=compactReady; countReady.buffer=r->gmcCandidateCount.handle; countReady.size=r->gmcCandidateCount.size;
     VkBufferMemoryBarrier compactBarriers[2]={compactReady,countReady};
-    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,2,compactBarriers,0,nullptr);
+    vkCmdPipelineBarrier(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,2,compactBarriers,0,nullptr);
     uint32_t sortDispatchCount=0;
     VkBufferMemoryBarrier sortBarrier=compactReady;
     if(r->gmcSortMode==0){
-        vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipeline);
-        vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipelineLayout,0,1,&r->gmcSortDescriptorSet,0,nullptr);
+        vkCmdBindPipeline(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipeline);
+        vkCmdBindDescriptorSets(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipelineLayout,0,1,&r->gmcSortDescriptorSet,0,nullptr);
         for(uint32_t stageSize=2;stageSize<=32768u;stageSize<<=1u){
             for(uint32_t distance=stageSize>>1u;distance>0u;distance>>=1u){
                 GmcSortParams sp{stageSize,distance,1u};
-                vkCmdPushConstants(r->command,r->gmcSortPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(sp),&sp);
-                vkCmdDispatch(r->command,128,1,1);
+                vkCmdPushConstants(r->gmcCommand,r->gmcSortPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(sp),&sp);
+                vkCmdDispatch(r->gmcCommand,128,1,1);
         ++sortDispatchCount;
-                vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&sortBarrier,0,nullptr);
+                vkCmdPipelineBarrier(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&sortBarrier,0,nullptr);
             }
         }
     }else{
-        vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortLocalPipeline);
-        vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipelineLayout,0,1,&r->gmcSortDescriptorSet,0,nullptr);
+        vkCmdBindPipeline(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortLocalPipeline);
+        vkCmdBindDescriptorSets(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipelineLayout,0,1,&r->gmcSortDescriptorSet,0,nullptr);
         GmcSortLocalParams localSortParams{256u,1u,0u};
-        vkCmdPushConstants(r->command,r->gmcSortPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(localSortParams),&localSortParams);
-        vkCmdDispatch(r->command,128,1,1);
+        vkCmdPushConstants(r->gmcCommand,r->gmcSortPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(localSortParams),&localSortParams);
+        vkCmdDispatch(r->gmcCommand,128,1,1);
                 ++sortDispatchCount;
-        vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&sortBarrier,0,nullptr);
+        vkCmdPipelineBarrier(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&sortBarrier,0,nullptr);
 
         for(uint32_t stageSize=512u;stageSize<=32768u;stageSize<<=1u){
-            vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipeline);
-            vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipelineLayout,0,1,&r->gmcSortDescriptorSet,0,nullptr);
+            vkCmdBindPipeline(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipeline);
+            vkCmdBindDescriptorSets(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipelineLayout,0,1,&r->gmcSortDescriptorSet,0,nullptr);
             for(uint32_t distance=stageSize>>1u;distance>=256u;distance>>=1u){
                 GmcSortParams sp{stageSize,distance,1u};
-                vkCmdPushConstants(r->command,r->gmcSortPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(sp),&sp);
-                vkCmdDispatch(r->command,128,1,1);
+                vkCmdPushConstants(r->gmcCommand,r->gmcSortPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(sp),&sp);
+                vkCmdDispatch(r->gmcCommand,128,1,1);
                 ++sortDispatchCount;
-                vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&sortBarrier,0,nullptr);
+                vkCmdPipelineBarrier(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&sortBarrier,0,nullptr);
             }
-            vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortLocalPipeline);
-            vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipelineLayout,0,1,&r->gmcSortDescriptorSet,0,nullptr);
+            vkCmdBindPipeline(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortLocalPipeline);
+            vkCmdBindDescriptorSets(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSortPipelineLayout,0,1,&r->gmcSortDescriptorSet,0,nullptr);
             localSortParams={stageSize,1u,1u};
-            vkCmdPushConstants(r->command,r->gmcSortPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(localSortParams),&localSortParams);
-            vkCmdDispatch(r->command,128,1,1);
+            vkCmdPushConstants(r->gmcCommand,r->gmcSortPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(localSortParams),&localSortParams);
+            vkCmdDispatch(r->gmcCommand,128,1,1);
                 ++sortDispatchCount;
-            vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&sortBarrier,0,nullptr);
+            vkCmdPipelineBarrier(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&sortBarrier,0,nullptr);
         }
     }
-    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,4);
-    vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSelectPipeline);
-    vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSelectPipelineLayout,0,1,&r->gmcSelectDescriptorSet,0,nullptr);
+    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,4);
+    vkCmdBindPipeline(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSelectPipeline);
+    vkCmdBindDescriptorSets(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcSelectPipelineLayout,0,1,&r->gmcSelectDescriptorSet,0,nullptr);
     GmcSelectParams sp{halfWidth,halfHeight,32768};
-    vkCmdPushConstants(r->command,r->gmcSelectPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(sp),&sp);
-    vkCmdDispatch(r->command,2,1,1);
-    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,5);
+    vkCmdPushConstants(r->gmcCommand,r->gmcSelectPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(sp),&sp);
+    vkCmdDispatch(r->gmcCommand,2,1,1);
+    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,5);
     VkBufferMemoryBarrier selectedReady{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
     selectedReady.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT; selectedReady.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
     selectedReady.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; selectedReady.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
     selectedReady.buffer=r->gmcPoints[slot].handle; selectedReady.offset=0; selectedReady.size=r->gmcPoints[slot].size;
-    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&selectedReady,0,nullptr);
+    vkCmdPipelineBarrier(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,1,&selectedReady,0,nullptr);
 
     uint32_t pyramidDispatchCount=0;
     for(int level=1;level<levels;level++){
         GmcPyrdownParams pp{widths[level-1],heights[level-1],widths[level],heights[level],
             offsets[level-1],offsets[level]};
-        vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcPyrdownPipeline);
-        vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcPyrdownPipelineLayout,0,1,
+        vkCmdBindPipeline(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcPyrdownPipeline);
+        vkCmdBindDescriptorSets(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcPyrdownPipelineLayout,0,1,
             &r->gmcPyrdownDescriptorSet,0,nullptr);
-        vkCmdPushConstants(r->command,r->gmcPyrdownPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(pp),&pp);
-        vkCmdDispatch(r->command,(widths[level]+15)/16,(heights[level]+15)/16,1);
+        vkCmdPushConstants(r->gmcCommand,r->gmcPyrdownPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(pp),&pp);
+        vkCmdDispatch(r->gmcCommand,(widths[level]+15)/16,(heights[level]+15)/16,1);
         ++pyramidDispatchCount;
         pyramidReady.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
         pyramidReady.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
-        vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        vkCmdPipelineBarrier(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             0,0,nullptr,1,&pyramidReady,0,nullptr);
     }
 
-    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,6);
+    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,6);
 
     uint32_t scharrDispatchCount=0;
     for(int level=0;level<levels;level++){
         GmcScharrParams sp{widths[level],heights[level],offsets[level],offsets[level]};
-        vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcScharrPipeline);
-        vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcScharrPipelineLayout,0,1,
+        vkCmdBindPipeline(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcScharrPipeline);
+        vkCmdBindDescriptorSets(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcScharrPipelineLayout,0,1,
             &r->gmcScharrDescriptorSet,0,nullptr);
-        vkCmdPushConstants(r->command,r->gmcScharrPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(sp),&sp);
-        vkCmdDispatch(r->command,(widths[level]+15)/16,(heights[level]+15)/16,1);
+        vkCmdPushConstants(r->gmcCommand,r->gmcScharrPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(sp),&sp);
+        vkCmdDispatch(r->gmcCommand,(widths[level]+15)/16,(heights[level]+15)/16,1);
         ++scharrDispatchCount;
     }
 
-    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,7);
+    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,7);
 
     uint32_t lkDispatchCount=0;
     uint32_t lkPointCount=0;
@@ -846,49 +1881,71 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
             barrier.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
             barrier.buffer=previousBuffers[i]->handle; barrier.offset=0; barrier.size=previousBuffers[i]->size;
         }
-        vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+        vkCmdPipelineBarrier(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             0,0,nullptr,3,previousBarriers,0,nullptr);
         GmcLkParams lp{};
         for(int level=0;level<levels;level++){
             lp.widths[level]=widths[level]; lp.heights[level]=heights[level]; lp.offsets[level]=offsets[level];
         }
         lp.levels=levels; lp.pointCount=r->gmcPointCounts[previousSlot]; lkPointCount=lp.pointCount; lp.tileCache=r->gmcLkTileMode; lp.vectorizedLoads=r->gmcLkVectorizedLoads; lp.earlyExitMode=r->gmcLkEarlyExit; lp.metricsEnabled=env->GetArrayLength(flowOutput)>=3600?1:0;
-        vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,
+        vkCmdBindPipeline(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,
             r->gmcLkMode==1?r->gmcLkSubgroupPipeline:(r->gmcLkWorkgroupSize==32?r->gmcLk32Pipeline:(r->gmcLkWorkgroupSize==128?r->gmcLk128Pipeline:r->gmcLkPipeline)));
-        vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcLkPipelineLayout,0,1,
+        vkCmdBindDescriptorSets(r->gmcCommand,VK_PIPELINE_BIND_POINT_COMPUTE,r->gmcLkPipelineLayout,0,1,
             &r->gmcLkDescriptorSet,0,nullptr);
-        vkCmdPushConstants(r->command,r->gmcLkPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(lp),&lp);
+        vkCmdPushConstants(r->gmcCommand,r->gmcLkPipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(lp),&lp);
         if(lp.pointCount>0){
-            vkCmdDispatch(r->command,lp.pointCount,1,1);
+            vkCmdDispatch(r->gmcCommand,lp.pointCount,1,1);
             ++lkDispatchCount;
         }
         VkBufferMemoryBarrier flowReady{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
         flowReady.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT; flowReady.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
         flowReady.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; flowReady.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
         flowReady.buffer=r->gmcFlow.handle; flowReady.offset=0; flowReady.size=r->gmcFlow.size;
-        vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
+        vkCmdPipelineBarrier(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
             0,0,nullptr,1,&flowReady,0,nullptr);
     }
 
-    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,8);
+    if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,8);
     VkBufferMemoryBarrier hostRead{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
     hostRead.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT; hostRead.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
     hostRead.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; hostRead.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
     hostRead.buffer=r->gmcFlow.handle; hostRead.offset=0; hostRead.size=r->gmcFlow.size;
-    if(runLk) vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,1,&hostRead,0,nullptr);
-    vr=vkEndCommandBuffer(r->command);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkEndCommandBuffer(GMC)",vr);return false;}
+    if(runLk) vkCmdPipelineBarrier(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,1,&hostRead,0,nullptr);
+    vr=vkEndCommandBuffer(r->gmcCommand);
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkEndCommandBuffer(GMC)",vr);return false;}
     hostCommandEnded=std::chrono::steady_clock::now();
-    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO}; submit.commandBufferCount=1; submit.pCommandBuffers=&r->command;
-    vr=vkQueueSubmit(r->queue,1,&submit,r->fence);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkQueueSubmit(GMC)",vr);return false;}
-    vr=vkWaitForFences(r->device,1,&r->fence,VK_TRUE,UINT64_MAX);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkWaitForFences(GMC compute)",vr);return false;}
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO}; submit.commandBufferCount=1; submit.pCommandBuffers=&r->gmcCommand;
+    const auto gmcQueueLockWaitStart=std::chrono::steady_clock::now();
+    std::unique_lock<std::mutex> gmcQueueLock(queueSubmitMutexFor(r,r->queue));
+    const auto gmcQueueLockAcquired=std::chrono::steady_clock::now();
+    vr=vkQueueSubmit(r->queue,1,&submit,r->gmcFence);
+    const auto gmcSubmitReturned=std::chrono::steady_clock::now();
+    gmcQueueLock.unlock();
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkQueueSubmit(GMC)",vr);return false;}
+    const auto gmcFenceWaitStarted=std::chrono::steady_clock::now();
+    vr=vkWaitForFences(r->device,1,&r->gmcFence,VK_TRUE,UINT64_MAX);
+    const auto gmcFenceWaitEnded=std::chrono::steady_clock::now();
+    if(vr!=VK_SUCCESS){r->gmcError=vkError("vkWaitForFences(GMC compute)",vr);return false;}
+    {
+        std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
+        r->lastGmcQueueLockWaitMs=std::chrono::duration<double,std::milli>(gmcQueueLockAcquired-gmcQueueLockWaitStart).count();
+        r->lastGmcSubmitCallMs=std::chrono::duration<double,std::milli>(gmcSubmitReturned-gmcQueueLockAcquired).count();
+        r->lastGmcFenceWaitMs=std::chrono::duration<double,std::milli>(gmcFenceWaitEnded-gmcFenceWaitStarted).count();
+    }
     hostFenceSignaled=std::chrono::steady_clock::now();
     if(r->gmcTimestampPool){
         uint64_t timestamps[9]{};
         vr=vkGetQueryPoolResults(r->device,r->gmcTimestampPool,0,9,sizeof(timestamps),timestamps,sizeof(uint64_t),VK_QUERY_RESULT_64_BIT);
         if(vr==VK_SUCCESS){
+            {
+                std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
+                r->lastGmcGpuStartTick=timestamps[0];
+                r->lastGmcGpuEndTick=timestamps[8];
+                r->lastGmcGpuTimestampsValid=true;
+            }
+            recordGpuInterval(r,true,timestamps[0],timestamps[8],r->gmcTimestampValidBits,
+                r->gmcTimestampPeriodNs,gmcQueueLockAcquired,gmcSubmitReturned,
+                gmcFenceWaitStarted,gmcFenceWaitEnded);
             auto elapsedMs=[&](uint32_t a,uint32_t b){
                 uint64_t delta=timestamps[b]-timestamps[a];
                 if(r->gmcTimestampValidBits<64)delta&=((uint64_t(1)<<r->gmcTimestampValidBits)-1u);
@@ -930,14 +1987,31 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
            << ",total:" << hostMs(hostStart,hostQueryReadback);
       r->lastGmcGpuTimings += host.str();
     }
-    if(runLk&&!invalidate(r,r->gmcFlow))return false;
+    {
+        std::ostringstream analysis;
+        analysis.setf(std::ios::fixed); analysis.precision(4);
+        analysis << ";analysisGrid=" << halfWidth << "x" << halfHeight
+                 << ";sourceGrid=" << width << "x" << height
+                 << ";flowToHalfScale=" << flowToHalfScaleX << "," << flowToHalfScaleY;
+        r->lastGmcGpuTimings += analysis.str();
+    }
+    if(runLk&&!invalidate(r,r->gmcFlow,&r->gmcError))return false;
     int validFlowCount=0;
     std::array<jfloat,3600> flowValues{};
     if(runLk){
         std::memcpy(flowValues.data(),r->gmcFlow.mapped,size_t(r->gmcPointCounts[previousSlot])*5u*sizeof(jfloat));
         if(env->GetArrayLength(flowOutput)>=3600)
             std::memcpy(flowValues.data()+2000,static_cast<const jfloat*>(r->gmcFlow.mapped)+2000,1600u*sizeof(jfloat));
-        for(int i=0;i<r->gmcPointCounts[previousSlot];i++) if(flowValues[size_t(i)*5u+4u]>0.5f) validFlowCount++;
+        for(int i=0;i<r->gmcPointCounts[previousSlot];i++) {
+            const size_t base=size_t(i)*5u;
+            // Rust GMC consumes nominal half-resolution coordinates. Convert adaptive-grid
+            // LK points back to that coordinate system before its existing full-res x2 warp.
+            flowValues[base+0u]*=flowToHalfScaleX;
+            flowValues[base+1u]*=flowToHalfScaleY;
+            flowValues[base+2u]*=flowToHalfScaleX;
+            flowValues[base+3u]*=flowToHalfScaleY;
+            if(flowValues[base+4u]>0.5f) validFlowCount++;
+        }
     }
     env->SetFloatArrayRegion(flowOutput,0,env->GetArrayLength(flowOutput)>=3600?3600:2000,flowValues.data());
     if(env->ExceptionCheck())return false;
@@ -953,60 +2027,128 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     return true;
 }
 
-bool dispatch(Runtime* r,const Params& p,uint32_t inputBytes,jfloatArray outputArray,JNIEnv* env) {
-    const uint64_t pixels=uint64_t(p.targetWidth)*p.targetHeight;
-    const uint64_t outputBytes=p.outputNv21 ? pixels*3/2 : pixels*3*sizeof(float);
-    if(inputBytes==0) { r->error="Empty Vulkan input"; return false; }
-    if(outputBytes>std::numeric_limits<uint32_t>::max() || inputBytes>std::numeric_limits<uint32_t>::max()) {r->error="Vulkan buffer size overflow";return false;}
-    if(!ensureBuffer(r,&r->input,inputBytes)||!ensureBuffer(r,&r->output,outputBytes)) return false;
-    VkResult vr=vkWaitForFences(r->device,1,&r->fence,VK_TRUE,UINT64_MAX);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkWaitForFences",vr);return false;}
-    if(p.outputNv21) {
-        std::memset(r->output.mapped, 0, static_cast<size_t>(outputBytes));
-        if(!flush(r,r->output)) return false;
+bool dispatchResources(Runtime* r,Buffer& input,Buffer& output,VkDescriptorSet descriptorSet,
+    VkCommandBuffer command,VkFence fence,const Params& p,uint32_t inputBytes,
+    jfloatArray outputArray,JNIEnv* env,std::string* errorOut,PreprocessSlot* slot=nullptr) {
+    std::string& error=errorOut?*errorOut:r->error;
+    error.clear();
+    if(slot && slot->timestampPool) {
+        std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
+        r->lastYoloGpuStartTick=0; r->lastYoloGpuEndTick=0; r->lastYoloGpuTimestampsValid=false;
     }
-    updateDescriptors(r);
-    if(!flush(r,r->input)) return false;
-    vr=vkResetFences(r->device,1,&r->fence);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkResetFences",vr);return false;}
-    vr=vkResetCommandBuffer(r->command,0);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkResetCommandBuffer",vr);return false;}
+    const uint64_t pixels=uint64_t(p.targetWidth)*p.targetHeight;
+    const uint64_t outputBytes=pixels*3*sizeof(float);
+    if(inputBytes==0) { error="Empty Vulkan input"; return false; }
+    if(outputBytes>std::numeric_limits<uint32_t>::max() || inputBytes>std::numeric_limits<uint32_t>::max()) {error="Vulkan buffer size overflow";return false;}
+    if(!ensureBuffer(r,&input,inputBytes,0,errorOut)||!ensureBuffer(r,&output,outputBytes,0,errorOut)) return false;
+    VkResult vr=vkWaitForFences(r->device,1,&fence,VK_TRUE,UINT64_MAX);
+    if(vr!=VK_SUCCESS){error=vkError("vkWaitForFences(preprocess)",vr);if(slot){std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);slot->state=PreprocessSlotState::FAILED;}return false;}
+    updateDescriptors(r,descriptorSet,input,output);
+    if(!flush(r,input,errorOut)) return false;
+    vr=vkResetCommandBuffer(command,0);
+    if(vr!=VK_SUCCESS){error=vkError("vkResetCommandBuffer(preprocess)",vr);if(slot){std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);slot->state=PreprocessSlotState::FAILED;}return false;}
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}; begin.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vr=vkBeginCommandBuffer(r->command,&begin);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkBeginCommandBuffer",vr);return false;}
+    vr=vkBeginCommandBuffer(command,&begin);
+    if(vr!=VK_SUCCESS){error=vkError("vkBeginCommandBuffer(preprocess)",vr);if(slot){std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);slot->state=PreprocessSlotState::FAILED;}return false;}
+    if(slot && slot->timestampPool) {
+        vkCmdResetQueryPool(command,slot->timestampPool,0,2);
+        vkCmdWriteTimestamp(command,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,slot->timestampPool,0);
+    }
     VkBufferMemoryBarrier inputBarrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
     inputBarrier.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT;
     inputBarrier.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
     inputBarrier.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
     inputBarrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
-    inputBarrier.buffer=r->input.handle; inputBarrier.offset=0; inputBarrier.size=inputBytes;
+    inputBarrier.buffer=input.handle; inputBarrier.offset=0; inputBarrier.size=inputBytes;
     VkBufferMemoryBarrier outputInitBarrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
     outputInitBarrier.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT;
     outputInitBarrier.dstAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
     outputInitBarrier.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
     outputInitBarrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
-    outputInitBarrier.buffer=r->output.handle; outputInitBarrier.offset=0; outputInitBarrier.size=r->output.size;
+    outputInitBarrier.buffer=output.handle; outputInitBarrier.offset=0; outputInitBarrier.size=output.size;
     VkBufferMemoryBarrier hostBarriers[2]={inputBarrier,outputInitBarrier};
-    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,2,hostBarriers,0,nullptr);
-    vkCmdBindPipeline(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->pipeline);
-    vkCmdBindDescriptorSets(r->command,VK_PIPELINE_BIND_POINT_COMPUTE,r->pipelineLayout,0,1,&r->descriptorSet,0,nullptr);
-    vkCmdPushConstants(r->command,r->pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(Params),&p);
-    vkCmdDispatch(r->command,(p.targetWidth+15)/16,(p.targetHeight+15)/16,1);
+    vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,0,0,nullptr,2,hostBarriers,0,nullptr);
+    vkCmdBindPipeline(command,VK_PIPELINE_BIND_POINT_COMPUTE,r->pipeline);
+    vkCmdBindDescriptorSets(command,VK_PIPELINE_BIND_POINT_COMPUTE,r->pipelineLayout,0,1,&descriptorSet,0,nullptr);
+    vkCmdPushConstants(command,r->pipelineLayout,VK_SHADER_STAGE_COMPUTE_BIT,0,sizeof(Params),&p);
+    vkCmdDispatch(command,(p.targetWidth+15)/16,(p.targetHeight+15)/16,1);
+    if(slot && slot->timestampPool)
+        vkCmdWriteTimestamp(command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,slot->timestampPool,1);
     VkBufferMemoryBarrier barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
     barrier.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT; barrier.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
     barrier.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED; barrier.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
-    barrier.buffer=r->output.handle; barrier.offset=0; barrier.size=r->output.size;
-    vkCmdPipelineBarrier(r->command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,1,&barrier,0,nullptr);
-    vr=vkEndCommandBuffer(r->command);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkEndCommandBuffer",vr);return false;}
-    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO}; submit.commandBufferCount=1; submit.pCommandBuffers=&r->command;
-    vr=vkQueueSubmit(r->queue,1,&submit,r->fence);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkQueueSubmit",vr);return false;}
-    vr=vkWaitForFences(r->device,1,&r->fence,VK_TRUE,UINT64_MAX);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkWaitForFences(compute)",vr);return false;}
-    if(!invalidate(r,r->output))return false;
-    if(outputArray){ if(!env)return false; env->SetFloatArrayRegion(outputArray,0,static_cast<jsize>(pixels*3),static_cast<const jfloat*>(r->output.mapped)); return !env->ExceptionCheck(); }
+    barrier.buffer=output.handle; barrier.offset=0; barrier.size=output.size;
+    vkCmdPipelineBarrier(command,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,1,&barrier,0,nullptr);
+    vr=vkEndCommandBuffer(command);
+    if(vr!=VK_SUCCESS){error=vkError("vkEndCommandBuffer(preprocess)",vr);if(slot){std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);slot->state=PreprocessSlotState::FAILED;}return false;}
+    vr=vkResetFences(r->device,1,&fence);
+    if(vr!=VK_SUCCESS){
+        error=vkError("vkResetFences(preprocess)",vr);
+        if(slot){std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);slot->state=PreprocessSlotState::FAILED;}
+        return false;
+    }
+    if(slot) {
+        std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);
+        if(slot->state!=PreprocessSlotState::FILLING){error="Preprocess slot transition FILLING->IN_FLIGHT rejected";slot->state=PreprocessSlotState::FAILED;return false;}
+        slot->state=PreprocessSlotState::IN_FLIGHT;
+    }
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO}; submit.commandBufferCount=1; submit.pCommandBuffers=&command;
+    const auto yoloQueueLockWaitStart=std::chrono::steady_clock::now();
+    std::unique_lock<std::mutex> yoloQueueLock(queueSubmitMutexFor(r,r->preprocessQueue));
+    const auto yoloQueueLockAcquired=std::chrono::steady_clock::now();
+    vr=vkQueueSubmit(r->preprocessQueue,1,&submit,fence);
+    const auto yoloSubmitReturned=std::chrono::steady_clock::now();
+    yoloQueueLock.unlock();
+    if(vr!=VK_SUCCESS){
+        error=vkError("vkQueueSubmit(preprocess)",vr);
+        if(slot){std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);slot->state=PreprocessSlotState::FAILED;}
+        return false;
+    }
+    const auto yoloFenceWaitStarted=std::chrono::steady_clock::now();
+    vr=vkWaitForFences(r->device,1,&fence,VK_TRUE,UINT64_MAX);
+    const auto yoloFenceWaitEnded=std::chrono::steady_clock::now();
+    if(vr!=VK_SUCCESS){
+        error=vkError("vkWaitForFences(preprocess complete)",vr);
+        if(slot){std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);slot->state=PreprocessSlotState::FAILED;}
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
+        r->lastYoloQueueLockWaitMs=std::chrono::duration<double,std::milli>(yoloQueueLockAcquired-yoloQueueLockWaitStart).count();
+        r->lastYoloSubmitCallMs=std::chrono::duration<double,std::milli>(yoloSubmitReturned-yoloQueueLockAcquired).count();
+        r->lastYoloFenceWaitMs=std::chrono::duration<double,std::milli>(yoloFenceWaitEnded-yoloFenceWaitStarted).count();
+    }
+    if(slot && slot->timestampPool) {
+        uint64_t timestamps[2]{};
+        vr=vkGetQueryPoolResults(r->device,slot->timestampPool,0,2,sizeof(timestamps),timestamps,sizeof(uint64_t),VK_QUERY_RESULT_64_BIT);
+        if(vr==VK_SUCCESS) {
+            {
+                std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
+                r->lastYoloGpuStartTick=timestamps[0];
+                r->lastYoloGpuEndTick=timestamps[1];
+                r->lastYoloGpuTimestampsValid=true;
+            }
+            recordGpuInterval(r,false,timestamps[0],timestamps[1],r->computeTimestampValidBits,
+                r->computeTimestampPeriodNs,yoloQueueLockAcquired,yoloSubmitReturned,
+                yoloFenceWaitStarted,yoloFenceWaitEnded);
+        }
+    }
+    if(!invalidate(r,output,errorOut)){
+        if(slot){std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);slot->state=PreprocessSlotState::FAILED;}
+        return false;
+    }
+    if(slot) {
+        std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);
+        if(slot->state!=PreprocessSlotState::IN_FLIGHT){error="Preprocess slot transition IN_FLIGHT->READY rejected";slot->state=PreprocessSlotState::FAILED;return false;}
+        slot->state=PreprocessSlotState::READY;
+    }
+    if(outputArray){ if(!env)return false; env->SetFloatArrayRegion(outputArray,0,static_cast<jsize>(pixels*3),static_cast<const jfloat*>(output.mapped)); return !env->ExceptionCheck(); }
     return true;
+}
+
+bool dispatch(Runtime* r,const Params& p,uint32_t inputBytes,jfloatArray outputArray,JNIEnv* env,std::string* errorOut=nullptr) {
+    return dispatchResources(r,r->input,r->output,r->descriptorSet,r->command,r->fence,
+        p,inputBytes,outputArray,env,errorOut,nullptr);
 }
 void letterbox(Params* p) {
     int ow=(p->rotation==90||p->rotation==270)?p->height:p->width;
@@ -1028,31 +2170,35 @@ jint width,height,rotation;float pad;
 
 bool runVulkanYuyvToTensor(Runtime* r,const uint8_t* input,size_t inputBytes,
     int width,int height,int rowStride,int rotation,int inputSize,float pad) {
-    if(!r||!input||(inputSize!=960&&inputSize!=1024&&inputSize!=1280)||width<=0||height<=0||(width&1)||
+    if(!r)return false;
+    r->preprocessError.clear();
+    if(!input||(inputSize!=960&&inputSize!=1024&&inputSize!=1280)||width<=0||height<=0||(width&1)||
        width>INT32_MAX/2||rowStride<width*2||
        (rotation!=0&&rotation!=90&&rotation!=180&&rotation!=270)||
        !std::isfinite(pad)||pad<0.f||pad>1.f) {
-        if(r)r->error="Invalid Vulkan packed YUYV input";
+        if(r)r->preprocessError="Invalid Vulkan packed YUYV input";
         return false;
     }
     const uint64_t required=uint64_t(height-1)*uint64_t(rowStride)+uint64_t(width)*2u;
     if(required>inputBytes||required>UINT32_MAX) {
-        r->error="Packed YUYV input is shorter than its declared dimensions/stride";
+        r->preprocessError="Packed YUYV input is shorter than its declared dimensions/stride";
         return false;
     }
     Params p{};
     p.width=width;p.height=height;p.yStride=rowStride;p.yPixel=2;
     p.targetWidth=inputSize;p.targetHeight=inputSize;p.rotation=rotation;
-    p.nv21=2;p.nv21Stride=rowStride;p.nv21Offset=0;p.pad=pad;
+    p.packedYuyv=1;p.packedStride=rowStride;p.packedOffset=0;p.pad=pad;
     letterbox(&p);
-    if(!ensureBuffer(r,&r->input,static_cast<size_t>(required)))return false;
+    if(!ensureBuffer(r,&r->input,static_cast<size_t>(required),0,&r->preprocessError))return false;
     std::memcpy(r->input.mapped,input,static_cast<size_t>(required));
-    return dispatch(r,p,static_cast<uint32_t>(required),nullptr,nullptr);
+    return dispatch(r,p,static_cast<uint32_t>(required),nullptr,nullptr,&r->preprocessError);
 }
 
 bool runVulkanYuv420ToTensor(Runtime* r,const Yuv420Input& f,int inputSize) {
+    if(!r)return false;
+    r->preprocessError.clear();
     if(!f.y||!f.u||!f.v||(inputSize!=960&&inputSize!=1024&&inputSize!=1280)||f.width<=0||f.height<=0||
-       (f.rotation!=0&&f.rotation!=90&&f.rotation!=180&&f.rotation!=270)){r->error="Invalid Vulkan YUV420 input";return false;}
+       (f.rotation!=0&&f.rotation!=90&&f.rotation!=180&&f.rotation!=270)){r->preprocessError="Invalid Vulkan YUV420 input";return false;}
     const int cw=(f.width+1)/2,ch=(f.height+1)/2;
     auto fits=[](jint pos,jint lim,jlong cap,int w,int h,int row,int pixel){
         if(pos<0||lim<pos||lim>cap||w<=0||h<=0||row<=0||pixel<=0)return false;
@@ -1061,15 +2207,60 @@ bool runVulkanYuv420ToTensor(Runtime* r,const Yuv420Input& f,int inputSize) {
     };
     if(!fits(f.yPosition,f.yLimit,f.yCapacity,f.width,f.height,f.yRow,f.yPixel)||
        !fits(f.uPosition,f.uLimit,f.uCapacity,cw,ch,f.uRow,f.uPixel)||
-       !fits(f.vPosition,f.vLimit,f.vCapacity,cw,ch,f.vRow,f.vPixel)){r->error="Invalid YUV420 plane bounds";return false;}
+       !fits(f.vPosition,f.vLimit,f.vCapacity,cw,ch,f.vRow,f.vPixel)){r->preprocessError="Invalid YUV420 plane bounds";return false;}
     const uint64_t ys=uint64_t(f.yLimit-f.yPosition),us=uint64_t(f.uLimit-f.uPosition),vs=uint64_t(f.vLimit-f.vPosition),total=ys+us+vs;
-    if(!total||total>UINT32_MAX||ys>INT32_MAX||ys+us>INT32_MAX){r->error="YUV420 input size overflow";return false;}
+    if(!total||total>UINT32_MAX||ys>INT32_MAX||ys+us>INT32_MAX){r->preprocessError="YUV420 input size overflow";return false;}
     Params p{};p.width=f.width;p.height=f.height;p.yStride=f.yRow;p.yPixel=f.yPixel;p.uStride=f.uRow;p.uPixel=f.uPixel;p.vStride=f.vRow;p.vPixel=f.vPixel;
     p.yOffset=0;p.uOffset=static_cast<int32_t>(ys);p.vOffset=static_cast<int32_t>(ys+us);p.targetWidth=inputSize;p.targetHeight=inputSize;p.rotation=f.rotation;p.pad=f.pad;letterbox(&p);
-    if(!ensureBuffer(r,&r->input,total))return false;
+    if(!ensureBuffer(r,&r->input,total,0,&r->preprocessError))return false;
     auto* dst=static_cast<uint8_t*>(r->input.mapped);
     std::memcpy(dst,f.y+f.yPosition,ys);std::memcpy(dst+p.uOffset,f.u+f.uPosition,us);std::memcpy(dst+p.vOffset,f.v+f.vPosition,vs);
-    return dispatch(r,p,static_cast<uint32_t>(total),nullptr,nullptr);
+    return dispatch(r,p,static_cast<uint32_t>(total),nullptr,nullptr,&r->preprocessError);
+}
+bool runVulkanYuyvToSlot(Runtime* r,PreprocessSlot* slot,const uint8_t* input,size_t inputBytes,
+    int width,int height,int rowStride,int rotation,int inputSize,float pad) {
+    if(!r||!slot)return false;
+    slot->error.clear();
+    if(!input||(inputSize!=960&&inputSize!=1024&&inputSize!=1280)||width<=0||height<=0||(width&1)||
+       width>INT32_MAX/2||rowStride<width*2||(rotation!=0&&rotation!=90&&rotation!=180&&rotation!=270)||
+       !std::isfinite(pad)||pad<0.f||pad>1.f) {slot->error="Invalid Vulkan packed YUYV slot input";return false;}
+    const uint64_t required=uint64_t(height-1)*uint64_t(rowStride)+uint64_t(width)*2u;
+    if(required>inputBytes||required>UINT32_MAX){slot->error="Packed YUYV slot input is shorter than its declared dimensions/stride";return false;}
+    Params p{};
+    p.width=width;p.height=height;p.yStride=rowStride;p.yPixel=2;
+    p.targetWidth=inputSize;p.targetHeight=inputSize;p.rotation=rotation;
+    p.packedYuyv=1;p.packedStride=rowStride;p.packedOffset=0;p.pad=pad;letterbox(&p);
+    if(!ensureBuffer(r,&slot->input,static_cast<size_t>(required),0,&slot->error))return false;
+    std::memcpy(slot->input.mapped,input,static_cast<size_t>(required));
+    return dispatchResources(r,slot->input,slot->output,slot->descriptorSet,slot->command,slot->fence,
+        p,static_cast<uint32_t>(required),nullptr,nullptr,&slot->error,slot);
+}
+
+bool runVulkanYuv420ToSlot(Runtime* r,PreprocessSlot* slot,const Yuv420Input& f,int inputSize) {
+    if(!r||!slot)return false;
+    slot->error.clear();
+    if(!f.y||!f.u||!f.v||(inputSize!=960&&inputSize!=1024&&inputSize!=1280)||f.width<=0||f.height<=0||
+       (f.rotation!=0&&f.rotation!=90&&f.rotation!=180&&f.rotation!=270)){slot->error="Invalid Vulkan YUV420 slot input";return false;}
+    const int cw=(f.width+1)/2,ch=(f.height+1)/2;
+    auto fits=[](jint pos,jint lim,jlong cap,int w,int h,int row,int pixel){
+        if(pos<0||lim<pos||lim>cap||w<=0||h<=0||row<=0||pixel<=0)return false;
+        jlong extent=jlong(w-1)*pixel+1;
+        return extent<=row&&jlong(pos)+jlong(h-1)*row+extent<=lim;
+    };
+    if(!fits(f.yPosition,f.yLimit,f.yCapacity,f.width,f.height,f.yRow,f.yPixel)||
+       !fits(f.uPosition,f.uLimit,f.uCapacity,cw,ch,f.uRow,f.uPixel)||
+       !fits(f.vPosition,f.vLimit,f.vCapacity,cw,ch,f.vRow,f.vPixel)){slot->error="Invalid YUV420 slot plane bounds";return false;}
+    const uint64_t ys=uint64_t(f.yLimit-f.yPosition),us=uint64_t(f.uLimit-f.uPosition),vs=uint64_t(f.vLimit-f.vPosition),total=ys+us+vs;
+    if(!total||total>UINT32_MAX||ys>INT32_MAX||ys+us>INT32_MAX){slot->error="YUV420 slot input size overflow";return false;}
+    Params p{};
+    p.width=f.width;p.height=f.height;p.yStride=f.yRow;p.yPixel=f.yPixel;p.uStride=f.uRow;p.uPixel=f.uPixel;p.vStride=f.vRow;p.vPixel=f.vPixel;
+    p.yOffset=0;p.uOffset=static_cast<int32_t>(ys);p.vOffset=static_cast<int32_t>(ys+us);
+    p.targetWidth=inputSize;p.targetHeight=inputSize;p.rotation=f.rotation;p.pad=f.pad;letterbox(&p);
+    if(!ensureBuffer(r,&slot->input,total,0,&slot->error))return false;
+    auto* dst=static_cast<uint8_t*>(slot->input.mapped);
+    std::memcpy(dst,f.y+f.yPosition,ys);std::memcpy(dst+p.uOffset,f.u+f.uPosition,us);std::memcpy(dst+p.vOffset,f.v+f.vPosition,vs);
+    return dispatchResources(r,slot->input,slot->output,slot->descriptorSet,slot->command,slot->fence,
+        p,static_cast<uint32_t>(total),nullptr,nullptr,&slot->error,slot);
 }
 #if DRONEGCS_HAS_LITERT_CPP
 using namespace litert;
@@ -1121,7 +2312,6 @@ std::string runManagedTensorBufferQualification(
     int inputSize,
     const float* tensorInput = nullptr,
     size_t tensorElements = 0,
-    const Yuv420Input* yuvInput = nullptr,
     int vulkanRoute = 0,
     double vulkanPreprocessMs = 0.0,
     double vulkanThreadCpuMs = 0.0,
@@ -1298,43 +2488,10 @@ std::string runManagedTensorBufferQualification(
         return "FAIL | Managed input buffer is smaller than the FP32 tensor";
     }
     const char* inputSource="synthetic";
-    bool inputPrepared=true;
-    if(yuvInput){
-        inputPrepared=dronegcs_preprocess_yuv420(
-            yuvInput->y,yuvInput->yPosition,yuvInput->yLimit,yuvInput->yCapacity,yuvInput->yRow,yuvInput->yPixel,
-            yuvInput->u,yuvInput->uPosition,yuvInput->uLimit,yuvInput->uCapacity,yuvInput->uRow,yuvInput->uPixel,
-            yuvInput->v,yuvInput->vPosition,yuvInput->vLimit,yuvInput->vCapacity,yuvInput->vRow,yuvInput->vPixel,
-            yuvInput->width,yuvInput->height,yuvInput->rotation,inputValues,inputSize,inputSize,yuvInput->pad,true);
-        inputSource="virtual-yuv420-neon-direct";
-    }else if(tensorInput){
+    if(tensorInput){
         if(tensorElements!=inputElements){auto unlock=inputBuffer->Unlock();if(!unlock)return "FAIL | Managed input Unlock failed after tensor shape mismatch";return "FAIL | Virtual-frame tensor length does not match model input";}
-        if(vulkanRoute==1){
-            std::memcpy(inputValues,tensorInput,inputElements*sizeof(float));inputSource="virtual-yuv420-vulkan-A-memcpy";
-        }else if(vulkanRoute==2){
-            float* staging=new(std::nothrow) float[inputElements];
-            if(staging){
-                std::memcpy(staging,tensorInput,inputElements*sizeof(float));
-                std::memcpy(inputValues,staging,inputElements*sizeof(float));
-                delete[] staging;
-                inputSource="virtual-yuv420-vulkan-C-staging-copy";
-            }else inputPrepared=false;
-        }else if(vulkanRoute==3){
-#if defined(__aarch64__) && defined(__ARM_NEON)
-            size_t i=0;
-            for(;i+16<=inputElements;i+=16){
-                vst1q_f32(inputValues+i,vld1q_f32(tensorInput+i));
-                vst1q_f32(inputValues+i+4,vld1q_f32(tensorInput+i+4));
-                vst1q_f32(inputValues+i+8,vld1q_f32(tensorInput+i+8));
-                vst1q_f32(inputValues+i+12,vld1q_f32(tensorInput+i+12));
-            }
-            for(;i<inputElements;++i)inputValues[i]=tensorInput[i];
-#else
-            std::memcpy(inputValues,tensorInput,inputElements*sizeof(float));
-#endif
-            inputSource="virtual-yuv420-vulkan-E-neon-copy";
-        }else{
-            std::memcpy(inputValues,tensorInput,inputElements*sizeof(float));inputSource="virtual-video-floatarray-copy";
-        }
+        std::memcpy(inputValues,tensorInput,inputElements*sizeof(float));
+        inputSource = vulkanRoute == 1 ? "vulkan-yuv420-one-memcpy" : "host-floatarray-one-memcpy";
     }else{for(size_t i=0;i<inputElements;++i)inputValues[i]=0.114f+float(i%31u)*(0.5f/31.0f);}
     const double inputPrepareMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-copyStart).count();
     const auto inputDiagnosticCpuStart=currentThreadCpuNs();
@@ -1346,7 +2503,6 @@ std::string runManagedTensorBufferQualification(
     for(size_t i=0;i<inputElements*sizeof(float);++i){inputHash^=inputBytesForHash[i];inputHash*=1099511628211ull;}
     const double inputDiagnosticsMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-inputDiagnosticStart).count();
     const uint64_t inputDiagnosticsCpuNs=currentThreadCpuNs()-inputDiagnosticCpuStart;
-    if(!inputPrepared){auto unlock=inputBuffer->Unlock();if(!unlock)return "FAIL | Input preparation failed and managed input Unlock also failed";return "FAIL | Managed FastRPC input preparation failed";}
     lockStart = std::chrono::steady_clock::now();
     auto inputUnlock = inputBuffer->Unlock();
     const double inputUnlockMs = std::chrono::duration<double, std::milli>(
@@ -1567,9 +2723,9 @@ struct ReducedCopyHtpSession {
 };
 std::unique_ptr<ReducedCopyHtpSession> gReducedCopySession;
 
-std::string initializeReducedCopyHtpSession(
+std::string initializeFastRpcHtpSession(
     const std::string& modelPath, const std::string& nativeLibraryDir,
-    int inputSize, int vtcmSizeMb, bool requireFastRpc = false, bool includeP3 = false) {
+    int inputSize, int vtcmSizeMb, bool includeP3 = false) {
     if (inputSize != 960 && inputSize != 1024 && inputSize != 1280) {
         return "FAIL | Reduced-copy supports 960, 1024 or 1280 FP32 profiles only";
     }
@@ -1581,9 +2737,9 @@ std::string initializeReducedCopyHtpSession(
         gReducedCopySession->vtcmSizeMb == vtcmSizeMb &&
         gReducedCopySession->modelPath == modelPath &&
         gReducedCopySession->includeP3 == includeP3 &&
-        (!requireFastRpc || gReducedCopySession->inputType == "FastRPC")) {
+        gReducedCopySession->inputType == "FastRPC") {
         return "PASS | persistentHtpSession=reused; nonCpuFullyAccelerated=yes; htpPerformanceMode=BURST; vtcmSizeMb=" +
-            vtcmLabel + "; requireFastRpc=" + (requireFastRpc ? "yes" : "no") + "; inputType=" +
+            vtcmLabel + "; inputType=" +
             gReducedCopySession->inputType + "; outputType=" + gReducedCopySession->outputType +
             "; p3Enabled=" + (includeP3 ? "yes" : "no") +
             (includeP3 ? "; p3OutputType=" + gReducedCopySession->p3OutputType +
@@ -1700,16 +2856,14 @@ std::string initializeReducedCopyHtpSession(
     if (!inputTypes) return "FAIL | HTP input supported buffer types unavailable";
     const bool supportsFastRpc =
         std::find(inputTypes->begin(), inputTypes->end(), TensorBufferType::kFastRpc) != inputTypes->end();
-    const bool supportsDmaBuf =
-        std::find(inputTypes->begin(), inputTypes->end(), TensorBufferType::kDmaBuf) != inputTypes->end();
-    if ((requireFastRpc && !supportsFastRpc) || (!requireFastRpc && !supportsFastRpc && !supportsDmaBuf)) {
+    if (!supportsFastRpc) {
         std::string supported;
         for (auto type : *inputTypes) {
             if (!supported.empty()) supported += ",";
             supported += managedBufferTypeName(type);
         }
         return std::string("UNSUPPORTED | HTP input does not advertise ") +
-            (requireFastRpc ? "FastRPC" : "FastRPC/DmaBuf") + "; supported=" + supported;
+            "FastRPC" + "; supported=" + supported;
     }
 
     auto outputType = session->model->GetOutputTensorType(0, 0);
@@ -1732,23 +2886,18 @@ std::string initializeReducedCopyHtpSession(
         return "FAIL | HTP output tensor shape/size is invalid";
     }
     const auto inputType = MakeRankedTensorType<float>({1, 3, inputSize, inputSize});
-    size_t fastRpcAllocationBytes = 0;
-    if (requireFastRpc) {
-        auto inputAlignment = inputReq->Alignment();
-        auto requiredInputBytes = inputReq->BufferSize();
-        if (!inputAlignment || *inputAlignment == 0 ||
-            ((*inputAlignment) & ((*inputAlignment) - 1)) != 0 || !requiredInputBytes) {
-            return "FAIL | FastRPC input alignment/size requirements are invalid";
-        }
-        if (*requiredInputBytes > std::numeric_limits<size_t>::max() - (*inputAlignment - 1)) {
-            return "FAIL | FastRPC input allocation size overflow";
-        }
-        fastRpcAllocationBytes = (*requiredInputBytes + *inputAlignment - 1) & ~(*inputAlignment - 1);
+    auto inputAlignment = inputReq->Alignment();
+    auto requiredInputBytes = inputReq->BufferSize();
+    if (!inputAlignment || *inputAlignment == 0 ||
+        ((*inputAlignment) & ((*inputAlignment) - 1)) != 0 || !requiredInputBytes) {
+        return "FAIL | FastRPC input alignment/size requirements are invalid";
     }
-    auto inputBuffer = requireFastRpc
-        ? TensorBuffer::CreateManaged(*session->environment, TensorBufferType::kFastRpc,
-            inputType, fastRpcAllocationBytes)
-        : TensorBuffer::CreateManagedFromRequirements(*session->environment, inputType, *inputReq);
+    if (*requiredInputBytes > std::numeric_limits<size_t>::max() - (*inputAlignment - 1)) {
+        return "FAIL | FastRPC input allocation size overflow";
+    }
+    const size_t fastRpcAllocationBytes = (*requiredInputBytes + *inputAlignment - 1) & ~(*inputAlignment - 1);
+    auto inputBuffer = TensorBuffer::CreateManaged(*session->environment, TensorBufferType::kFastRpc,
+        inputType, fastRpcAllocationBytes);
     if (!inputBuffer) return "FAIL | HTP managed input TensorBuffer allocation failed";
     auto outputBuffer = TensorBuffer::CreateManagedFromRequirements(
         *session->environment, *outputType, *outputReq);
@@ -1767,10 +2916,8 @@ std::string initializeReducedCopyHtpSession(
     if (!actualInputType || !actualOutputType) {
         return "FAIL | HTP TensorBuffer type query failed";
     }
-    if ((requireFastRpc && *actualInputType != TensorBufferType::kFastRpc) ||
-        (!requireFastRpc && *actualInputType != TensorBufferType::kFastRpc &&
-         *actualInputType != TensorBufferType::kDmaBuf)) {
-        return "UNSUPPORTED | HTP allocator selected an unacceptable input type=" +
+    if (*actualInputType != TensorBufferType::kFastRpc) {
+        return "UNSUPPORTED | HTP allocator did not return FastRPC input; actual=" +
             managedBufferTypeName(*actualInputType);
     }
     auto packedInput = inputBuffer->PackedSize();
@@ -1797,17 +2944,10 @@ std::string initializeReducedCopyHtpSession(
     // and the corresponding Qualcomm shared-buffer API before accepting frames.
     void* sharedAddress = nullptr;
     int sharedFd = -1;
-    if (*actualInputType == TensorBufferType::kDmaBuf) {
-        auto shared = session->inputs[0].GetDmaBuf();
-        if (!shared) return "FAIL | HTP DMA-BUF input handle unavailable";
-        sharedAddress = shared->addr;
-        sharedFd = shared->fd;
-    } else {
-        auto shared = session->inputs[0].GetFastRpcBuf();
-        if (!shared) return "FAIL | HTP FastRPC input handle unavailable";
-        sharedAddress = shared->addr;
-        sharedFd = shared->fd;
-    }
+    auto shared = session->inputs[0].GetFastRpcBuf();
+    if (!shared) return "FAIL | HTP FastRPC input handle unavailable";
+    sharedAddress = shared->addr;
+    sharedFd = shared->fd;
     if (!sharedAddress || sharedFd < 0) return "FAIL | HTP shared input address/FD invalid";
     auto sharedOffset = session->inputs[0].Offset();
     if (!sharedOffset) return "FAIL | HTP shared input offset query failed";
@@ -1828,7 +2968,7 @@ std::string initializeReducedCopyHtpSession(
 
     gReducedCopySession = std::move(session);
     return "PASS | persistentHtpSession=ready; nonCpuFullyAccelerated=yes; htpPerformanceMode=BURST; vtcmSizeMb=" +
-        vtcmLabel + "; requireFastRpc=" + (requireFastRpc ? "yes" : "no") + "; inputType=" +
+        vtcmLabel + "; inputType=" +
         gReducedCopySession->inputType + "; outputType=" + gReducedCopySession->outputType +
         "; p3Enabled=" + (includeP3 ? "yes" : "no") +
         (includeP3 ? "; p3OutputType=" + gReducedCopySession->p3OutputType +
@@ -1844,88 +2984,6 @@ std::string initializeReducedCopyHtpSession(
         "; outputElements=" + std::to_string(gReducedCopySession->outputElements);
 }
 
-std::string runReducedCopyNv21Htp(
-    Runtime* r, JNIEnv* env, const uint8_t* nv21, size_t nv21Bytes,
-    int width, int height, int rowStride, int rotation, int inputSize,
-    float pad, jfloatArray outputArray) {
-    if (!r || !gReducedCopySession || !nv21 || !outputArray) {
-        return "FAIL | Reduced-copy runtime/session/input/output unavailable";
-    }
-    auto& session = *gReducedCopySession;
-    if (session.inputSize != inputSize || env->GetArrayLength(outputArray) !=
-        static_cast<jsize>(session.outputElements)) {
-        return "FAIL | Reduced-copy input profile or output tensor shape mismatch";
-    }
-    if (width <= 0 || height <= 0 || (width & 1) || (height & 1) ||
-        rowStride < width || (rotation != 0 && rotation != 90 && rotation != 180 && rotation != 270) ||
-        !std::isfinite(pad) || pad < 0.f || pad > 1.f) {
-        return "FAIL | Invalid NV21 dimensions, stride, rotation or pad";
-    }
-    const uint64_t required = uint64_t(height) * rowStride +
-        uint64_t(height / 2) * rowStride;
-    if (required > nv21Bytes || required > UINT32_MAX) {
-        return "FAIL | NV21 buffer is shorter than its declared dimensions/stride";
-    }
-
-    Params params{};
-    params.width = width;
-    params.height = height;
-    params.yStride = rowStride;
-    params.yPixel = 1;
-    params.targetWidth = inputSize;
-    params.targetHeight = inputSize;
-    params.rotation = rotation;
-    params.nv21 = 1;
-    params.nv21Stride = rowStride;
-    params.nv21Offset = 0;
-    params.pad = pad;
-    letterbox(&params);
-
-    const auto preprocessStart = std::chrono::steady_clock::now();
-    if (!ensureBuffer(r, &r->input, required)) {
-        return "FAIL | Vulkan NV21 input allocation failed: " + r->error;
-    }
-    std::memcpy(r->input.mapped, nv21, required);
-    if (!dispatch(r, params, static_cast<uint32_t>(required), nullptr, nullptr)) {
-        return "FAIL | Vulkan NV21 preprocessing failed: " + r->error;
-    }
-    const double preprocessMs = std::chrono::duration<double, std::milli>(
-        std::chrono::steady_clock::now() - preprocessStart).count();
-
-    const auto transferStart = std::chrono::steady_clock::now();
-    auto inputLock = session.inputs[0].Lock(TensorBuffer::LockMode::kWrite);
-    if (!inputLock || !*inputLock) return "FAIL | HTP input Lock(kWrite) failed";
-    std::memcpy(*inputLock, r->output.mapped, session.inputElements * sizeof(float));
-    auto inputUnlock = session.inputs[0].Unlock();
-    if (!inputUnlock) return "FAIL | HTP input Unlock failed after reduced-copy transfer";
-    const double inputTransferMs = std::chrono::duration<double, std::milli>(
-        std::chrono::steady_clock::now() - transferStart).count();
-
-    const auto runStart = std::chrono::steady_clock::now();
-    auto runResult = session.model->Run(session.inputs, session.outputs);
-    const double runMs = std::chrono::duration<double, std::milli>(
-        std::chrono::steady_clock::now() - runStart).count();
-    if (!runResult) return "FAIL | Qualcomm HTP inference failed";
-
-    const auto readStart = std::chrono::steady_clock::now();
-    auto outputLock = session.outputs[0].Lock(TensorBuffer::LockMode::kRead);
-    if (!outputLock || !*outputLock) return "FAIL | HTP output Lock(kRead) failed";
-    env->SetFloatArrayRegion(outputArray, 0, static_cast<jsize>(session.outputElements),
-        static_cast<const jfloat*>(*outputLock));
-    auto outputUnlock = session.outputs[0].Unlock();
-    if (!outputUnlock) return "FAIL | HTP output Unlock failed";
-    if (env->ExceptionCheck()) return "FAIL | JNI failed to copy HTP output tensor";
-    const double readMs = std::chrono::duration<double, std::milli>(
-        std::chrono::steady_clock::now() - readStart).count();
-
-    return "PASS | path=NV21->VulkanCHWFP32->oneMemcpy->HTP->YOLOTensor; inputType=" +
-        session.inputType + "; persistentSession=yes; nonCpuFullyAccelerated=yes; copiesToHtpInput=1; " +
-        "Stages ms: prep=" + std::to_string(preprocessMs) +
-        " write=" + std::to_string(inputTransferMs) +
-        " run=" + std::to_string(runMs) +
-        " read=" + std::to_string(readMs);
-}
-
 std::string runReducedCopyYuyvHtp(
     Runtime* r, JNIEnv* env, const uint8_t* input, size_t inputBytes,
     int width,int height,int rowStride,int rotation,int inputSize,
@@ -1935,9 +2993,10 @@ std::string runReducedCopyYuyvHtp(
     auto& session=*gReducedCopySession;
     if(session.inputSize!=inputSize||env->GetArrayLength(outputArray)!=static_cast<jsize>(session.outputElements))
         return "FAIL | Reduced-copy input profile or output tensor shape mismatch";
+    std::unique_lock<std::mutex> preprocessLock(r->preprocessMutex);
     const auto preprocessStart=std::chrono::steady_clock::now();
     if(!runVulkanYuyvToTensor(r,input,inputBytes,width,height,rowStride,rotation,inputSize,pad))
-        return "FAIL | Vulkan packed YUYV preprocessing failed: "+r->error;
+        return "FAIL | Vulkan packed YUYV preprocessing failed: "+r->preprocessError;
     const double preprocessMs=std::chrono::duration<double,std::milli>(
         std::chrono::steady_clock::now()-preprocessStart).count();
     const auto transferStart=std::chrono::steady_clock::now();
@@ -1946,6 +3005,7 @@ std::string runReducedCopyYuyvHtp(
     std::memcpy(*inputLock,r->output.mapped,session.inputElements*sizeof(float));
     auto inputUnlock=session.inputs[0].Unlock();
     if(!inputUnlock)return "FAIL | HTP input Unlock failed after reduced-copy transfer";
+    preprocessLock.unlock();
     const double inputTransferMs=std::chrono::duration<double,std::milli>(
         std::chrono::steady_clock::now()-transferStart).count();
     const auto runStart=std::chrono::steady_clock::now();
@@ -1983,9 +3043,10 @@ std::string runReducedCopyYuv420Htp(
     if (!std::isfinite(pad) || pad < 0.f || pad > 1.f) {
         return "FAIL | Invalid YUV420 letterbox pad";
     }
+    std::unique_lock<std::mutex> preprocessLock(r->preprocessMutex);
     const auto preprocessStart = std::chrono::steady_clock::now();
     if (!runVulkanYuv420ToTensor(r, frame, inputSize)) {
-        return "FAIL | Vulkan YUV420 preprocessing failed: " + r->error;
+        return "FAIL | Vulkan YUV420 preprocessing failed: " + r->preprocessError;
     }
     const double preprocessMs = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - preprocessStart).count();
@@ -2031,6 +3092,7 @@ std::string runReducedCopyYuv420Htp(
     std::memcpy(*inputLock, r->output.mapped, session.inputElements * sizeof(float));
     auto inputUnlock = session.inputs[0].Unlock();
     if (!inputUnlock) return "FAIL | HTP input Unlock failed after reduced-copy transfer";
+    preprocessLock.unlock();
     const double inputTransferMs = std::chrono::duration<double, std::milli>(
         std::chrono::steady_clock::now() - transferStart).count();
 
@@ -2153,37 +3215,6 @@ std::string sampleP3Features(JNIEnv* env, jfloatArray pointsArray, jfloatArray f
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInitReducedCopyHtpSession(
-    JNIEnv* env, jobject, jstring modelPath, jstring nativeLibraryDir,
-    jint inputSize, jint vtcmSizeMb) {
-    if (!modelPath || !nativeLibraryDir) return env->NewStringUTF("FAIL | Missing model or native library path");
-    const char* model = env->GetStringUTFChars(modelPath, nullptr);
-    const char* libs = env->GetStringUTFChars(nativeLibraryDir, nullptr);
-    if (!model || !libs) {
-        if (model) env->ReleaseStringUTFChars(modelPath, model);
-        if (libs) env->ReleaseStringUTFChars(nativeLibraryDir, libs);
-        return env->NewStringUTF("FAIL | Unable to read model or native library path");
-    }
-    std::string report;
-#if DRONEGCS_HAS_LITERT_CPP
-    const auto started = std::chrono::steady_clock::now();
-    {
-        std::lock_guard<std::mutex> lock(gMutex);
-        report = initializeReducedCopyHtpSession(model, libs, inputSize, vtcmSizeMb, false);
-    }
-    if (report.rfind("PASS | ", 0) == 0) {
-        report += "; initMs=" + std::to_string(std::chrono::duration<double, std::milli>(
-            std::chrono::steady_clock::now() - started).count());
-    }
-#else
-    report = "UNSUPPORTED | LiteRT C++ SDK was not staged for this build";
-#endif
-    env->ReleaseStringUTFChars(modelPath, model);
-    env->ReleaseStringUTFChars(nativeLibraryDir, libs);
-    return env->NewStringUTF(report.c_str());
-}
-
-extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInitFastRpcReducedCopyHtpSessionWithP3(
     JNIEnv* env, jobject, jstring modelPath, jstring nativeLibraryDir,
     jint inputSize, jint vtcmSizeMb) {
@@ -2198,9 +3229,11 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInitFastRpcReducedCop
     std::string report;
 #if DRONEGCS_HAS_LITERT_CPP
     const auto started = std::chrono::steady_clock::now();
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    std::lock_guard<std::mutex> htpLock(gHtpMutex);
     {
         std::lock_guard<std::mutex> lock(gMutex);
-        report = initializeReducedCopyHtpSession(model, libs, inputSize, vtcmSizeMb, true, true);
+        report = initializeFastRpcHtpSession(model, libs, inputSize, vtcmSizeMb, true);
     }
     if (report.rfind("PASS | ", 0) == 0) {
         report += "; initMs=" + std::to_string(std::chrono::duration<double, std::milli>(
@@ -2229,9 +3262,11 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInitFastRpcReducedCop
     std::string report;
 #if DRONEGCS_HAS_LITERT_CPP
     const auto started = std::chrono::steady_clock::now();
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    std::lock_guard<std::mutex> htpLock(gHtpMutex);
     {
         std::lock_guard<std::mutex> lock(gMutex);
-        report = initializeReducedCopyHtpSession(model, libs, inputSize, vtcmSizeMb, true);
+        report = initializeFastRpcHtpSession(model, libs, inputSize, vtcmSizeMb, false);
     }
     if (report.rfind("PASS | ", 0) == 0) {
         report += "; initMs=" + std::to_string(std::chrono::duration<double, std::milli>(
@@ -2246,32 +3281,6 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInitFastRpcReducedCop
 }
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeRunReducedCopyNv21Htp(
-    JNIEnv* env, jobject, jobject inputBuffer, jint inputOffset, jint inputLimit,
-    jint rowStride, jint width, jint height, jint rotation, jint inputSize,
-    jfloat pad, jfloatArray outputArray) {
-    if (!inputBuffer || !outputArray) return env->NewStringUTF("FAIL | Missing direct NV21 buffer or output tensor");
-    auto* input = static_cast<const uint8_t*>(env->GetDirectBufferAddress(inputBuffer));
-    const jlong capacity = env->GetDirectBufferCapacity(inputBuffer);
-    if (!input || inputOffset < 0 || inputLimit < inputOffset || inputLimit > capacity) {
-        return env->NewStringUTF("FAIL | NV21 input must be a valid direct ByteBuffer range");
-    }
-    std::string report;
-#if DRONEGCS_HAS_LITERT_CPP
-    std::lock_guard<std::mutex> lock(gMutex);
-    Runtime* r = runtime();
-    if (!r) report = "FAIL | Vulkan runtime unavailable";
-    else report = runReducedCopyNv21Htp(
-        r, env, input + inputOffset, static_cast<size_t>(inputLimit - inputOffset),
-        width, height, rowStride, rotation, inputSize, pad, outputArray);
-#else
-    report = "UNSUPPORTED | LiteRT C++ SDK was not staged for this build";
-#endif
-    return env->NewStringUTF(report.c_str());
-}
-
-
-extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeRunReducedCopyYuyvHtp(
     JNIEnv* env,jobject,jobject inputBuffer,jint inputOffset,jint inputLimit,
     jint rowStride,jint width,jint height,jint rotation,jint inputSize,jfloat pad,jfloatArray outputArray) {
@@ -2282,8 +3291,10 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeRunReducedCopyYuyvHtp
         return env->NewStringUTF("FAIL | YUYV input must be a valid direct ByteBuffer range");
     std::string report;
 #if DRONEGCS_HAS_LITERT_CPP
-    std::lock_guard<std::mutex> lock(gMutex);
-    Runtime* r=runtime();
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    std::lock_guard<std::mutex> htpLock(gHtpMutex);
+    Runtime* r=nullptr;
+    { std::lock_guard<std::mutex> lock(gMutex); r=runtime(); }
     if(!r)report="FAIL | Vulkan runtime unavailable";
     else report=runReducedCopyYuyvHtp(r,env,input+inputOffset,
         static_cast<size_t>(inputLimit-inputOffset),width,height,rowStride,rotation,inputSize,pad,outputArray);
@@ -2319,8 +3330,10 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeRunReducedCopyYuv420H
     }
     std::string report;
 #if DRONEGCS_HAS_LITERT_CPP
-    std::lock_guard<std::mutex> lock(gMutex);
-    Runtime* r = runtime();
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    std::lock_guard<std::mutex> htpLock(gHtpMutex);
+    Runtime* r=nullptr;
+    { std::lock_guard<std::mutex> lock(gMutex); r=runtime(); }
     if (!r) report = "FAIL | Vulkan runtime unavailable";
     else report = runReducedCopyYuv420Htp(r, env, frame, inputSize, pad, outputArray);
 #else
@@ -2330,54 +3343,162 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeRunReducedCopyYuv420H
 }
 
 extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePrepareReducedCopyYuyvHtp(
+    JNIEnv* env,jobject,jobject inputBuffer,jint inputOffset,jint inputLimit,jint rowStride,
+    jint width,jint height,jint rotation,jint inputSize,jfloat pad,jlong timestampNs,jlong sequenceNumber) {
+    if(!inputBuffer||timestampNs<0||sequenceNumber<0)return env->NewStringUTF("FAIL | Invalid YUYV prepared-frame arguments");
+    auto* input=static_cast<const uint8_t*>(env->GetDirectBufferAddress(inputBuffer));
+    const jlong capacity=env->GetDirectBufferCapacity(inputBuffer);
+    if(!input||capacity<0||inputOffset<0||inputLimit<inputOffset||inputLimit>capacity)
+        return env->NewStringUTF("FAIL | YUYV input must be a valid direct ByteBuffer range");
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;
+    { std::lock_guard<std::mutex> runtimeLock(gMutex); r=runtime(); }
+    if(!r)return env->NewStringUTF("FAIL | Vulkan runtime unavailable");
+    PreprocessSlot* slot=nullptr;
+    const uint64_t token=reservePreprocessSlot(r,timestampNs,sequenceNumber,&slot);
+    if(token==0)return env->NewStringUTF("NO_SLOT | Both Vulkan preprocessing slots are occupied");
+    const bool ok=runVulkanYuyvToSlot(r,slot,input+inputOffset,static_cast<size_t>(inputLimit-inputOffset),
+        width,height,rowStride,rotation,inputSize,pad);
+    if(!ok){const std::string error=slot->error;releaseFillingPreprocessSlot(r,token);return env->NewStringUTF(("FAIL | "+error).c_str());}
+    return env->NewStringUTF(("READY | token="+std::to_string(token)).c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePrepareReducedCopyYuv420Htp(
+    JNIEnv* env,jobject,jobject yb,jint yp,jint yl,jint yrs,jint yps,
+    jobject ub,jint up,jint ul,jint urs,jint ups,
+    jobject vb,jint vp,jint vl,jint vrs,jint vps,
+    jint width,jint height,jint rotation,jint inputSize,jfloat pad,jlong timestampNs,jlong sequenceNumber) {
+    if(!yb||!ub||!vb||timestampNs<0||sequenceNumber<0)return env->NewStringUTF("FAIL | Invalid YUV420 prepared-frame arguments");
+    Yuv420Input frame{};
+    frame.y=static_cast<const uint8_t*>(env->GetDirectBufferAddress(yb));frame.yCapacity=env->GetDirectBufferCapacity(yb);
+    frame.yPosition=yp;frame.yLimit=yl;frame.yRow=yrs;frame.yPixel=yps;
+    frame.u=static_cast<const uint8_t*>(env->GetDirectBufferAddress(ub));frame.uCapacity=env->GetDirectBufferCapacity(ub);
+    frame.uPosition=up;frame.uLimit=ul;frame.uRow=urs;frame.uPixel=ups;
+    frame.v=static_cast<const uint8_t*>(env->GetDirectBufferAddress(vb));frame.vCapacity=env->GetDirectBufferCapacity(vb);
+    frame.vPosition=vp;frame.vLimit=vl;frame.vRow=vrs;frame.vPixel=vps;
+    frame.width=width;frame.height=height;frame.rotation=rotation;frame.pad=pad;
+    if(!frame.y||!frame.u||!frame.v||frame.yCapacity<0||frame.uCapacity<0||frame.vCapacity<0)
+        return env->NewStringUTF("FAIL | YUV420 planes must be direct ByteBuffers");
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;
+    { std::lock_guard<std::mutex> runtimeLock(gMutex); r=runtime(); }
+    if(!r)return env->NewStringUTF("FAIL | Vulkan runtime unavailable");
+    PreprocessSlot* slot=nullptr;
+    const uint64_t token=reservePreprocessSlot(r,timestampNs,sequenceNumber,&slot);
+    if(token==0)return env->NewStringUTF("NO_SLOT | Both Vulkan preprocessing slots are occupied");
+    if(!runVulkanYuv420ToSlot(r,slot,frame,inputSize)){
+        const std::string error=slot->error;releaseFillingPreprocessSlot(r,token);
+        return env->NewStringUTF(("FAIL | "+error).c_str());
+    }
+    return env->NewStringUTF(("READY | token="+std::to_string(token)).c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeRunPreparedReducedCopyHtp(
+    JNIEnv* env,jobject,jlong token,jlong timestampNs,jlong sequenceNumber,jfloatArray outputArray) {
+    if(token<=0||timestampNs<0||sequenceNumber<0||!outputArray)
+        return env->NewStringUTF("FAIL | Invalid prepared HTP token or frame identity");
+#if DRONEGCS_HAS_LITERT_CPP
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    std::lock_guard<std::mutex> htpLock(gHtpMutex);
+    Runtime* r=nullptr;
+    { std::lock_guard<std::mutex> runtimeLock(gMutex); r=runtime(); }
+    if(!r||!gReducedCopySession){
+        if(r)releaseReadyPreprocessSlot(r,static_cast<uint64_t>(token));
+        return env->NewStringUTF("FAIL | Vulkan runtime or persistent HTP session unavailable");
+    }
+    auto& session=*gReducedCopySession;
+    if(env->GetArrayLength(outputArray)!=static_cast<jsize>(session.outputElements)){
+        releaseReadyPreprocessSlot(r,static_cast<uint64_t>(token));
+        return env->NewStringUTF("FAIL | Prepared HTP output tensor shape mismatch");
+    }
+    PreprocessSlot* slot=nullptr;
+    {
+        std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);
+        slot=findPreprocessSlotLocked(r,static_cast<uint64_t>(token));
+        if(!slot||slot->state!=PreprocessSlotState::READY){
+            return env->NewStringUTF("FAIL | Prepared preprocessing slot is not READY");
+        }
+        if(slot->timestampNs!=timestampNs||slot->sequenceNumber!=sequenceNumber){
+            slot->state=PreprocessSlotState::FREE;slot->token=0;slot->timestampNs=0;slot->sequenceNumber=0;
+            return env->NewStringUTF("FAIL | Prepared slot PTS/sequence does not match the source frame");
+        }
+        if(!slot->output.mapped||slot->output.size<session.inputElements*sizeof(float)){
+            slot->state=PreprocessSlotState::FREE;slot->token=0;slot->timestampNs=0;slot->sequenceNumber=0;
+            return env->NewStringUTF("FAIL | Prepared slot output buffer is smaller than the HTP input");
+        }
+        slot->state=PreprocessSlotState::READING;
+    }
+    const auto transferStart=std::chrono::steady_clock::now();
+    auto inputLock=session.inputs[0].Lock(TensorBuffer::LockMode::kWrite);
+    if(!inputLock){
+        bool releasedSlot=false;
+        {
+            std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);
+            if(slot->token==static_cast<uint64_t>(token)&&slot->state==PreprocessSlotState::READING){
+                slot->state=PreprocessSlotState::FREE;slot->token=0;slot->timestampNs=0;slot->sequenceNumber=0;
+                releasedSlot=true;
+            }
+        }
+        return env->NewStringUTF(releasedSlot?"FAIL | HTP input Lock(kWrite) failed":"FAIL | Prepared slot transition READING->FREE rejected after HTP lock failure");
+    }
+    std::memcpy(*inputLock,slot->output.mapped,session.inputElements*sizeof(float));
+    auto inputUnlock=session.inputs[0].Unlock();
+    bool releasedSlot=false;
+    {
+        std::lock_guard<std::mutex> stateLock(r->preprocessSlotsMutex);
+        if(slot->token==static_cast<uint64_t>(token)&&slot->state==PreprocessSlotState::READING){
+            slot->state=PreprocessSlotState::FREE;slot->token=0;slot->timestampNs=0;slot->sequenceNumber=0;
+            releasedSlot=true;
+        }
+    }
+    if(!releasedSlot)return env->NewStringUTF("FAIL | Prepared slot transition READING->FREE rejected");
+    if(!inputUnlock)return env->NewStringUTF("FAIL | HTP input Unlock failed after prepared-slot transfer");
+    const double inputTransferMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-transferStart).count();
+    const auto runStart=std::chrono::steady_clock::now();
+    auto runResult=session.model->Run(session.inputs,session.outputs);
+    const double runMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-runStart).count();
+    if(!runResult)return env->NewStringUTF("FAIL | Qualcomm HTP inference failed");
+    const auto readStart=std::chrono::steady_clock::now();
+    auto outputLock=session.outputs[0].Lock(TensorBuffer::LockMode::kRead);
+    if(!outputLock)return env->NewStringUTF("FAIL | HTP output Lock(kRead) failed");
+    env->SetFloatArrayRegion(outputArray,0,static_cast<jsize>(session.outputElements),static_cast<const jfloat*>(*outputLock));
+    auto outputUnlock=session.outputs[0].Unlock();
+    if(!outputUnlock)return env->NewStringUTF("FAIL | HTP output Unlock failed");
+    if(env->ExceptionCheck())return env->NewStringUTF("FAIL | JNI failed to copy HTP output tensor");
+    const double readMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-readStart).count();
+    return env->NewStringUTF(("PASS | path=VulkanPreparedSlot->oneMemcpy->HTP->YOLOTensor; copiesToHtpInput=1; prepSlotToken="+
+        std::to_string(token)+"; inputTransferMs="+std::to_string(inputTransferMs)+"; runMs="+
+        std::to_string(runMs)+"; readMs="+std::to_string(readMs)).c_str());
+#else
+    return env->NewStringUTF("UNSUPPORTED | LiteRT C++ SDK was not staged for this build");
+#endif
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeReleasePreparedPreprocessSlot(
+    JNIEnv*,jobject,jlong token) {
+    if(token<=0)return JNI_TRUE;
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;
+    { std::lock_guard<std::mutex> runtimeLock(gMutex); r=gRuntime; }
+    if(!r)return JNI_TRUE;
+    return releaseReadyPreprocessSlot(r,static_cast<uint64_t>(token))?JNI_TRUE:JNI_FALSE;
+}
+extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSampleP3Features(
     JNIEnv* env, jobject, jfloatArray points, jfloatArray features) {
 #if DRONEGCS_HAS_LITERT_CPP
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    std::lock_guard<std::mutex> htpLock(gHtpMutex);
     std::lock_guard<std::mutex> lock(gMutex);
     const std::string report = sampleP3Features(env, points, features);
 #else
     const std::string report = "UNSUPPORTED | LiteRT C++ SDK was not staged for this build";
 #endif
     return env->NewStringUTF(report.c_str());
-}
-
-extern "C" JNIEXPORT jboolean JNICALL
-Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeConvertYuv420ToNv21(
-JNIEnv* env,jobject,jobject yb,jint yp,jint yl,jint yrs,jint yps,
-jobject ub,jint up,jint ul,jint urs,jint ups,jobject vb,jint vp,jint vl,jint vrs,jint vps,
-jint w,jint h,jobject output) {
-    if(!yb||!ub||!vb||!output||w<=0||h<=0||(w&1)||(h&1)) return JNI_FALSE;
-    auto* y=static_cast<const uint8_t*>(env->GetDirectBufferAddress(yb));
-    auto* u=static_cast<const uint8_t*>(env->GetDirectBufferAddress(ub));
-    auto* v=static_cast<const uint8_t*>(env->GetDirectBufferAddress(vb));
-    auto* out=static_cast<uint8_t*>(env->GetDirectBufferAddress(output));
-    const jlong yc=env->GetDirectBufferCapacity(yb),uc=env->GetDirectBufferCapacity(ub),
-        vc=env->GetDirectBufferCapacity(vb),oc=env->GetDirectBufferCapacity(output);
-    auto fits=[](jint pos,jint lim,jlong cap,jint width,jint height,jint rs,jint ps){
-        if(pos<0||lim<pos||lim>cap||width<=0||height<=0||rs<=0||ps<=0)return false;
-        jlong extent=jlong(width-1)*ps+1;
-        return extent<=rs && jlong(pos)+jlong(height-1)*rs+extent<=lim;
-    };
-    const int cw=(w+1)/2,ch=(h+1)/2;
-    const uint64_t outputBytes=uint64_t(w)*h*3/2;
-    if(!y||!u||!v||!out||outputBytes>static_cast<uint64_t>(oc)||
-       !fits(yp,yl,yc,w,h,yrs,yps)||!fits(up,ul,uc,cw,ch,urs,ups)||
-       !fits(vp,vl,vc,cw,ch,vrs,vps)) return JNI_FALSE;
-    const uint64_t ys=uint64_t(yl-yp),us=uint64_t(ul-up),vs=uint64_t(vl-vp),total=ys+us+vs;
-    if(total==0||total>UINT32_MAX||ys+us>INT32_MAX)return JNI_FALSE;
-    std::lock_guard<std::mutex> lock(gMutex);
-    Runtime* r=runtime();
-    if(!r)return JNI_FALSE;
-    Params p{};
-    p.width=w;p.height=h;p.yStride=yrs;p.yPixel=yps;p.uStride=urs;p.uPixel=ups;
-    p.vStride=vrs;p.vPixel=vps;p.yOffset=0;p.uOffset=static_cast<int32_t>(ys);
-    p.vOffset=static_cast<int32_t>(ys+us);p.targetWidth=w;p.targetHeight=h;p.outputNv21=1;
-    if(!ensureBuffer(r,&r->input,total))return JNI_FALSE;
-    auto* dst=static_cast<uint8_t*>(r->input.mapped);
-    std::memcpy(dst,y+yp,ys);std::memcpy(dst+p.uOffset,u+up,us);std::memcpy(dst+p.vOffset,v+vp,vs);
-    if(!dispatch(r,p,static_cast<uint32_t>(total),nullptr,nullptr))return JNI_FALSE;
-    std::memcpy(out,r->output.mapped,static_cast<size_t>(outputBytes));
-    return JNI_TRUE;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -2400,55 +3521,70 @@ jint w,jint h,jint rotation,jfloatArray output,jint tw,jint th,jfloat pad) {
     if(!y||!u||!v||!fits(yp,yl,yc,w,h,yrs,yps)||!fits(up,ul,uc,cw,ch,urs,ups)||!fits(vp,vl,vc,cw,ch,vrs,vps))return JNI_FALSE;
     uint64_t total=uint64_t(yl-yp)+uint64_t(ul-up)+uint64_t(vl-vp);
     if(total>UINT32_MAX)return JNI_FALSE;
-    std::lock_guard<std::mutex> lock(gMutex); Runtime* r=runtime(); if(!r)return JNI_FALSE;
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;
+    { std::lock_guard<std::mutex> runtimeLock(gMutex); r=runtime(); }
+    if(!r)return JNI_FALSE;
+    std::lock_guard<std::mutex> preprocessLock(r->preprocessMutex);
     Params p{}; p.width=w;p.height=h;p.yStride=yrs;p.yPixel=yps;p.uStride=urs;p.uPixel=ups;p.vStride=vrs;p.vPixel=vps;
     p.yOffset=0;p.uOffset=yl-yp;p.vOffset=p.uOffset+(ul-up);p.targetWidth=tw;p.targetHeight=th;p.rotation=rotation;p.pad=pad;
     letterbox(&p);
-    if(!ensureBuffer(r,&r->input,total))return JNI_FALSE;
+    if(!ensureBuffer(r,&r->input,total,0,&r->preprocessError))return JNI_FALSE;
     uint8_t* dst=static_cast<uint8_t*>(r->input.mapped);
     std::memcpy(dst,y+yp,yl-yp);std::memcpy(dst+p.uOffset,u+up,ul-up);std::memcpy(dst+p.vOffset,v+vp,vl-vp);
-    if(!dispatch(r,p,uint32_t(total),output,env))return JNI_FALSE;
+    if(!dispatch(r,p,uint32_t(total),output,env,&r->preprocessError))return JNI_FALSE;
     return JNI_TRUE;
 }
+extern "C" JNIEXPORT jobject JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAcquireUvcYuyvFrame(
+    JNIEnv* env, jobject, jobject sourceBuffer, jint sourceOffset, jint byteCount) {
+    if (!sourceBuffer || sourceOffset < 0 || byteCount <= 0 ||
+        static_cast<size_t>(byteCount) > kNativeUvcFrameMaxBytes) return nullptr;
+    auto* source = static_cast<const uint8_t*>(env->GetDirectBufferAddress(sourceBuffer));
+    const jlong capacity = env->GetDirectBufferCapacity(sourceBuffer);
+    if (!source || capacity < 0 || static_cast<jlong>(sourceOffset) > capacity ||
+        static_cast<jlong>(byteCount) > capacity - sourceOffset) return nullptr;
+
+    std::lock_guard<std::mutex> lock(gNativeUvcFramePoolMutex);
+    NativeUvcFrameSlot* selected = nullptr;
+    for (auto& slot : gNativeUvcFrameSlots) {
+        if (!slot.inUse) {
+            selected = &slot;
+            break;
+        }
+    }
+    if (!selected) return nullptr;
+
+    if (selected->capacity < static_cast<size_t>(byteCount)) {
+        std::unique_ptr<uint8_t[]> replacement(
+            new (std::nothrow) uint8_t[static_cast<size_t>(byteCount)]);
+        if (!replacement) return nullptr;
+        selected->bytes = std::move(replacement);
+        selected->capacity = static_cast<size_t>(byteCount);
+    }
+    std::memcpy(selected->bytes.get(), source + sourceOffset, static_cast<size_t>(byteCount));
+    jobject result = env->NewDirectByteBuffer(selected->bytes.get(), byteCount);
+    if (!result) return nullptr;
+    selected->inUse = true;
+    return result;
+}
+
 extern "C" JNIEXPORT jboolean JNICALL
-Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeProcessNv21(
-JNIEnv* env,jobject,jbyteArray input,jint offset,jint limit,jint stride,jint w,jint h,jint rotation,
-jfloatArray output,jint tw,jint th,jfloat pad) {
-    if(!input||!output||w<=0||h<=0||(w&1)||(h&1)||stride<w||tw<=0||th<=0||
-       (rotation!=0&&rotation!=90&&rotation!=180&&rotation!=270)||!std::isfinite(pad)||pad<0||pad>1)return JNI_FALSE;
-    jlong required=jlong(offset)+jlong(h)*stride+jlong(h/2-1)*stride+w;
-    jlong cap=env->GetArrayLength(input);
-    if(offset<0||limit<offset||limit>cap||required>limit||env->GetArrayLength(output)!=int64_t(tw)*th*3)return JNI_FALSE;
-    uint32_t bytes=limit-offset;
-    std::lock_guard<std::mutex> lock(gMutex);Runtime* r=runtime();if(!r)return JNI_FALSE;
-    Params p{};p.width=w;p.height=h;p.yStride=stride;p.yPixel=1;p.targetWidth=tw;p.targetHeight=th;
-    p.rotation=rotation;p.nv21=1;p.nv21Stride=stride;p.nv21Offset=0;p.pad=pad;letterbox(&p);
-    if(!ensureBuffer(r,&r->input,bytes))return JNI_FALSE;
-    env->GetByteArrayRegion(input,offset,bytes,reinterpret_cast<jbyte*>(r->input.mapped));
-    if(env->ExceptionCheck())return JNI_FALSE;
-    if(!dispatch(r,p,bytes,output,env))return JNI_FALSE;
-    return JNI_TRUE;
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeReleaseUvcYuyvFrame(
+    JNIEnv* env, jobject, jobject frameBuffer) {
+    if (!frameBuffer) return JNI_FALSE;
+    void* address = env->GetDirectBufferAddress(frameBuffer);
+    if (!address) return JNI_FALSE;
+    std::lock_guard<std::mutex> lock(gNativeUvcFramePoolMutex);
+    for (auto& slot : gNativeUvcFrameSlots) {
+        if (slot.inUse && slot.bytes && slot.bytes.get() == address) {
+            slot.inUse = false;
+            return JNI_TRUE;
+        }
+    }
+    return JNI_FALSE;
 }
-extern "C" JNIEXPORT jboolean JNICALL
-Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeProcessNv21Direct(
-JNIEnv* env,jobject,jobject input,jint offset,jint limit,jint stride,jint w,jint h,jint rotation,
-jfloatArray output,jint tw,jint th,jfloat pad) {
-    if(!input||!output||w<=0||h<=0||(w&1)||(h&1)||stride<w||tw<=0||th<=0||
-       (rotation!=0&&rotation!=90&&rotation!=180&&rotation!=270)||!std::isfinite(pad)||pad<0||pad>1)return JNI_FALSE;
-    auto* source=static_cast<uint8_t*>(env->GetDirectBufferAddress(input));
-    const jlong capacity=env->GetDirectBufferCapacity(input);
-    const jlong required=jlong(offset)+jlong(h)*stride+jlong(h/2-1)*stride+w;
-    if(!source||capacity<0||offset<0||limit<offset||limit>capacity||required>limit||
-       env->GetArrayLength(output)!=int64_t(tw)*th*3)return JNI_FALSE;
-    const uint32_t bytes=static_cast<uint32_t>(limit-offset);
-    std::lock_guard<std::mutex> lock(gMutex);Runtime* r=runtime();if(!r)return JNI_FALSE;
-    Params p{};p.width=w;p.height=h;p.yStride=stride;p.yPixel=1;p.targetWidth=tw;p.targetHeight=th;
-    p.rotation=rotation;p.nv21=1;p.nv21Stride=stride;p.nv21Offset=0;p.pad=pad;letterbox(&p);
-    if(!ensureBuffer(r,&r->input,bytes))return JNI_FALSE;
-    std::memcpy(r->input.mapped,source+offset,bytes);
-    if(!dispatch(r,p,bytes,output,env))return JNI_FALSE;
-    return JNI_TRUE;
-}
+
 extern "C" JNIEXPORT jint JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeProcessGmcFrameDirect(
 JNIEnv* env,jobject,jobject input,jint offset,jint limit,jint rowStride,jint width,jint height,
@@ -2459,9 +3595,14 @@ jfloatArray flow) {
     const jlong capacity=env->GetDirectBufferCapacity(input);
     const uint64_t required=uint64_t(height-1)*uint64_t(rowStride)+uint64_t(width);
     if(!source||capacity<0||limit>capacity||required>uint64_t(limit-offset)||required>UINT32_MAX)return -1;
-    std::lock_guard<std::mutex> lock(gMutex);
-    Runtime* r=runtime();
-    if(!r)return -1;
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;
+    {
+        std::lock_guard<std::mutex> runtimeLock(gMutex);
+        r=runtime();
+        if(!r||!initGmc(r))return -1;
+    }
+    std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
     int selectedCount=0;
     if(!runGmcCornerPipeline(r,source+offset,static_cast<size_t>(limit-offset),
         width,height,rowStride,1,env,&selectedCount,flow)) {
@@ -2483,9 +3624,14 @@ jfloatArray flow) {
     const jlong capacity=env->GetDirectBufferCapacity(input);
     const uint64_t required=uint64_t(height-1)*uint64_t(rowStride)+uint64_t(width-1)*2u+1u;
     if(!source||capacity<0||limit>capacity||required>uint64_t(limit-offset)||required>UINT32_MAX)return -1;
-    std::lock_guard<std::mutex> lock(gMutex);
-    Runtime* r=runtime();
-    if(!r)return -1;
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;
+    {
+        std::lock_guard<std::mutex> runtimeLock(gMutex);
+        r=runtime();
+        if(!r||!initGmc(r))return -1;
+    }
+    std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
     int selectedCount=0;
     if(!runGmcCornerPipeline(r,source+offset,static_cast<size_t>(limit-offset),
         width,height,rowStride,2,env,&selectedCount,flow)) {
@@ -2499,21 +3645,29 @@ jfloatArray flow) {
 
 extern "C" JNIEXPORT void JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeResetGmcHistory(JNIEnv*,jobject) {
-    std::lock_guard<std::mutex> lock(gMutex);
-    if(!gRuntime)return;
-    gRuntime->gmcPreviousSlot=-1;
-    gRuntime->gmcPointCounts[0]=0;
-    gRuntime->gmcPointCounts[1]=0;
-    gRuntime->gmcLevelCounts[0]=0;
-    gRuntime->gmcLevelCounts[1]=0;
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;
+    { std::lock_guard<std::mutex> runtimeLock(gMutex); r=gRuntime; }
+    if(!r)return;
+    std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
+    r->gmcPreviousSlot=-1;
+    r->gmcPointCounts[0]=0;
+    r->gmcPointCounts[1]=0;
+    r->gmcLevelCounts[0]=0;
+    r->gmcLevelCounts[1]=0;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcSortMode(JNIEnv*,jobject,jint mode) {
     if(mode<0||mode>1)return JNI_FALSE;
-    std::lock_guard<std::mutex> lock(gMutex);
-    Runtime* r=runtime();
-    if(!r||!initGmc(r))return JNI_FALSE;
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;
+    {
+        std::lock_guard<std::mutex> runtimeLock(gMutex);
+        r=runtime();
+        if(!r||!initGmc(r))return JNI_FALSE;
+    }
+    std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
     r->gmcSortMode=mode;
     r->gmcPreviousSlot=-1;
     r->gmcPointCounts[0]=r->gmcPointCounts[1]=0;
@@ -2524,9 +3678,14 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcSortMode(JNIEnv
 extern "C" JNIEXPORT jboolean JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkMode(JNIEnv*,jobject,jint mode) {
     if(mode<0||mode>1)return JNI_FALSE;
-    std::lock_guard<std::mutex> lock(gMutex);
-    Runtime* r=runtime();
-    if(!r||!initGmc(r))return JNI_FALSE;
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;
+    {
+        std::lock_guard<std::mutex> runtimeLock(gMutex);
+        r=runtime();
+        if(!r||!initGmc(r))return JNI_FALSE;
+    }
+    std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
     if(mode==1 && (!r->gmcSubgroupArithmetic || !r->gmcLkSubgroupPipeline))return JNI_FALSE;
     r->gmcLkMode=mode;
     r->gmcPreviousSlot=-1;
@@ -2538,9 +3697,14 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkMode(JNIEnv*,
 extern "C" JNIEXPORT jboolean JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkTileMode(JNIEnv*,jobject,jint mode) {
     if(mode<1||mode>3)return JNI_FALSE;
-    std::lock_guard<std::mutex> lock(gMutex);
-    Runtime* r=runtime();
-    if(!r||!initGmc(r))return JNI_FALSE;
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;
+    {
+        std::lock_guard<std::mutex> runtimeLock(gMutex);
+        r=runtime();
+        if(!r||!initGmc(r))return JNI_FALSE;
+    }
+    std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
     r->gmcLkTileMode=mode;
     r->gmcPreviousSlot=-1;
     r->gmcPointCounts[0]=r->gmcPointCounts[1]=0;
@@ -2551,9 +3715,14 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkTileMode(JNIE
 extern "C" JNIEXPORT jboolean JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkWorkgroupSize(JNIEnv*,jobject,jint size) {
     if(size!=32&&size!=64&&size!=128)return JNI_FALSE;
-    std::lock_guard<std::mutex> lock(gMutex);
-    Runtime* r=runtime();
-    if(!r||!initGmc(r))return JNI_FALSE;
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;
+    {
+        std::lock_guard<std::mutex> runtimeLock(gMutex);
+        r=runtime();
+        if(!r||!initGmc(r))return JNI_FALSE;
+    }
+    std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
     r->gmcLkWorkgroupSize=size;
     r->gmcLkMode=0;
     r->gmcPreviousSlot=-1;
@@ -2564,9 +3733,14 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkWorkgroupSize
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkVectorizedLoads(JNIEnv*,jobject,jboolean enabled) {
-    std::lock_guard<std::mutex> lock(gMutex);
-    Runtime* r=runtime();
-    if(!r||!initGmc(r))return JNI_FALSE;
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;
+    {
+        std::lock_guard<std::mutex> runtimeLock(gMutex);
+        r=runtime();
+        if(!r||!initGmc(r))return JNI_FALSE;
+    }
+    std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
     r->gmcLkVectorizedLoads=enabled?1:0;
     r->gmcPreviousSlot=-1;
     r->gmcPointCounts[0]=r->gmcPointCounts[1]=0;
@@ -2576,9 +3750,14 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkVectorizedLoa
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkEarlyExit(JNIEnv*,jobject,jboolean enabled) {
-    std::lock_guard<std::mutex> lock(gMutex);
-    Runtime* r=runtime();
-    if(!r||!initGmc(r))return JNI_FALSE;
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;
+    {
+        std::lock_guard<std::mutex> runtimeLock(gMutex);
+        r=runtime();
+        if(!r||!initGmc(r))return JNI_FALSE;
+    }
+    std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
     r->gmcLkEarlyExit=enabled?1:0;
     r->gmcLkMode=0;
     r->gmcPreviousSlot=-1;
@@ -2589,21 +3768,208 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkEarlyExit(JNI
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv* env,jobject) {
-    std::lock_guard<std::mutex> lock(gMutex);
-    const std::string timing=gRuntime?gRuntime->lastGmcGpuTimings:"gpuTimestamp=runtime-not-created";
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;
+    { std::lock_guard<std::mutex> runtimeLock(gMutex); r=gRuntime; }
+    if(!r)return env->NewStringUTF("gpuTimestamp=runtime-not-created");
+    std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
+    uint64_t gmcStart=0,gmcEnd=0,yoloStart=0,yoloEnd=0;
+    bool gmcTimestampsValid=false,yoloTimestampsValid=false;
+    std::vector<GpuIntervalRecord> intervalHistory;
+    {
+        std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
+        gmcStart=r->lastGmcGpuStartTick; gmcEnd=r->lastGmcGpuEndTick;
+        yoloStart=r->lastYoloGpuStartTick; yoloEnd=r->lastYoloGpuEndTick;
+        gmcTimestampsValid=r->lastGmcGpuTimestampsValid;
+        yoloTimestampsValid=r->lastYoloGpuTimestampsValid;
+        r->lastGmcGpuStartTick=0; r->lastGmcGpuEndTick=0;
+        r->lastYoloGpuStartTick=0; r->lastYoloGpuEndTick=0;
+        r->lastGmcGpuTimestampsValid=false; r->lastYoloGpuTimestampsValid=false;
+        intervalHistory=r->gpuIntervalHistory;
+    }
+    double gmcMs=0.0,yoloMs=0.0;
+    double gmcQueueLockWaitMs=0.0,gmcSubmitCallMs=0.0,gmcFenceWaitMs=0.0;
+    double yoloQueueLockWaitMs=0.0,yoloSubmitCallMs=0.0,yoloFenceWaitMs=0.0;
+    if(gmcTimestampsValid && r->gmcTimestampPeriodNs>0.0) {
+        uint64_t delta=gmcEnd-gmcStart;
+        if(r->gmcTimestampValidBits<64)delta&=((uint64_t(1)<<r->gmcTimestampValidBits)-1u);
+        gmcMs=double(delta)*r->gmcTimestampPeriodNs/1.0e6;
+    }
+    if(yoloTimestampsValid && r->computeTimestampPeriodNs>0.0) {
+        uint64_t delta=yoloEnd-yoloStart;
+        if(r->computeTimestampValidBits<64)delta&=((uint64_t(1)<<r->computeTimestampValidBits)-1u);
+        yoloMs=double(delta)*r->computeTimestampPeriodNs/1.0e6;
+    }
+    {
+        std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
+        gmcQueueLockWaitMs=r->lastGmcQueueLockWaitMs;
+        gmcSubmitCallMs=r->lastGmcSubmitCallMs;
+        gmcFenceWaitMs=r->lastGmcFenceWaitMs;
+        yoloQueueLockWaitMs=r->lastYoloQueueLockWaitMs;
+        yoloSubmitCallMs=r->lastYoloSubmitCallMs;
+        yoloFenceWaitMs=r->lastYoloFenceWaitMs;
+    }
+    constexpr int64_t kGpuOverlapWindowNs=5'000'000'000LL;
+    const int64_t nowNs=steadyClockNs(std::chrono::steady_clock::now());
+    std::vector<const GpuIntervalRecord*> gmcEvents,yoloEvents;
+    for(const auto& event:intervalHistory) {
+        if(event.hostCompletionNs<=0 || nowNs<event.hostCompletionNs ||
+           nowNs-event.hostCompletionNs>kGpuOverlapWindowNs) continue;
+        (event.gmc?gmcEvents:yoloEvents).push_back(&event);
+    }
+    uint64_t comparedPairs=0,overlapPairs=0,ambiguousPairs=0,mismatchedPairs=0;
+    bool overlapMeasured=false;
+    bool overlapDetected=false;
+    double overlapMs=0.0;
+    double gmcHostSubmitMs=0.0,yoloHostSubmitMs=0.0;
+    double gmcHostFenceWaitMs=0.0,yoloHostFenceWaitMs=0.0;
+    uint64_t latestGmcDispatchId=0,latestYoloDispatchId=0;
+    for(const auto* event:gmcEvents) {
+        if(event->dispatchId>latestGmcDispatchId) {
+            latestGmcDispatchId=event->dispatchId;
+            gmcHostSubmitMs=double(event->hostSubmitEndNs-event->hostSubmitStartNs)/1.0e6;
+            gmcHostFenceWaitMs=double(event->hostFenceWaitEndNs-event->hostFenceWaitStartNs)/1.0e6;
+        }
+    }
+    for(const auto* event:yoloEvents) {
+        if(event->dispatchId>latestYoloDispatchId) {
+            latestYoloDispatchId=event->dispatchId;
+            yoloHostSubmitMs=double(event->hostSubmitEndNs-event->hostSubmitStartNs)/1.0e6;
+            yoloHostFenceWaitMs=double(event->hostFenceWaitEndNs-event->hostFenceWaitStartNs)/1.0e6;
+        }
+    }
+    std::string overlapReason;
+    if(!r->crossQueueTimestampsEnabled) {
+        overlapReason="calibrated-timestamp-extension-unavailable";
+    } else if(gmcEvents.empty() || yoloEvents.empty()) {
+        overlapReason="rolling-history-missing-gmc-or-yolo-event";
+    } else {
+        for(const auto* gmcEvent:gmcEvents) {
+            for(const auto* yoloEvent:yoloEvents) {
+                if(gmcEvent->validBits==0 || gmcEvent->validBits!=yoloEvent->validBits ||
+                   std::fabs(gmcEvent->timestampPeriodNs-yoloEvent->timestampPeriodNs)>0.000001) {
+                    mismatchedPairs++;
+                    continue;
+                }
+                if(gmcEvent->validBits<64) {
+                    const uint64_t mask=(uint64_t(1)<<gmcEvent->validBits)-1u;
+                    const uint64_t gmcDurationTicks=(gmcEvent->endTick-gmcEvent->startTick)&mask;
+                    const uint64_t yoloDurationTicks=(yoloEvent->endTick-yoloEvent->startTick)&mask;
+                    const int64_t hostDeltaNs=gmcEvent->hostCompletionNs>=yoloEvent->hostCompletionNs
+                        ? gmcEvent->hostCompletionNs-yoloEvent->hostCompletionNs
+                        : yoloEvent->hostCompletionNs-gmcEvent->hostCompletionNs;
+                    const long double halfWrapNs=std::ldexp(1.0L,int(gmcEvent->validBits)-1)*
+                        static_cast<long double>(gmcEvent->timestampPeriodNs);
+                    const long double durationGuardNs=static_cast<long double>(
+                        std::max(gmcDurationTicks,yoloDurationTicks))*gmcEvent->timestampPeriodNs;
+                    if(static_cast<long double>(hostDeltaNs)+durationGuardNs>=halfWrapNs) {
+                        ambiguousPairs++;
+                        continue;
+                    }
+                }
+                uint64_t pairOverlapTicks=0;
+                if(!timestampIntervalsOverlapTicks(gmcEvent->startTick,gmcEvent->endTick,
+                        yoloEvent->startTick,yoloEvent->endTick,gmcEvent->validBits,&pairOverlapTicks)) {
+                    ambiguousPairs++;
+                    continue;
+                }
+                comparedPairs++;
+                overlapMeasured=true;
+                if(pairOverlapTicks>0) {
+                    overlapPairs++;
+                    overlapDetected=true;
+                    overlapMs+=double(pairOverlapTicks)*gmcEvent->timestampPeriodNs/1.0e6;
+                }
+            }
+        }
+        if(overlapMeasured) {
+            overlapReason="rolling-history-5s-comparable-device-timestamp-domain";
+        } else if(mismatchedPairs>0) {
+            overlapReason="queue-timestamp-domain-or-valid-bits-mismatch";
+        } else {
+            overlapReason="timestamp-interval-wrap-ambiguous";
+        }
+    }
+    std::ostringstream trace;
+    trace.setf(std::ios::fixed); trace.precision(3);
+    trace << r->lastGmcGpuTimings
+          << ";computeQueueCount=2"
+          << ";computeQueueFamily=" << r->queueFamily
+          << ";family0AvailableQueueCount=" << r->queueFamilyAvailableCount
+          << ";gmcQueueIndex=0;yoloQueueIndex=1"
+          << ";gmcYoloSeparateVkQueues=yes"
+          << ";gmcGpuIntervalMs=" << gmcMs
+          << ";yoloGpuIntervalMs=" << yoloMs
+          << ";gmcGpuHistoryEvents=" << gmcEvents.size()
+          << ";yoloGpuHistoryEvents=" << yoloEvents.size()
+          << ";gmcYoloGpuComparedPairs=" << comparedPairs
+          << ";gmcYoloGpuOverlapPairs=" << overlapPairs
+          << ";gmcYoloGpuAmbiguousPairs=" << ambiguousPairs
+          << ";gmcYoloGpuTimestampMismatchPairs=" << mismatchedPairs
+          << ";gmcLatestGpuDispatchId=" << latestGmcDispatchId
+          << ";yoloLatestGpuDispatchId=" << latestYoloDispatchId
+          << ";gmcHostSubmitMs=" << gmcHostSubmitMs
+          << ";yoloHostSubmitMs=" << yoloHostSubmitMs
+          << ";gmcHostFenceWaitMs=" << gmcHostFenceWaitMs
+          << ";yoloHostFenceWaitMs=" << yoloHostFenceWaitMs
+          << ";gmcYoloGpuOverlapWindowMs=5000"
+          << ";gmcQueueLockWaitMs=" << gmcQueueLockWaitMs
+          << ";gmcSubmitCallMs=" << gmcSubmitCallMs
+          << ";gmcFenceWaitMs=" << gmcFenceWaitMs
+          << ";yoloQueueLockWaitMs=" << yoloQueueLockWaitMs
+          << ";yoloSubmitCallMs=" << yoloSubmitCallMs
+          << ";yoloFenceWaitMs=" << yoloFenceWaitMs
+          << ";crossQueueTimestampExtension=" << r->crossQueueTimestampExtension
+          << ";crossQueueTimestampsComparable=" << (r->crossQueueTimestampsEnabled?"yes":"no")
+          << ";gmcYoloGpuOverlapMs=";
+    if(overlapMeasured) trace << overlapMs;
+    else trace << "unavailable";
+    trace << ";gmcYoloGpuOverlapDetected=" << (overlapMeasured?(overlapDetected?"yes":"no"):"unavailable")
+          << ";gmcYoloGpuOverlapMeasured=" << (overlapMeasured?"yes":"no")
+          << ";gmcYoloGpuOverlapReason=" << overlapReason;
+    const std::string timing=trace.str();
     return env->NewStringUTF(timing.c_str());
 }
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcStatus(JNIEnv* env,jobject) {
-    std::lock_guard<std::mutex> lock(gMutex);
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;
+    { std::lock_guard<std::mutex> runtimeLock(gMutex); r=gRuntime; }
+    if(!r)return env->NewStringUTF("NOT_INITIALIZED | Vulkan YUV Runtime has not been created");
+    std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
     std::string status;
-    if(!gRuntime) status="NOT_INITIALIZED | Vulkan YUV Runtime has not been created";
-    else if(!gRuntime->gmcInitAttempted) status="NOT_INITIALIZED | GMC pipelines are lazy and have not been requested";
-    else if(!gRuntime->gmcInitialized) status="FAILED | "+gRuntime->error;
-    else if(!gRuntime->error.empty()) status="FAILED | "+gRuntime->error;
-    else status="READY | Vulkan GMC half-gray + GPU NMS + "+std::string(gRuntime->gmcSortMode==0?"reference bitonic":"fused-workgroup bitonic")+" top-128 + GPU pyramidal LK "+std::string(gRuntime->gmcLkMode==1?"subgroup arithmetic reductions":"shared-tree reductions")+" with shared 22x22 current-patch tile cache | lkWorkgroup="+std::to_string(gRuntime->gmcLkWorkgroupSize)+" | tileMode="+std::to_string(gRuntime->gmcLkTileMode)+" | vectorizedLoads="+std::to_string(gRuntime->gmcLkVectorizedLoads)+" | convergenceEarlyExit="+std::to_string(gRuntime->gmcLkEarlyExit)+" | subgroupSize="+std::to_string(gRuntime->gmcSubgroupSize)+" | no intermediate readback; compact flow plus optional Test Lab iteration counters | maxCandidates=32768 | maxSelected=128";
+    if(!r->gmcInitAttempted) status="NOT_INITIALIZED | GMC pipelines are lazy and have not been requested";
+    else if(!r->gmcInitialized) status="FAILED | "+r->gmcError;
+    else if(!r->gmcError.empty()) status="FAILED | "+r->gmcError;
+    else status="READY | Vulkan GMC half-gray + GPU NMS + "+std::string(r->gmcSortMode==0?"reference bitonic":"fused-workgroup bitonic")+" top-128 + GPU pyramidal LK "+std::string(r->gmcLkMode==1?"subgroup arithmetic reductions":"shared-tree reductions")+" with shared 22x22 current-patch tile cache | lkWorkgroup="+std::to_string(r->gmcLkWorkgroupSize)+" | tileMode="+std::to_string(r->gmcLkTileMode)+" | vectorizedLoads="+std::to_string(r->gmcLkVectorizedLoads)+" | convergenceEarlyExit="+std::to_string(r->gmcLkEarlyExit)+" | subgroupSize="+std::to_string(r->gmcSubgroupSize)+" | no intermediate readback; compact flow plus optional Test Lab iteration counters | maxCandidates=32768 | maxSelected=128";
     return env->NewStringUTF(status.c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeRequestSynchronizationValidation(JNIEnv* env,jobject) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    if(gRuntime) {
+        gValidationRequested=true;
+        return env->NewStringUTF(("ALREADY_INITIALIZED | current="+gRuntime->validationStatus+"; synchronization validation requested for next runtime").c_str());
+    }
+    gValidationRequested=true;
+    return env->NewStringUTF("REQUESTED | VK_LAYER_KHRONOS_validation synchronization validation will be enabled if the Android loader exposes the layer and extensions");
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeValidationReport(JNIEnv* env,jobject) {
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;bool requested=false;
+    { std::lock_guard<std::mutex> lock(gMutex);r=gRuntime;requested=gValidationRequested; }
+    if(!r)return env->NewStringUTF(requested?"REQUESTED_PENDING | Vulkan runtime not created yet":"DISABLED | synchronization validation was not requested");
+    std::string report="status="+r->validationStatus+";errors="+std::to_string(r->validationErrorCount.load(std::memory_order_relaxed))+
+        ";warnings="+std::to_string(r->validationWarningCount.load(std::memory_order_relaxed));
+    {
+        std::lock_guard<std::mutex> lock(r->validationMutex);
+        for(const auto& message:r->validationMessages)report+=";message="+message;
+    }
+    return env->NewStringUTF(report.c_str());
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -2633,12 +3999,588 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInfo(JNIEnv* env,jobj
         }
         s=std::string("READY | ")+p.deviceName+" | Vulkan YUV compute | persistent mapped buffers | CHW FP32 readback | VK_ANDROID_external_memory_android_hardware_buffer="+(ahwbInterop?"yes":"no")+
             " | VK_EXT_external_memory_dma_buf="+(dmaBufInterop?"yes":"no")+
-            " | VK_KHR_external_memory_fd="+(externalMemoryFd?"yes":"no");
+            " | VK_KHR_external_memory_fd="+(externalMemoryFd?"yes":"no")+
+            " | validation="+r->validationStatus+" | validationErrors="+std::to_string(r->validationErrorCount.load(std::memory_order_relaxed))+
+            " | validationWarnings="+std::to_string(r->validationWarningCount.load(std::memory_order_relaxed));
     }
     return env->NewStringUTF(s.c_str());
 }
+extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAttachPresentationSurface(
+    JNIEnv* env,jobject,jobject surface,jint width,jint height) {
+    if(!surface) return env->NewStringUTF("FAIL | Android Surface is null");
+    ANativeWindow* window=ANativeWindow_fromSurface(env,surface);
+    if(!window) return env->NewStringUTF("FAIL | ANativeWindow_fromSurface returned null");
+    std::lock_guard<std::mutex> lock(gMutex);
+    Runtime* r=runtimeForInitialSurface(&window);
+    if(!r) {
+        if(window) ANativeWindow_release(window);
+        return env->NewStringUTF("FAIL | Surface-aware production Vulkan runtime initialization failed");
+    }
+    std::lock_guard<std::mutex> presentationLock(r->presentationMutex);
+    if(((window==nullptr) && r->presentationWindow && r->presentationSurface) ||
+       (window && r->presentationWindow==window && r->presentationSurface)) {
+        if(window) ANativeWindow_release(window);
+        r->presentationRequestedWidth=static_cast<uint32_t>(std::max(0,jint(width)));
+        r->presentationRequestedHeight=static_cast<uint32_t>(std::max(0,jint(height)));
+        if(!createPresentationSwapchain(r,static_cast<uint32_t>(std::max(0,jint(width))),
+                                          static_cast<uint32_t>(std::max(0,jint(height))))) {
+            const std::string report="FAIL | "+r->error;
+            return env->NewStringUTF(report.c_str());
+        }
+        const std::string report="SWAPCHAIN_READY | extent="+
+            std::to_string(r->presentationExtent.width)+"x"+
+            std::to_string(r->presentationExtent.height)+" | images="+
+            std::to_string(r->presentationImages.size())+" | format="+
+            std::to_string(static_cast<int>(r->presentationFormat))+
+            " | computeQueueFamily="+std::to_string(r->queueFamily)+
+            " | family0AvailableQueueCount="+std::to_string(r->queueFamilyAvailableCount)+
+            " | family0RequestedQueueCount="+std::to_string(r->queueCount)+
+            " | gmcQueueIndex=0 | yoloQueueIndex=1 | presentationQueueFamily="+std::to_string(r->presentationQueueFamily)+
+            " | presentationQueueIndex="+std::to_string(r->presentationQueueIndex)+
+            " | surfaceAwarePhysicalSelection="+(r->physicalDeviceSelectedWithSurface?"yes":"no")+
+            " | sameProductionVkDevice=yes | surfaceReused=yes | framePresentation=video-draw-path-ready";
+        return env->NewStringUTF(report.c_str());
+    }
+    destroyPresentation(r);
+    r->presentationWindow=window;
+    r->presentationRequestedWidth=static_cast<uint32_t>(std::max(0,jint(width)));
+    r->presentationRequestedHeight=static_cast<uint32_t>(std::max(0,jint(height)));
+    VkAndroidSurfaceCreateInfoKHR surfaceInfo{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
+    surfaceInfo.window=window;
+    VkResult vr=vkCreateAndroidSurfaceKHR(r->instance,&surfaceInfo,nullptr,&r->presentationSurface);
+    if(vr!=VK_SUCCESS) {
+        r->error=vkError("vkCreateAndroidSurfaceKHR",vr);
+        const std::string report="FAIL | "+r->error;
+        destroyPresentation(r);
+        r->error=report;
+        return env->NewStringUTF(report.c_str());
+    }
+    if(!createPresentationSwapchain(r,static_cast<uint32_t>(std::max(0,jint(width))),
+                                      static_cast<uint32_t>(std::max(0,jint(height))))) {
+        const std::string report="FAIL | "+r->error;
+        destroyPresentation(r);
+        r->error=report;
+        return env->NewStringUTF(report.c_str());
+    }
+    const std::string report="SWAPCHAIN_READY | extent="+
+        std::to_string(r->presentationExtent.width)+"x"+
+        std::to_string(r->presentationExtent.height)+" | images="+
+        std::to_string(r->presentationImages.size())+" | format="+
+        std::to_string(static_cast<int>(r->presentationFormat))+
+        " | computeQueueFamily="+std::to_string(r->queueFamily)+
+        " | family0AvailableQueueCount="+std::to_string(r->queueFamilyAvailableCount)+
+        " | family0RequestedQueueCount="+std::to_string(r->queueCount)+
+        " | gmcQueueIndex=0 | yoloQueueIndex=1 | presentationQueueFamily="+std::to_string(r->presentationQueueFamily)+
+        " | presentationQueueIndex="+std::to_string(r->presentationQueueIndex)+
+        " | surfaceAwarePhysicalSelection="+(r->physicalDeviceSelectedWithSurface?"yes":"no")+
+        " | sameProductionVkDevice=yes | framePresentation=video-draw-path-ready";
+    return env->NewStringUTF(report.c_str());
+}
+
+
+namespace {
+bool getDirectPlane(JNIEnv* env,jobject buffer,jint position,jint limit,jint rowStride,jint pixelStride,
+                    int width,int height,const uint8_t** data,size_t* byteCount,std::string* error) {
+    if(!buffer || width<=0 || height<=0 || rowStride<=0 || pixelStride<=0 ||
+       position<0 || limit<position) {
+        *error="Invalid direct-buffer plane metadata"; return false;
+    }
+    const jlong capacity=env->GetDirectBufferCapacity(buffer);
+    auto* base=static_cast<const uint8_t*>(env->GetDirectBufferAddress(buffer));
+    if(!base || capacity<0 || static_cast<jlong>(limit)>capacity) {
+        *error="Plane must be a direct ByteBuffer with a valid limit"; return false;
+    }
+    const uint64_t rowBytes=uint64_t(width-1)*uint64_t(pixelStride)+1u;
+    if(rowBytes>uint64_t(rowStride)) {
+        *error="Plane rowStride is smaller than its pixel layout"; return false;
+    }
+    const uint64_t required=uint64_t(height-1)*uint64_t(rowStride)+rowBytes;
+    const uint64_t available=uint64_t(limit-position);
+    if(required>available || required>SIZE_MAX) {
+        *error="Plane limit does not cover the requested frame"; return false;
+    }
+    *data=base+position;
+    *byteCount=static_cast<size_t>(required);
+    return true;
+}
+
+int presentationSurfaceTransformDegrees(VkSurfaceTransformFlagBitsKHR transform) {
+    switch(transform) {
+        case VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR: return 0;
+        case VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR: return 90;
+        case VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR: return 180;
+        case VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR: return 270;
+        default: return -1;
+    }
+}
+
+std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStride,int yPixel,
+                              const uint8_t* u,size_t uBytes,int uStride,int uPixel,
+                              const uint8_t* v,size_t vBytes,int vStride,int vPixel,
+                              const uint8_t* packed,size_t packedBytes,int packedStride,
+                              int width,int height,bool packedYuyv,int colorStandard,int fullRange,int rotationDegrees) {
+    // Allow full-resolution 4K/8K YUV presentation; the actual Vulkan storage-buffer limit is checked below.
+    constexpr VkDeviceSize kMaxVideoUploadBytes=64u*1024u*1024u;
+    if(!r) return "NOT_READY | Vulkan runtime is not initialized";
+    if(width<=0 || height<=0 || width>8192 || height>8192 ||
+       (colorStandard!=0 && colorStandard!=1) || (fullRange!=0 && fullRange!=1) ||
+       (rotationDegrees!=0 && rotationDegrees!=90 && rotationDegrees!=180 && rotationDegrees!=270)) {
+        return "FAIL | Invalid video dimensions or color metadata";
+    }
+    if(packedYuyv) {
+        if(!packed || (width&1) || packedStride<width*2 ||
+           uint64_t(height-1)*uint64_t(packedStride)+uint64_t(width)*2u>packedBytes) {
+            return "FAIL | Invalid packed YUYV layout";
+        }
+    } else {
+        const int chromaWidth=(width+1)/2, chromaHeight=(height+1)/2;
+        if(!y || !u || !v || yStride<=0 || yPixel<=0 || uStride<=0 || uPixel<=0 ||
+           vStride<=0 || vPixel<=0 ||
+           uint64_t(width-1)*uint64_t(yPixel)+1u>uint64_t(yStride) ||
+           uint64_t(chromaWidth-1)*uint64_t(uPixel)+1u>uint64_t(uStride) ||
+           uint64_t(chromaWidth-1)*uint64_t(vPixel)+1u>uint64_t(vStride)) {
+            return "FAIL | Invalid YUV420 plane layout";
+        }
+        const uint64_t requiredY=uint64_t(height-1)*uint64_t(yStride)+uint64_t(width-1)*uint64_t(yPixel)+1u;
+        const uint64_t requiredU=uint64_t(chromaHeight-1)*uint64_t(uStride)+uint64_t(chromaWidth-1)*uint64_t(uPixel)+1u;
+        const uint64_t requiredV=uint64_t(chromaHeight-1)*uint64_t(vStride)+uint64_t(chromaWidth-1)*uint64_t(vPixel)+1u;
+        if(requiredY>yBytes || requiredU>uBytes || requiredV>vBytes) {
+            return "FAIL | YUV420 plane data is shorter than its declared layout";
+        }
+    }
+    uint64_t yOffset=0,uOffset=0,vOffset=0,totalBytes=0;
+    if(packedYuyv) {
+        totalBytes=packedBytes;
+    } else {
+        yOffset=0;
+        uOffset=(uint64_t(yBytes)+3u)&~uint64_t(3u);
+        vOffset=(uOffset+uint64_t(uBytes)+3u)&~uint64_t(3u);
+        totalBytes=vOffset+uint64_t(vBytes);
+    }
+    if(totalBytes==0 || totalBytes>kMaxVideoUploadBytes) {
+        return "FAIL | Video upload exceeds the bounded staging capacity";
+    }
+    VkPhysicalDeviceProperties properties{};
+    vkGetPhysicalDeviceProperties(r->physical,&properties);
+    if(totalBytes>properties.limits.maxStorageBufferRange) {
+        return "FAIL | Video upload exceeds maxStorageBufferRange";
+    }
+    if(!r->presentationSwapchain || r->presentationFrames.empty() ||
+       !r->presentationImageAvailable || !r->presentationFence)
+        return "NOT_READY | Presentation swapchain/resources are not ready";
+    const int surfaceTransformDegrees=presentationSurfaceTransformDegrees(r->presentationCurrentTransform);
+    if(surfaceTransformDegrees<0)
+        return "FAIL | Unsupported Vulkan surface transform for video presentation";
+    // Swapchain preTransform is IDENTITY, so Android applies currentTransform
+    // after rendering. Source sampling and CENTER_CROP geometry therefore use
+    // source rotation only; surface rotation is not a second source rotation.
+    const int composedDisplayRotationDegrees=rotationDegrees;
+    VkResult vr=vkWaitForFences(r->device,1,&r->presentationFence,VK_TRUE,0);
+    if(vr==VK_TIMEOUT) return "DROPPED | Previous presentation submission is still in flight";
+    if(vr!=VK_SUCCESS) {
+        const std::string report="FAIL | "+vkError("vkWaitForFences(video)",vr);
+        invalidatePresentationSwapchain(r); return report;
+    }
+    const VkBuffer previousBuffer=r->presentationSource.handle;
+    if(!ensureBuffer(r,&r->presentationSource,static_cast<VkDeviceSize>(totalBytes),0))
+        return "FAIL | "+r->error;
+    if(r->presentationSource.size>properties.limits.maxStorageBufferRange) {
+        return "FAIL | Allocated video storage buffer exceeds maxStorageBufferRange";
+    }
+    if(previousBuffer!=r->presentationSource.handle) {
+        VkDescriptorBufferInfo bufferInfo{r->presentationSource.handle,0,r->presentationSource.size};
+        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        write.dstSet=r->presentationDescriptorSet; write.dstBinding=0; write.descriptorCount=1;
+        write.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; write.pBufferInfo=&bufferInfo;
+        vkUpdateDescriptorSets(r->device,1,&write,0,nullptr);
+    }
+    auto* destination=static_cast<uint8_t*>(r->presentationSource.mapped);
+    if(packedYuyv) {
+        std::memcpy(destination,packed,static_cast<size_t>(totalBytes));
+    } else {
+        std::memcpy(destination+yOffset,y,yBytes);
+        std::memcpy(destination+uOffset,u,uBytes);
+        std::memcpy(destination+vOffset,v,vBytes);
+    }
+    const size_t padded=(static_cast<size_t>(totalBytes)+3u)&~size_t(3u);
+    if(padded>static_cast<size_t>(totalBytes))
+        std::memset(destination+totalBytes,0,padded-static_cast<size_t>(totalBytes));
+    if(!flush(r,r->presentationSource)) return "FAIL | "+r->error;
+
+    uint32_t imageIndex=0;
+    vr=vkAcquireNextImageKHR(r->device,r->presentationSwapchain,0,
+        r->presentationImageAvailable,VK_NULL_HANDLE,&imageIndex);
+    if(vr==VK_NOT_READY || vr==VK_TIMEOUT) return "DROPPED | No swapchain image immediately available";
+    if(vr==VK_ERROR_OUT_OF_DATE_KHR) {
+        std::ostringstream report;
+        report << "RECREATE_REQUIRED | " << vkError("vkAcquireNextImageKHR(video)",vr)
+            << "; swapchain=" << r->presentationExtent.width << "x" << r->presentationExtent.height
+            << "; android_window=" << ANativeWindow_getWidth(r->presentationWindow) << "x"
+            << ANativeWindow_getHeight(r->presentationWindow)
+            << "; requested=" << r->presentationRequestedWidth << "x" << r->presentationRequestedHeight
+            << "; current_transform=" << static_cast<uint32_t>(r->presentationCurrentTransform);
+        invalidatePresentationSwapchain(r);
+        return report.str();
+    }
+    if(vr==VK_ERROR_SURFACE_LOST_KHR) {
+        if(recreatePresentationSurface(r))
+            return "RECREATE_REQUIRED | Android Surface was lost and has been recreated";
+        return "FAIL | Android Surface was lost; "+r->error;
+    }
+    if(vr!=VK_SUCCESS && vr!=VK_SUBOPTIMAL_KHR) {
+        const std::string report="FAIL | "+vkError("vkAcquireNextImageKHR(video)",vr);
+        invalidatePresentationSwapchain(r); return report;
+    }
+    const bool acquireSuboptimal=vr==VK_SUBOPTIMAL_KHR;
+    if(imageIndex>=r->presentationFrames.size()) {
+        invalidatePresentationSwapchain(r); return "FAIL | Acquired swapchain image index is out of range";
+    }
+    auto& frame=r->presentationFrames[imageIndex];
+    VkCommandBufferBeginInfo beginInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    beginInfo.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vr=vkResetCommandBuffer(frame.command,0);
+    if(vr==VK_SUCCESS) vr=vkBeginCommandBuffer(frame.command,&beginInfo);
+    if(vr!=VK_SUCCESS) {
+        const std::string report="FAIL | "+vkError("begin video command buffer",vr);
+        invalidatePresentationSwapchain(r); return report;
+    }
+    VkBufferMemoryBarrier sourceReady{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+    sourceReady.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT;
+    sourceReady.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
+    sourceReady.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+    sourceReady.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+    sourceReady.buffer=r->presentationSource.handle;
+    sourceReady.offset=0; sourceReady.size=r->presentationSource.size;
+    vkCmdPipelineBarrier(frame.command,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        0,0,nullptr,1,&sourceReady,0,nullptr);
+
+    VkClearValue clear{};
+    clear.color.float32[0]=0.015f; clear.color.float32[1]=0.02f;
+    clear.color.float32[2]=0.03f; clear.color.float32[3]=1.0f;
+    VkRenderPassBeginInfo renderInfo{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+    renderInfo.renderPass=r->presentationRenderPass; renderInfo.framebuffer=frame.framebuffer;
+    renderInfo.renderArea.offset={0,0}; renderInfo.renderArea.extent=r->presentationExtent;
+    renderInfo.clearValueCount=1; renderInfo.pClearValues=&clear;
+    vkCmdBeginRenderPass(frame.command,&renderInfo,VK_SUBPASS_CONTENTS_INLINE);
+    vkCmdBindPipeline(frame.command,VK_PIPELINE_BIND_POINT_GRAPHICS,r->presentationPipeline);
+    vkCmdBindDescriptorSets(frame.command,VK_PIPELINE_BIND_POINT_GRAPHICS,r->presentationPipelineLayout,
+        0,1,&r->presentationDescriptorSet,0,nullptr);
+    PresentationParams params{};
+    params.width=width; params.height=height;
+    params.yStride=yStride; params.yPixelStride=yPixel;
+    params.uStride=uStride; params.uPixelStride=uPixel;
+    params.vStride=vStride; params.vPixelStride=vPixel;
+    params.yOffset=static_cast<int32_t>(yOffset);
+    params.uOffset=static_cast<int32_t>(uOffset);
+    params.vOffset=static_cast<int32_t>(vOffset);
+    params.packedStride=packedStride; params.packedOffset=0;
+    params.packedYuyv=packedYuyv?1:0;
+    params.colorStandard=colorStandard; params.fullRange=fullRange; params.rotationDegrees=composedDisplayRotationDegrees;
+    vkCmdPushConstants(frame.command,r->presentationPipelineLayout,VK_SHADER_STAGE_FRAGMENT_BIT,
+        0,sizeof(params),&params);
+    const bool composedQuarterTurn=composedDisplayRotationDegrees==90 || composedDisplayRotationDegrees==270;
+    const float sourceWidth=static_cast<float>(composedQuarterTurn?height:width);
+    const float sourceHeight=static_cast<float>(composedQuarterTurn?width:height);
+    const float sourceAspect=sourceWidth/sourceHeight;
+    const float surfaceWidth=static_cast<float>(r->presentationExtent.width);
+    const float surfaceHeight=static_cast<float>(r->presentationExtent.height);
+    const float surfaceAspect=surfaceWidth/surfaceHeight;
+    // CENTER_CROP: preserve source aspect and fill the entire swapchain extent.
+    // The oversized viewport is clipped by the full-surface scissor, exactly like
+    // Android CENTER_CROP. The native viewport is also reported for overlay mapping.
+    const float cropScale=std::max(surfaceWidth/sourceWidth,surfaceHeight/sourceHeight);
+    const float viewportWidth=sourceWidth*cropScale;
+    const float viewportHeight=sourceHeight*cropScale;
+    const float viewportX=(surfaceWidth-viewportWidth)*0.5f;
+    const float viewportY=(surfaceHeight-viewportHeight)*0.5f;
+    const auto& viewportBounds=properties.limits.viewportBoundsRange;
+    if(viewportX<viewportBounds[0] || viewportY<viewportBounds[0] ||
+       viewportX+viewportWidth>viewportBounds[1] || viewportY+viewportHeight>viewportBounds[1]) {
+        return "FAIL | CENTER_CROP viewport exceeds Vulkan device viewport bounds";
+    }
+    VkViewport viewport{viewportX,viewportY,viewportWidth,viewportHeight,0.0f,1.0f};
+    VkRect2D scissor{{0,0},r->presentationExtent};
+    vkCmdSetViewport(frame.command,0,1,&viewport);
+    vkCmdSetScissor(frame.command,0,1,&scissor);
+    vkCmdDraw(frame.command,3,1,0,0);
+    vkCmdEndRenderPass(frame.command);
+    vr=vkEndCommandBuffer(frame.command);
+    if(vr!=VK_SUCCESS) {
+        const std::string report="FAIL | "+vkError("vkEndCommandBuffer(video)",vr);
+        invalidatePresentationSwapchain(r); return report;
+    }
+    VkPipelineStageFlags waitStage=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    submit.waitSemaphoreCount=1; submit.pWaitSemaphores=&r->presentationImageAvailable;
+    submit.pWaitDstStageMask=&waitStage; submit.commandBufferCount=1;
+    submit.pCommandBuffers=&frame.command; submit.signalSemaphoreCount=1;
+    submit.pSignalSemaphores=&frame.renderFinished;
+    VkQueue presentQueue=r->presentationQueue?r->presentationQueue:r->queue;
+    vr=vkResetFences(r->device,1,&r->presentationFence);
+    if(vr!=VK_SUCCESS) {
+        const std::string report="FAIL | "+vkError("vkResetFences(video)",vr);
+        invalidatePresentationSwapchain(r); return report;
+    }
+    {
+        std::lock_guard<std::mutex> queueLock(queueSubmitMutexFor(r,presentQueue));
+        vr=vkQueueSubmit(presentQueue,1,&submit,r->presentationFence);
+    }
+    if(vr!=VK_SUCCESS) {
+        const std::string report="FAIL | "+vkError("vkQueueSubmit(video)",vr);
+        invalidatePresentationSwapchain(r); return report;
+    }
+    VkPresentInfoKHR presentInfo{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+    presentInfo.waitSemaphoreCount=1; presentInfo.pWaitSemaphores=&frame.renderFinished;
+    presentInfo.swapchainCount=1; presentInfo.pSwapchains=&r->presentationSwapchain;
+    presentInfo.pImageIndices=&imageIndex;
+    {
+        std::lock_guard<std::mutex> queueLock(queueSubmitMutexFor(r,presentQueue));
+        vr=vkQueuePresentKHR(presentQueue,&presentInfo);
+    }
+    // VK_SUBOPTIMAL_KHR is not a failed presentation: the acquired image is valid
+    // and vkQueuePresentKHR may still display it. Do not destroy a usable swapchain
+    // on every frame merely because Android reports a non-ideal extent/transform.
+    // Only OUT_OF_DATE requires immediate swapchain recreation.
+    if(vr==VK_ERROR_OUT_OF_DATE_KHR) {
+        std::ostringstream report;
+        report << "RECREATE_REQUIRED | " << vkError("vkQueuePresentKHR(video)",vr)
+            << "; swapchain=" << r->presentationExtent.width << "x" << r->presentationExtent.height
+            << "; android_window=" << ANativeWindow_getWidth(r->presentationWindow) << "x"
+            << ANativeWindow_getHeight(r->presentationWindow)
+            << "; requested=" << r->presentationRequestedWidth << "x" << r->presentationRequestedHeight
+            << "; current_transform=" << static_cast<uint32_t>(r->presentationCurrentTransform)
+            << "; image_index=" << imageIndex;
+        invalidatePresentationSwapchain(r);
+        return report.str();
+    }
+    if(vr==VK_ERROR_SURFACE_LOST_KHR) {
+        if(recreatePresentationSurface(r))
+            return "RECREATE_REQUIRED | Android Surface was lost and has been recreated";
+        return "FAIL | Android Surface was lost; "+r->error;
+    }
+    if(vr!=VK_SUCCESS && vr!=VK_SUBOPTIMAL_KHR) {
+        const std::string report="FAIL | "+vkError("vkQueuePresentKHR(video)",vr);
+        invalidatePresentationSwapchain(r); return report;
+    }
+    const bool presentSuboptimal=(vr==VK_SUBOPTIMAL_KHR);
+    std::ostringstream presentationReport;
+    presentationReport << "PRESENTED | Vulkan source upload and fullscreen draw submitted"
+        << "; acquire_suboptimal=" << (acquireSuboptimal?"yes":"no")
+        << "; present_suboptimal=" << (presentSuboptimal?"yes":"no")
+        << "; source=" << width << "x" << height
+        << "; source_rotation=" << rotationDegrees
+        << "; shader_rotation=" << composedDisplayRotationDegrees
+        << "; surface_transform_rotation=" << surfaceTransformDegrees
+        << "; composed_display_rotation=" << composedDisplayRotationDegrees
+        << "; rotated_source=" << sourceWidth << "x" << sourceHeight
+        << "; swapchain=" << r->presentationExtent.width << "x" << r->presentationExtent.height
+        << "; viewport=" << viewportWidth << "x" << viewportHeight
+        << "; viewport_origin=" << viewport.x << "," << viewport.y
+        << "; fit=CENTER_CROP"
+        << "; source_aspect=" << sourceAspect
+        << "; surface_aspect=" << surfaceAspect
+        << "; current_transform=" << static_cast<uint32_t>(r->presentationCurrentTransform)
+        << "; swapchain_pre_transform=IDENTITY"
+        << "; android_window=" << ANativeWindow_getWidth(r->presentationWindow) << "x"
+        << ANativeWindow_getHeight(r->presentationWindow);
+    return presentationReport.str();
+}
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePresentYuv420Frame(
+    JNIEnv* env,jobject,jobject yBuffer,jint yPosition,jint yLimit,jint yStride,jint yPixel,
+    jobject uBuffer,jint uPosition,jint uLimit,jint uStride,jint uPixel,
+    jobject vBuffer,jint vPosition,jint vLimit,jint vStride,jint vPixel,
+    jint width,jint height,jint rotationDegrees,jint colorStandard,jint fullRange) {
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;
+    { std::lock_guard<std::mutex> runtimeLock(gMutex); r=gRuntime; }
+    if(!r) return env->NewStringUTF("NOT_READY | Vulkan runtime is not initialized");
+    std::lock_guard<std::mutex> presentationLock(r->presentationMutex);
+    if(width<=0 || height<=0 || width>8192 || height>8192)
+        return env->NewStringUTF("FAIL | Invalid YUV420 dimensions");
+    const int chromaWidth=(width+1)/2,chromaHeight=(height+1)/2;
+    const uint8_t *y=nullptr,*u=nullptr,*v=nullptr;
+    size_t yBytes=0,uBytes=0,vBytes=0;
+    std::string error;
+    if(!getDirectPlane(env,yBuffer,yPosition,yLimit,yStride,yPixel,width,height,&y,&yBytes,&error) ||
+       !getDirectPlane(env,uBuffer,uPosition,uLimit,uStride,uPixel,chromaWidth,chromaHeight,&u,&uBytes,&error) ||
+       !getDirectPlane(env,vBuffer,vPosition,vLimit,vStride,vPixel,chromaWidth,chromaHeight,&v,&vBytes,&error))
+        return env->NewStringUTF(("FAIL | "+error).c_str());
+    const std::string result=presentVideoFrame(r,y,yBytes,yStride,yPixel,u,uBytes,uStride,uPixel,
+        v,vBytes,vStride,vPixel,nullptr,0,0,width,height,false,colorStandard,fullRange,rotationDegrees);
+    return env->NewStringUTF(result.c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePresentYuyvFrame(
+    JNIEnv* env,jobject,jobject input,jint position,jint limit,jint rowStride,
+    jint width,jint height,jint rotationDegrees,jint colorStandard,jint fullRange) {
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;
+    { std::lock_guard<std::mutex> runtimeLock(gMutex); r=gRuntime; }
+    if(!r) return env->NewStringUTF("NOT_READY | Vulkan runtime is not initialized");
+    std::lock_guard<std::mutex> presentationLock(r->presentationMutex);
+    if(!input || position<0 || limit<position || width<=0 || width>8192 || (width&1) || height<=0 || height>8192 ||
+       rowStride<width*2) return env->NewStringUTF("FAIL | Invalid packed YUYV metadata");
+    const jlong capacity=env->GetDirectBufferCapacity(input);
+    auto* base=static_cast<const uint8_t*>(env->GetDirectBufferAddress(input));
+    if(!base || capacity<0 || static_cast<jlong>(limit)>capacity)
+        return env->NewStringUTF("FAIL | YUYV input must be a direct ByteBuffer with a valid limit");
+    const uint64_t required=uint64_t(height-1)*uint64_t(rowStride)+uint64_t(width)*2u;
+    if(required>uint64_t(limit-position) || required>SIZE_MAX)
+        return env->NewStringUTF("FAIL | YUYV input limit does not cover the frame");
+    const std::string result=presentVideoFrame(r,nullptr,0,0,0,nullptr,0,0,0,nullptr,0,0,0,
+        base+position,static_cast<size_t>(required),rowStride,width,height,true,colorStandard,fullRange,rotationDegrees);
+    return env->NewStringUTF(result.c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePresentClearFrame(JNIEnv* env,jobject) {
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;
+    { std::lock_guard<std::mutex> runtimeLock(gMutex); r=gRuntime; }
+    if(!r) return env->NewStringUTF("NOT_READY | Vulkan runtime is not initialized");
+    std::lock_guard<std::mutex> presentationLock(r->presentationMutex);
+    if(!r->presentationSwapchain || r->presentationFrames.empty() ||
+       !r->presentationImageAvailable || !r->presentationFence) {
+        return env->NewStringUTF("NOT_READY | Presentation swapchain/resources are not ready");
+    }
+    VkResult vr=vkWaitForFences(r->device,1,&r->presentationFence,VK_TRUE,0);
+    if(vr==VK_TIMEOUT) return env->NewStringUTF("DROPPED | Previous presentation submission is still in flight");
+    if(vr!=VK_SUCCESS) {
+        const std::string report="FAIL | "+vkError("vkWaitForFences(presentation)",vr);
+        invalidatePresentationSwapchain(r);
+        return env->NewStringUTF(report.c_str());
+    }
+    uint32_t imageIndex=0;
+    vr=vkAcquireNextImageKHR(r->device,r->presentationSwapchain,0,
+        r->presentationImageAvailable,VK_NULL_HANDLE,&imageIndex);
+    if(vr==VK_NOT_READY || vr==VK_TIMEOUT) return env->NewStringUTF("DROPPED | No swapchain image immediately available");
+    if(vr==VK_ERROR_OUT_OF_DATE_KHR) {
+        invalidatePresentationSwapchain(r);
+        return env->NewStringUTF("RECREATE_REQUIRED | Swapchain is out of date");
+    }
+    if(vr==VK_ERROR_SURFACE_LOST_KHR) {
+        if(recreatePresentationSurface(r))
+            return env->NewStringUTF("RECREATE_REQUIRED | Android Surface was lost and has been recreated");
+        const std::string report="FAIL | Android Surface was lost; "+r->error;
+        return env->NewStringUTF(report.c_str());
+    }
+    if(vr!=VK_SUCCESS && vr!=VK_SUBOPTIMAL_KHR) {
+        const std::string report="FAIL | "+vkError("vkAcquireNextImageKHR",vr);
+        invalidatePresentationSwapchain(r);
+        return env->NewStringUTF(report.c_str());
+    }
+    const bool acquireSuboptimal=vr==VK_SUBOPTIMAL_KHR;
+    if(imageIndex>=r->presentationFrames.size()) {
+        invalidatePresentationSwapchain(r);
+        return env->NewStringUTF("FAIL | Acquired swapchain image index is out of range");
+    }
+    auto& frame=r->presentationFrames[imageIndex];
+    VkCommandBufferBeginInfo beginInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    beginInfo.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vr=vkResetCommandBuffer(frame.command,0);
+    if(vr==VK_SUCCESS) vr=vkBeginCommandBuffer(frame.command,&beginInfo);
+    if(vr!=VK_SUCCESS) {
+        const std::string report="FAIL | "+vkError("begin presentation command buffer",vr);
+        invalidatePresentationSwapchain(r);
+        return env->NewStringUTF(report.c_str());
+    }
+    VkClearValue clear{};
+    clear.color.float32[0]=0.015f;
+    clear.color.float32[1]=0.02f;
+    clear.color.float32[2]=0.03f;
+    clear.color.float32[3]=1.0f;
+    VkRenderPassBeginInfo renderInfo{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+    renderInfo.renderPass=r->presentationRenderPass;
+    renderInfo.framebuffer=frame.framebuffer;
+    renderInfo.renderArea.offset={0,0};
+    renderInfo.renderArea.extent=r->presentationExtent;
+    renderInfo.clearValueCount=1;
+    renderInfo.pClearValues=&clear;
+    vkCmdBeginRenderPass(frame.command,&renderInfo,VK_SUBPASS_CONTENTS_INLINE);
+    vkCmdEndRenderPass(frame.command);
+    vr=vkEndCommandBuffer(frame.command);
+    if(vr!=VK_SUCCESS) {
+        const std::string report="FAIL | "+vkError("vkEndCommandBuffer(presentation)",vr);
+        invalidatePresentationSwapchain(r);
+        return env->NewStringUTF(report.c_str());
+    }
+    VkPipelineStageFlags waitStage=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    submit.waitSemaphoreCount=1;
+    submit.pWaitSemaphores=&r->presentationImageAvailable;
+    submit.pWaitDstStageMask=&waitStage;
+    submit.commandBufferCount=1;
+    submit.pCommandBuffers=&frame.command;
+    submit.signalSemaphoreCount=1;
+    submit.pSignalSemaphores=&frame.renderFinished;
+    VkQueue presentQueue=r->presentationQueue?r->presentationQueue:r->queue;
+    vr=vkResetFences(r->device,1,&r->presentationFence);
+    if(vr!=VK_SUCCESS) {
+        const std::string report="FAIL | "+vkError("vkResetFences(presentation)",vr);
+        invalidatePresentationSwapchain(r);
+        return env->NewStringUTF(report.c_str());
+    }
+    {
+        std::lock_guard<std::mutex> queueLock(queueSubmitMutexFor(r,presentQueue));
+        vr=vkQueueSubmit(presentQueue,1,&submit,r->presentationFence);
+    }
+    if(vr!=VK_SUCCESS) {
+        const std::string report="FAIL | "+vkError("vkQueueSubmit(presentation)",vr);
+        invalidatePresentationSwapchain(r);
+        return env->NewStringUTF(report.c_str());
+    }
+    VkPresentInfoKHR presentInfo{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+    presentInfo.waitSemaphoreCount=1;
+    presentInfo.pWaitSemaphores=&frame.renderFinished;
+    presentInfo.swapchainCount=1;
+    presentInfo.pSwapchains=&r->presentationSwapchain;
+    presentInfo.pImageIndices=&imageIndex;
+    {
+        std::lock_guard<std::mutex> queueLock(queueSubmitMutexFor(r,presentQueue));
+        vr=vkQueuePresentKHR(presentQueue,&presentInfo);
+    }
+    if(vr==VK_ERROR_OUT_OF_DATE_KHR) {
+        const std::string report="RECREATE_REQUIRED | "+vkError("vkQueuePresentKHR(clear)",vr)+
+            "; swapchain="+std::to_string(r->presentationExtent.width)+"x"+
+            std::to_string(r->presentationExtent.height);
+        invalidatePresentationSwapchain(r);
+        return env->NewStringUTF(report.c_str());
+    }
+    if(vr==VK_ERROR_SURFACE_LOST_KHR) {
+        if(recreatePresentationSurface(r))
+            return env->NewStringUTF("RECREATE_REQUIRED | Android Surface was lost and has been recreated");
+        const std::string report="FAIL | Android Surface was lost; "+r->error;
+        return env->NewStringUTF(report.c_str());
+    }
+    if(vr!=VK_SUCCESS && vr!=VK_SUBOPTIMAL_KHR) {
+        const std::string report="FAIL | "+vkError("vkQueuePresentKHR(clear)",vr);
+        invalidatePresentationSwapchain(r);
+        return env->NewStringUTF(report.c_str());
+    }
+    const bool presentSuboptimal=(vr==VK_SUBOPTIMAL_KHR);
+    const std::string report=std::string("PRESENTED | clear frame submitted to production Vulkan swapchain")+
+        "; acquire_suboptimal="+(acquireSuboptimal?"yes":"no")+
+        "; present_suboptimal="+(presentSuboptimal?"yes":"no");
+    return env->NewStringUTF(report.c_str());
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeDetachPresentationSurface(JNIEnv*,jobject) {
+    std::lock_guard<std::mutex> lock(gMutex);
+    if(gRuntime) {
+        std::lock_guard<std::mutex> presentationLock(gRuntime->presentationMutex);
+        destroyPresentation(gRuntime);
+    }
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeShutdown(JNIEnv*,jobject) {
+    std::unique_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
     std::lock_guard<std::mutex> lock(gMutex);
 #if DRONEGCS_HAS_LITERT_CPP
     gReducedCopySession.reset();
@@ -2712,37 +4654,6 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeManagedTensorBufferIn
 
 
 extern "C" JNIEXPORT jstring JNICALL
-Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeManagedYuv420BufferInferenceInfo(
-JNIEnv* env,jobject,jstring modelPath,jstring nativeLibraryDir,jint inputSize,jstring inputBufferTypeName,
-jobject yb,jint yp,jint yl,jint yrs,jint yps,jobject ub,jint up,jint ul,jint urs,jint ups,
-jobject vb,jint vp,jint vl,jint vrs,jint vps,jint width,jint height,jint rotation,jfloat pad){
-if(!modelPath||!nativeLibraryDir||!inputBufferTypeName||!yb||!ub||!vb)return env->NewStringUTF("FAIL | Missing model, library path, buffer type or YUV plane");
-const char* inputTypeName=env->GetStringUTFChars(inputBufferTypeName,nullptr);
-if(!inputTypeName)return env->NewStringUTF("FAIL | Unable to read managed input type");
-auto* y=static_cast<const uint8_t*>(env->GetDirectBufferAddress(yb));auto* u=static_cast<const uint8_t*>(env->GetDirectBufferAddress(ub));auto* v=static_cast<const uint8_t*>(env->GetDirectBufferAddress(vb));
-const jlong yc=env->GetDirectBufferCapacity(yb),uc=env->GetDirectBufferCapacity(ub),vc=env->GetDirectBufferCapacity(vb);
-if(!y||!u||!v||(inputSize!=960&&inputSize!=1280)||width<=0||height<=0||(rotation!=0&&rotation!=90&&rotation!=180&&rotation!=270)||!std::isfinite(pad)||pad<0||pad>1) {
-env->ReleaseStringUTFChars(inputBufferTypeName,inputTypeName);
-return env->NewStringUTF("FAIL | Invalid direct YUV420 frame or unsupported input profile");
-}
-const char* model=env->GetStringUTFChars(modelPath,nullptr);const char* libs=env->GetStringUTFChars(nativeLibraryDir,nullptr);
-if(!model||!libs){if(model)env->ReleaseStringUTFChars(modelPath,model);if(libs)env->ReleaseStringUTFChars(nativeLibraryDir,libs);env->ReleaseStringUTFChars(inputBufferTypeName,inputTypeName);return env->NewStringUTF("FAIL | Unable to read model or library path");}
-std::string diagnostic;
-#if DRONEGCS_HAS_LITERT_CPP
-TensorBufferType requestedType;
-if(!parseManagedBufferType(inputTypeName,&requestedType)) {
-    diagnostic="FAIL | Unsupported managed input type name";
-} else {
-    Yuv420Input frame{y,yp,yl,yc,yrs,yps,u,up,ul,uc,urs,ups,v,vp,vl,vc,vrs,vps,width,height,rotation,pad};
-    diagnostic=runManagedTensorBufferQualification(model,libs,inputSize,nullptr,0,&frame,0,0.0,0.0,&requestedType);
-}
-#else
-diagnostic="UNSUPPORTED | LiteRT C++ SDK was not staged for this build";
-#endif
-env->ReleaseStringUTFChars(modelPath,model);env->ReleaseStringUTFChars(nativeLibraryDir,libs);env->ReleaseStringUTFChars(inputBufferTypeName,inputTypeName);return env->NewStringUTF(diagnostic.c_str());
-}
-
-extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeManagedVulkanYuv420BufferInferenceInfo(
 JNIEnv* env,jobject,jstring modelPath,jstring nativeLibraryDir,jint inputSize,jint route,jstring inputBufferTypeName,
 jobject yb,jint yp,jint yl,jint yrs,jint yps,jobject ub,jint up,jint ul,jint urs,jint ups,
@@ -2754,7 +4665,7 @@ jobject vb,jint vp,jint vl,jint vrs,jint vps,jint width,jint height,jint rotatio
     auto* u=static_cast<const uint8_t*>(env->GetDirectBufferAddress(ub));
     auto* v=static_cast<const uint8_t*>(env->GetDirectBufferAddress(vb));
     const jlong yc=env->GetDirectBufferCapacity(yb),uc=env->GetDirectBufferCapacity(ub),vc=env->GetDirectBufferCapacity(vb);
-    if(!y||!u||!v||(inputSize!=960&&inputSize!=1280)||(route<1||route>3)||width<=0||height<=0||
+    if(!y||!u||!v||(inputSize!=960&&inputSize!=1280)||(route!=1)||width<=0||height<=0||
        (rotation!=0&&rotation!=90&&rotation!=180&&rotation!=270)||!std::isfinite(pad)||pad<0||pad>1)
        { env->ReleaseStringUTFChars(inputBufferTypeName,inputTypeName); return env->NewStringUTF("FAIL | Invalid Vulkan YUV420 input/profile/route"); }
     const char* model=env->GetStringUTFChars(modelPath,nullptr);
@@ -2773,13 +4684,16 @@ jobject vb,jint vp,jint vl,jint vrs,jint vps,jint width,jint height,jint rotatio
         std::lock_guard<std::mutex> lock(gMutex);
         Runtime* r=runtime();
         if(!r)diagnostic="FAIL | Vulkan runtime unavailable";
-        else if(!runVulkanYuv420ToTensor(r,frame,inputSize))diagnostic="FAIL | Vulkan preprocessing failed: "+r->error;
         else {
+            std::lock_guard<std::mutex> preprocessLock(r->preprocessMutex);
+            if(!runVulkanYuv420ToTensor(r,frame,inputSize))diagnostic="FAIL | Vulkan preprocessing failed: "+r->preprocessError;
+            else {
             const double preprocessMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-preprocessStart).count();
             const double preprocessCpuMs=double(currentThreadCpuNs()-cpuStart)/1e6;
             diagnostic=runManagedTensorBufferQualification(model,libs,inputSize,
-                static_cast<const float*>(r->output.mapped),size_t(3)*inputSize*inputSize,nullptr,
+                static_cast<const float*>(r->output.mapped),size_t(3)*inputSize*inputSize,
                 route,preprocessMs,preprocessCpuMs,&requestedType);
+            }
         }
     }
     }

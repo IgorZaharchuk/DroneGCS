@@ -15,10 +15,18 @@ interface VideoFrame : AutoCloseable {
     val pixelFormat: PixelFormat
     /** Monotonic capture timestamp in nanoseconds. */
     val timestampNs: Long
+    /** Monotonic sequence assigned by the shared router; 0 means not routed. */
+    val sequenceNumber: Long get() = 0L
     /** elapsedRealtimeNanos when the source delivered this frame to its analyzer; 0 when unavailable. */
     val receivedAtNs: Long get() = 0L
     /** Clockwise rotation needed to display the source frame upright. */
     val rotationDegrees: Int get() = 0
+    /** 0 = BT.601, 1 = BT.709, 2 = source standard/transfer unsupported by the SDR shader. */
+    val colorStandard: Int get() = 0
+    /** True for full-range YCbCr; false for limited range. */
+    val fullRange: Boolean get() = false
+    /** Origin of color metadata or the explicit fallback assumption. */
+    val colorMetadataSource: String get() = "fallback_bt601_limited"
     val planes: List<FramePlane>
 
     override fun close()

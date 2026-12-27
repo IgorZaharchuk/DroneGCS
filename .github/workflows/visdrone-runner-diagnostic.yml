@@ -1,11 +1,6 @@
 name: VisDrone Runner capacity diagnostic
 
 on:
-  push:
-    branches:
-      - feature/testlab-production-parity
-    paths:
-      - .github/workflows/visdrone-runner-diagnostic.yml
   workflow_dispatch:
 
 permissions:

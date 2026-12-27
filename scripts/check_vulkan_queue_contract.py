@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Guard the mandatory DroneGCS Vulkan compute-queue contract."""
+
+from pathlib import Path
+import sys
+
+SOURCE = Path("ai-preprocess/src/main/cpp/vulkan_yuv_preprocessor.cpp")
+source = SOURCE.read_text(encoding="utf-8")
+
+required = {
+    "queue family 0 is mandatory": "r->queueFamily=0;",
+    "family 0 must expose two compute queues": "q[0].queueCount<2",
+    "family 0 must support compute": "(q[0].queueFlags&VK_QUEUE_COMPUTE_BIT)==0",
+    "GMC receives queue 0": "vkGetDeviceQueue(r->device,r->queueFamily,0,&r->queue);",
+    "YOLO receives queue 1": "vkGetDeviceQueue(r->device,r->queueFamily,1,&r->preprocessQueue);",
+    "YOLO submits only to queue 1": "vkQueueSubmit(r->preprocessQueue,1,&submit,fence);",
+    "GMC submits only to queue 0": "vkQueueSubmit(r->queue,1,&submit,r->gmcFence);",
+    "GMC has a dedicated queue submit mutex": "std::mutex gmcQueueSubmitMutex;",
+    "YOLO has a dedicated queue submit mutex": "std::mutex preprocessQueueSubmitMutex;",
+    "presentation has a dedicated queue submit mutex": "std::mutex presentationQueueSubmitMutex;",
+    "submit mutex is selected by actual queue handle": "queueSubmitMutexFor(Runtime* r,VkQueue queue)",
+    "device idle waits lock all queue submit mutexes": "struct QueueSubmitLocks",
+    "GPU overlap comparability is explicitly reported": "crossQueueTimestampsComparable",
+    "GPU overlap measurement status is explicitly reported": "gmcYoloGpuOverlapMeasured",
+    "GPU overlap unavailable reason is dynamic": "overlapReason",
+    "queue lock and fence timings are reported": "yoloFenceWaitMs",
+    "distinct queue handles are checked": "r->queue==r->preprocessQueue",
+    "presentation prefers family-0 queue 2": "addPresentationCandidate(r->queueFamily,2u)",
+    "available queue count is diagnosed": "family0AvailableQueueCount",
+    "swapchain uses identity preTransform": "ci.preTransform=VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;",
+    "shader rotation uses source rotation only": "const int composedDisplayRotationDegrees=rotationDegrees;",
+    "unsupported identity preTransform fails explicitly": "Android Surface does not support identity preTransform; refusing ambiguous video orientation",
+    "viewport uses composed display rotation": "composedDisplayRotationDegrees==90 || composedDisplayRotationDegrees==270",
+    "unsupported surface transforms fail explicitly": "Unsupported Vulkan surface transform for video presentation",
+    "video uses aspect-preserving CENTER_CROP": "const float cropScale=std::max(surfaceWidth/sourceWidth,surfaceHeight/sourceHeight);",
+    "CENTER_CROP viewport is centered": "const float viewportX=(surfaceWidth-viewportWidth)*0.5f;",
+    "CENTER_CROP is clipped to the swapchain extent": "VkRect2D scissor{{0,0},r->presentationExtent};",
+    "CENTER_CROP viewport bounds are validated": "CENTER_CROP viewport exceeds Vulkan device viewport bounds",
+    "native report exposes exact viewport for overlay": '"; fit=CENTER_CROP'
+}
+
+missing = [label for label, token in required.items() if token not in source]
+forbidden = {
+    "preprocess queue must never alias GMC queue": "r->preprocessQueue=r->queue",
+    "no conditional shared-queue submit": "slot?r->preprocessQueue:r->queue",
+    "no queue-index fallback in diagnostics": 'yoloQueueIndex=" << (r->queueCount>1?1:0)',
+    "no shared-queue separation status": 'gmcYoloSeparateVkQueues=" << (r->queueCount>1?"yes":"no")',
+    "no global queue submit mutex remains": "r->queueSubmitMutex",
+}
+present = [label for label, token in forbidden.items() if token in source]
+
+if missing or present:
+    for label in missing:
+        print(f"FAIL: missing invariant: {label}", file=sys.stderr)
+    for label in present:
+        print(f"FAIL: forbidden fallback: {label}", file=sys.stderr)
+    raise SystemExit(1)
+
+print("PASS: family 0 queue 0=GMC; family 0 queue 1=YOLO; no shared compute-queue fallback")
+print("PASS: family 0 queue 2 is preferred for presentation when available")

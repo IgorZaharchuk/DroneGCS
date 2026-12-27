@@ -40,6 +40,7 @@ pub enum TrackerError {
     InvalidFrameSize,
     InvalidConfidenceThreshold,
     InvalidGmcFlow,
+    NonIncreasingSequence,
     InvalidDescriptorLength { expected: usize, actual: usize },
 }
 
@@ -49,6 +50,7 @@ impl std::fmt::Display for TrackerError {
             Self::InvalidFrameSize => write!(f, "frame width and height must be positive"),
             Self::InvalidConfidenceThreshold => write!(f, "confidence threshold must be finite and in [0, 1]"),
             Self::InvalidGmcFlow => write!(f, "GPU GMC flow could not produce a valid camera-motion transform"),
+            Self::NonIncreasingSequence => write!(f, "source frame sequence must increase strictly"),
             Self::InvalidDescriptorLength { expected, actual } => {
                 write!(f, "P3 descriptor length mismatch: expected {expected}, got {actual}")
             }
@@ -67,6 +69,7 @@ pub struct Tracker {
     inner: ultralytics_tracker::UltralyticsTracker,
     confidence_threshold: f32,
     last_pts_ns: Option<u64>,
+    last_sequence_number: Option<u64>,
     gmc: gmc::Gmc,
 }
 
@@ -78,13 +81,14 @@ impl Tracker {
         let mut inner = ultralytics_tracker::UltralyticsTracker::new();
         inner.conf = f64::from(confidence_threshold);
         inner.nms = Some((0.45, 100));
-        Ok(Self { inner, confidence_threshold, last_pts_ns: None, gmc: gmc::Gmc::default() })
+        Ok(Self { inner, confidence_threshold, last_pts_ns: None, last_sequence_number: None, gmc: gmc::Gmc::default() })
     }
 
     pub fn reset(&mut self) {
         self.inner = ultralytics_tracker::UltralyticsTracker::new();
         self.inner.conf = f64::from(self.confidence_threshold);
         self.last_pts_ns = None;
+        self.last_sequence_number = None;
         self.gmc = gmc::Gmc::default();
     }
 
@@ -99,6 +103,23 @@ impl Tracker {
         p3_descriptors: Option<&[f32]>,
         gmc_flow: &[[f32; 4]],
     ) -> Result<Vec<TrackedDetection>, TrackerError> {
+        self.update_with_sequence(0, pts_ns, frame_width, frame_height, detections, recovery_candidates, p3_descriptors, gmc_flow)
+    }
+
+    pub fn update_with_sequence(
+        &mut self,
+        sequence_number: u64,
+        pts_ns: u64,
+        frame_width: usize,
+        frame_height: usize,
+        detections: &[Detection],
+        recovery_candidates: &[Detection],
+        p3_descriptors: Option<&[f32]>,
+        gmc_flow: &[[f32; 4]],
+    ) -> Result<Vec<TrackedDetection>, TrackerError> {
+        if sequence_number > 0 && self.last_sequence_number.map_or(false, |previous| sequence_number <= previous) {
+            return Err(TrackerError::NonIncreasingSequence);
+        }
         if frame_width == 0 || frame_height == 0 {
             return Err(TrackerError::InvalidFrameSize);
         }
@@ -152,6 +173,7 @@ impl Tracker {
             None => DEFAULT_DT_SECONDS,
         };
         self.last_pts_ns = Some(pts_ns);
+        if sequence_number > 0 { self.last_sequence_number = Some(sequence_number); }
 
         let boxes: Vec<[f32; 4]> = detections.iter().map(|d| d.xyxy).collect();
         let confidence: Vec<f32> = detections.iter().map(|d| d.confidence).collect();
@@ -190,9 +212,10 @@ impl Tracker {
     }
 
     #[cfg(test)]
-    fn last_pts_ns(&self) -> Option<u64> {
-        self.last_pts_ns
-    }
+    fn last_pts_ns(&self) -> Option<u64> { self.last_pts_ns }
+
+    #[cfg(test)]
+    fn last_sequence_number(&self) -> Option<u64> { self.last_sequence_number }
 }
 
 #[cfg(test)]
@@ -282,6 +305,14 @@ mod tests {
     }
 
     #[test]
+    fn rejects_non_increasing_frame_sequence() {
+        let mut tracker = Tracker::new(0.25).unwrap();
+        assert!(tracker.update_with_sequence(9, 1_000, 640, 480, &[], &[], Some(&[]), &[]).is_ok());
+        assert_eq!(tracker.last_sequence_number(), Some(9));
+        let error = tracker.update_with_sequence(9, 2_000, 640, 480, &[], &[], Some(&[]), &[]).unwrap_err();
+        assert_eq!(error, TrackerError::NonIncreasingSequence);
+    }
+    #[test]
     fn upstream_lost_box_recovery_is_enabled_with_normal_nms_limits() {
         let tracker = Tracker::new(0.25).unwrap();
         assert_eq!(tracker.inner.nms, Some((0.45, 100)));
@@ -346,6 +377,7 @@ pub extern "system" fn Java_ru_dronegcs_ai_backend_litert_UltralyticsTrackerNati
     _class: jni::objects::JClass<'_>,
     handle: jni::sys::jlong,
     pts_ns: jni::sys::jlong,
+    sequence_number: jni::sys::jlong,
     frame_width: jni::sys::jint,
     frame_height: jni::sys::jint,
     detection_rows: jni::objects::JFloatArray<'_>,
@@ -365,7 +397,7 @@ pub extern "system" fn Java_ru_dronegcs_ai_backend_litert_UltralyticsTrackerNati
     if handle == 0 {
         return fail(&mut env, "tracker handle is closed");
     }
-    if pts_ns < 0 || frame_width <= 0 || frame_height <= 0 {
+    if pts_ns < 0 || sequence_number < 0 || frame_width <= 0 || frame_height <= 0 {
         return fail(&mut env, "invalid source timestamp or frame dimensions");
     }
 
@@ -454,7 +486,8 @@ pub extern "system" fn Java_ru_dronegcs_ai_backend_litert_UltralyticsTrackerNati
 
     let features = if raw_features.is_empty() { None } else { Some(raw_features.as_slice()) };
     let tracker = unsafe { &mut *(handle as *mut Tracker) };
-    let hits = match tracker.update(
+    let hits = match tracker.update_with_sequence(
+        sequence_number as u64,
         pts_ns as u64,
         frame_width as usize,
         frame_height as usize,
