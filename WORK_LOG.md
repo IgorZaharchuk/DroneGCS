@@ -4323,3 +4323,27 @@ Order of work:
 - Trigger commit: `c662aa39c8e9d7f6c7e3f18fd318b757b214a582`; Android CI run **#1730**, ID `52108174072`, currently in progress.
 - Immediately restored `.github/workflows/android.yml` to `workflow_dispatch` only in commit `1d68a630448b8f6a8da37c9d8702976fe2cf5ff4`; re-fetched and verified `manualOnly=true`, no push trigger.
 - #1730 is the first CI validation of the JVM-safe timing clock fix. Wait for the unit-test gate and full APK build result; no physical-device verification yet.
+
+
+
+## 2026-12-27 — Fold 7 local video replay with corrected queue timing
+
+### User-provided live snapshot and archive
+
+- Archive: `DroneGCS-TestLab-20261227-153822.zip`; device report identifies Samsung SM-F966B, Android 17/API 37, arm64-v8a. User-provided live snapshot: capture 35.6 FPS, AI 11.9 FPS, 335 submitted, 6 replaced, frame age 68.3 ms, p95 frame age 80.90 ms, 12 tracks, 91 YOLO boxes, thermal LIGHT (1), battery 34.3°C and charging.
+- MediaCodec local file replay, VIDEO_PTS, YUV_420_888, 2520×1080, crop 1024×1024 at (748,56), rotation 0. Direct plane views active for Y/U/V; exact row/pixel strides and plane limits reported. This confirms direct plane input on this replay; native staging/upload copies remain, so not end-to-end zero-copy.
+- Corrected timing in the live sample: source-ready→submit 32.26 ms; true outer preprocess queue 0.03 ms; worker→preprocess 0.01 ms; preprocess 27.99 ms; prep→inference 0.3 ms; inference 7.68 ms; decode-ready→result 68.27 ms. The old queue ambiguity is resolved: the ~32 ms is before processor submission (VIDEO_PTS pacing / source dispatch), not worker backlog.
+- Archive has 49 capture_ai_metrics samples. Across all samples, medians: source FPS 32.0, AI FPS 12.0, frame age 66.8 ms, source-ready→submit 31.9 ms, true preprocess queue 0.1 ms, preprocess 27.0 ms, GMC wall 26.08 ms, GMC GPU interval 24.19 ms, host fence wait 24.70 ms. p90 values: source FPS 34.2, AI FPS 15.0, frame age 76.1 ms, source-ready→submit 39.9 ms, preprocess queue 0.2 ms, preprocess 29.7 ms, GMC GPU interval 24.32 ms. One initial cold-start sample is an outlier (preprocess 480 ms, frame age 532 ms); excluding that sample leaves steady medians effectively unchanged (frame age 66.65 ms, preprocess 26.9 ms, GMC GPU 24.19 ms).
+- GMC valid/finite pairs stayed at 128 in the live sample; 48 nonzero pairs. Archive track history: 4,436 track rows, 42 track IDs, 327 result sequences. Persistent class flicker remains visible: e.g. pedestrian↔people and car↔van on long-lived IDs. Source class history is retained; do not relabel this as a tracker identity failure without a separate class-stability analysis.
+- LK early-exit flag is enabled, but all four levels still reported average/max 30 iterations for 128 points in the live sample. Therefore early-exit has not reduced iteration count in this observed workload. This does not by itself prove a shader correctness defect; audit convergence predicate/threshold and iteration counters before tuning.
+- Host-side GMC/YOLO workers overlap (~24.7 ms in live sample), but calibrated comparable device timestamps still report zero GPU overlap (0/1160 comparable pairs). Keep host overlap and device overlap distinct. GMC remains fence-bound on host: ~24.35 ms wait versus ~24.12 ms GPU interval. HTP path remains PASS, one copy to input, inference 7.7 ms in live snapshot; detector cadence executed 20 / skipped 29 archive samples.
+- Display: presented 741, dropped 82, failed 0 in live snapshot. Received→present-submit p50 33.14 ms, p95 42.13 ms; present call p50 1.88 ms, p95 2.23 ms. These are submit/call measurements, not physical scanout latency. Vulkan validation layer unavailable, so errors=0 is not a validation-layer pass.
+- Physical evidence now confirms the corrected timing instrumentation runs on Fold 7. CI #1730 result still needs checking separately; this archive does not establish a 30-minute stability run, leak-free repeated teardown, or scanout latency.
+
+### Interpretation / next work
+
+1. Do not optimize the outer preprocess queue: its measured wait is ~0.1 ms median.
+2. Investigate GMC/LK compute and synchronization next. First audit the exact early-exit convergence predicate and per-level stopping condition; all 4 levels still hit 30. Any algorithm change must preserve 128 finite flow pairs, track continuity, and compare p50/p95 on the same local clip.
+3. Investigate why host fence wait tracks the ~24 ms GPU interval; do not remove fence waits or change queue topology without a proven safe synchronization alternative.
+4. GPU overlap remains unobserved despite host worker overlap; do not claim concurrent GPU execution.
+5. Keep shared-tree LK, GMC 128, GPU-only/no CPU fallback, main unchanged, PR #23 Draft/unmerged, workflow manual-only, and VDS untouched.
