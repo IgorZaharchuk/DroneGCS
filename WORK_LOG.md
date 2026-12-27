@@ -4164,3 +4164,14 @@ Order of work:
 - No other source or configuration behavior was intentionally changed. The shader's exact convergence predicate was not independently audited in this change; early exit can alter per-point iteration counts and must be checked for flow/track quality.
 - **Verification pending:** inspect the resulting diff, run Android CI, then replay the same local intersection video and compare actual per-level LK iteration counts, valid/nonzero flow, track continuity, GMC p50/p95, frame age and queue waits. Do not call this harmless or a performance pass until those checks complete.
 - Status at edit time: source default changed; CI not run; APK/device verification not performed. `main` must remain unchanged, PR #23 Draft/unmerged, no VDS use.
+
+
+## One-time Android CI trigger for LK early-exit change (2026-12-27)
+
+- User explicitly requested the previously approved one-time push-trigger method to launch the Android build.
+- Temporarily added a push trigger restricted to `feature/video-file-deep-diagnostics` in `.github/workflows/android.yml`, producing trigger commit `d2de1214c8b5a24b2d6f9d42b7f6babaa250a678`.
+- GitHub Actions accepted the push event and created Android CI run **#1726**, run ID `52096913770`, initially `queued`.
+- Immediately restored `.github/workflows/android.yml` to manual-only (`workflow_dispatch`); restore commit `d0c16bfab0cf8188dd2f9c44604799df18278de7`. Verified the restored workflow contains no push trigger.
+- The one-time push trigger is therefore disabled again; no permanent automatic push builds remain.
+- Build result is pending. This run is for the branch containing the default LK early-exit change; do not report CI success until run #1726 completes. No APK installation or Fold 7 runtime verification has occurred.
+- `main` unchanged; PR #23 remains Draft/unmerged; VDS untouched.
