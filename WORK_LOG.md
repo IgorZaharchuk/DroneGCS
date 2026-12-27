@@ -3961,3 +3961,7 @@ The performance work is grouped into four stages so related subsystems can be re
 - Updated the YUV420 Vulkan staging paths to copy only the active plane extent required by `width/height/rowStride/pixelStride`, rather than the entire remaining ByteBuffer tail. The plane offsets in the packed staging buffer now use those exact extents.
 - Updated the GMC luma staging copy to use the exact last-sample extent instead of copying a full final row. This also makes the direct MediaCodec plane view safe when the decoder crop origin or row padding leaves less than `height * rowStride` bytes after the plane position.
 - These changes preserve original row/pixel strides and do not alter the YUV shader sampling coordinates. Native staging copies still exist; the optimization removes excess bytes, not the staging upload itself.
+
+
+### One-shot CI validation request
+- Armed a temporary push trigger restricted to commits that change `WORK_LOG.md` on this feature branch. This work-log update is the single trigger commit; the workflow is restored to manual-only immediately afterward.
