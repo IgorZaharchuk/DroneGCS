@@ -1965,7 +1965,6 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
                    << ";lkPoints=" << lkPointCount
                    << ";lkSkipReason=" << (runLk ? "none" : lkSkipReason)
                    << ";previousPointCount=" << (previousSlot >= 0 ? r->gmcPointCounts[previousSlot] : 0)
-                   << ";currentSelectedPoints=" << (selectedCount ? *selectedCount : 0)
                    << ";dispatches=half:1,cornerResponse:1,compact:1,sort:" << sortDispatchCount
                    << ",select:1,pyramid:" << pyramidDispatchCount
                    << ",scharr:" << scharrDispatchCount << ",lk:" << lkDispatchCount
@@ -2024,6 +2023,12 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     }
     r->gmcPreviousSlot=slot;
     if(selectedCount)*selectedCount=validFlowCount;
+    {
+        std::ostringstream flowCounts;
+        flowCounts << ";currentValidFlowPairs=" << validFlowCount
+                   << ";currentPointSlots=" << r->gmcPointCounts[slot];
+        r->lastGmcGpuTimings += flowCounts.str();
+    }
     return true;
 }
 
