@@ -4209,3 +4209,11 @@ Order of work:
 - Artifacts: `DroneGCS-Test-Lab-release` ID `17970958294`; `DroneGCS-LiteRT-QNN-release` ID `17970609773`; native compile commands ID `17970604882`. This CI run predates the subgroup diagnostics/selection commits above and does not validate them.
 - Current subgroup source changes are implemented but **not yet CI-built** and **not yet physically tested**. Next action: run Android CI for the new head; after success, install the Test Lab APK and replay the same local intersection file to collect subgroup iteration counters and comparable performance/quality metrics.
 - Keep workflow `.github/workflows/android.yml` manual-only after any approved one-shot trigger. `main` unchanged; PR #23 remains Draft/open/unmerged; GMC stays 128; no CPU fallback; VDS untouched.
+
+
+### One-time CI request for subgroup LK A/B preparation
+
+- Temporarily enabled a push trigger restricted to `feature/video-file-deep-diagnostics` for one build of the subgroup shader diagnostics and Test Lab VIDEO_PTS mode selection.
+- Trigger commit: `4f7068389b00507e9f7868da35d538190aa44a7b`; Android CI run **#1727**, ID `52099968198`.
+- Immediately restored `.github/workflows/android.yml` to `workflow_dispatch` only in commit `444f3aa049ba4dc3ce160c02b7b73069e309fecc`; re-fetched the workflow and verified no push trigger remains.
+- CI #1727 was in progress at the time of this journal update. Its result must be checked before calling the subgroup experiment buildable. The one-shot trigger is already disabled.
