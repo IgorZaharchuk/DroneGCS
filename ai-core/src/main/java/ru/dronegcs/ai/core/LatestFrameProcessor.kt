@@ -1,6 +1,7 @@
 package ru.dronegcs.ai.core
 
 import android.os.Process
+import android.os.SystemClock
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -14,6 +15,27 @@ import java.util.Locale
  * source/preprocess worker and a separate serial inference worker. At most one
  * source frame and one prepared frame wait; newer frames replace stale work.
  */
+private class ProcessorQueuedVideoFrame(
+    private val delegate: VideoFrame,
+    override val processorSubmittedNs: Long,
+) : VideoFrame {
+    @Volatile private var workerStartedNs: Long = 0L
+    override val preprocessWorkerStartedNs: Long get() = workerStartedNs
+    fun markPreprocessWorkerStarted(atNs: Long) { workerStartedNs = atNs }
+    override val width get() = delegate.width
+    override val height get() = delegate.height
+    override val pixelFormat get() = delegate.pixelFormat
+    override val timestampNs get() = delegate.timestampNs
+    override val sequenceNumber get() = delegate.sequenceNumber
+    override val receivedAtNs get() = delegate.receivedAtNs
+    override val rotationDegrees get() = delegate.rotationDegrees
+    override val colorStandard get() = delegate.colorStandard
+    override val fullRange get() = delegate.fullRange
+    override val colorMetadataSource get() = delegate.colorMetadataSource
+    override val planes get() = delegate.planes
+    override fun close() = delegate.close()
+}
+
 private class SequencedPreparedAiFrame(
     override val delegate: PreparedAiFrame,
     override val frameSequenceNumber: Long,
@@ -22,6 +44,8 @@ private class SequencedPreparedAiFrame(
     override val frameReceivedNs get() = delegate.frameReceivedNs
     override val preprocessStartedNs get() = delegate.preprocessStartedNs
     override val preprocessCompletedNs get() = delegate.preprocessCompletedNs
+    override val processorSubmittedNs get() = delegate.processorSubmittedNs
+    override val preprocessWorkerStartedNs get() = delegate.preprocessWorkerStartedNs
     override val sourceWidth get() = delegate.sourceWidth
     override val sourceHeight get() = delegate.sourceHeight
     override val sourceRotationDegrees get() = delegate.sourceRotationDegrees
@@ -88,17 +112,18 @@ class LatestFrameProcessor(
 
     /** Transfers ownership of every submitted frame to this processor. */
     fun submit(frame: VideoFrame) {
+        val queuedFrame = ProcessorQueuedVideoFrame(frame, SystemClock.elapsedRealtimeNanos())
         var toClose: VideoFrame? = null
         var scheduleClassic = false
         var schedulePreprocess = false
         synchronized(lock) {
             if (closed) {
-                toClose = frame
+                toClose = queuedFrame
             } else {
                 submittedFrames++
                 toClose = pendingFrame
                 if (toClose != null) replacedFrames++
-                pendingFrame = frame
+                pendingFrame = queuedFrame
                 if (pipelinedDetector == null) {
                     if (initialized && !workerScheduled) {
                         workerScheduled = true
@@ -251,6 +276,7 @@ class LatestFrameProcessor(
                 continue
             }
             val frame = selection.first ?: return
+            (frame as? ProcessorQueuedVideoFrame)?.markPreprocessWorkerStarted(SystemClock.elapsedRealtimeNanos())
 
             var prepared: PreparedAiFrame? = null
             val preprocessStageStartedNs = System.nanoTime()
