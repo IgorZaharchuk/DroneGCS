@@ -708,7 +708,9 @@ class VisDroneDetector(
                 val finalDelta = flow[3024 + metricIndex]
                 if (iterations.isFinite() && reason.isFinite()) {
                     val count = iterations.toInt().coerceIn(0, 30)
-                    val exitReason = reason.toInt().coerceIn(0, 5)
+                    val rawReason = reason.toInt().coerceIn(0, 5)
+                    // The native command buffer zero-fills the metrics region when LK is skipped.
+                    val exitReason = if (rawReason == 0 && count < 30) 5 else rawReason
                     iterationCounts[level]++
                     iterationSums[level] += count
                     iterationMaxima[level] = maxOf(iterationMaxima[level], count)
