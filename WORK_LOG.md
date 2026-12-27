@@ -4003,3 +4003,22 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - CI passed: not run. Physical-device verified: not applicable.
 
 - Follow-up static review: stage member names are materialized once per verification pass, avoiding repeated ZIP directory enumeration for every file in large dataset stages.
+
+
+## 2026-12-28 — BDD100K post-crop adaptive selector v2
+
+### Implemented
+- Replaced the previous static rarity ranking and class/scale-signature dHash deduplication with a deterministic lazy-greedy selector whose marginal gain is recalculated against the remaining feature deficits.
+- BDD boxes are clipped and measured after the same aspect-preserving resize and exact 1080×1080 center crop used by the training converter. Fully cropped or degenerate boxes do not contribute to selection features.
+- Selection features now include visible canonical classes, post-crop object-size bands, per-class instance-count bands, vertical object-position bands, background frames, and coarse brightness/contrast/saturation/edge bins as weak scene-diversity proxies.
+- Targets are proportional to the available feature frequency with minimum coverage floors. If a rare feature has fewer examples than its floor, all available examples in that bin are retained. The selector has no arbitrary fixed total-image quota.
+- Disabled perceptual-hash deletion. Similar-looking sequential frames are no longer discarded automatically. The report records zero auto-deleted near duplicates and reports candidate/selected per-class instance counts, feature frequencies, targets and achieved coverage.
+- Added a versioned selection cache and prepared_bdd_train_stage_v2.zip; the old BDD train stage is retired only after the new stage passes ZIP CRC and manifest checks. BDD validation remains full, VisDrone train/validation remain unchanged, and 50/50 source sampling is unchanged.
+- Updated notebook instructions and the consolidated index archive to retain the v2 selection report.
+
+### Validation status
+- Implemented: notebook changes committed on feature/colab-training-auto-recovery; main unchanged. Notebook commits: 6cae4a5, 45aedda, 4a3d1a3, 0235bbe, bcce0e2.
+- Static validation: latest notebook re-fetched from GitHub and parsed as valid nbformat 4 JSON; 20 cells and 20 unique cell IDs. Verified multiline source for modified code cells, post-crop geometry, lazy-greedy selector, rare-bin retention, disabled dHash deletion, v2 cache/stage paths, guarded retirement of the old stage, v2 report archiving, unchanged VisDrone conversion, full BDD validation and unchanged 50/50 sampling.
+- Python execution / Colab runtime: NOT tested. The selector's actual selected count, runtime, memory use, prepared-stage restore, and resulting per-source mAP must be measured in Colab. No training or quality improvement is claimed.
+- Important runtime note: the already-running Colab kernel retains its previously loaded code. These notebook changes apply only after reloading/re-executing the updated notebook. The currently running conversion/training session is not modified remotely.
+- CI passed: not run. Physical-device verified: not applicable.
