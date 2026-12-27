@@ -4041,3 +4041,19 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Diagnosed the VisDrone train stage failure after conversion reported 6,471 images and 284,867 boxes: `save_pair()` writes to `OUT/<source>/images/<split>/` and `labels/<split>/`, but `save_prepared_stage()` classified files using `p.parent.name == 'images'/'labels'`. For these files, `p.parent.name` is the split name (for example, `train`), so both lists were incorrectly empty.
 - Corrected classification to inspect `p.parent.parent.name`, matching the actual directory layout. This preserves the already converted files and allows the stage writer to validate image/label stems before creating the ZIP.
 - Notebook fix committed on `feature/colab-training-auto-recovery`; `main` unchanged. The user-reported Colab run has not yet been rerun, so archive creation, CRC verification, and cleanup remain runtime-unverified. Do not claim a prepared archive exists until Colab prints `PREPARED_STAGE_SAVED`.
+
+
+## 2026-12-28 — Harden VisDrone split conversion and stage verification
+
+### Implemented
+- Hardened the VisDrone conversion cell so a missing/empty image or annotation directory fails immediately with the exact source path instead of reaching stage archiving and failing later with a misleading missing prepared-folder error.
+- Added per-split source/output count checks: every source image must produce one prepared JPEG and one label file before the archive is written.
+- After writing a stage, the notebook now re-runs the archive verifier. The cell finishes with an explicit train+val verification summary and refuses to continue if either stage is invalid.
+- A valid existing stage is restored and re-verified without reconverting it. The train stage already created by the user's run remains reusable; the val stage is converted independently.
+- Removed saved cell outputs from the modified code cell so Colab does not display stale success/error output as if it came from the updated source.
+
+### Validation status
+- Implemented: commit 4774996 on feature/colab-training-auto-recovery; main unchanged.
+- Static validation: updated notebook was parsed as JSON before commit; the VisDrone cell now has explicit nonempty source checks, per-split output-pair checks, post-save CRC/manifest verification, and a final two-stage assertion.
+- Colab runtime: not run here. The next Colab execution must confirm VISDRONE_STAGES_VERIFIED with both values True. The previously reported train archive is preserved/reused; no claim is made that val has been generated yet.
+- CI passed: not run. Physical-device verified: not applicable.
