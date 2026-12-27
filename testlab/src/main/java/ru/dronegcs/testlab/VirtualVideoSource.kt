@@ -14,7 +14,6 @@ import ru.dronegcs.ai.core.VideoFrame
 import ru.dronegcs.ai.core.VideoColorMetadata
 import ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor
 import java.nio.ByteBuffer
-import java.util.ArrayDeque
 import java.util.concurrent.atomic.AtomicBoolean
 import android.provider.OpenableColumns
 
@@ -42,19 +41,17 @@ internal class VirtualVideoSource(
     private var firstInputPtsUs = -1L
     private var lastInputPtsUs = -1L
     private val info = MediaCodec.BufferInfo()
-    private val planePoolLock = Any()
-    private val planeBufferPool = ArrayDeque<ByteBuffer>()
-    private var pooledPlaneBytes = 0L
-    private var planeBufferAllocations = 0L
-    private var planeBufferReuses = 0L
-    private val maxPooledPlaneBytes = 32L * 1024L * 1024L
+    private val imageLeaseLock = Any()
+    private var outstandingImageLeases = 0
+    private var sourceCloseRequested = false
+    private var decoderReleased = false
     var decodedFrames: Long = 0
         private set
     var cadenceSkippedFrames: Long = 0
         private set
     var nextFrameWallNs: Long = 0
         private set
-    var conversionWallNs: Long = 0
+    var planeViewWallNs: Long = 0
         private set
     var timedFrameCount: Long = 0
         private set
@@ -153,6 +150,7 @@ internal class VirtualVideoSource(
                 }
                 outputIndex >= 0 -> {
                     var frame: VideoFrame? = null
+                    var outputBufferTransferred = false
                     try {
                         if (info.size > 0 && info.presentationTimeUs >= startPositionUs) {
                             decodedFrames++
@@ -162,7 +160,8 @@ internal class VirtualVideoSource(
                                     ?: error("MediaCodec decoder did not expose a YUV output image")
                                 val crop = image.cropRect
                                 val planeStrides = image.planes.joinToString("|") { "${it.rowStride}/${it.pixelStride}" }
-                                frame = image.use { imageToYuv420(it, info.presentationTimeUs) }
+                                frame = imageToYuv420(image, info.presentationTimeUs, outputIndex)
+                                outputBufferTransferred = true
                                 if (decodedFrames <= 3L || decodedFrames % 30L == 0L) {
                                     val planes = frame.planes
                                     val yStats = planeStats(planes[0].buffer)
@@ -179,7 +178,7 @@ internal class VirtualVideoSource(
                                             "y_direct=${planes[0].buffer.isDirect};u_direct=${planes[1].buffer.isDirect};v_direct=${planes[2].buffer.isDirect}; " +
                                             "y_capacity=${planes[0].buffer.capacity()};u_capacity=${planes[1].buffer.capacity()};v_capacity=${planes[2].buffer.capacity()}; " +
                                             "Y{$yStats};U{$uStats};V{$vStats}; " +
-                                            "yuv_copy_avg_ms=" + String.format(java.util.Locale.US, "%.3f", conversionWallNs / 1_000_000.0 / decodedFrames))
+                                            "yuv_plane_view_avg_ms=" + String.format(java.util.Locale.US, "%.3f", planeViewWallNs / 1_000_000.0 / decodedFrames))
                                 }
                                 lastOutputPtsUs = info.presentationTimeUs
                             } else {
@@ -188,8 +187,11 @@ internal class VirtualVideoSource(
                             }
                         }
                         if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outputEos = true
+                    } catch (error: Throwable) {
+                        runCatching { frame?.close() }
+                        throw error
                     } finally {
-                        decoder.releaseOutputBuffer(outputIndex, false)
+                        if (!outputBufferTransferred) decoder.releaseOutputBuffer(outputIndex, false)
                     }
                     if (frame != null) {
                         nextFrameWallNs += SystemClock.elapsedRealtimeNanos() - nextFrameStartNs
@@ -220,65 +222,127 @@ internal class VirtualVideoSource(
         }
     }
 
-    private fun imageToYuv420(image: android.media.Image, presentationTimeUs: Long): VideoFrame {
-        val copyStartedNs = SystemClock.elapsedRealtimeNanos()
-        val crop = image.cropRect
-        val frameWidth = crop.width()
-        val frameHeight = crop.height()
-        require(frameWidth > 0 && frameHeight > 0 && frameWidth % 2 == 0 && frameHeight % 2 == 0) {
-            "Decoder returned unsupported crop ${frameWidth}x${frameHeight}"
-        }
-        var y: ByteBuffer? = null
-        var u: ByteBuffer? = null
-        var v: ByteBuffer? = null
+    /**
+     * Exposes MediaCodec's direct YUV planes without copying them. The Image and its
+     * output buffer stay leased until every display/AI consumer closes the shared frame.
+     */
+    private fun imageToYuv420(
+        image: android.media.Image,
+        presentationTimeUs: Long,
+        outputIndex: Int,
+    ): VideoFrame {
+        val viewStartedNs = SystemClock.elapsedRealtimeNanos()
+        var leaseRegistered = false
+        var transferred = false
         try {
-            y = copyPlane(image.planes[0], crop.left, crop.top, frameWidth, frameHeight)
-            u = copyPlane(image.planes[1], crop.left / 2, crop.top / 2, frameWidth / 2, frameHeight / 2)
-            v = copyPlane(image.planes[2], crop.left / 2, crop.top / 2, frameWidth / 2, frameHeight / 2)
-        } catch (error: Throwable) {
-            y?.let(::releasePlaneBuffer)
-            u?.let(::releasePlaneBuffer)
-            v?.let(::releasePlaneBuffer)
-            throw error
-        }
-        val yPlane = checkNotNull(y)
-        val uPlane = checkNotNull(u)
-        val vPlane = checkNotNull(v)
-        conversionWallNs += SystemClock.elapsedRealtimeNanos() - copyStartedNs
-        val timestamp = presentationTimeUs * 1_000L
-        val dataspaceMetadata = VideoColorMetadata.fromAndroidDataSpace(
-            if (android.os.Build.VERSION.SDK_INT >= 33) image.dataSpace else 0,
-            "media_codec_dataspace_unavailable",
-        )
-        val colorMetadata = if (dataspaceMetadata.source == "media_codec_dataspace_unavailable") {
-            VideoColorMetadata.fromMediaFormat(decodedOutputFormat ?: format)
-        } else {
-            dataspaceMetadata
-        }
-        return object : VideoFrame {
-            override val width = frameWidth
-            override val height = frameHeight
-            override val pixelFormat = PixelFormat.YUV_420_888
-            override val timestampNs = timestamp
-            override val rotationDegrees = sourceRotationDegrees
-            override val colorStandard = colorMetadata.standard
-            override val fullRange = colorMetadata.fullRange
-            override val colorMetadataSource = colorMetadata.source
-            override val receivedAtNs = SystemClock.elapsedRealtimeNanos()
-            override val planes = listOf(
-                FramePlane(yPlane, frameWidth, 1),
-                FramePlane(uPlane, frameWidth / 2, 1),
-                FramePlane(vPlane, frameWidth / 2, 1),
+            val crop = image.cropRect
+            val frameWidth = crop.width()
+            val frameHeight = crop.height()
+            require(frameWidth > 0 && frameHeight > 0 && frameWidth % 2 == 0 && frameHeight % 2 == 0) {
+                "Decoder returned unsupported crop ${frameWidth}x${frameHeight}"
+            }
+            require(image.planes.size == 3) {
+                "Decoder returned ${image.planes.size} YUV_420_888 planes instead of three"
+            }
+            val yPlane = viewPlane(image.planes[0], crop.left, crop.top, frameWidth, frameHeight)
+            val uPlane = viewPlane(image.planes[1], crop.left / 2, crop.top / 2, frameWidth / 2, frameHeight / 2)
+            val vPlane = viewPlane(image.planes[2], crop.left / 2, crop.top / 2, frameWidth / 2, frameHeight / 2)
+            val timestamp = presentationTimeUs * 1_000L
+            val dataspaceMetadata = VideoColorMetadata.fromAndroidDataSpace(
+                if (android.os.Build.VERSION.SDK_INT >= 33) image.dataSpace else 0,
+                "media_codec_dataspace_unavailable",
             )
-            private val released = AtomicBoolean(false)
-            override fun close() {
-                if (released.compareAndSet(false, true)) {
-                    releasePlaneBuffer(yPlane)
-                    releasePlaneBuffer(uPlane)
-                    releasePlaneBuffer(vPlane)
+            val colorMetadata = if (dataspaceMetadata.source == "media_codec_dataspace_unavailable") {
+                VideoColorMetadata.fromMediaFormat(decodedOutputFormat ?: format)
+            } else {
+                dataspaceMetadata
+            }
+            val released = AtomicBoolean(false)
+            val frame = object : VideoFrame {
+                override val width = frameWidth
+                override val height = frameHeight
+                override val pixelFormat = PixelFormat.YUV_420_888
+                override val timestampNs = timestamp
+                override val rotationDegrees = sourceRotationDegrees
+                override val colorStandard = colorMetadata.standard
+                override val fullRange = colorMetadata.fullRange
+                override val colorMetadataSource = colorMetadata.source
+                override val receivedAtNs = SystemClock.elapsedRealtimeNanos()
+                override val planes = listOf(yPlane, uPlane, vPlane)
+
+                override fun close() {
+                    if (released.compareAndSet(false, true)) {
+                        try {
+                            image.close()
+                        } finally {
+                            try {
+                                decoder.releaseOutputBuffer(outputIndex, false)
+                            } finally {
+                                releaseImageLease()
+                            }
+                        }
+                    }
                 }
             }
+            synchronized(imageLeaseLock) {
+                check(!sourceCloseRequested && !decoderReleased) {
+                    "Video source closed while acquiring a decoded image"
+                }
+                outstandingImageLeases++
+                leaseRegistered = true
+            }
+            planeViewWallNs += SystemClock.elapsedRealtimeNanos() - viewStartedNs
+            transferred = true
+            return frame
+        } finally {
+            if (!transferred) {
+                if (leaseRegistered) releaseImageLease()
+                image.close()
+            }
         }
+    }
+
+    private fun viewPlane(
+        plane: android.media.Image.Plane,
+        cropLeft: Int,
+        cropTop: Int,
+        width: Int,
+        height: Int,
+    ): FramePlane {
+        val buffer = plane.buffer.duplicate()
+        require(buffer.isDirect) { "MediaCodec YUV plane must be a direct ByteBuffer" }
+        val start = buffer.position()
+        val pixelStride = plane.pixelStride
+        val rowStride = plane.rowStride
+        require(pixelStride > 0 && rowStride > 0) { "Invalid YUV plane strides: row=$rowStride pixel=$pixelStride" }
+        val base = start.toLong() + cropTop.toLong() * rowStride + cropLeft.toLong() * pixelStride
+        val requiredEnd = base + (height - 1L) * rowStride + (width - 1L) * pixelStride + 1L
+        require(base >= start && requiredEnd <= buffer.limit().toLong()) {
+            "YUV plane bounds exceeded: base=$base; requiredEnd=$requiredEnd; limit=${buffer.limit()}"
+        }
+        buffer.position(base.toInt())
+        return FramePlane(buffer, rowStride, pixelStride)
+    }
+
+    private fun releaseImageLease() {
+        val releaseDecoder = synchronized(imageLeaseLock) {
+            check(outstandingImageLeases > 0) { "Decoded image lease underflow" }
+            outstandingImageLeases--
+            if (sourceCloseRequested && outstandingImageLeases == 0 && !decoderReleased) {
+                decoderReleased = true
+                true
+            } else {
+                false
+            }
+        }
+        if (releaseDecoder) releaseDecoderResources(deferred = true)
+    }
+
+    private fun releaseDecoderResources(deferred: Boolean) {
+        try { decoder.stop() } catch (_: Throwable) { }
+        runCatching { decoder.release() }
+        AppFileLogger.log(appContext, "video_file_decoder_released",
+            "deferred=$deferred; decoded_frames=$decodedFrames")
     }
 
     /**
@@ -287,17 +351,19 @@ internal class VirtualVideoSource(
      */
     private fun planeStats(buffer: ByteBuffer): String {
         val b = buffer.duplicate()
+        val start = b.position()
         val limit = b.limit()
-        if (!b.isDirect || limit <= 0) return "invalid(direct=${b.isDirect},limit=$limit)"
-        val samples = minOf(2048, limit)
-        val stride = (limit / samples).coerceAtLeast(1)
+        val span = limit - start
+        if (!b.isDirect || span <= 0) return "invalid(direct=${b.isDirect},position=$start,limit=$limit)"
+        val samples = minOf(2048, span)
+        val stride = (span / samples).coerceAtLeast(1)
         var min = 255
         var max = 0
         var sum = 0L
         var sumSquares = 0L
         var hash = 0xcbf29ce484222325UL
         var count = 0
-        var index = 0
+        var index = start
         while (index < limit && count < samples) {
             val value = b.get(index).toInt() and 0xff
             min = minOf(min, value)
@@ -314,121 +380,28 @@ internal class VirtualVideoSource(
             "sd=${"%.1f".format(java.util.Locale.US, kotlin.math.sqrt(variance))},hash=${hash.toString(16)}"
     }
 
-    /**
-     * Copy one MediaCodec image plane into a tightly packed direct buffer.
-     * The decoder Image can then be released without retaining codec-owned memory.
-     */
-    private fun acquirePlaneBuffer(requiredBytes: Int): ByteBuffer {
-        require(requiredBytes > 0) { "YUV plane buffer size must be positive" }
-        val pooled = synchronized(planePoolLock) {
-            val iterator = planeBufferPool.iterator()
-            var match: ByteBuffer? = null
-            while (iterator.hasNext()) {
-                val candidate = iterator.next()
-                if (candidate.capacity() >= requiredBytes) {
-                    iterator.remove()
-                    pooledPlaneBytes -= candidate.capacity().toLong()
-                    planeBufferReuses++
-                    match = candidate
-                    break
-                }
-            }
-            match
-        }
-        if (pooled == null) synchronized(planePoolLock) { planeBufferAllocations++ }
-        return (pooled ?: ByteBuffer.allocateDirect(requiredBytes)).apply {
-            clear()
-            limit(requiredBytes)
-        }
-    }
-
-    private fun releasePlaneBuffer(buffer: ByteBuffer) {
-        buffer.clear()
-        synchronized(planePoolLock) {
-            val capacity = buffer.capacity().toLong()
-            if (pooledPlaneBytes + capacity <= maxPooledPlaneBytes) {
-                planeBufferPool.addFirst(buffer)
-                pooledPlaneBytes += capacity
-            }
-        }
-    }
-
-    /**
-     * Copies a MediaCodec image plane into a pooled direct buffer.
-     * Pixel-stride-1 rows use bulk ByteBuffer copies; interleaved chroma rows
-     * use one bulk source read followed by a small stride extraction loop.
-     * This avoids millions of absolute ByteBuffer reads and per-frame direct
-     * buffer allocation while preserving the original YUV_420_888 plane data.
-     */
-    private fun copyPlane(
-        plane: android.media.Image.Plane,
-        cropLeft: Int,
-        cropTop: Int,
-        width: Int,
-        height: Int,
-    ): ByteBuffer {
-        val source = plane.buffer.duplicate()
-        val sourceLimit = source.limit()
-        val pixelStride = plane.pixelStride
-        require(pixelStride > 0) { "Invalid YUV plane pixelStride=$pixelStride" }
-        val rowBytes = (width - 1) * pixelStride + 1
-        val base = source.position() + cropTop * plane.rowStride + cropLeft * pixelStride
-        val requiredSourceBytes = (height - 1) * plane.rowStride + rowBytes
-        require(base >= 0 && base.toLong() + requiredSourceBytes <= source.limit().toLong()) {
-            "YUV plane bounds exceeded: base=" + base + "; required=" + requiredSourceBytes + "; limit=" + source.limit()
-        }
-        val output = acquirePlaneBuffer(width * height)
-        try {
-            val scratch = if (pixelStride == 1) null else ByteArray(rowBytes)
-            for (row in 0 until height) {
-                val sourceRow = base + row * plane.rowStride
-                val targetRow = row * width
-                source.limit(sourceLimit)
-                source.position(sourceRow)
-                if (pixelStride == 1) {
-                    source.limit(sourceRow + width)
-                    output.position(targetRow)
-                    output.put(source)
-                } else {
-                    source.get(checkNotNull(scratch), 0, rowBytes)
-                    val rowData = checkNotNull(scratch)
-                    for (column in 0 until width) {
-                        output.put(targetRow + column, rowData[column * pixelStride])
-                    }
-                }
-            }
-            output.position(0)
-            output.limit(width * height)
-            return output
-        } catch (error: Throwable) {
-            releasePlaneBuffer(output)
-            throw error
-        }
-    }
-
     fun resetTimingStats() {
         nextFrameWallNs = 0
-        conversionWallNs = 0
+        planeViewWallNs = 0
         timedFrameCount = 0
     }
 
     fun timingSummary(): String {
         val frames = timedFrameCount.coerceAtLeast(1L)
         val nextFrameMs = nextFrameWallNs / 1_000_000.0 / frames
-        val conversionMs = conversionWallNs / 1_000_000.0 / frames
-        val decodeWaitMs = (nextFrameMs - conversionMs).coerceAtLeast(0.0)
-        val poolStats = synchronized(planePoolLock) {
-            Triple(planeBufferAllocations, planeBufferReuses, pooledPlaneBytes)
-        }
+        val planeViewMs = planeViewWallNs / 1_000_000.0 / frames
+        val decodeWaitMs = (nextFrameMs - planeViewMs).coerceAtLeast(0.0)
         fun fmt(value: Double) = "%.2f".format(java.util.Locale.US, value)
         return "sourceNextFrameMsAvg=${fmt(nextFrameMs)};" +
-            "yuvPlaneCopyMsAvg=${fmt(conversionMs)};format=YUV_420_888;" +
-            "sourceDecodeWaitMsAvg=${fmt(decodeWaitMs)};" +
-            "sourceTimingFrames=$timedFrameCount;planePoolAllocations=${poolStats.first};" +
-            "planePoolReuses=${poolStats.second};planePoolBytes=${poolStats.third}"
+            "yuvPlaneCopyMsAvg=0.00;yuvPlaneViewMsAvg=${fmt(planeViewMs)};" +
+            "yuvPlaneSource=mediacodec-direct-image;format=YUV_420_888;" +
+            "sourceDecodeWaitMsAvg=${fmt(decodeWaitMs)};sourceTimingFrames=$timedFrameCount"
     }
 
     private fun restartAtBeginning() {
+        while (synchronized(imageLeaseLock) { outstandingImageLeases > 0 }) {
+            Thread.sleep(1)
+        }
         decoder.stop()
         decoder.release()
         extractor.seekTo(startPositionUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
@@ -439,13 +412,21 @@ internal class VirtualVideoSource(
     }
 
     override fun close() {
-        try { decoder.stop() } catch (_: Throwable) { }
-        decoder.release()
-        extractor.release()
+        val outstanding = synchronized(imageLeaseLock) {
+            if (sourceCloseRequested) return
+            sourceCloseRequested = true
+            val count = outstandingImageLeases
+            if (count == 0 && !decoderReleased) decoderReleased = true
+            count
+        }
+        runCatching { extractor.release() }
+        val deferred = outstanding > 0
+        if (!deferred) releaseDecoderResources(deferred = false)
         AppFileLogger.log(appContext, "video_file_source_closed",
             "decoded_frames=$decodedFrames; input_samples=$inputSampleCount; compressed_input_bytes=$compressedInputBytes; " +
                 "first_input_pts_us=$firstInputPtsUs; last_input_pts_us=$lastInputPtsUs; " +
                 "last_output_pts_us=$lastOutputPtsUs; output_eos=$outputEos; input_eos=$inputEos; " +
+                "outstanding_image_leases=$outstanding; decoder_release_deferred=$deferred; " +
                 "source=${sourceUri.lastPathSegment ?: "selected-video"}; " + timingSummary())
     }
 
