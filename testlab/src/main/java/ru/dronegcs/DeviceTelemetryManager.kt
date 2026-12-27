@@ -201,6 +201,8 @@ object DeviceTelemetryManager {
         }.entries.joinToString("|") { "${it.key}=${clean(it.value)}" }
         result += "cpu_policy_limits=${cpuPolicies.ifBlank { "unavailable" }}"
         result += "cpu_loadavg=${data["proc_loadavg"]?.let(::clean) ?: "unavailable"}"
+        result += "system_uptime=${data["proc_uptime"]?.let(::clean) ?: "unavailable"}"
+        result += "cpu_schedstat=${data["proc_schedstat"]?.let(::clean) ?: "unavailable"}"
         result += "cpu_pressure=${data["proc_pressure_cpu"]?.let(::clean) ?: "unavailable"}"
         result += "memory_pressure=${data["proc_pressure_memory"]?.let(::clean) ?: "unavailable"}"
         result += "io_pressure=${data["proc_pressure_io"]?.let(::clean) ?: "unavailable"}"
