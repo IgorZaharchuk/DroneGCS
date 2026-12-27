@@ -3900,3 +3900,19 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - CI / Colab training: not run. Auto-batch memory fit, measured epoch speed, Drive upload reliability, and resume behavior require a live T4 Colab run.
 - Physical-device verified: not applicable.
 
+
+
+## Colab AUTO GPU with CPU checkpoint fallback (2026-12-28)
+
+### Implemented
+- Added `DEVICE_MODE='AUTO'`: use CUDA when available; if a Colab session reconnects without CUDA, resume the latest Drive checkpoint on CPU.
+- CPU recovery uses batch 2, AMP disabled, and zero DataLoader workers. The unchanged 1088×1088 input, full VisDrone + BDD100K data, 50/50 sampling, five classes and 80-epoch target are preserved. Ultralytics gradient accumulation is relied on to keep the nominal effective batch near its configured target; the actual batch/device remain visible in run args.
+- Added a `DeviceAwareTrainer` for the pinned Ultralytics 8.4.90 API so AMP is explicitly disabled on CPU resume; the pinned trainer source confirms `device`, `batch` and `workers` can be overridden when resuming.
+- Guarded CUDA-only memory telemetry so CPU mode does not call CUDA memory APIs.
+- A forcibly terminated Colab runtime cannot migrate an active optimizer/model process to CPU in-place. The fallback takes effect after reconnect: rerun setup/preparation and the training cell, which resumes from the latest Drive checkpoint (periodic checkpoint interval remains about 120 seconds).
+
+### Validation status
+- Implemented: committed on `feature/colab-training-auto-recovery`; `main` unchanged.
+- Static validation: notebook JSON and cell structure checked after update; source-level checks cover AUTO device selection, CPU resume overrides, AMP disablement and CUDA telemetry guards.
+- CI / Colab execution: not run. The first live Colab test must verify CPU fresh-start, GPU-to-CPU checkpoint resume, optimizer/scaler restoration and Drive checkpoint publication. Do not treat fallback as runtime-verified until that test passes.
+- Physical-device verified: not applicable.
