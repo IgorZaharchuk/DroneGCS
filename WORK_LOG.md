@@ -4378,3 +4378,34 @@ Order of work:
 - CI: no new CI run required for a documentation-only audit entry; latest known successful build remains CI #1730 for the JVM-safe timing instrumentation.
 - Fold 7: latest supplied replay remains the only physical evidence; no new run performed in this audit.
 - `main` unchanged; PR #23 remains Draft/open/unmerged; workflow remains manual-only; GMC 128; Vulkan GPU-only/no CPU fallback; VDS untouched.
+
+
+## 2026-12-27 — Fold 7 replay and LK exit-reason instrumentation
+
+### User-provided replay snapshot
+
+- Latest Test Lab snapshot: local video file / MediaCodec YUV_420_888 / VIDEO_PTS, 2520x1080, crop 1024x1024 at (748,56), rotation 0. Direct Y/U/V plane views active; positions 0/0/0, strides 2560/1, 2560/2, 2560/2. Vulkan display 803 presented / 80 dropped / 0 failed in the first snapshot; later native snapshot 788 / 77 / 0. present_suboptimal=yes, acquire_suboptimal=no; treat as a suboptimal presentation status, not a failed frame or scanout proof.
+- Capture 44.0 FPS, AI 12.3 FPS, submitted 345, replaced 4; current frame age 55.7 ms, rolling p95FrameAge 83.13 ms, decode-ready→result 55.7 ms. Source-ready→submit 7.0 ms; actual preprocess queue 0.02 ms; worker dispatch 0.01 ms; preprocess 28.15 ms; prep→inference wait 12.64 ms; inference 7.86 ms. Do not mix the prep→inference wait with the outer preprocess queue.
+- GMC 128 native returned/valid/finite pairs, 65 nonzero. GMC wall 26.70 ms, GPU interval 24.253 ms, LK 15.495 ms; host fence wait 26.079 ms. HTP inference 7.9 ms. 9 tracks / 80 YOLO boxes. Thermal NONE, battery 29.2 C, discharging.
+- Host GMC/YOLO workers overlap 26.699 ms, but calibrated comparable device timestamps still report 0 GPU overlap (0/1848 pairs). Two queue handles in the same queue family do not prove concurrent GPU execution.
+- LK iteration metrics again show 128 samples and avg=max=30 at all four levels with convergenceEarlyExit=1. This is a separate live snapshot, not an archive-backed distribution. Current frame age is lower than the prior replay, but GMC GPU/LK times are effectively unchanged; do not call this an LK/GMC optimization pass.
+
+### Implemented diagnostic-only extension (algorithm unchanged)
+
+- Extended the existing 3,600-float GMC diagnostics region while preserving the first 2,000-float flow ABI and existing iteration-counter offsets:
+  - 0..1999: unchanged 128 x 5 flow rows;
+  - 2000..2511: existing per-point/per-level iteration counts;
+  - 2512..3023: new per-point/per-level exit reason;
+  - 3024..3535: new final LK update magnitude in that pyramid level's pixel units.
+- Exit reasons: 0=30-iteration cap, 1=small-delta convergence, 2=near-opposite-step oscillation, 3=outside-window stop, 4=low-texture/invalid normal matrix, 5=not-run or invalid point. The shader records the final update magnitude or -1 when no update was performed.
+- The native command buffer already zero-fills the full 1,600-float diagnostics region when beginning a GMC dispatch. Kotlin parsing maps zero iterations + zero reason to not-run (LK skipped), preventing a skipped dispatch from being mislabeled as 30-iteration-cap exits. Metrics are copied back in the existing diagnostics readback; no extra GPU dispatch or readback was introduced.
+- VisDroneDetector now emits per-level counts for each exit reason and final-delta p50/p90/max alongside existing iteration samples/average/max. This is diagnostic instrumentation only: no EPS/predicate changes, no queue or fence changes, no subgroup mode, no point-count or tracker changes.
+- Source commits: shader exit reason/final delta e6e6ae8, initialize all point metric slots c6d89dd, Kotlin reason/delta summaries 28191b4, skip-LK classification 886eabc (plus formatting cleanup ee0ed1e).
+
+### Validation / next action
+
+- Current implementation is on feature/video-file-deep-diagnostics; CI has not yet been run for these shader/Kotlin changes. Build validation must include glslc shader compilation and Android Kotlin/native APK build. Then replay the same local clip and verify reason counts sum to 128 per level when LK executes, final-delta distributions are finite/nonnegative for updated points, and skip/invalid cases are reported separately.
+- Preserve GMC 128, shared-tree 128-lane pipeline, EPS=0.01, early-exit enabled, 30-iteration cap, Vulkan GPU-only/no CPU fallback. Do not tune EPS until the new per-level exit distribution and final-delta quantiles are available.
+- Keep main unchanged, PR #23 Draft/unmerged, workflow manual-only outside a one-time CI trigger, and VDS untouched.
+
+
