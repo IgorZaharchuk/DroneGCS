@@ -4035,3 +4035,9 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Found and repaired the same malformed line-array encoding in the cleanup code cell. Audited all 20 cells: no remaining multi-element source arrays with missing line separators.
 - Re-fetched the committed notebook and verified valid JSON, 20 cells, and the VisDrone function/statement boundaries (`VIS_NAMES`, `VIS_MAP`, `find_vis`, `convert_vis`) are on separate lines.
 - This is a notebook serialization/static check only. No Colab Python execution or training was run; user must reload the updated notebook and rerun the corrected cell.
+
+
+## 2026-12-28 — Fix prepared-stage pair counting for nested split directories
+- Diagnosed the VisDrone train stage failure after conversion reported 6,471 images and 284,867 boxes: `save_pair()` writes to `OUT/<source>/images/<split>/` and `labels/<split>/`, but `save_prepared_stage()` classified files using `p.parent.name == 'images'/'labels'`. For these files, `p.parent.name` is the split name (for example, `train`), so both lists were incorrectly empty.
+- Corrected classification to inspect `p.parent.parent.name`, matching the actual directory layout. This preserves the already converted files and allows the stage writer to validate image/label stems before creating the ZIP.
+- Notebook fix committed on `feature/colab-training-auto-recovery`; `main` unchanged. The user-reported Colab run has not yet been rerun, so archive creation, CRC verification, and cleanup remain runtime-unverified. Do not claim a prepared archive exists until Colab prints `PREPARED_STAGE_SAVED`.
