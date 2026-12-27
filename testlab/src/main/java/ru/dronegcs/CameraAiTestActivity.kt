@@ -79,8 +79,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private val videoPlaybackStarted = AtomicBoolean(false)
     private val fileSourceExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val cvCadence = AdaptiveCvCadenceController()
-    @Volatile private var diagnosticPresentEnabled = true
-    @Volatile private var diagnosticCadenceLabel = "adaptive"
     private val displayAbSkippedFrames = java.util.concurrent.atomic.AtomicLong(0L)
     private lateinit var statusView: TextView
     private lateinit var sourceStatusView: TextView
@@ -323,62 +321,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             addView(panelHeader)
             val diagnosticsContent = LinearLayout(this@CameraAiTestActivity).apply {
                 orientation = LinearLayout.VERTICAL
-                val gmcTestStatusView = TextView(this@CameraAiTestActivity).apply {
-                    text = "GMC A/B: same source/resolution, 128 LK points, 300+ lkExecuted=yes samples per condition. Run GPU steady-state test in Test Lab for each condition."
-                    setTextColor(Color.WHITE)
-                    textSize = 10f
-                    typeface = Typeface.MONOSPACE
-                    setPadding(12, 5, 12, 5)
-                }
-                val gmcTestControls = LinearLayout(this@CameraAiTestActivity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    val presentButton = Button(this@CameraAiTestActivity).apply {
-                        text = "Present: ON"
-                        textSize = 10f
-                        setOnClickListener {
-                            diagnosticPresentEnabled = !diagnosticPresentEnabled
-                            text = if (diagnosticPresentEnabled) "Present: ON" else "Present: OFF"
-                            presentationLatency = PresentationLatencyWindow()
-                            displayPresentedFrames.set(0L)
-                            displayDroppedFrames.set(0L)
-                            displayFailedFrames.set(0L)
-                            displayAbSkippedFrames.set(0L)
-                            AppFileLogger.log(this@CameraAiTestActivity, "gmc_ab_condition",
-                                "present=${if (diagnosticPresentEnabled) "on" else "off"};cadence=$diagnosticCadenceLabel;action=reset_condition_counters")
-                            gmcTestStatusView.text = "A/B condition: Present=${if (diagnosticPresentEnabled) "ON" else "OFF"}; cadence=$diagnosticCadenceLabel. Allow steady state, then capture 300+ valid LK samples."
-                        }
-                    }
-                    val cadenceButton = Button(this@CameraAiTestActivity).apply {
-                        text = "Cadence: adaptive"
-                        textSize = 10f
-                        setOnClickListener {
-                            diagnosticCadenceLabel = when (diagnosticCadenceLabel) {
-                                "adaptive" -> "20/10Hz"
-                                "20/10Hz" -> "15/5Hz"
-                                else -> "adaptive"
-                            }
-                            when (diagnosticCadenceLabel) {
-                                "20/10Hz" -> cvCadence.setDiagnosticCadence(20, 10)
-                                "15/5Hz" -> cvCadence.setDiagnosticCadence(15, 5)
-                                else -> cvCadence.setDiagnosticCadence(null, null)
-                            }
-                            text = "Cadence: $diagnosticCadenceLabel"
-                            presentationLatency = PresentationLatencyWindow()
-                            displayPresentedFrames.set(0L)
-                            displayDroppedFrames.set(0L)
-                            displayFailedFrames.set(0L)
-                            displayAbSkippedFrames.set(0L)
-                            AppFileLogger.log(this@CameraAiTestActivity, "gmc_ab_condition",
-                                "present=${if (diagnosticPresentEnabled) "on" else "off"};cadence=$diagnosticCadenceLabel;action=reset_cadence")
-                            gmcTestStatusView.text = "A/B condition: Present=${if (diagnosticPresentEnabled) "ON" else "OFF"}; cadence=$diagnosticCadenceLabel. Allow steady state, then capture 300+ valid LK samples."
-                        }
-                    }
-                    addView(presentButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                    addView(cadenceButton, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                }
-                addView(gmcTestStatusView)
-                addView(gmcTestControls)
                 addView(statusView)
                 addView(sourceStatusView)
             }
@@ -571,9 +513,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                         "frame=${frame.width}x${frame.height}; metadata_source=${frame.colorMetadataSource}; " +
                                         "policy=BT709_for_HD_BT601_for_SD; ai_metadata_unchanged", "WARN")
                             }
-                            val report = if (!diagnosticPresentEnabled) {
-                                "SKIPPED_AB_PRESENT_OFF"
-                            } else when (frame.pixelFormat) {
+                            val report = when (frame.pixelFormat) {
                                 PixelFormat.YUV_420_888 -> if (planes.size == 3) {
                                     val y = planes[0]
                                     val u = planes[1]
@@ -597,9 +537,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                             }
                             val presentCompletedNs = SystemClock.elapsedRealtimeNanos()
                             when {
-                                report.startsWith("SKIPPED_AB_PRESENT_OFF") -> {
-                                    displayAbSkippedFrames.incrementAndGet()
-                                }
+
                                 report.startsWith("PRESENTED") -> {
                                     displayPresentedFrames.incrementAndGet()
                                     presentationLatency.record(
@@ -735,10 +673,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             append("\nFrame: ").append(frame.width).append('×').append(frame.height)
             append(" · source rotation=").append(frame.rotationDegrees).append("°")
             append(" · presentation rotation=").append(rotation).append("°")
-            append("\nA/B condition: Present=").append(if (diagnosticPresentEnabled) "ON" else "OFF")
-            append(" · cadence=").append(diagnosticCadenceLabel)
             append("\nPresented=").append(displayPresentedFrames.get())
-            append(" · A/B skipped=").append(displayAbSkippedFrames.get())
             append(" · dropped=").append(displayDroppedFrames.get())
             append(" · failed=").append(displayFailedFrames.get())
             append("\nNative: ").append(nativeReport)
