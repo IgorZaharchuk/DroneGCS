@@ -3965,3 +3965,143 @@ The performance work is grouped into four stages so related subsystems can be re
 
 ### One-shot CI validation request
 - Armed a temporary push trigger restricted to commits that change `WORK_LOG.md` on this feature branch. This work-log update is the single trigger commit; the workflow is restored to manual-only immediately afterward.
+
+
+# DroneGCS speed optimization — durable decision register and handoff (2026-12-27)
+
+> This section is the cross-session source of truth for the performance program. Keep it current after every material discussion, decision, source change, CI result, log analysis or device test. Do not record a proposal as implemented, a CI build as a device test, or a supplied log as proof of a code change. Preserve rejected approaches and reasons so they are not proposed again as if new.
+
+## Program goal and non-negotiable constraints
+
+- Optimize the complete video-to-result path, not a single isolated FPS number: capture/decode, frame ownership, preprocessing, GMC, detector/HTP, tracking, result mapping and presentation.
+- Separate measurement/diagnostics from performance behavior changes. Establish comparable baselines before changing an algorithm or scheduler.
+- GMC is Vulkan-GPU-only. No CPU GMC fallback is permitted. If the required Vulkan path or dispatch is unavailable, report an explicit failure; never silently switch to CPU.
+- Keep GMC at 128 selected point slots for the current performance work. Do not revert to 400. Preserve the existing VisDrone W8A8 + HTP/FastRPC detector contract unless a separately measured experiment is explicitly approved.
+- Do not change Vulkan queue topology, LK algorithm flags, FastRPC path, UVC path, model, crop, or cadence as an incidental part of another optimization. Each variable needs an isolated, comparable experiment.
+- Do not claim a regression fixed from logs alone. Distinguish host-task overlap from actual GPU execution overlap; different worker threads/queues do not prove GPU parallelism.
+- Keep the user's existing Test Lab controls/UI constraints: the temporary Present ON/OFF and cadence-cycle buttons were explicitly removed on 2026-12-27. Do not reintroduce them. Diagnostic metrics may remain; any future A/B mechanism must not restore those removed controls without a new explicit request.
+- RootCore is optional read-only telemetry. If a device metric cannot be read, report it as unavailable; do not fabricate or infer it.
+- Video-file intersection replay is the controlled performance source for this program. Do not conflate it with UVC or flight validation.
+- Target operating session remains approximately 30 minutes; stability validation should run 30 minutes, with 35–40 minutes of practical headroom where possible.
+
+## Baselines and observed regression history
+
+### Earlier live USB baseline (2026-12-22)
+- A live USB log confirmed the Vulkan preprocessing → HTP → YOLO → tracker path at approximately 25.7 capture FPS, CPU 18.5%, HTP approximately 20.44 ms, and 400 GMC pairs at that time.
+- That log did not prove that each GMC stage (pyramid, Scharr, corner response, sorting, LK) was actually dispatched on GPU. Stage-specific dispatch/timestamp evidence was subsequently required.
+- The old 400-pair measurement is historical only; the active GMC target is now 128.
+
+### GMC/LK performance regression (2026-12-26)
+- A supplied performance log showed GMC wall approximately 25.54 ms, GMC GPU interval 22.718 ms, LK GPU 15.523 ms, host fence wait 25.171 ms, preprocess queue wait 20.15 ms, 128 points, 960×540 analysis grid, two compute queues, zero measured GMC/YOLO GPU overlap, thermal state NONE.
+- The regression comparison discussed was LK approximately 15.5 ms versus a prior approximately 5.6 ms observation. This is an observed difference, not a proven cause.
+- Candidate explanations discussed with external reviewers included presentation/compute contention, GPU DVFS, dispatch geometry/pipeline configuration, a possible second Vulkan device, and buffer memory types. These remained hypotheses pending controlled A/B evidence.
+- The discussed performance targets were GMC p50 approximately 9–11 ms, p95 ≤12 ms, LK approximately 5–7 ms, while retaining 128/128 valid flow pairs and GPU-only GMC. These are targets, not achieved results.
+- An initial experiment proposal was Present ON/OFF × YOLO GPU ON/OFF with at least 300 steady-state samples per condition, comparing GMC p50/p95, LK/stage timestamps, fence waits, GPU overlap, GPU clocks/utilization, dispatch X/Y/Z, pipeline/local size, memory type/flags and frame age. Do not treat this proposal as evidence that the experiment was run.
+- A later Test Lab diagnostic matrix was Present ON/OFF × fixed cadence 20/10 Hz and 15/5 Hz (tracker/detector), with the same source/resolution/128 points, warmup and at least 300 samples with `lkExecuted=yes` per condition; GPU telemetry was to be captured separately for 30 one-second samples per condition.
+- The Present/cadence diagnostic buttons and cycling controls were subsequently removed on the user's explicit direction (commit `68f46812d97cdc51f5b8b9a8e1882eae13be9302`, 2026-12-27). Do not put them back. The earlier A/B matrix remains historical experimental guidance only, not current UI requirements.
+
+### Current user-supplied video-file result (2026-12-27)
+- Capture 31.6 FPS; AI 10.5 FPS; AI submitted 223, replaced 3; frame age 48.3 ms; video queue 48.0 ms; decode→result 48.3 ms.
+- Source is a local video file decoded by MediaCodec as YUV_420_888, 2520×1080, VIDEO_PTS. It is not a camera sensor/flight result; Camera2 sensor metadata is not applicable.
+- Vulkan display reported 548 presented / 31 dropped / 0 failed in one panel and 542 / 31 / 0 in the lower-level status snapshot. Treat the two counters as snapshots taken at different moments, not contradictory final totals.
+- Presentation received→present-submit latency: p50 16.84 ms, p95 30.79 ms; present call p50 0.71 ms, p95 1.78 ms. This is submit-path latency, not physical scanout latency.
+- Current frame's GMC worker wall 26.703 ms; native GMC GPU interval 24.352 ms; LK GPU timestamp 15.694 ms; submit→fence wait 26.208 ms; GMC host submit 0.056 ms. GMC point slots 128, valid flow pairs 128, non-zero pairs 45; all four LK pyramid levels averaged/maxed at 30 iterations. Early exit is disabled; LK mode is the non-subgroup path. GMC/YOLO measured GPU overlap is 0.000 ms over 1,180 compared pairs; separate host workers do not create GPU overlap.
+- Detector was intentionally skipped by cadence for this frame; detector interval 200 ms, tracker interval 66.67 ms, 80 detector runs, 139 skips, 2 forced runs in the reported window. YOLO/HTP did not execute for this sample (inference timing 0.33 ms is not a detector run).
+- This log makes GMC/LK and presentation path the immediate cost centres; it does not support blaming HTP for this frame.
+
+## Four-stage optimization program and current state
+
+### Stage 1 — measurement integrity, ownership and video input path
+
+**Purpose:** make measurements trustworthy, prove GPU work and remove avoidable per-frame data movement without changing GMC math.
+
+Completed or implemented on `feature/video-file-deep-diagnostics`:
+- Deep diagnostics now expose GMC/YOLO worker submission/start/end, executor queue wait, host overlap and signed start skew; LK iteration counts per level; Rust RANSAC/tracker timings; GMC GPU stage timestamps; queue lock, submit and fence waits; calibrated cross-queue GPU overlap where comparable timestamps are available; presentation submit timing; and RootCore telemetry snapshots.
+- Corrected the misleading stale `currentSelectedPoints` diagnostic. Current fields are `currentValidFlowPairs` (valid LK flow pairs, not newly selected detector points) and `currentPointSlots` (allocated GMC point slots). Do not reinterpret valid flow count as fresh selection count.
+- Source audit confirmed GMC and YOLO ordinary submit paths use separate per-queue host mutexes. The all-queue lock is used in swapchain invalidation/destruction/recreation paths with device-idle synchronization, not the ordinary per-frame submit path. No mutex redesign was justified by that audit.
+- Runtime requested `VK_LAYER_KHRONOS_validation` only if installed; the device reported `REQUESTED_UNAVAILABLE`. Therefore `errors=0` is not a successful synchronization-validation run.
+- The standalone `VulkanComputeBackend` smoke implementation exists, but its use in the live file-video path was not established. Do not remove it without a confirmed call site.
+- RootCore telemetry is read-only and sampled periodically (five-second sampler); unavailable fields remain unavailable.
+- The MediaCodec file adapter was changed from copying/deinterleaving Y/U/V into pooled direct buffers to direct views of the decoder's YUV_420_888 planes. The MediaCodec Image and output buffer are retained until shared display and AI frame leases close; decoder teardown is deferred while leases remain. Loop restart waits for outstanding image leases.
+- Native Vulkan YUV and GMC luma staging now copy the exact active byte extent computed from plane dimensions and row/pixel strides rather than the entire remaining ByteBuffer tail. This removes excess bytes, not the native staging memcpy or GPU upload.
+- Plane order, crop origin, row/pixel strides, source PTS, color metadata, and the 128-point GMC configuration are preserved.
+- The current video-file log before this direct-plane change had a reported adapter copy baseline around 14.57 ms. Re-measure after build/device replay; do not assume the optimization saved exactly that amount end-to-end.
+
+**Stage 1 acceptance still outstanding:**
+- CI/build must pass for the direct Image lease and native extent changes.
+- On Fold 7, replay the identical intersection file and confirm stable decoder cadence, unchanged image/color/crop/rotation, no image-lease leak, no decoder starvation, no frame ownership race, and no display/AI corruption.
+- Compare adapter plane-view time, native upload time if instrumented, capture FPS, AI FPS, frame age p50/p95, presentation drops and CPU/GPU/thermal metrics to the prior baseline.
+- Physical device verification is not complete. CI run #1725 was in progress at the last check; do not call it passed until the final conclusion is read.
+
+### Stage 2 — compute pipeline and GPU scheduling
+
+**Goal:** reduce the dominant GMC/LK GPU interval and eliminate avoidable serialized waits while preserving exact frame association.
+
+Order of work:
+1. First establish whether presentation competes with GMC compute and whether GPU DVFS/frequency explains the LK regression. Use controlled identical-file runs and comparable thermal starting state. The old diagnostic Present/cadence buttons are removed; do not restore them. Any measurement mechanism must respect that UI decision.
+2. Verify actual GPU overlap with calibrated device timestamps. Host worker overlap, separate Vulkan queues, separate submit calls, or close dispatch IDs are not proof of overlapping GPU execution.
+3. Investigate why every LK level reaches 30 iterations. Evaluate early-exit as an isolated experiment with accuracy/flow-validity and motion-estimation comparisons. Current `convergenceEarlyExit=0`; do not enable by assumption.
+4. Evaluate subgroup LK reduction separately from early-exit. Current mode is non-subgroup (`gmcLkMode=0`); subgroup pipeline is selected only when mode 1 is explicitly enabled and device support is valid. Compare p50/p95 GPU time and flow quality, not just shader microbenchmarks.
+5. Only after independent measurements, evaluate previous-pyramid packing, shared tile/cache layout and vectorized loads. Current diagnostics show tile mode 3, shared 22×22 current-patch tile cache, vectorized loads off, four pyramid/Scharr levels. Avoid combining changes in one experiment.
+6. Revisit detector/GMC decoupling only with explicit sequence/PTS association and bounded queues. The desired architecture is GMC/tracker updates independent of detector cadence, with detector results joined to the correct frame/track state; do not use a stale result on a newer frame without an explicit age/sequence policy.
+7. Do not change queue topology or remove fence waits merely because they are large: fence wait may represent actual GPU execution time. Measure GPU timestamps and host wait separately.
+
+**Stage 2 acceptance:** stable 128/128 valid flow pairs (or a documented quality trade-off explicitly approved), no CPU GMC, no timestamp/sequence mismatch, lower measured GMC/LK p50 and p95 under identical load, no regression in motion estimation/tracking, and repeatable results over at least 300 steady-state LK-executed samples per condition.
+
+### Stage 3 — video input, preprocessing and presentation
+
+**Goal:** reduce data movement and display cost while preserving exact visual and coordinate semantics.
+
+- Direct MediaCodec plane views and exact native active extents are the first Stage 3-related optimization, implemented during the Stage 1 video-input work because ownership/diagnostic prerequisites were available.
+- Continue separating adapter copy, native staging memcpy, GPU upload/compute and presentation call timings. Never label the whole path zero-copy while a native staging copy remains.
+- Evaluate sampled-image/hardware filtering or a more efficient presentation sampling path only after the direct-plane change is validated.
+- Inspect swapchain buffering, present mode and frame pacing with the distinction between received→present-submit, present-call duration and actual display/scanout latency. Current logs do not measure physical scanout.
+- Preserve crop, aspect, rotation and surface transform. Current test reports source rotation 0°, target/surface rotation 90°, surface transform 90°, composed display rotation 0°, CENTER_CROP. Any optimization must preserve the final composition.
+- Keep source PTS distinct from elapsed-realtime receive timestamps. Do not subtract timestamps from different clock domains without calibrated mapping.
+- Avoid changing the file preview/overlay geometry as part of this speed stage unless a separate correctness issue is explicitly brought into scope.
+
+**Stage 3 acceptance:** same pixels/geometry/color and frame ordering, fewer CPU copy bytes and/or lower measured GPU/presentation cost, no increased dropped frames or frame age, and stable 30-minute playback.
+
+### Stage 4 — tracking, cadence and end-to-end stability
+
+**Goal:** optimize work frequency and validate the full flight-relevant video-to-track loop without weakening pilot/flight-controller safety.
+
+- The accepted high-level policy is video capture/display at the source's available cadence, GMC + tracker initially around 15–20 updates/s, detector around 5–10 detections/s, with adaptive re-detection driven by track quality/continuity. The exact runtime values are configurable/validated by logs; do not assume a target equals measured achieved rate.
+- The current reported adaptive runtime is tracker interval 66.67 ms (~15 Hz) and detector interval 200 ms (5 Hz). In the supplied window: 80 detector runs, 139 cadence skips, 2 forced runs; current frame's detector was skipped because the track was stable. This is a useful baseline, not a final acceptance result.
+- Preserve the rule that detector skips do not stop tracker updates. Re-detection should be forced when track quality/continuity requires it; record why each detector decision was made.
+- Investigate cadence quantization only if timestamp evidence confirms it. Do not add a cadence adjustment UI; the removed frequency controls must stay removed.
+- Validate GMC point reselection, track continuity and class flicker/transitions. Preserve original VisDrone subclass/history metadata while using canonical NMS/association groupings.
+- End-to-end replay must use the same local intersection file, source dimensions, crop, model, thermal start and runtime configuration. Report p50/p95 frame age and queue waits, not only mean FPS.
+- Run a separate 30-minute continuous stability test (35–40 minutes of practical time budget): no memory growth/leaks, decoder starvation, stuck queues, unbounded backlog, frame-age drift, thermal throttling or cadence collapse. Record CPU/GPU/HTP temperature/frequency and battery changes.
+
+## Diagnostic interpretation rules
+
+- `gmcWorkerWallMs` is host wall duration for the GMC task; `gmcGpuIntervalMs` is the measured GPU interval; `gmcHostFenceWaitMs` is host waiting on the fence. They are related but not interchangeable.
+- `gmcYoloHostOverlapMs` describes host worker overlap; `gmcYoloGpuOverlapMs` describes actual GPU interval overlap when calibrated timestamps are comparable. The supplied sample had host workers on separate threads but GPU overlap 0.000 ms.
+- `inferenceMs` / `htpWallMs` must be interpreted together with `detectorExecuted` and `yoloWorker`. A cadence-skipped frame is not a detector performance sample.
+- `currentValidFlowPairs` counts valid LK output pairs; `currentPointSlots` counts allocated point slots. Neither field by itself reports newly selected points.
+- `received→present submit` is not physical scanout latency. `VIDEO_PTS` is media time, not sensor time.
+- A zero error count with Vulkan validation layer unavailable is not a clean validation pass.
+- A CI artifact proves that a source revision built in CI; it does not prove APK installation, Fold 7 runtime behavior, or physical flight safety.
+
+## Decision and handoff ledger
+
+- 2026-12-22: GMC must be Vulkan GPU-only; CPU fallback forbidden. Require evidence that pyramid, Scharr, corner response, sorting and LK actually dispatch on GPU, with per-stage dispatch/timing logs. Remove redundant microbenchmarks; retain meaningful GMC camera-motion and VisDrone video tests.
+- 2026-12-26: do not tune LK/points/queues/FastRPC/UVC or roll back based on the 15.5 ms LK observation alone. Treat Present contention/DVFS/dispatch/memory configuration as hypotheses until controlled measurements exist.
+- 2026-12-26: add diagnostic Present/cadence A/B and RootCore GPU steady-state telemetry to investigate the regression; the telemetry test captures data and is not itself a GMC performance PASS.
+- 2026-12-27: explicitly remove temporary Present ON/OFF and cadence cycling buttons. Keep them removed.
+- 2026-12-27: Stage 1 audit found separate ordinary GMC/YOLO queue mutexes; do not make an unsubstantiated queue-lock optimization.
+- 2026-12-27: correct the stale GMC counter; use `currentValidFlowPairs` and `currentPointSlots` with their precise meanings.
+- 2026-12-27: direct MediaCodec YUV plane views are approved for the file-video path, with shared Image/output-buffer lifetime retained through AI and display consumers. Native staging copies remain and must be measured honestly.
+- 2026-12-27: keep GMC at 128 points, no CPU fallback, no VDS operations, no main-branch change, and PR #23 Draft/unmerged.
+
+## Current exact handoff state (2026-12-27)
+
+- Active branch: `feature/video-file-deep-diagnostics`.
+- PR #23 remains Draft/open and unmerged; `main` is unchanged.
+- The direct MediaCodec YUV plane lease change and native active-plane extent changes are committed on the feature branch. Work-log documentation is being expanded here to preserve all stages and decisions.
+- Android CI run #1725 (run ID `52093642255`, head `e18271c48c0f38cfa29c55970c4f65add9d9f327`) was observed in progress; at the last poll it was running AI core, preprocessing and YOLO unit tests. Verify its final status before relying on it.
+- No Fold 7 runtime verification has been performed for the direct-plane change. No speedup is claimed.
+- Workflow push trigger has been restored to manual-only after the one-shot run request.
+- VDS was not used.
+- Next work: obtain CI #1725 final result; if green, install/run the Test Lab build on Fold 7 and replay the identical intersection file; inspect Image lease lifecycle and compare source FPS, AI FPS, frame-age p50/p95, GMC wall/GPU/LK/fence, native copy/upload and presentation metrics. Only after that proceed to isolated Stage 2 experiments; do not silently skip ahead or mix stages.
