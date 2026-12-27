@@ -13,6 +13,10 @@ interface PreparedAiFrame : AutoCloseable {
     val preprocessStartedNs: Long get() = 0L
     /** Completion of preprocessing, in elapsedRealtimeNanos clock domain. */
     val preprocessCompletedNs: Long get() = 0L
+    /** Processor acceptance timestamp, separate from source decode/analyzer delivery. */
+    val processorSubmittedNs: Long get() = 0L
+    /** Time the bounded preprocess worker selected this frame. */
+    val preprocessWorkerStartedNs: Long get() = 0L
     val sourceWidth: Int
     val sourceHeight: Int
     val sourceRotationDegrees: Int
