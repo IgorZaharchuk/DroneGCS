@@ -201,7 +201,7 @@ struct Runtime {
     int gmcLkTileMode=3; // production: same-origin reuse + incremental one-pixel shift
     int gmcLkWorkgroupSize=128;
     int gmcLkVectorizedLoads=0;
-    int gmcLkEarlyExit=0; // production: full 30-iteration LK
+    int gmcLkEarlyExit=1; // production: convergence early-exit enabled; 30 iterations remain the hard cap
     uint32_t gmcSubgroupSize=0;
     bool gmcSubgroupArithmetic=false;
     bool gmcInitialized=false,gmcInitAttempted=false;
