@@ -17,7 +17,7 @@ interface VideoFrame : AutoCloseable {
     val timestampNs: Long
     /** Monotonic sequence assigned by the shared router; 0 means not routed. */
     val sequenceNumber: Long get() = 0L
-    /** elapsedRealtimeNanos when the source delivered this frame to its analyzer; 0 when unavailable. */
+    /** elapsedRealtimeNanos when the source made this frame available; file playback records decode-ready before PTS pacing. */
     val receivedAtNs: Long get() = 0L
     /** elapsedRealtimeNanos when the frame was accepted by LatestFrameProcessor; 0 when unavailable. */
     val processorSubmittedNs: Long get() = 0L
