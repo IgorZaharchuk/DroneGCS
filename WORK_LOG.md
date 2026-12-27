@@ -4314,3 +4314,12 @@ Order of work:
 - CI #1728 (run ID `52102050110`) completed **successfully**; it validates the shared-tree VIDEO_PTS rollback, not the later timing instrumentation or this clock fix.
 - Android workflow remains manual-only; the one-time push trigger has already been removed. Before the next CI, use a temporary push trigger restricted to `feature/video-file-deep-diagnostics`, trigger exactly one build, and immediately restore/verify `workflow_dispatch` only.
 - Keep main unchanged, PR #23 Draft/unmerged, GMC 128, Vulkan GPU-only/no CPU fallback, and VDS untouched.
+
+
+
+### One-time CI for JVM-safe timing clock fix
+
+- Temporarily enabled push trigger restricted to `feature/video-file-deep-diagnostics` after fix commit `303bcddb639edbc2cbf471f2855aa5c97dbb5f0b` and WORK_LOG update `008fbcc98b4563c9c994a27ccb62af0a385aa089`.
+- Trigger commit: `c662aa39c8e9d7f6c7e3f18fd318b757b214a582`; Android CI run **#1730**, ID `52108174072`, currently in progress.
+- Immediately restored `.github/workflows/android.yml` to `workflow_dispatch` only in commit `1d68a630448b8f6a8da37c9d8702976fe2cf5ff4`; re-fetched and verified `manualOnly=true`, no push trigger.
+- #1730 is the first CI validation of the JVM-safe timing clock fix. Wait for the unit-test gate and full APK build result; no physical-device verification yet.
