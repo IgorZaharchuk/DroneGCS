@@ -52,6 +52,7 @@ internal class VirtualVideoSource(
     var nextFrameWallNs: Long = 0
         private set
     var planeViewWallNs: Long = 0
+    var planeViewFrames: Long = 0
         private set
     var timedFrameCount: Long = 0
         private set
@@ -178,7 +179,7 @@ internal class VirtualVideoSource(
                                             "y_direct=${planes[0].buffer.isDirect};u_direct=${planes[1].buffer.isDirect};v_direct=${planes[2].buffer.isDirect}; " +
                                             "y_capacity=${planes[0].buffer.capacity()};u_capacity=${planes[1].buffer.capacity()};v_capacity=${planes[2].buffer.capacity()}; " +
                                             "Y{$yStats};U{$uStats};V{$vStats}; " +
-                                            "yuv_plane_view_avg_ms=" + String.format(java.util.Locale.US, "%.3f", planeViewWallNs / 1_000_000.0 / decodedFrames))
+                                            "yuv_plane_view_avg_ms=" + String.format(java.util.Locale.US, "%.3f", planeViewWallNs / 1_000_000.0 / planeViewFrames.coerceAtLeast(1L)))
                                 }
                                 lastOutputPtsUs = info.presentationTimeUs
                             } else {
@@ -292,6 +293,7 @@ internal class VirtualVideoSource(
                 leaseRegistered = true
             }
             planeViewWallNs += SystemClock.elapsedRealtimeNanos() - viewStartedNs
+            planeViewFrames++
             transferred = true
             return frame
         } finally {
@@ -376,20 +378,21 @@ internal class VirtualVideoSource(
         }
         val mean = sum.toDouble() / count.coerceAtLeast(1)
         val variance = (sumSquares.toDouble() / count.coerceAtLeast(1) - mean * mean).coerceAtLeast(0.0)
-        return "n=$limit,samples=$count,min=$min,max=$max,mean=${"%.1f".format(java.util.Locale.US, mean)}," +
+        return "n=$span,samples=$count,min=$min,max=$max,mean=${"%.1f".format(java.util.Locale.US, mean)}," +
             "sd=${"%.1f".format(java.util.Locale.US, kotlin.math.sqrt(variance))},hash=${hash.toString(16)}"
     }
 
     fun resetTimingStats() {
         nextFrameWallNs = 0
         planeViewWallNs = 0
+        planeViewFrames = 0
         timedFrameCount = 0
     }
 
     fun timingSummary(): String {
         val frames = timedFrameCount.coerceAtLeast(1L)
         val nextFrameMs = nextFrameWallNs / 1_000_000.0 / frames
-        val planeViewMs = planeViewWallNs / 1_000_000.0 / frames
+        val planeViewMs = planeViewWallNs / 1_000_000.0 / planeViewFrames.coerceAtLeast(1L)
         val decodeWaitMs = (nextFrameMs - planeViewMs).coerceAtLeast(0.0)
         fun fmt(value: Double) = "%.2f".format(java.util.Locale.US, value)
         return "sourceNextFrameMsAvg=${fmt(nextFrameMs)};" +
