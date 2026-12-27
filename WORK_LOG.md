@@ -4245,3 +4245,11 @@ Order of work:
 - Commit `b288c0ec02de05aa4c4faa54d16f0d915a52ccdf` removes the automatic subgroup selection from Test Lab VIDEO_PTS; native runtime default is shared-tree mode 0. Subgroup shader parity/metrics code remains in the branch. This revert is implemented but the new head is **not yet CI-built**.
 - Next: CI-build the restored shared-tree head, then continue Stage 2 by instrumenting the preprocess queue ownership/wait path and identifying why queue wait (median ~31.8 ms) remains comparable to or greater than preprocess wall time. Do not change queue topology or remove fences until wait ownership and GPU timestamps are proven. Separately investigate class continuity only after preserving the current tracker contract.
 - Keep GMC 128, Vulkan GPU-only/no CPU fallback, manual-only workflow, main unchanged, PR #23 Draft/unmerged, and no VDS use.
+
+
+### One-time CI for restoring shared-tree VIDEO_PTS default
+
+- Temporarily enabled push trigger only for `feature/video-file-deep-diagnostics` to validate commit `b288c0ec02de05aa4c4faa54d16f0d915a52ccdf` (removal of automatic subgroup selection).
+- Trigger commit: `bb29157d06acc2fb533a0d4cff200f07b36f5e0f`; Android CI run **#1728**, ID `52102050110`, initially queued.
+- Immediately restored `.github/workflows/android.yml` to `workflow_dispatch` only in commit `b9eb2a2514dc856185ed6acc84d4bb10acdb6afa`; re-fetched and verified the workflow has no push trigger.
+- CI #1728 result pending at journal time. The one-time trigger is disabled already.
