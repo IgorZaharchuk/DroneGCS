@@ -4105,3 +4105,38 @@ Order of work:
 - Workflow push trigger has been restored to manual-only after the one-shot run request.
 - VDS was not used.
 - Next work: obtain CI #1725 final result; if green, install/run the Test Lab build on Fold 7 and replay the identical intersection file; inspect Image lease lifecycle and compare source FPS, AI FPS, frame-age p50/p95, GMC wall/GPU/LK/fence, native copy/upload and presentation metrics. Only after that proceed to isolated Stage 2 experiments; do not silently skip ahead or mix stages.
+
+
+## Video-file AI replay analysis — direct MediaCodec planes (2026-12-27 13:34–13:36, Fold 7)
+
+**Evidence:** user supplied Test Lab archive `DroneGCS-TestLab-20261227-133604.zip` plus the live diagnostic panel. Archive identifies Samsung SM-F966B, Android 17/API 37, 8-core arm64 device. The selected file is `Screen_Recording_20261217_111637_YouTube.mp4`, HEVC, 2520×1080, nominal 33 FPS, 30.727 s, decoded by `c2.qti.hevc.decoder`. This is a local video-file replay, not UVC or flight validation.
+
+### Observed result
+
+- Live panel snapshot: capture 35.1 FPS, AI 11.1 FPS, frame age 80.0 ms, video queue 69.3 ms; 90 AI submissions and 5 replacements in that panel's counter window. HTP inference 10.7 ms; 12 tracks and 97 YOLO boxes in the panel.
+- Full AppFileLogger archive has 51 `capture_ai_metrics` samples. Across those samples: median source FPS 31.6, median AI FPS 11.8; median frame age 62.8 ms and p90 80.0 ms; median preprocess queue wait 31.84 ms (p90 40.77 ms). The rolling `p95FrameAgeMs` field median was 83.83 ms. These are sample-window summaries, not a single-frame decomposition.
+- The archive contains startup transients: first processed frame reached ~555 ms frame age and ~497 ms GMC/preprocess wall time while queues warmed. Do not mix this cold-start sample into steady-state performance claims.
+- Direct plane path is active for Y/U/V: `y_direct/u_direct/v_direct=true`, `yuvPlaneSource=mediacodec-direct-image`, `yuvPlaneCopyMsAvg=0.00`, `yuvPlaneViewMsAvg=0.02–0.03 ms` in source-close summaries. Source decode wait averaged ~1.58–1.97 ms and source-next-frame ~1.60–2.01 ms. This confirms the Java-side per-plane copy was avoided in this run; it does **not** establish end-to-end zero-copy because native staging/upload copies remain.
+- Frame geometry/crop in the panel: 2520×1080 source, 1024×1024 crop at (748,56), rotation 0°. Presentation composition remained source rotation 0°, target/surface 90°, surface transform 90°, composed display rotation 0°, CENTER_CROP. Preserve this composition.
+- GMC stayed at 128 points: 128 slots, 128 finite/valid flags, 46 nonzero pairs in the displayed frame. GPU GMC interval 24.248 ms; LK 15.519 ms. All four LK levels sampled 128 points and averaged/maxed 30 iterations. Early exit remains disabled; subgroup size 64; vectorized loads disabled.
+- HTP path reported PASS, one copy to HTP input, with 10.7 ms displayed inference. In the archived metric series detector-skipped frames sometimes report near-zero inference values; exclude those unless `detectorExecuted=true`.
+- GMC and YOLO host workers overlapped for ~25.9 ms in the displayed sample, but calibrated cross-queue device timestamps show **0 ms GPU overlap** across 1403 comparable pairs (and zero overlap pairs). Separate host threads/queues therefore do not demonstrate concurrent GPU execution.
+- Main steady-state GPU cost remains GMC/LK (~24.3 ms); HTP execution itself is materially shorter. Preprocess queue wait is also substantial (~32 ms median in archived samples), so frame age is not explained by HTP inference alone.
+- Display panel showed 188 presented / 25 dropped in one snapshot and 192 / 26 in a later snapshot. Full-session lifecycle ended with 1000 decoded frames, 803 presented and 68 dropped in the later replay; another replay snapshot showed 770/88. Treat these as separate snapshots/runs, not one contradictory counter.
+- Telemetry samples showed app CPU around 4–5%, device CPU around 11–12%, app PSS ~400–417 MB, available RAM ~3.6 GB. CPU policy frequencies varied during the session (e.g. little/mid policy observed at 2.227 GHz then 960 MHz). Thermal status in the panel was NONE / 34.4°C battery; CPU thermal throttle counters were unavailable. This is insufficient to conclude thermal throttling or its absence over a longer run.
+- Archive records `outstanding_image_leases=1;decoder_release_deferred=true` at source close, followed by `video_file_decoder_released | deferred=true`. This is evidence that deferred release was exercised; it is not by itself proof of all lease interleavings or leak-free repeated teardown.
+
+### Interpretation / decisions
+
+- **Direct MediaCodec plane views: observed active in this physical replay.** Java plane-view creation overhead is negligible in the reported source counters. Do not call the whole path zero-copy.
+- **No GMC performance pass.** LK still reaches the 30-iteration cap at all four levels; early exit/subgroup/tile/vectorization remain separate experiments, not bundled changes.
+- **No GPU concurrency claim.** Host overlap is present but device timestamp overlap is measured at zero. Keep the cross-queue timestamp evidence as the authority for GPU overlap.
+- **Queueing is a significant latency contributor.** Median preprocess queue wait ~31.8 ms and p90 ~40.8 ms; investigate scheduling/ownership and frame freshness only as a separately measured Stage 2 task. Do not change queue topology or remove fence waits blindly.
+- **Do not infer thermal throttling from frequency changes alone.** Thermal status was NONE in the panel; thermal throttle counters unavailable.
+- The test does not satisfy the 30-minute stability target (source duration ~30.7 s) and is not a flight test. It provides physical Fold 7 evidence for this file-replay path, not proof of UVC or flight behavior.
+
+### Updated handoff
+
+- Stage 1 direct-plane implementation has now been exercised on the Fold 7 with the supplied local file: direct Y/U/V views and deferred decoder release were observed. Full visual/color/stride parity still needs a controlled reference comparison; no end-to-end speedup claim is recorded.
+- Stage 2 remains next: preserve the 128-point GPU-only contract and isolate the LK 30-iteration cost, then examine preprocess queue wait and actual GPU scheduling with the same file/configuration. Change one factor per experiment and retain flow/track quality parity.
+- Keep the 30-minute stability replay as a separate acceptance test. Do not change `main`, merge PR #23, use VDS, add removed diagnostic buttons, or enable CPU GMC fallback.
