@@ -4409,3 +4409,10 @@ Order of work:
 - Keep main unchanged, PR #23 Draft/unmerged, workflow manual-only outside a one-time CI trigger, and VDS untouched.
 
 
+
+
+### One-time CI launch for LK diagnostics
+
+- Temporarily enabled push trigger restricted to feature/video-file-deep-diagnostics for the diagnostic shader/Kotlin changes. Trigger commit fc0b98baaa33315e9fd71ce1363b713727f30543 launched Android CI #1731, run ID 52147607509.
+- Immediately restored .github/workflows/android.yml to workflow_dispatch only in commit ba5a40a8a8695675d2daee1502b5b93ffbcf6db1; fetched workflow confirms manualOnly=true and no push trigger.
+- CI #1731 is in progress; latest observed step is Android SDK setup/cache. No build or test pass is claimed yet.
