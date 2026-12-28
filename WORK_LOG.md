@@ -4233,3 +4233,11 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Final launcher commit: a963fed0e34234bf22c4ec6f518ef236d30e151d.
 - Final notebook pin commit: f8ce009d4baf4b130656dde6754f1a6cc14f7745.
 - Runtime verification remains pending.
+
+
+### Recovery v8 follow-up
+- Added a fail-closed startup guard: if any recovery archive or standalone last.pt exists but none passes validation, the launcher aborts instead of silently starting fresh training. Fresh initialization is allowed only when no prior recovery artifacts exist.
+- Final launcher build marker: 2026-12-28-training-recovery-v8-fail-closed.
+- Final launcher commit: 81b9ad368c29c1bca3e978babe41bdbb8b38f04f.
+- Final notebook pin commit: d1fd8d70427388c94ce971a7d01750fcda23152e.
+- Runtime verification remains pending.
