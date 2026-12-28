@@ -4074,3 +4074,18 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Static validation: notebook and launcher files were created/updated through GitHub. The fast-start notebook contains one executable launch cell; the launcher payload contains Drive stage/index preflight, prepared-stage restore calls, manifest generation and training entry point. The canonical training cell now uses the active device-specific batch/worker values and blocks fresh CPU-only training.
 - Colab runtime: **not run here**. User must open the new notebook, select a GPU runtime, and run its single cell. Package installation, Google Drive authorization, archive restore throughput, CUDA availability, and training startup remain runtime-unverified.
 - CI: not run. Physical-device verified: not applicable.
+
+
+## 2026-12-28 — One-click Colab: compact Drive metrics and final results
+
+### Implemented
+- Added `TEST_MODE=True` to the one-click notebook. CPU-safe test mode runs dependency setup, Drive stage/index CRC and manifest preflight, prepared-stage restore, balanced manifest/YAML generation, then exits before YOLO import/model initialization/training. Set it to `False` for actual training or checkpoint resume.
+- Added compact Drive metrics under `DroneGCS/YOLO26n_Hybrid_W8A8_1088/training_metrics/`: latest `results.csv`, per-epoch `epoch_metrics.jsonl`, `training_state.json`, and mirrored quality-gate state. Snapshots are atomically replaced and updated after epoch saves and periodic recovery checkpoints.
+- Kept periodic recovery checkpoints and added the compact metrics snapshot to the recovery cadence; model checkpoints remain separately available as `last.pt`, `best.pt`, and the quality-best checkpoint.
+- At training completion, publish final `best.pt`/`last.pt`, final CSV and args, quality-gate state, training curves when plotting dependencies/columns are available, a final manifest, and CRC-verified `training_results_final.zip`.
+- Final bundle contains compact logs/configuration/plots and does not duplicate large model weights; weights remain separate Drive files.
+
+### Validation status
+- Implemented on `feature/colab-training-auto-recovery`; `main` unchanged.
+- Static checks to run before considering this complete: Python syntax compilation for launcher, notebook JSON/nbformat structure, TEST_MODE exit ordering, and presence of periodic/final Drive publication hooks.
+- Colab runtime, Drive FUSE atomic replace behavior, interruption/reconnect, final bundle contents and GPU training are not yet runtime-verified. No CI or physical-device validation claimed.
