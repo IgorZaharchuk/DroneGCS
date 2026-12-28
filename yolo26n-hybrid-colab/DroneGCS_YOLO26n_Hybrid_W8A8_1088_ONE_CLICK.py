@@ -1,0 +1,1216 @@
+# Auto-generated one-click training entry point for DroneGCS YOLO26n Hybrid W8A8 1088.
+# Keep in sync with the canonical notebook cells; this script restores prepared Drive stages and starts training.
+
+
+from pathlib import Path
+from google.colab import drive
+drive.mount('/content/drive')
+from collections import Counter
+from datetime import datetime, timezone
+import os, json, random, shutil, zipfile, math, hashlib, time, pickle
+import requests, yaml
+from PIL import Image
+from tqdm.auto import tqdm
+import numpy as np
+DRIVE_ROOT=Path('/content/drive/MyDrive/DroneGCS/YOLO26n_Hybrid_W8A8_1088')
+DRIVE_ARCHIVES=DRIVE_ROOT/'archives'
+DRIVE_OUT=DRIVE_ROOT
+INDEX_ARCHIVE_DIR=DRIVE_ROOT/'training_cache'
+CHECKPOINT_ARCHIVES=DRIVE_ROOT/'training_checkpoints'
+for p in (DRIVE_ARCHIVES,DRIVE_OUT,INDEX_ARCHIVE_DIR,CHECKPOINT_ARCHIVES): p.mkdir(parents=True,exist_ok=True)
+SEED=26026
+random.seed(SEED); np.random.seed(SEED)
+WORK=Path('/content/dronegcs_yolo26n_hybrid')
+DL=DRIVE_ARCHIVES; RAW=WORK/'raw'; OUT=WORK/'prepared'; CAL=WORK/'calibration'
+for p in (DL,RAW,OUT,CAL): p.mkdir(parents=True,exist_ok=True)
+IMGSZ=1088; CROP=1080; PAD=4
+MODEL_INIT='yolo26n.pt'  # COCO initialization only; no COCO images mixed
+EPOCHS=80; BATCH=-1; WORKERS=min(4,max(2,(os.cpu_count() or 2)//2))
+DEVICE_MODE='AUTO'  # Prefer CUDA when available; resume on CPU if Colab reconnects without a GPU.
+CPU_BATCH=2  # Gradient accumulation is used by Ultralytics to preserve nominal effective batch.
+CPU_WORKERS=0
+CACHE_MODE=False  # Keep images on local disk; do not cache the full 100k+ set in RAM/disk
+CLASSES=['person','car','bus','truck','two_three_wheeler']
+NAME2ID={n:i for i,n in enumerate(CLASSES)}
+SOURCES=('visdrone','bdd')
+SOURCE_RATIO={'visdrone':0.50,'bdd':0.50}
+print('Free /content GB:',round(shutil.disk_usage('/content').free/1024**3,1))
+print('Drive root:',DRIVE_ROOT)
+
+
+# Strict preflight: this fast-start path uses the prepared Drive stages only.
+required_stages = {
+    'prepared_visdrone_train_stage_v1.zip': ('visdrone','train',None),
+    'prepared_visdrone_val_stage_v1.zip': ('visdrone','val',None),
+    'prepared_bdd_train_stage_v2.zip': ('bdd','train','postcrop_greedy_v2'),
+    'prepared_bdd_val_stage_v1.zip': ('bdd','val',None),
+}
+for filename, (source, split, selection_version) in required_stages.items():
+    archive = DRIVE_ROOT/'training_cache'/filename
+    if not archive.is_file():
+        raise FileNotFoundError(f'Required prepared stage missing on Google Drive: {archive}')
+    with zipfile.ZipFile(archive,'r') as z:
+        bad = z.testzip()
+        if bad:
+            raise RuntimeError(f'Prepared stage CRC failure: {filename}: {bad}')
+        meta = json.loads(z.read('stage_manifest.json'))
+        expected = (meta.get('source') == source and meta.get('split') == split and
+                    meta.get('imgsz') == 1088 and meta.get('crop') == 1080 and
+                    meta.get('pad') == 4 and
+                    meta.get('classes') == ['person','car','bus','truck','two_three_wheeler'] and
+                    meta.get('image_count',0) > 0 and
+                    meta.get('image_count') == meta.get('label_count'))
+        if selection_version:
+            expected = expected and meta.get('selection_version') == selection_version
+        if not expected:
+            raise RuntimeError(f'Prepared stage manifest mismatch: {filename}')
+    print('DRIVE_STAGE_PREFLIGHT_OK', filename, round(archive.stat().st_size/1024**3,2),'GiB')
+index_archive=DRIVE_ROOT/'training_cache'/'training_indexes_v2.zip'
+if not index_archive.is_file():
+    raise FileNotFoundError(f'Required training index archive missing: {index_archive}')
+with zipfile.ZipFile(index_archive,'r') as z:
+    bad=z.testzip()
+    if bad: raise RuntimeError(f'Training index CRC failure: {bad}')
+print('DRIVE_INDEX_PREFLIGHT_OK',index_archive.name)
+free_gb = shutil.disk_usage('/content').free/1024**3
+print('COLAB_FREE_DISK_GB',round(free_gb,1))
+if free_gb < 18:
+    raise RuntimeError(f'At least 18 GB free local disk is required to restore the prepared dataset; available {free_gb:.1f} GB')
+
+
+VIS_URLS = {
+ 'vis_train':'https://ultralytics.com/assets/VisDrone2019-DET-train.zip',
+ 'vis_val':'https://ultralytics.com/assets/VisDrone2019-DET-val.zip',
+}
+BDD_URLS = {
+ 'images':'https://huggingface.co/sft2005/data_img/resolve/main/bdd100k_images_100k.zip',
+ 'labels':'http://128.32.162.150/bdd100k/bdd100k_labels.zip',
+}
+
+def free_gb(): return shutil.disk_usage('/content').free/1024**3
+
+def prepared_stage_valid(source, split):
+    stage_name='prepared_bdd_train_stage_v2.zip' if source=='bdd' and split=='train' else f'prepared_{source}_{split}_stage_v1.zip'
+    archive=DRIVE_ROOT/'training_cache'/stage_name
+    if not archive.is_file(): return False
+    try:
+        with zipfile.ZipFile(archive,'r') as z:
+            if z.testzip(): return False
+            meta=json.loads(z.read('stage_manifest.json'))
+            if (meta.get('schema_version')!=1 or meta.get('source')!=source or meta.get('split')!=split or
+                meta.get('imgsz')!=1088 or meta.get('crop')!=1080 or meta.get('pad')!=4 or
+                meta.get('classes')!=['person','car','bus','truck','two_three_wheeler'] or (source=='bdd' and split=='train' and meta.get('selection_version')!='postcrop_greedy_v2')): return False
+            files=meta.get('files') or []; names=set(z.namelist())
+            return bool(files) and all(x.get('path') in names for x in files) and meta.get('image_count',0)>0 and meta.get('image_count')==meta.get('label_count')
+    except Exception as exc:
+        print('Prepared-stage preflight failed:',source,split,repr(exc)); return False
+
+vis_stages_ready=all(prepared_stage_valid('visdrone',s) for s in ('train','val'))
+bdd_stages_ready=all(prepared_stage_valid('bdd',s) for s in ('train','val'))
+print('Reusable prepared stages:',{'visdrone':vis_stages_ready,'bdd':bdd_stages_ready})
+def download(url, dst, min_free_gb=3):
+    dst=Path(dst); dst.parent.mkdir(parents=True,exist_ok=True)
+    if dst.exists() and dst.stat().st_size>1_000_000: print('Reuse',dst.name); return dst
+    if free_gb()<min_free_gb: raise RuntimeError(f'Insufficient Colab disk: {free_gb():.1f} GB free')
+    tmp=dst.with_suffix(dst.suffix+'.part')
+    with requests.get(url,stream=True,timeout=(30,180),allow_redirects=True) as r:
+        r.raise_for_status(); total=int(r.headers.get('content-length',0))
+        with open(tmp,'wb') as f, tqdm(total=total or None,unit='B',unit_scale=True,desc=dst.name) as bar:
+            for chunk in r.iter_content(8*1024*1024):
+                if chunk: f.write(chunk); bar.update(len(chunk))
+    tmp.replace(dst); return dst
+
+def extract_and_remove(archive, dest, min_free_after=5):
+    archive=Path(archive); dest=Path(dest); dest.mkdir(parents=True,exist_ok=True)
+    with zipfile.ZipFile(archive) as z:
+        items=[x for x in z.infolist() if not x.is_dir()]
+        expanded=sum(x.file_size for x in items)/(1024**3)
+        if free_gb()-expanded<min_free_after: raise RuntimeError(f'ZIP expands to {expanded:.1f} GB; insufficient disk headroom')
+        for x in tqdm(items,desc='Extract '+archive.name,unit='file'):
+            target=(dest/x.filename).resolve()
+            if dest.resolve() not in target.parents: raise RuntimeError('Unsafe ZIP path: '+x.filename)
+            z.extract(x,dest)
+    print('Extracted; persistent Drive archive retained:',archive.name,'free /content GB:',round(free_gb(),1))
+
+# Source ZIPs are retained only until both transformed train/val stages are CRC- and manifest-verified.
+# On reconnect, verified prepared stages are restored directly; source ZIPs are downloaded only if a stage is missing/invalid.
+if vis_stages_ready:
+    print('VisDrone source archives/extraction not required: both prepared stages are verified')
+else:
+    vis_train_ok=any(p.is_dir() for p in (RAW/'visdrone').rglob('VisDrone2019-DET-train/images'))
+    vis_val_ok=any(p.is_dir() for p in (RAW/'visdrone').rglob('VisDrone2019-DET-val/images'))
+    if vis_train_ok and vis_val_ok: print('Reuse extracted VisDrone train/val data')
+    else:
+        for key,url in VIS_URLS.items(): extract_and_remove(download(url,DL/(key+'.zip')),RAW/'visdrone')
+
+bdd_root=RAW/'bdd'
+if bdd_stages_ready:
+    print('BDD source archives/extraction not required: both prepared stages are verified')
+else:
+    bdd_jpg_count=sum(1 for p in bdd_root.rglob('*.jpg'))
+    bdd_json_count=sum(1 for p in bdd_root.rglob('*.json'))
+    if bdd_jpg_count>=90000 and bdd_json_count>=1: print('Reuse extracted BDD100K:',bdd_jpg_count,'JPGs and',bdd_json_count,'JSON files')
+    else:
+        for key,url in BDD_URLS.items(): extract_and_remove(download(url,DL/('bdd_'+key+'.zip')),bdd_root)
+        bdd_jpg_count=sum(1 for p in bdd_root.rglob('*.jpg'))
+        bdd_json_count=sum(1 for p in bdd_root.rglob('*.json'))
+        if bdd_jpg_count<90000 or bdd_json_count<1: raise RuntimeError(f'BDD extraction incomplete: {bdd_jpg_count} JPGs, {bdd_json_count} JSON files')
+print('VisDrone + BDD100K ready. OUC disabled. Free disk GB:',round(free_gb(),1))
+
+def transform_image_boxes(image_path, boxes):
+    im=Image.open(image_path).convert('RGB'); w,h=im.size
+    scale=CROP/min(w,h); nw,nh=round(w*scale),round(h*scale)
+    im=im.resize((nw,nh),Image.Resampling.BILINEAR)
+    x0=max(0,(nw-CROP)//2); y0=max(0,(nh-CROP)//2)
+    im=im.crop((x0,y0,x0+CROP,y0+CROP))
+    canvas=Image.new('RGB',(IMGSZ,IMGSZ)); canvas.paste(im,(PAD,PAD))
+    result=[]
+    for cid,x1,y1,x2,y2 in boxes:
+        x1=x1*scale-x0+PAD; x2=x2*scale-x0+PAD
+        y1=y1*scale-y0+PAD; y2=y2*scale-y0+PAD
+        x1=max(PAD,min(PAD+CROP,x1)); x2=max(PAD,min(PAD+CROP,x2))
+        y1=max(PAD,min(PAD+CROP,y1)); y2=max(PAD,min(PAD+CROP,y2))
+        if x2-x1<2 or y2-y1<2: continue
+        cx=(x1+x2)/2/IMGSZ; cy=(y1+y2)/2/IMGSZ
+        bw=(x2-x1)/IMGSZ; bh=(y2-y1)/IMGSZ
+        result.append(f'{cid} {cx:.6f} {cy:.6f} {bw:.6f} {bh:.6f}')
+    return canvas,result
+
+def save_pair(src, split, source, boxes):
+    stem=Path(src).stem
+    dst_i=OUT/source/'images'/split/(stem+'.jpg'); dst_l=OUT/source/'labels'/split/(stem+'.txt')
+    dst_i.parent.mkdir(parents=True,exist_ok=True); dst_l.parent.mkdir(parents=True,exist_ok=True)
+    im,lines=transform_image_boxes(src,boxes); im.save(dst_i,quality=94)
+    dst_l.write_text('\n'.join(lines)+('\n' if lines else ''))
+    return len(lines)
+
+def locate(root, names):
+    for name in names:
+        hits=list(Path(root).rglob(name))
+        if hits: return hits[0]
+    return None
+
+
+# Durable per-source/per-split preprocessing stages.
+# Archives contain the transformed JPEGs and YOLO labels, so a reconnect can
+# restore prepared data and skip the expensive image conversion.
+def make_stage_signature(stage_key, source_files, extra=None):
+    h=hashlib.sha256()
+    h.update(json.dumps({'stage':stage_key,'imgsz':IMGSZ,'crop':CROP,'pad':PAD,
+                         'classes':CLASSES,'extra':extra or []},sort_keys=True).encode())
+    for p in sorted((Path(x) for x in source_files),key=lambda q:str(q)):
+        st=p.stat()
+        h.update(f'{p.name}|{st.st_size}|{st.st_mtime_ns}\n'.encode())
+    return h.hexdigest()
+
+def stage_archive_path(source, split):
+    name='prepared_bdd_train_stage_v2.zip' if source=='bdd' and split=='train' else f'prepared_{source}_{split}_stage_v1.zip'
+    return INDEX_ARCHIVE_DIR/name
+
+def verified_stage_archive(source, split):
+    archive=stage_archive_path(source,split)
+    if not archive.is_file(): return False
+    try:
+        with zipfile.ZipFile(archive,'r') as z:
+            if z.testzip(): return False
+            meta=json.loads(z.read('stage_manifest.json'))
+            members=set(z.namelist())
+            return (meta.get('schema_version')==1 and meta.get('source')==source and meta.get('split')==split and
+                meta.get('imgsz')==IMGSZ and meta.get('crop')==CROP and meta.get('pad')==PAD and meta.get('classes')==CLASSES and (source!='bdd' or split!='train' or meta.get('selection_version')==BDD_SELECTION_VERSION) and
+                meta.get('image_count',0)>0 and meta.get('image_count')==meta.get('label_count') and
+                bool(meta.get('files')) and all(x.get('path') in members for x in meta.get('files',[])))
+    except Exception as exc:
+        print('Stage verification failed:',source,split,repr(exc)); return False
+
+def cleanup_source_after_stages(source):
+    if not all(verified_stage_archive(source,s) for s in ('train','val')):
+        print('KEEP_SOURCE: both prepared stages are not verified for',source); return False
+    names={'visdrone':['vis_train.zip','vis_val.zip'],'bdd':['bdd_images.zip','bdd_labels.zip']}[source]
+    removed=[]
+    for name in names:
+        p=DRIVE_ARCHIVES/name
+        if p.is_file():
+            removed.append((name,round(p.stat().st_size/1024**3,2))); p.unlink()
+    raw_dir=RAW/source
+    if raw_dir.exists(): shutil.rmtree(raw_dir); print('Removed extracted temporary source data:',raw_dir)
+    print('SOURCE_ARCHIVES_CLEANED',source,removed,'Empty Google Drive trash if quota does not update.')
+    return True
+
+def save_prepared_stage(source, split, signature):
+    folders=[OUT/source/'images'/split,OUT/source/'labels'/split]
+    files=[]
+    for folder in folders:
+        if not folder.exists(): raise RuntimeError('Prepared stage folder missing: '+str(folder))
+        files.extend(p for p in folder.iterdir() if p.is_file())
+    images=[p for p in files if p.parent.parent.name=='images']
+    labels=[p for p in files if p.parent.parent.name=='labels']
+    if not images or {p.stem for p in images}!={p.stem for p in labels}:
+        raise RuntimeError(f'Incomplete {source}/{split} prepared pairs: {len(images)} images, {len(labels)} labels or mismatched stems')
+    files=sorted(files,key=lambda p:p.relative_to(OUT).as_posix())
+    entries=[{'path':p.relative_to(OUT).as_posix(),'bytes':p.stat().st_size} for p in files]
+    meta={'schema_version':1,'source':source,'split':split,'signature':signature,
+          'created_utc':datetime.now(timezone.utc).isoformat(),'files':entries,
+          'image_count':len(images),'label_count':len(labels),
+          'imgsz':IMGSZ,'crop':CROP,'pad':PAD,'classes':CLASSES,
+          'selection_version':BDD_SELECTION_VERSION if source=='bdd' and split=='train' else None}
+    archive=stage_archive_path(source,split)
+    tmp=archive.with_suffix('.zip.uploading')
+    with zipfile.ZipFile(tmp,'w',compression=zipfile.ZIP_STORED) as z:
+        for p in tqdm(files,desc=f'Archive {source} {split}',unit='file'):
+            z.write(p,p.relative_to(OUT).as_posix())
+        z.writestr('stage_manifest.json',json.dumps(meta,indent=2))
+    with zipfile.ZipFile(tmp,'r') as z:
+        bad=z.testzip()
+        if bad:
+            tmp.unlink(missing_ok=True)
+            raise RuntimeError('Prepared stage archive failed CRC validation: '+str(bad))
+        check=json.loads(z.read('stage_manifest.json'))
+        if (check.get('signature')!=signature or len(check.get('files',[]))!=len(files) or check.get('source')!=source or check.get('split')!=split or check.get('image_count')!=len(images) or check.get('label_count')!=len(labels)):
+            tmp.unlink(missing_ok=True)
+            raise RuntimeError('Prepared stage archive manifest verification failed')
+    os.replace(tmp,archive)
+    if source=='bdd' and split=='train':
+        legacy=INDEX_ARCHIVE_DIR/'prepared_bdd_train_stage_v1.zip'
+        if legacy.is_file(): legacy.unlink(); print('Removed superseded BDD train stage v1 after v2 validation')
+    print('PREPARED_STAGE_SAVED',source,split,'images',len(images),
+          'archive_GB',round(archive.stat().st_size/1024**3,2),archive)
+    cleanup_source_after_stages(source)
+
+def restore_prepared_stage(source, split, signature=None):
+    archive=stage_archive_path(source,split)
+    if not archive.is_file():
+        print('No prepared stage archive yet:',source,split)
+        return False
+    try:
+        with zipfile.ZipFile(archive,'r') as z:
+            bad=z.testzip()
+            if bad: raise RuntimeError('CRC error: '+str(bad))
+            meta=json.loads(z.read('stage_manifest.json'))
+            if (meta.get('schema_version')!=1 or meta.get('source')!=source or meta.get('split')!=split or meta.get('imgsz')!=IMGSZ or meta.get('crop')!=CROP or meta.get('pad')!=PAD or meta.get('classes')!=CLASSES or (source=='bdd' and split=='train' and meta.get('selection_version')!=BDD_SELECTION_VERSION) or meta.get('image_count',0)<=0 or meta.get('image_count')!=meta.get('label_count')):
+                print('Prepared stage configuration/manifest mismatch:',source,split); return False
+            if signature is not None and meta.get('signature')!=signature:
+                print('Prepared stage signature changed; rebuild required:',source,split); return False
+            members=set(z.namelist())
+            expected={x['path'] for x in meta['files']}
+            if not expected or not expected.issubset(members):
+                raise RuntimeError('Prepared stage archive is missing files')
+            for item in meta['files']:
+                rel=Path(item['path'])
+                if rel.is_absolute() or '..' in rel.parts:
+                    raise RuntimeError('Unsafe prepared-stage path: '+str(rel))
+                target=(OUT/rel).resolve()
+                if OUT.resolve() not in target.parents:
+                    raise RuntimeError('Prepared-stage path escapes output directory')
+            for item in tqdm(meta['files'],desc=f'Restore {source} {split}',unit='file'):
+                rel=item['path']; target=OUT/rel
+                if not target.is_file() or target.stat().st_size!=item['bytes']:
+                    target.parent.mkdir(parents=True,exist_ok=True)
+                    with z.open(rel) as src, open(target,'wb') as dst: shutil.copyfileobj(src,dst,8*1024*1024)
+                if target.stat().st_size!=item['bytes']:
+                    raise RuntimeError('Restored file size mismatch: '+str(target))
+        print('PREPARED_STAGE_RESTORED',source,split,'images',meta['image_count'],archive)
+        return True
+    except Exception as exc:
+        print('Prepared stage archive is invalid; rebuilding from source:',repr(exc))
+        return False
+
+
+VIS_NAMES=['pedestrian','people','bicycle','car','van','truck','tricycle','awning-tricycle','bus','motor']
+VIS_MAP={'pedestrian':0,'people':0,'car':1,'van':1,'bus':2,'truck':3,'bicycle':4,'motor':4,'tricycle':4,'awning-tricycle':4}
+def find_vis(split):
+    root=RAW/'visdrone'; dirs=list(root.rglob(f'VisDrone2019-DET-{split}'))
+    if not dirs: dirs=[p for p in root.rglob('annotations') if p.is_dir() and p.parent.name.endswith(split)]
+    if not dirs: raise FileNotFoundError(f'VisDrone {split} folder not found')
+    d=dirs[0]; return d/'images',d/'annotations'
+def convert_vis(split):
+    # A verified Drive stage is the recovery source; do not touch RAW or reconvert it.
+    if restore_prepared_stage('visdrone',split,None):
+        if not verified_stage_archive('visdrone',split):
+            raise RuntimeError('Restored VisDrone stage did not pass verification: '+split)
+        return
+    imdir,ann=find_vis(split)
+    if not imdir.is_dir() or not ann.is_dir():
+        raise FileNotFoundError(f'VisDrone {split} requires both image and annotation folders: {imdir} | {ann}')
+    imgs=sorted(p for p in imdir.iterdir() if p.is_file() and p.suffix.lower() in ('.jpg','.jpeg','.png'))
+    if not imgs:
+        raise RuntimeError(f'VisDrone {split} image folder is empty: {imdir}; refusing to create an empty prepared stage')
+    anns=sorted(ann.glob('*.txt'))
+    if not anns:
+        raise RuntimeError(f'VisDrone {split} annotation folder is empty: {ann}')
+    signature=make_stage_signature('visdrone_'+split,imgs+anns)
+    count=0; boxes_n=0
+    for img in tqdm(imgs,desc='VisDrone '+split,unit='image'):
+        ap=ann/(img.stem+'.txt')
+        if not ap.is_file():
+            raise FileNotFoundError('Missing VisDrone annotation: '+str(ap))
+        boxes=[]
+        for row in ap.read_text().splitlines():
+            q=row.split(',')
+            if len(q)<8 or int(float(q[4]))==0: continue
+            cat=int(float(q[5]))-1
+            if cat<0 or cat>=len(VIS_NAMES): continue
+            name=VIS_NAMES[cat]
+            if name not in VIS_MAP: continue
+            x,y,w,h=map(float,q[:4]); boxes.append((VIS_MAP[name],x,y,x+w,y+h))
+        boxes_n+=save_pair(img,split,'visdrone',boxes); count+=1
+    out_images=list((OUT/'visdrone'/'images'/split).glob('*.jpg'))
+    out_labels=list((OUT/'visdrone'/'labels'/split).glob('*.txt'))
+    if count!=len(imgs) or len(out_images)!=len(imgs) or len(out_labels)!=len(imgs):
+        raise RuntimeError(f'VisDrone {split} conversion incomplete: source={len(imgs)}, converted={count}, output_images={len(out_images)}, output_labels={len(out_labels)}')
+    print('VisDrone',split,'images',count,'boxes',boxes_n)
+    save_prepared_stage('visdrone',split,signature)
+    if not verified_stage_archive('visdrone',split):
+        raise RuntimeError('VisDrone prepared stage failed post-save verification: '+split)
+
+convert_vis('train')
+convert_vis('val')
+print('VISDRONE_STAGES_VERIFIED', {s:verified_stage_archive('visdrone',s) for s in ('train','val')})
+if not all(verified_stage_archive('visdrone',s) for s in ('train','val')):
+    raise RuntimeError('VisDrone train/val stages are not both verified; source cleanup must remain blocked')
+
+
+BDD_MAP={'person':0,'rider':0,'car':1,'bus':2,'truck':3,'motor':4,'bike':4}
+
+BDD_SELECTION_VERSION='postcrop_greedy_v2'
+
+def find_bdd_images(split):
+
+    candidates=list((RAW/'bdd').rglob(split))
+
+    for d in candidates:
+
+        if d.is_dir() and any(p.suffix.lower()=='.jpg' for p in d.iterdir()): return d
+
+    raise FileNotFoundError('BDD image directory not found for '+split)
+
+def load_bdd_records(split):
+
+    root=RAW/'bdd'; files=sorted(root.rglob('*.json'))
+
+    cache_dir=DRIVE_ROOT/'training_cache'; cache_dir.mkdir(parents=True,exist_ok=True)
+
+    cache_path=cache_dir/f'bdd_records_{split}.pkl'
+
+    signature=[(str(p.relative_to(root)),p.stat().st_size,p.stat().st_mtime_ns) for p in files]
+
+    if cache_path.exists():
+
+        try:
+
+            with open(cache_path,'rb') as f: cached=pickle.load(f)
+
+            if cached.get('signature')==signature:
+
+                print('BDD annotation index restored from Drive:',split,len(cached['records']))
+
+                return cached['records']
+
+        except Exception as exc: print('Ignoring invalid BDD index cache:',repr(exc))
+
+    records={}
+
+    if not files: raise FileNotFoundError('BDD JSON labels not found')
+
+    for p in tqdm(files,desc='Index BDD labels'):
+
+        try: data=json.loads(p.read_text())
+
+        except Exception: continue
+
+        if isinstance(data,list):
+
+            for row in data:
+
+                if isinstance(row,dict) and row.get('name'): records[Path(row['name']).name]=row
+
+        elif isinstance(data,dict) and data.get('name'):
+
+            records[Path(data['name']).name]=data
+
+        else:
+
+            records[p.stem+'.jpg']=data
+
+    tmp=cache_path.with_suffix('.pkl.uploading')
+
+    with open(tmp,'wb') as f: pickle.dump({'signature':signature,'records':records},f,pickle.HIGHEST_PROTOCOL)
+
+    os.replace(tmp,cache_path)
+
+    print('BDD annotation index saved to Drive:',split,len(records))
+
+    return records
+
+def bdd_objects(record):
+
+    if not isinstance(record,dict): return []
+
+    out=list(record.get('labels') or [])
+
+    for frame in record.get('frames') or []: out.extend(frame.get('objects') or frame.get('labels') or [])
+
+    if not out: out.extend(record.get('objects') or [])
+
+    return out
+
+
+
+def bdd_postcrop_features(img, record):
+
+    """Features are measured after the exact transform_image_boxes crop/resize geometry."""
+
+    features=set(); counts=Counter(); boxes=[]
+
+    with Image.open(img) as im:
+
+        width,height=im.size
+
+        scale=CROP/min(width,height)
+
+        nw,nh=round(width*scale),round(height*scale)
+
+        x0=max(0,(nw-CROP)//2); y0=max(0,(nh-CROP)//2)
+
+        thumb=im.convert('RGB').resize((nw,nh),Image.Resampling.BILINEAR).crop((x0,y0,x0+CROP,y0+CROP)).resize((32,32),Image.Resampling.BILINEAR)
+
+        arr=np.asarray(thumb,dtype=np.uint8)
+
+    for obj in bdd_objects(record):
+
+        cat=obj.get('category') or obj.get('name'); box=obj.get('box2d')
+
+        if cat not in BDD_MAP or not box: continue
+
+        try: x1,y1,x2,y2=[float(box[k]) for k in ('x1','y1','x2','y2')]
+
+        except Exception: continue
+
+        if x2<=x1 or y2<=y1: continue
+
+        x1=max(0.0,min(float(CROP),x1*scale-x0)); x2=max(0.0,min(float(CROP),x2*scale-x0))
+
+        y1=max(0.0,min(float(CROP),y1*scale-y0)); y2=max(0.0,min(float(CROP),y2*scale-y0))
+
+        if x2-x1<2 or y2-y1<2: continue
+
+        cid=BDD_MAP[cat]; area=((x2-x1)*(y2-y1))/(CROP*CROP)
+
+        size='small' if area<0.01 else ('medium' if area<0.10 else 'large')
+
+        zone='top' if (y1+y2)/(2*CROP)<0.34 else ('bottom' if (y1+y2)/(2*CROP)>0.67 else 'middle')
+
+        counts[cid]+=1
+
+        features.add(f'class:{cid}')
+
+        features.add(f'scale:{cid}:{size}')
+
+        features.add(f'position:{cid}:{zone}')
+
+    for cid,n in counts.items():
+
+        band='1' if n==1 else ('2-4' if n<=4 else '5+')
+
+        features.add(f'instances:{cid}:{band}')
+
+    if not features: features.add('background')
+
+    # Coarse scene descriptors are diversity proxies, not semantic scene labels.
+
+    rgb=arr.astype(np.float32)/255.0
+
+    gray=rgb.mean(axis=2)
+
+    brightness=float(gray.mean()); contrast=float(gray.std())
+
+    saturation=float((rgb.max(axis=2)-rgb.min(axis=2)).mean())
+
+    edge=float((np.abs(np.diff(gray,axis=0)).mean()+np.abs(np.diff(gray,axis=1)).mean())*0.5)
+
+    features.add('scene:brightness:'+('dark' if brightness<0.30 else ('bright' if brightness>0.68 else 'mid')))
+
+    features.add('scene:contrast:'+('low' if contrast<0.16 else ('high' if contrast>0.30 else 'mid')))
+
+    features.add('scene:saturation:'+('low' if saturation<0.12 else ('high' if saturation>0.38 else 'mid')))
+
+    features.add('scene:edges:'+('low' if edge<0.035 else ('high' if edge>0.10 else 'mid')))
+
+    return features,counts
+
+
+
+def select_bdd_training_images(images, records):
+
+    """Post-crop, rarity-aware lazy-greedy coverage. Near-duplicates are never auto-deleted."""
+
+    import heapq
+
+    cache_dir=DRIVE_ROOT/'training_cache'; cache_dir.mkdir(parents=True,exist_ok=True)
+
+    cache_path=cache_dir/'bdd_adaptive_selection_v2.json'
+
+    report_path=cache_dir/'bdd_adaptive_selection_report.json'
+
+    label_files=sorted((RAW/'bdd').rglob('*.json'))
+
+    signature_rows=[]
+
+    for p in sorted(images,key=lambda q:q.name):
+
+        st=p.stat(); signature_rows.append(f'{p.name}|{st.st_size}|{st.st_mtime_ns}')
+
+    for p in label_files:
+
+        st=p.stat(); signature_rows.append(f'{p.relative_to(RAW/"bdd")}|{st.st_size}|{st.st_mtime_ns}')
+
+    signature=hashlib.sha256((BDD_SELECTION_VERSION+'|1080-center|'+'\n'.join(signature_rows)).encode()).hexdigest()
+
+    if cache_path.exists():
+
+        try:
+
+            saved=json.loads(cache_path.read_text())
+
+            by_name={p.name:p for p in images}
+
+            chosen=[by_name[n] for n in saved['selected'] if n in by_name]
+
+            if saved.get('signature')==signature and len(chosen)==len(saved.get('selected',[])) and chosen:
+
+                print('Restored BDD post-crop selection v2:',len(chosen))
+
+                print('Selection report:',json.dumps(saved['report'],indent=2))
+
+                return chosen,saved['report']
+
+        except Exception as exc: print('Ignoring stale BDD selection cache:',repr(exc))
+
+    rows=[]
+
+    for img in tqdm(images,desc='Analyze BDD post-crop coverage + scene diversity',unit='image'):
+
+        rec=records.get(img.stem) or records.get(img.name)
+
+        if rec is None: raise RuntimeError('Missing BDD label during selection: '+img.name)
+
+        features,counts=bdd_postcrop_features(img,rec)
+
+        rows.append({'path':img,'features':features,'counts':counts})
+
+    freq=Counter(f for row in rows for f in row['features'])
+
+    weights={}
+
+    targets={}
+
+    for feature,n in freq.items():
+
+        if feature.startswith('class:'):
+
+            family='class'; fraction=0.30; minimum=1200; weight=3.0
+
+        elif feature.startswith('scale:'):
+
+            family='scale'; fraction=0.35; minimum=250; weight=2.2
+
+        elif feature.startswith('instances:'):
+
+            family='instances'; fraction=0.30; minimum=150; weight=1.5
+
+        elif feature.startswith('position:'):
+
+            family='position'; fraction=0.30; minimum=200; weight=1.2
+
+        elif feature.startswith('scene:'):
+
+            family='scene'; fraction=0.15; minimum=100; weight=0.8
+
+        else:
+
+            family='background'; fraction=0.25; minimum=500; weight=1.5
+
+        targets[feature]=min(n,max(minimum,int(math.ceil(n*fraction))))
+
+        weights[feature]=weight
+
+    def marginal(row,coverage):
+
+        score=0.0
+
+        for f in row['features']:
+
+            target=targets[f]; deficit=max(0,target-coverage[f])
+
+            if deficit:
+
+                score += weights[f]*(deficit/target)/math.sqrt(max(1,freq[f]))
+
+        return score
+
+    # Lazy greedy: marginal gains only decrease as feature targets are filled.
+
+    heap=[(-marginal(row,Counter()),row['path'].name,i) for i,row in enumerate(rows)]
+
+    heapq.heapify(heap)
+
+    coverage=Counter(); selected=[]
+
+    while heap:
+
+        neg_score,name,idx=heapq.heappop(heap)
+
+        row=rows[idx]
+
+        if all(coverage[f]>=targets[f] for f in row['features']): continue
+
+        current=marginal(row,coverage)
+
+        next_score=-heap[0][0] if heap else -1.0
+
+        if current+1e-12<next_score:
+
+            heapq.heappush(heap,(-current,name,idx))
+
+            continue
+
+        if current<=0: break
+
+        selected.append(row)
+
+        for f in row['features']: coverage[f]+=1
+
+    if not selected: raise RuntimeError('Post-crop BDD selector produced an empty training set')
+
+    chosen=sorted((r['path'] for r in selected),key=lambda p:p.name)
+
+    class_instances=Counter(); scale_instances=Counter(); visible_boxes=0
+
+    for row in selected:
+
+        for cid,n in row['counts'].items(): class_instances[str(cid)]+=n; visible_boxes+=n
+
+        for f in row['features']:
+
+            if f.startswith('scale:'): scale_instances[f]+=1
+
+    report={
+
+        'version':BDD_SELECTION_VERSION,'input_images':len(images),
+
+        'selected_images':len(chosen),'selection_fraction':round(len(chosen)/max(1,len(images)),4),
+
+        'excluded_images':len(images)-len(chosen),'near_duplicate_images_auto_removed':0,
+
+        'visible_object_instances_in_selected_images':visible_boxes,
+
+        'selected_class_image_coverage':{str(k):int(v) for k,v in sorted(coverage.items()) if k.startswith('class:')},
+
+        'candidate_class_instance_counts':{str(cid):int(sum(row['counts'].get(cid,0) for row in rows)) for cid in range(len(CLASSES))},
+        'selected_class_instance_counts':dict(class_instances),
+
+        'selected_scale_image_coverage':{k:int(v) for k,v in sorted(scale_instances.items())},
+
+        'targets':{k:int(v) for k,v in sorted(targets.items())},
+
+        'feature_frequency':{k:int(v) for k,v in sorted(freq.items())},
+
+        'coverage':{k:int(coverage[k]) for k in sorted(targets)},
+
+        'algorithm':'exact post-crop geometry + class/scale/instance/vertical-position + coarse visual diversity; dynamic lazy-greedy marginal coverage',
+
+        'duplicate_policy':'No perceptual-hash deletion. Similar video frames remain eligible; only exact source duplicates may be removed by a separately verified audit.',
+
+        'scene_features_note':'Brightness/contrast/saturation/edge bins are weak visual-diversity proxies, not semantic scene recognition.',
+
+        'targets_policy':'Rare bins below their minimum target are retained completely; common class/scale bins use proportional coverage targets.',
+
+        'seed':SEED
+
+    }
+
+    payload={'signature':signature,'selected':[p.name for p in chosen],'report':report}
+
+    tmp=cache_path.with_suffix('.json.uploading'); tmp.write_text(json.dumps(payload,indent=2)); os.replace(tmp,cache_path)
+
+    tmp=report_path.with_suffix('.json.uploading'); tmp.write_text(json.dumps(report,indent=2)); os.replace(tmp,report_path)
+
+    print('BDD post-crop adaptive selection report:',json.dumps(report,indent=2))
+
+    return chosen,report
+
+
+
+def convert_bdd(split):
+
+    if restore_prepared_stage('bdd',split,None): return
+
+    imgdir=find_bdd_images(split); imgs=sorted(imgdir.glob('*.jpg'))
+
+    if not imgs: raise RuntimeError('No BDD JPG images found')
+
+    records=load_bdd_records(split)
+
+    if split=='train':
+
+        bdd_total_train_images=len(imgs)
+
+        imgs,BDD_SELECTION_REPORT=select_bdd_training_images(imgs,records)
+
+        print('BDD training subset selected v2:',len(imgs),'of',bdd_total_train_images)
+
+        label_files=sorted((RAW/'bdd').rglob('*.json'))
+
+        signature=make_stage_signature('bdd_train_'+BDD_SELECTION_VERSION,imgs+label_files,extra=[BDD_SELECTION_VERSION]+[p.name for p in imgs])
+
+        if restore_prepared_stage('bdd','train',signature): return
+
+        keep={p.stem for p in imgs}
+
+        for folder in (OUT/'bdd'/'images'/'train',OUT/'bdd'/'labels'/'train'):
+
+            if folder.exists():
+
+                for stale in folder.iterdir():
+
+                    if stale.is_file() and stale.stem not in keep: stale.unlink()
+
+    else:
+
+        print('BDD validation remains FULL:',len(imgs),'images')
+
+        if restore_prepared_stage('bdd','val',None): return
+
+        label_files=sorted((RAW/'bdd').rglob('*.json'))
+
+        signature=make_stage_signature('bdd_val',imgs+label_files,extra=['full_validation'])
+
+    missing=0; nbox=0
+
+    for img in tqdm(imgs,desc='BDD '+split):
+
+        dst_i=OUT/'bdd'/'images'/split/(img.stem+'.jpg')
+
+        dst_l=OUT/'bdd'/'labels'/split/(img.stem+'.txt')
+
+        if dst_i.exists() and dst_l.exists():
+
+            nbox+=sum(1 for line in dst_l.read_text().splitlines() if line.strip())
+
+            continue
+
+        rec=records.get(img.stem) or records.get(img.name)
+
+        if rec is None: missing+=1; continue
+
+        boxes=[]
+
+        for obj in bdd_objects(rec):
+
+            cat=obj.get('category') or obj.get('name'); box=obj.get('box2d')
+
+            if cat not in BDD_MAP or not box: continue
+
+            try: x1,y1,x2,y2=[float(box[k]) for k in ('x1','y1','x2','y2')]
+
+            except Exception: continue
+
+            if x2>x1 and y2>y1: boxes.append((BDD_MAP[cat],x1,y1,x2,y2))
+
+        nbox+=save_pair(img,split,'bdd',boxes)
+
+    if missing: raise RuntimeError(f'{missing} BDD images have no matching labels; refusing to silently create backgrounds')
+
+    print('BDD',split,'images',len(imgs),'boxes',nbox)
+
+    save_prepared_stage('bdd',split,signature)
+
+convert_bdd('train'); convert_bdd('val')
+
+# OUC-UAV-DET intentionally disabled for this run.
+# Its GitHub URL returned 404 and the official LabelMe archive/schema
+# has not been verified. Do not substitute OUC-UAV-SEG here.
+print('OUC-UAV-DET skipped; active sources:', SOURCES)
+
+def source_images(source,split): return sorted((OUT/source/'images'/split).glob('*.jpg'))
+
+train_by={s:source_images(s,'train') for s in SOURCES}
+
+val_by={s:source_images(s,'val') for s in SOURCES}
+
+for s in SOURCES:
+
+    if not train_by[s] or not val_by[s]: raise RuntimeError(f'Empty {s} train/val split')
+
+    print(s,'train',len(train_by[s]),'val',len(val_by[s]))
+
+total_unique=sum(map(len,train_by.values()))
+
+target=max(math.ceil(len(imgs)/SOURCE_RATIO[s]) for s,imgs in train_by.items())
+
+manifest=[]
+
+for s,imgs in train_by.items():
+
+    desired=max(len(imgs),round(target*SOURCE_RATIO[s]))
+
+    manifest.extend([str(p) for p in imgs])
+
+    manifest.extend(str(random.choice(imgs)) for _ in range(desired-len(imgs)))
+
+random.shuffle(manifest)
+
+TRAIN_TXT=OUT/'train_balanced.txt'; TRAIN_TXT.write_text('\n'.join(manifest)+'\n')
+
+def write_yaml(path,train,val):
+
+    obj={'path':str(OUT),'train':str(train),'val':str(val),'names':{i:n for i,n in enumerate(CLASSES)},'nc':len(CLASSES)}
+
+    Path(path).write_text(yaml.safe_dump(obj,sort_keys=False))
+
+VAL_YAMLS={}
+
+for s in SOURCES:
+
+    vf=OUT/f'val_{s}.txt'; vf.write_text('\n'.join(str(p) for p in val_by[s])+'\n')
+
+    y=OUT/f'{s}.yaml'; write_yaml(y,TRAIN_TXT,vf); VAL_YAMLS[s]=str(y)
+
+# Deterministic 50/50 validation sample without replacement for epoch-by-epoch metrics.
+
+val_n=min(len(val_by['visdrone']),len(val_by['bdd']))
+
+val_rng=random.Random(SEED+1)
+
+val_manifest=[]
+
+for s in SOURCES:
+
+    val_manifest.extend(str(p) for p in val_rng.sample(val_by[s],val_n))
+
+val_rng.shuffle(val_manifest)
+
+# Use equally sized, deterministic source-specific validation samples for the epoch quality gate.
+
+FULL_VAL_YAMLS={}
+
+for s in SOURCES:
+
+    full_vf=OUT/f'val_full_{s}.txt'; full_vf.write_text('\n'.join(str(p) for p in val_by[s])+'\n')
+
+    full_y=OUT/f'{s}_full.yaml'; write_yaml(full_y,TRAIN_TXT,full_vf); FULL_VAL_YAMLS[s]=str(full_y)
+
+# Keep complete source splits for final reporting; quality-gate YAMLs are separate.
+
+QUALITY_VAL_BY_SOURCE={}
+
+for s in SOURCES:
+
+    QUALITY_VAL_BY_SOURCE[s]=val_rng.sample(val_by[s],val_n)
+
+    vf=OUT/f'val_{s}.txt'
+
+    vf.write_text('\n'.join(str(p) for p in QUALITY_VAL_BY_SOURCE[s])+'\n')
+
+    y=OUT/f'{s}.yaml'; write_yaml(y,TRAIN_TXT,vf); VAL_YAMLS[s]=str(y)
+
+VAL_TXT=OUT/'val_balanced.txt'; VAL_TXT.write_text('\n'.join(val_manifest)+'\n')
+
+DATA_YAML=OUT/'data.yaml'; write_yaml(DATA_YAML,TRAIN_TXT,VAL_TXT)
+
+print('Unique train images:',total_unique,'balanced samples:',len(manifest))
+
+print('Balanced validation samples:',len(val_manifest),'per source:',val_n,'(50/50)')
+
+print('Full per-source validation:',{s:len(val_by[s]) for s in SOURCES},'free GB:',round(free_gb(),1))
+
+
+
+
+
+# Persist derivative indexes/labels immediately after manifest generation.
+
+def archive_training_indexes():
+
+    archive=INDEX_ARCHIVE_DIR/'training_indexes_v2.zip'
+
+    tmp=archive.with_suffix('.zip.uploading')
+
+    members=[]
+
+    if (OUT/'labels').exists():
+
+        members.extend((p,p.relative_to(OUT).as_posix()) for p in (OUT/'labels').rglob('*.txt') if p.is_file())
+
+    for p in (TRAIN_TXT,VAL_TXT,DATA_YAML,*[OUT/f'val_{s}.txt' for s in SOURCES],*[OUT/f'val_full_{s}.txt' for s in SOURCES],*[OUT/f'{s}.yaml' for s in SOURCES],*[OUT/f'{s}_full.yaml' for s in SOURCES]):
+
+        if p.exists(): members.append((p,p.relative_to(OUT).as_posix()))
+
+    for p in (DRIVE_ROOT/'training_cache'/'bdd_adaptive_selection_v2.json',DRIVE_ROOT/'training_cache'/'bdd_adaptive_selection_report.json'):
+
+        if p.exists(): members.append((p,'training_cache/'+p.name))
+
+    meta={'schema_version':2,'created_utc':datetime.now(timezone.utc).isoformat(),
+
+          'files':[{'path':arc,'bytes':src.stat().st_size} for src,arc in members],
+
+          'contains_images':False,'contains_graphics':False,'contains_video':False,'contains_source_archives':False}
+
+    with zipfile.ZipFile(tmp,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=1) as z:
+
+        for src,arc in members: z.write(src,arc)
+
+        z.writestr('manifest.json',json.dumps(meta,indent=2))
+
+    with zipfile.ZipFile(tmp,'r') as z:
+
+        bad=z.testzip()
+
+        if bad: raise RuntimeError('Index archive validation failed: '+str(bad))
+
+    os.replace(tmp,archive)
+
+    print('TRAINING_INDEX_ARCHIVE_OK',archive,'files',len(members))
+
+archive_training_indexes()
+
+
+
+from ultralytics import YOLO
+from ultralytics.models.yolo.detect import DetectionTrainer
+import torch
+PROJECT='/content/dronegcs_runs'; RUN_NAME='yolo26n_hybrid_1088'
+LAST_DRIVE=DRIVE_OUT/'last.pt'; BEST_DRIVE=DRIVE_OUT/'best.pt'
+RECOVERY_ARCHIVE=CHECKPOINT_ARCHIVES/'recovery_latest.zip'
+RECOVERY_PREVIOUS=CHECKPOINT_ARCHIVES/'recovery_previous.zip'
+SAVE_INTERVAL_SECONDS=120; _last_drive_save=0.0; _recovery_seq=0
+QUALITY_MIN_EPOCH=20
+QUALITY_REQUIRED_STREAK=2
+QUALITY_THRESHOLDS={'map50':0.45,'map5095':0.22,'precision':0.40,'recall':0.40}
+QUALITY_STATE_PATH=DRIVE_OUT/'quality_gate_state.json'
+QUALITY_BEST_PATH=DRIVE_OUT/'best_quality.pt'
+_quality_streak=0
+_quality_best_score=-1.0
+if QUALITY_STATE_PATH.exists():
+    try:
+        _qs=json.loads(QUALITY_STATE_PATH.read_text())
+        _quality_streak=int(_qs.get('consecutive_passes',0))
+        _quality_best_score=float(_qs.get('best_score',-1.0))
+        print('Restored quality-gate state:',_qs)
+    except Exception as exc: print('Ignoring invalid quality-gate state:',repr(exc))
+_epoch_started_at=None
+
+# Ultralytics 8.4.90 supports device/batch/workers overrides during resume.
+# AMP is not a resume override, so disable it explicitly for CPU resumes.
+class DeviceAwareTrainer(DetectionTrainer):
+    def check_resume(self, overrides):
+        super().check_resume(overrides)
+        self.args.val=False  # Source-specific quality gate owns validation on resume too.
+        if str(overrides.get('device','')).lower() == 'cpu':
+            self.args.amp=False
+
+if DEVICE_MODE != 'AUTO':
+    raise ValueError('Unsupported DEVICE_MODE: '+str(DEVICE_MODE))
+USE_CUDA=torch.cuda.is_available()
+DEVICE=0 if USE_CUDA else 'cpu'
+ACTIVE_BATCH=BATCH if USE_CUDA else CPU_BATCH
+ACTIVE_WORKERS=WORKERS if USE_CUDA else CPU_WORKERS
+ACTIVE_AMP=bool(USE_CUDA)
+if USE_CUDA:
+    props=torch.cuda.get_device_properties(0)
+    print('CUDA GPU:',torch.cuda.get_device_name(0),'CUDA:',torch.version.cuda)
+    print('GPU VRAM GB:',round(props.total_memory/1024**3,2))
+    torch.cuda.reset_peak_memory_stats()
+else:
+    print('CUDA unavailable: AUTO selected CPU recovery mode.')
+print('Device:',DEVICE,'CPU cores:',os.cpu_count(),'DataLoader workers:',ACTIVE_WORKERS)
+print('Training profile: imgsz=',IMGSZ,'batch=',ACTIVE_BATCH,'workers=',ACTIVE_WORKERS,'AMP=',ACTIVE_AMP,'cache=',CACHE_MODE)
+
+def atomic_copy(src,dst):
+    tmp=dst.with_name(dst.name+'.uploading')
+    shutil.copy2(src,tmp)
+    if tmp.stat().st_size<1_000_000 or tmp.stat().st_size!=Path(src).stat().st_size:
+        tmp.unlink(missing_ok=True); raise RuntimeError('Checkpoint copy failed verification: '+str(src))
+    os.replace(tmp,dst)
+
+def publish_recovery(trainer,force=False):
+    global _last_drive_save,_recovery_seq
+    now=time.monotonic()
+    if not force and now-_last_drive_save<SAVE_INTERVAL_SECONDS: return
+    local_weights=Path(trainer.save_dir)/'weights'
+    local_last=local_weights/'last.pt'; local_best=local_weights/'best.pt'
+    # Mark the checkpoint as the beginning of the interrupted epoch so resume
+    # safely replays that epoch rather than skipping its unfinished batches.
+    epoch_now=int(trainer.epoch)
+    trainer.epoch=epoch_now-1
+    try: trainer.save_model()
+    finally: trainer.epoch=epoch_now
+    if not local_last.is_file() or local_last.stat().st_size<1_000_000:
+        raise RuntimeError('Ultralytics did not produce a valid recovery last.pt')
+    atomic_copy(local_last,LAST_DRIVE)
+    if local_best.is_file(): atomic_copy(local_best,BEST_DRIVE)
+    _recovery_seq+=1
+    members=[('last.pt',local_last),('best.pt',local_best),
+             ('results.csv',Path(trainer.save_dir)/'results.csv'),
+             ('args.yaml',Path(trainer.save_dir)/'args.yaml')]
+    for cache_file in OUT.rglob('*.cache'):
+        members.append(('dataset_cache/'+cache_file.relative_to(OUT).as_posix(),cache_file))
+    meta={'schema_version':2,'kind':'periodic_recovery','sequence':_recovery_seq,
+          'epoch_in_progress':epoch_now+1,'total_epochs':EPOCHS,
+          'saved_utc':datetime.now(timezone.utc).isoformat(),'resume_file':'last.pt',
+          'optimizer_state_included':True,'resume_behavior':'restart_interrupted_epoch',
+          'exact_batch_resume':False,'contains_images':False,'contains_graphics':False,'contains_video':False}
+    tmp=RECOVERY_ARCHIVE.with_suffix('.zip.uploading')
+    with zipfile.ZipFile(tmp,'w',compression=zipfile.ZIP_STORED) as z:
+        for arc,src in members:
+            if Path(src).is_file(): z.write(src,arc)
+        z.writestr('manifest.json',json.dumps(meta,indent=2))
+    with zipfile.ZipFile(tmp,'r') as z:
+        bad=z.testzip()
+        if bad or 'last.pt' not in z.namelist():
+            tmp.unlink(missing_ok=True); raise RuntimeError('Recovery archive validation failed: '+str(bad))
+    if RECOVERY_ARCHIVE.exists(): shutil.copy2(RECOVERY_ARCHIVE,RECOVERY_PREVIOUS)
+    os.replace(tmp,RECOVERY_ARCHIVE)
+    _last_drive_save=now
+    print('DRIVE_RECOVERY_OK',meta['epoch_in_progress'],'/',EPOCHS,'archive MB',round(RECOVERY_ARCHIVE.stat().st_size/1024**2,1))
+
+def archive_scan_caches():
+    files=sorted(p for p in OUT.rglob('*.cache') if p.is_file())
+    if not files: return
+    archive=INDEX_ARCHIVE_DIR/'ultralytics_dataset_caches.zip'
+    signature=[{'path':p.relative_to(OUT).as_posix(),'bytes':p.stat().st_size,'mtime_ns':p.stat().st_mtime_ns} for p in files]
+    if archive.exists():
+        try:
+            with zipfile.ZipFile(archive,'r') as z:
+                if json.loads(z.read('manifest.json')).get('files')==signature and z.testzip() is None: return
+        except Exception: pass
+    tmp=archive.with_suffix('.zip.uploading')
+    meta={'schema_version':1,'files':signature,'contains_images':False,'contains_graphics':False,'contains_video':False}
+    with zipfile.ZipFile(tmp,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=1) as z:
+        for p in files: z.write(p,'dataset_cache/'+p.relative_to(OUT).as_posix())
+        z.writestr('manifest.json',json.dumps(meta,indent=2))
+    with zipfile.ZipFile(tmp,'r') as z:
+        bad=z.testzip()
+        if bad: tmp.unlink(missing_ok=True); raise RuntimeError('Scan cache validation failed: '+str(bad))
+    os.replace(tmp,archive)
+    print('DATASET_SCAN_CACHES_ARCHIVED',len(files))
+
+def on_train_epoch_start(trainer):
+    global _epoch_started_at
+    _epoch_started_at=time.monotonic()
+    if USE_CUDA: torch.cuda.reset_peak_memory_stats()
+
+def on_train_epoch_end(trainer):
+    elapsed=max(0.001,time.monotonic()-(_epoch_started_at or time.monotonic()))
+    try: samples=len(trainer.train_loader.dataset)
+    except Exception: samples=None
+    speed=(samples/elapsed) if samples else None
+    if USE_CUDA:
+        allocated=torch.cuda.max_memory_allocated()/1024**3
+        reserved=torch.cuda.max_memory_reserved()/1024**3
+    else:
+        allocated=reserved='n/a'
+    print('EPOCH_PERF',int(trainer.epoch)+1,
+          'seconds',round(elapsed,1),
+          'samples',samples,
+          'samples_per_sec',round(speed,2) if speed else 'n/a',
+          'peak_allocated_GB',round(allocated,2) if isinstance(allocated,(int,float)) else allocated,
+          'peak_reserved_GB',round(reserved,2) if isinstance(reserved,(int,float)) else reserved)
+
+def on_batch_end(trainer):
+    archive_scan_caches()
+    publish_recovery(trainer)
+
+def on_epoch_save(trainer):
+    global _quality_streak,_quality_best_score
+    publish_recovery(trainer,True)
+    # This callback runs after the epoch checkpoint has been written.
+    epoch=int(trainer.epoch)+1
+    checkpoint=Path(trainer.last)
+    if not checkpoint.is_file():
+        print('QUALITY_GATE_SKIP: epoch checkpoint not found:',checkpoint)
+        return
+    gate_results={}
+    gate_pass=True
+    score_values=[]
+    for source,yaml_path in VAL_YAMLS.items():
+        metrics=YOLO(str(checkpoint)).val(data=yaml_path,imgsz=IMGSZ,plots=False,verbose=False,save_json=False)
+        rd=metrics.results_dict
+        values={
+            'map50':float(rd.get('metrics/mAP50(B)',0.0)),
+            'map5095':float(rd.get('metrics/mAP50-95(B)',0.0)),
+            'precision':float(rd.get('metrics/precision(B)',0.0)),
+            'recall':float(rd.get('metrics/recall(B)',0.0))
+        }
+        gate_results[source]=values
+        score_values.append(values['map5095'])
+        if any(values[k] < threshold for k,threshold in QUALITY_THRESHOLDS.items()):
+            gate_pass=False
+    score=sum(score_values)/len(score_values)
+    if score>_quality_best_score:
+        _quality_best_score=score
+        atomic_copy(checkpoint,QUALITY_BEST_PATH)
+        atomic_copy(checkpoint,BEST_DRIVE)
+    _quality_streak=_quality_streak+1 if gate_pass and epoch>=QUALITY_MIN_EPOCH else 0
+    state={'epoch':epoch,'thresholds':QUALITY_THRESHOLDS,'min_epoch':QUALITY_MIN_EPOCH,
+           'required_consecutive_passes':QUALITY_REQUIRED_STREAK,'consecutive_passes':_quality_streak,
+           'passed_this_epoch':gate_pass,'source_metrics':gate_results,'best_mean_map5095':_quality_best_score,
+           'updated_utc':datetime.now(timezone.utc).isoformat()}
+    tmp=QUALITY_STATE_PATH.with_suffix('.json.uploading')
+    tmp.write_text(json.dumps(state,indent=2)); os.replace(tmp,QUALITY_STATE_PATH)
+    print('QUALITY_GATE',json.dumps(state,sort_keys=True))
+    if _quality_streak>=QUALITY_REQUIRED_STREAK:
+        atomic_copy(checkpoint,BEST_DRIVE)
+        print('QUALITY_TARGET_REACHED: stopping early at epoch',epoch,'of',EPOCHS)
+        trainer.stop=True
+
+def find_recovery_checkpoint():
+    if LAST_DRIVE.is_file() and LAST_DRIVE.stat().st_size>1_000_000: return LAST_DRIVE
+    for candidate in (RECOVERY_ARCHIVE,RECOVERY_PREVIOUS):
+        if not candidate.is_file(): continue
+        try:
+            with zipfile.ZipFile(candidate,'r') as z:
+                if z.testzip() or 'last.pt' not in z.namelist(): continue
+                tmp=DRIVE_OUT/'last.pt.recovering'
+                with z.open('last.pt') as src,open(tmp,'wb') as dst: shutil.copyfileobj(src,dst,8*1024*1024)
+                if tmp.stat().st_size>1_000_000:
+                    os.replace(tmp,LAST_DRIVE); print('RECOVERED_CHECKPOINT_FROM',candidate.name); return LAST_DRIVE
+        except Exception as exc: print('Ignoring invalid recovery archive',candidate.name,repr(exc))
+    for candidate in sorted(CHECKPOINT_ARCHIVES.glob('epoch_*.zip'),reverse=True):
+        try:
+            with zipfile.ZipFile(candidate,'r') as z:
+                if z.testzip() or 'last.pt' not in z.namelist(): continue
+                tmp=DRIVE_OUT/'last.pt.recovering'
+                with z.open('last.pt') as src,open(tmp,'wb') as dst: shutil.copyfileobj(src,dst,8*1024*1024)
+                if tmp.stat().st_size>1_000_000:
+                    os.replace(tmp,LAST_DRIVE); print('RECOVERED_CHECKPOINT_FROM',candidate.name); return LAST_DRIVE
+        except Exception as exc: print('Ignoring invalid epoch archive',candidate.name,repr(exc))
+    return None
+
+checkpoint=find_recovery_checkpoint()
+
+# A fresh 80-epoch run must not silently start on a slow CPU-only Colab.
+# CPU is permitted only to recover an existing checkpoint.
+if not USE_CUDA and checkpoint is None:
+    raise RuntimeError('No CUDA GPU is available for a fresh run. In Colab: Runtime → Change runtime type → T4 GPU, then rerun this launcher. CPU recovery is allowed only when a Drive checkpoint exists.')
+if checkpoint is not None:
+    print('RESUME_FROM_DRIVE',checkpoint)
+    model=YOLO(str(checkpoint))
+    model.add_callback('on_train_batch_end',on_batch_end)
+    model.add_callback('on_model_save',on_epoch_save)
+    model.add_callback('on_train_epoch_start',on_train_epoch_start)
+    model.add_callback('on_train_epoch_end',on_train_epoch_end)
+    train_result=model.train(resume=True,device=DEVICE,batch=ACTIVE_BATCH,workers=ACTIVE_WORKERS,amp=ACTIVE_AMP,trainer=DeviceAwareTrainer,val=False)
+else:
+    model=YOLO(MODEL_INIT)
+    model.add_callback('on_train_batch_end',on_batch_end)
+    model.add_callback('on_model_save',on_epoch_save)
+    model.add_callback('on_train_epoch_start',on_train_epoch_start)
+    model.add_callback('on_train_epoch_end',on_train_epoch_end)
+    train_result=model.train(data=str(DATA_YAML),imgsz=IMGSZ,epochs=EPOCHS,batch=ACTIVE_BATCH,workers=ACTIVE_WORKERS,
+        project=PROJECT,name=RUN_NAME,exist_ok=True,patience=18,save=True,save_period=1,
+        cache=CACHE_MODE,plots=False,seed=SEED,amp=ACTIVE_AMP,device=DEVICE,trainer=DeviceAwareTrainer,val=False)
+BEST=Path(PROJECT)/RUN_NAME/'weights'/'best.pt'
+if QUALITY_BEST_PATH.exists(): BEST=QUALITY_BEST_PATH
+elif BEST_DRIVE.exists(): BEST=BEST_DRIVE
+assert BEST.exists(),'best.pt not found locally or in Drive'
+print('Best checkpoint:',BEST)
