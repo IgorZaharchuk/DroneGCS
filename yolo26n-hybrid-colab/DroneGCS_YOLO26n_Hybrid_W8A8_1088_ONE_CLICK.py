@@ -1,5 +1,5 @@
 # Auto-generated one-click training entry point for DroneGCS YOLO26n Hybrid W8A8 1088.
-LAUNCHER_BUILD_ID='2026-12-28-training-recovery-v8-fail-closed'
+LAUNCHER_BUILD_ID='2026-12-28-training-recovery-v9-cpu-recovery-preflight'
 print('DRONEGCS_LAUNCHER_BUILD',LAUNCHER_BUILD_ID)
 # Keep in sync with the canonical notebook cells; this script restores prepared Drive stages and starts training.
 
@@ -29,7 +29,7 @@ IMGSZ=1088; CROP=1080; PAD=4
 MODEL_INIT='yolo26n.pt'  # COCO initialization only; no COCO images mixed
 # Fixed T4-safe batch avoids AutoBatch probing/OOM retries; this run's T4 selected 3 anyway.
 EPOCHS=5; BATCH=3; WORKERS=min(4,max(2,(os.cpu_count() or 2)//2))
-DEVICE_MODE='AUTO'  # Prefer CUDA when available; resume on CPU if Colab reconnects without a GPU.
+DEVICE_MODE='AUTO'  # CUDA trains; CPU may only validate recovery artifacts, never train.
 CPU_BATCH=2  # Gradient accumulation is used by Ultralytics to preserve nominal effective batch.
 CPU_WORKERS=0
 CACHE_MODE=False  # Keep images on local disk; do not cache the full 100k+ set in RAM/disk
@@ -1412,14 +1412,20 @@ if 'coco' in str(DATA_YAML).lower() or 'coco' in str(checked_data.get('train',''
     raise RuntimeError('TRAIN BLOCKED: COCO path detected.')
 print('FRESH_TRAINING_PREFLIGHT_OK',json.dumps({'data':str(DATA_YAML),'nc':checked_data['nc'],'names':checked_data['names'],'train_images':len(manifest),'sources':SOURCES,'model_init':MODEL_INIT},sort_keys=True))
 
-if not USE_CUDA:
-    raise RuntimeError('TRAIN BLOCKED: training requires CUDA.')
 if MODEL_INIT!='yolo26n.pt':
     raise RuntimeError('TRAIN BLOCKED: unexpected pretrained initialization model.')
 
-# Recovery selection happens only after the current dataset contract is verified.
+# Recovery selection must run before the CUDA training guard. This lets a CPU-only
+# reconnect validate and identify the durable Drive checkpoint without training.
 # Never delete Drive checkpoints, metrics, or archives as part of startup.
 checkpoint=find_recovery_checkpoint()
+if not USE_CUDA:
+    if checkpoint is None:
+        raise RuntimeError('TRAIN BLOCKED: CUDA is unavailable and no valid recovery checkpoint was found; fresh training is not allowed on CPU.')
+    print('RECOVERY_CPU_PREFLIGHT_OK',checkpoint,
+          'Drive archives preserved; optimizer/model contract validated; no training started.')
+    raise RuntimeError('TRAIN BLOCKED: recovery checkpoint is valid, but training/resume requires CUDA. Reconnect a GPU runtime and rerun.')
+
 if checkpoint is not None:
     model=YOLO(str(checkpoint))
     resume_arg=str(checkpoint)
