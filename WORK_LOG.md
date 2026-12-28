@@ -4109,3 +4109,12 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Implemented and committed on feature/colab-training-auto-recovery; main unchanged.
 - Static replacement checks confirmed the canonicalizer is present, ZIP reads use the original member path, and the old direct restore mapping is gone.
 - Colab TEST_MODE rerun is still required to confirm BDD train and val discovery, balanced manifests/YAML generation, and the TEST_MODE_PREPARATION_OK terminal marker. No training, CI, or physical-device validation is claimed.
+
+## 2026-12-28 — YOLO26n Hybrid Colab training corrections
+
+- Updated `yolo26n-hybrid-colab/DroneGCS_YOLO26n_Hybrid_W8A8_1088_ONE_CLICK.py` on `feature/colab-training-auto-recovery`.
+- Replaced T4 AutoBatch probing (`batch=-1`) with fixed `batch=3`, matching the batch selected by the observed Tesla T4 run and avoiding repeated CUDA OOM probes during startup.
+- Kept the per-epoch source-specific quality gate on deterministic balanced 548-image VisDrone and 548-image BDD subsets. `val=False` remains intentional because the custom checkpoint callback performs that gate; it is not an absence of all validation.
+- Added a final full-split validation pass for the selected best checkpoint: all 548 VisDrone validation images and all 10,000 BDD validation images. Results are atomically written to `full_validation_metrics.json` in the Drive run directory.
+- OUC-UAV-DET remains disabled because its archive/source schema has not been verified; current source mix remains the previously accepted 50/50 VisDrone/BDD configuration.
+- Status: source updated; CI/runtime execution and new Colab validation results are pending. No claim of successful training or model-quality validation is made.
