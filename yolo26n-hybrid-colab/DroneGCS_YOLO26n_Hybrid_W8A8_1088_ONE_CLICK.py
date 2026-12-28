@@ -294,18 +294,29 @@ def restore_prepared_stage(source, split, signature=None):
             expected={x['path'] for x in meta['files']}
             if not expected or not expected.issubset(members):
                 raise RuntimeError('Prepared stage archive is missing files')
-            for item in meta['files']:
-                rel=Path(item['path'])
+            def canonical_stage_path(raw_path):
+                rel=Path(raw_path)
                 if rel.is_absolute() or '..' in rel.parts:
                     raise RuntimeError('Unsafe prepared-stage path: '+str(rel))
+                # BDD train v2 was packaged relative to its bdd/ working
+                # directory, while BDD val v1 already includes the bdd/ prefix.
+                # Normalize both archive layouts into OUT/bdd/{images,labels}/<split>.
+                if source=='bdd' and len(rel.parts)>=2 and rel.parts[0] in ('images','labels'):
+                    rel=Path('bdd')/rel
+                return rel
+
+            for item in meta['files']:
+                rel=canonical_stage_path(item['path'])
                 target=(OUT/rel).resolve()
                 if OUT.resolve() not in target.parents:
                     raise RuntimeError('Prepared-stage path escapes output directory')
             for item in tqdm(meta['files'],desc=f'Restore {source} {split}',unit='file'):
-                rel=item['path']; target=OUT/rel
+                archive_rel=item['path']
+                rel=canonical_stage_path(archive_rel)
+                target=OUT/rel
                 if not target.is_file() or target.stat().st_size!=item['bytes']:
                     target.parent.mkdir(parents=True,exist_ok=True)
-                    with z.open(rel) as src, open(target,'wb') as dst: shutil.copyfileobj(src,dst,8*1024*1024)
+                    with z.open(archive_rel) as src, open(target,'wb') as dst: shutil.copyfileobj(src,dst,8*1024*1024)
                 if target.stat().st_size!=item['bytes']:
                     raise RuntimeError('Restored file size mismatch: '+str(target))
         print('PREPARED_STAGE_RESTORED',source,split,'images',meta['image_count'],archive)
