@@ -26,7 +26,7 @@ for p in (DL,RAW,OUT,CAL): p.mkdir(parents=True,exist_ok=True)
 IMGSZ=1088; CROP=1080; PAD=4
 MODEL_INIT='yolo26n.pt'  # COCO initialization only; no COCO images mixed
 # Fixed T4-safe batch avoids AutoBatch probing/OOM retries; this run's T4 selected 3 anyway.
-EPOCHS=80; BATCH=3; WORKERS=min(4,max(2,(os.cpu_count() or 2)//2))
+EPOCHS=5; BATCH=3; WORKERS=min(4,max(2,(os.cpu_count() or 2)//2))
 DEVICE_MODE='AUTO'  # Prefer CUDA when available; resume on CPU if Colab reconnects without a GPU.
 CPU_BATCH=2  # Gradient accumulation is used by Ultralytics to preserve nominal effective batch.
 CPU_WORKERS=0
@@ -1015,7 +1015,7 @@ LAST_DRIVE=DRIVE_OUT/'last.pt'; BEST_DRIVE=DRIVE_OUT/'best.pt'
 RECOVERY_ARCHIVE=CHECKPOINT_ARCHIVES/'recovery_latest.zip'
 RECOVERY_PREVIOUS=CHECKPOINT_ARCHIVES/'recovery_previous.zip'
 SAVE_INTERVAL_SECONDS=120; _last_drive_save=0.0; _recovery_seq=0
-QUALITY_MIN_EPOCH=20
+QUALITY_MIN_EPOCH=3
 QUALITY_REQUIRED_STREAK=2
 QUALITY_THRESHOLDS={'map50':0.45,'map5095':0.22,'precision':0.40,'recall':0.40}
 QUALITY_STATE_PATH=DRIVE_OUT/'quality_gate_state.json'
@@ -1036,12 +1036,13 @@ if QUALITY_STATE_PATH.exists():
     except Exception as exc: print('Ignoring invalid quality-gate state:',repr(exc))
 _epoch_started_at=None
 
-# Ultralytics 8.4.90 supports device/batch/workers overrides during resume.
-# AMP is not a resume override, so disable it explicitly for CPU resumes.
+# Keep resumed runs bounded to the configured short first pass.
+# Ultralytics restores the checkpoint's original epoch target, so override it explicitly.
 class DeviceAwareTrainer(DetectionTrainer):
     def check_resume(self, overrides):
         super().check_resume(overrides)
         self.args.val=False  # Source-specific quality gate owns validation on resume too.
+        self.args.epochs=EPOCHS
         if str(overrides.get('device','')).lower() == 'cpu':
             self.args.amp=False
 
