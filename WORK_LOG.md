@@ -4137,3 +4137,24 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Verification status: launcher source updated on GitHub; CI not run; Colab rerun not yet performed; no model-quality or physical-device validation claimed.
 
 - Follow-up: changed the notebook's code-cell default from `TEST_MODE = True` to `False`, so opening the current one-click notebook runs the guarded training path rather than preparation-only mode. Commit: `27d19c1c379c4b1c62736cd78f634634c58f181b`. Colab execution remains unverified.
+
+
+## 2026-12-28 — Stop stale one-click launcher from silently running COCO8
+
+### Incident and root cause
+- The user-provided 2026-12-28 Colab log again showed a non-resumable Drive `last.pt` being loaded as the model, Ultralytics falling back to `resume=False` and defaulting to `data=coco8.yaml`. The run trained only four COCO8 images for five epochs; VisDrone/BDD metrics were all zero. These weights are invalid and must not be exported or calibrated.
+- The current GitHub launcher source already contained a fresh-start guard and explicit `data=DATA_YAML`, but its fetched source was 63,024 characters while the launcher actually executed in the user's log reported 60,676 characters and emitted none of the guard markers. This proves the running Colab session did not execute the current guarded launcher. The mutable branch-based raw URL allowed a stale launcher response to be used; the earlier fix was therefore not reliably deployed to the running notebook.
+- The fetched one-click notebook also still had `TEST_MODE=True` in its committed default, despite the user's run reporting `ONE_CLICK_TEST_MODE False`; this indicates the running copy had been manually changed or differed from the current committed notebook.
+
+### Implemented
+- Added a unique launcher build marker `2026-12-28-training-guard-v2`.
+- Strengthened fresh-training preflight: validate generated VisDrone+BDD class contract, both train and validation manifests, every training image path, and a plausible full balanced manifest size before calling Ultralytics.
+- Updated the one-click notebook to use `TEST_MODE=False` by default and download the launcher from immutable commit `20fe58dfe999c4f023054751829b31ff3666abaa`, rather than a mutable branch URL.
+- Notebook now rejects the downloaded launcher unless the unique build marker and fresh-training preflight marker are present and the source length is at least 62,000 characters. A stale cached launcher must fail before training/GPU work.
+- Commits on `feature/colab-training-auto-recovery`: launcher `20fe58dfe999c4f023054751829b31ff3666abaa`; notebook `386e6162a2a697eecb9ff4d1d4cab1be8e88d5ca`. `main` unchanged.
+
+### Validation status
+- Implemented: launcher and notebook updated on the feature branch.
+- Static source checks: notebook JSON parsed after edit; the immutable commit URL, `TEST_MODE=False`, build-marker check and stale-launcher rejection are present. Launcher source contains the fresh dataset/image preflight and existing explicit `data=DATA_YAML` fresh-training call.
+- Not yet verified: actual Colab download returns the pinned launcher; Python runtime execution; a genuine VisDrone+BDD training epoch; model quality; CI. Do not treat the five-epoch COCO8 artifact from the user's log as valid.
+- Re-run instruction: reload the updated notebook from GitHub (do not reuse an old Colab tab/cell), run its single cell, and confirm output includes `DRONEGCS_LAUNCHER_BUILD 2026-12-28-training-guard-v2` and `FRESH_TRAINING_PREFLIGHT_OK` before any epoch begins. It must not contain `data=coco8.yaml`, `model=.../last.pt` for a fresh run, or a stale launcher length.
