@@ -1223,15 +1223,15 @@ def publish_recovery(trainer,force=False):
             raise RuntimeError('Recovery manifest does not declare optimizer state.')
     if RECOVERY_ARCHIVE.exists():
         previous_tmp=RECOVERY_PREVIOUS.with_suffix('.zip.uploading')
-        shutil.copy2(RECOVERY_ARCHIVE,previous_tmp)
         try:
+            shutil.copy2(RECOVERY_ARCHIVE,previous_tmp)
             with zipfile.ZipFile(previous_tmp,'r') as z:
                 if z.testzip() is not None or 'last.pt' not in z.namelist():
-                    raise RuntimeError('Existing latest recovery archive failed verification; preserving previous backup.')
+                    raise RuntimeError('Existing latest recovery archive failed verification')
             os.replace(previous_tmp,RECOVERY_PREVIOUS)
-        except Exception:
+        except Exception as exc:
             previous_tmp.unlink(missing_ok=True)
-            raise
+            print('RECOVERY_PREVIOUS_PRESERVED: existing latest was not promoted:',repr(exc))
     os.replace(tmp,RECOVERY_ARCHIVE)
     _last_drive_save=now
     save_compact_training_snapshot(trainer,epoch_now+1)
@@ -1432,9 +1432,19 @@ train_result=model.train(data=str(DATA_YAML),imgsz=IMGSZ,epochs=EPOCHS,batch=ACT
     cache=CACHE_MODE,plots=False,seed=SEED,amp=ACTIVE_AMP,device=DEVICE,trainer=DeviceAwareTrainer,val=False,
     resume=resume_arg)
 BEST=Path(PROJECT)/RUN_NAME/'weights'/'best.pt'
-if QUALITY_BEST_PATH.exists(): BEST=QUALITY_BEST_PATH
-elif BEST_DRIVE.exists(): BEST=BEST_DRIVE
-assert BEST.exists(),'best.pt not found locally or in Drive'
+if QUALITY_BEST_PATH.is_file():
+    try:
+        validate_recovery_checkpoint_bytes(QUALITY_BEST_PATH.read_bytes(),QUALITY_BEST_PATH.name)
+        BEST=QUALITY_BEST_PATH
+    except Exception as exc:
+        print('QUALITY_BEST_REJECTED',repr(exc))
+if not BEST.is_file() and BEST_DRIVE.is_file():
+    try:
+        validate_recovery_checkpoint_bytes(BEST_DRIVE.read_bytes(),BEST_DRIVE.name)
+        BEST=BEST_DRIVE
+    except Exception as exc:
+        print('DRIVE_BEST_REJECTED',repr(exc))
+assert BEST.is_file(),'No validated local or Drive best checkpoint is available.'
 print('Best checkpoint:',BEST)
 
 # Final reporting uses every image in each source validation split.
