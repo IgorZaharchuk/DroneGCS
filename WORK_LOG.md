@@ -4089,3 +4089,11 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Implemented on `feature/colab-training-auto-recovery`; `main` unchanged.
 - Static checks to run before considering this complete: Python syntax compilation for launcher, notebook JSON/nbformat structure, TEST_MODE exit ordering, and presence of periodic/final Drive publication hooks.
 - Colab runtime, Drive FUSE atomic replace behavior, interruption/reconnect, final bundle contents and GPU training are not yet runtime-verified. No CI or physical-device validation claimed.
+
+
+## 2026-12-28 — Fix prepared-stage image discovery in One-click test
+
+- Colab TEST_MODE completed Drive archive CRC/manifest checks and restored all four prepared stages, but failed at split discovery with `Empty bdd train/val split`.
+- Root cause in launcher: `source_images()` searched only immediate children matching lowercase `*.jpg`. It did not handle nested restored paths or `.jpeg`/uppercase suffixes.
+- Changed discovery to recursive traversal with case-normalized `.jpg/.jpeg/.png` suffix handling and added diagnostic output when a restored split directory has no discoverable images.
+- Next runtime check: rerun One-click with `TEST_MODE=True`. User's successful archive preflight and restore are confirmed; successful manifest creation is not yet confirmed.
