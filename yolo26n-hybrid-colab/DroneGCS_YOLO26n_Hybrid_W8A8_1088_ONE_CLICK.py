@@ -1063,8 +1063,14 @@ class DeviceAwareTrainer(DetectionTrainer):
             if ckpt.get('best_fitness') is None:
                 ckpt['best_fitness'] = 0.0
             self._load_checkpoint_state(ckpt)  # restores optimizer, scaler, EMA and best fitness
+            # YOLO26 is end-to-end: reinitialize its criterion update counter at
+            # the replayed epoch boundary, matching Ultralytics' normal resume path.
+            if getattr(self.model, 'end2end', False):
+                self.model.criterion = self.model.init_criterion()
+                self.model.criterion.updates = -1
+                self.model.criterion.update()
             self.start_epoch = 0
-            LOGGER.info('RECOVERY_RESUME_OK: restoring optimizer/AMP state and replaying interrupted epoch 1 from its beginning.')
+            LOGGER.info('RECOVERY_RESUME_OK: restoring optimizer/AMP/EMA state and replaying interrupted epoch 1 from its beginning.')
             return
         super().resume_training(ckpt)
 
