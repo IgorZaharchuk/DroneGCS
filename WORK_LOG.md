@@ -4158,3 +4158,17 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Static source checks: notebook JSON parsed after edit; the immutable commit URL, `TEST_MODE=False`, build-marker check and stale-launcher rejection are present. Launcher source contains the fresh dataset/image preflight and existing explicit `data=DATA_YAML` fresh-training call.
 - Not yet verified: actual Colab download returns the pinned launcher; Python runtime execution; a genuine VisDrone+BDD training epoch; model quality; CI. Do not treat the five-epoch COCO8 artifact from the user's log as valid.
 - Re-run instruction: reload the updated notebook from GitHub (do not reuse an old Colab tab/cell), run its single cell, and confirm output includes `DRONEGCS_LAUNCHER_BUILD 2026-12-28-training-guard-v2` and `FRESH_TRAINING_PREFLIGHT_OK` before any epoch begins. It must not contain `data=coco8.yaml`, `model=.../last.pt` for a fresh run, or a stale launcher length.
+
+
+## 2026-12-28 — Disable unsafe Ultralytics resume path after repeated COCO8 fallback
+
+### Implemented
+- Root cause from the latest user log: the launcher accepted a Drive checkpoint based on a weak check (optimizer is not None), then called model.train(resume=True). Ultralytics rejected that checkpoint as non-resumable and fell back to a fresh run while retaining the checkpoint model path; because resume does not pass the generated dataset YAML, Ultralytics selected its default coco8.yaml. The fresh-training preflight was conditional on fresh_start, so it was skipped on this bad resume path.
+- Removed the resume branch from this one-click experiment entirely. Every run now quarantines prior checkpoints/metrics, clears the stale local run directory, initializes only from yolo26n.pt, and calls the single model.train() with explicit data=str(DATA_YAML).
+- Moved the dataset/class/manifest checks to an unconditional pre-training gate. It verifies the generated VisDrone+BDD YAML, five-class contract, balanced manifest path, validation manifest, all image paths, plausible sample count, CUDA availability, and absence of COCO paths. A last-moment TRAIN_CALL_GUARD_OK is printed immediately before the only training call.
+- Updated the notebook to download the new launcher from immutable commit 6a4333a62bb2616abaa348eb6e677e1529f88ec9.
+
+### Validation status
+- Implemented on feature/colab-training-auto-recovery; main unchanged. Launcher commit: 6a4333a62bb2616abaa348eb6e677e1529f88ec9; notebook pin commit: d135823194fa2fb4bb205405ebc15fc8464dab6d.
+- Static source review: one model.train() call remains and it explicitly passes the generated data YAML; no executable resume=True training branch remains; unconditional preflight and immediate call guard are present.
+- Colab execution, Python runtime validation, training epoch, model quality, CI, and physical-device validation: NOT verified. Do not start GPU training until the notebook is reloaded and the log reaches FRESH_TRAINING_PREFLIGHT_OK and TRAIN_CALL_GUARD_OK; Ultralytics args must show the generated data.yaml, never coco8.yaml.
