@@ -25,7 +25,8 @@ DL=DRIVE_ARCHIVES; RAW=WORK/'raw'; OUT=WORK/'prepared'; CAL=WORK/'calibration'
 for p in (DL,RAW,OUT,CAL): p.mkdir(parents=True,exist_ok=True)
 IMGSZ=1088; CROP=1080; PAD=4
 MODEL_INIT='yolo26n.pt'  # COCO initialization only; no COCO images mixed
-EPOCHS=80; BATCH=-1; WORKERS=min(4,max(2,(os.cpu_count() or 2)//2))
+# Fixed T4-safe batch avoids AutoBatch probing/OOM retries; this run's T4 selected 3 anyway.
+EPOCHS=80; BATCH=3; WORKERS=min(4,max(2,(os.cpu_count() or 2)//2))
 DEVICE_MODE='AUTO'  # Prefer CUDA when available; resume on CPU if Colab reconnects without a GPU.
 CPU_BATCH=2  # Gradient accumulation is used by Ultralytics to preserve nominal effective batch.
 CPU_WORKERS=0
@@ -1298,6 +1299,27 @@ if QUALITY_BEST_PATH.exists(): BEST=QUALITY_BEST_PATH
 elif BEST_DRIVE.exists(): BEST=BEST_DRIVE
 assert BEST.exists(),'best.pt not found locally or in Drive'
 print('Best checkpoint:',BEST)
+
+# Final reporting uses every image in each source validation split.
+# The per-epoch quality gate above intentionally uses balanced 548+548 samples;
+# this final pass evaluates the full 548 VisDrone + 10,000 BDD validation sets.
+FULL_VALIDATION_PATH=DRIVE_OUT/'full_validation_metrics.json'
+full_validation={'checkpoint':str(BEST),'imgsz':IMGSZ,'sources':{},'updated_utc':datetime.now(timezone.utc).isoformat()}
+final_validator=YOLO(str(BEST))
+for source,yaml_path in FULL_VAL_YAMLS.items():
+    metrics=final_validator.val(data=yaml_path,imgsz=IMGSZ,plots=False,verbose=False,save_json=False)
+    rd=metrics.results_dict
+    full_validation['sources'][source]={
+        'images':len(val_by[source]),
+        'map50':float(rd.get('metrics/mAP50(B)',0.0)),
+        'map5095':float(rd.get('metrics/mAP50-95(B)',0.0)),
+        'precision':float(rd.get('metrics/precision(B)',0.0)),
+        'recall':float(rd.get('metrics/recall(B)',0.0))
+    }
+full_validation_tmp=FULL_VALIDATION_PATH.with_suffix('.json.uploading')
+full_validation_tmp.write_text(json.dumps(full_validation,indent=2))
+os.replace(full_validation_tmp,FULL_VALIDATION_PATH)
+print('FULL_VALIDATION_RESULTS',json.dumps(full_validation,sort_keys=True))
 
 # Publish final model files and a compact, self-contained results bundle to Drive.
 RUN_DIR=Path(PROJECT)/RUN_NAME
