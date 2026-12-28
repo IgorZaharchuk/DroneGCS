@@ -1072,7 +1072,7 @@ def save_compact_training_snapshot(trainer, epoch=None):
     history.append(record)
     local_history=run_dir/'epoch_metrics.jsonl'
     local_tmp=local_history.with_suffix('.jsonl.uploading')
-    local_tmp.write_text(''.join(json.dumps(x,sort_keys=True)+'\\n' for x in history))
+    local_tmp.write_text(''.join(json.dumps(x,sort_keys=True)+'\n' for x in history))
     os.replace(local_tmp,local_history)
     drive_tmp=EPOCH_METRICS_PATH.with_suffix('.jsonl.uploading')
     shutil.copy2(local_history,drive_tmp)
