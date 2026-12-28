@@ -1,4 +1,6 @@
 # Auto-generated one-click training entry point for DroneGCS YOLO26n Hybrid W8A8 1088.
+LAUNCHER_BUILD_ID='2026-12-28-training-guard-v2'
+print('DRONEGCS_LAUNCHER_BUILD',LAUNCHER_BUILD_ID)
 # Keep in sync with the canonical notebook cells; this script restores prepared Drive stages and starts training.
 
 
@@ -1312,6 +1314,14 @@ if fresh_start:
         raise RuntimeError('Generated training YAML class contract mismatch; refusing to start.')
     if str(checked_data.get('train'))!=str(TRAIN_TXT) or not TRAIN_TXT.is_file():
         raise RuntimeError('Generated training YAML does not point to the balanced VisDrone+BDD manifest.')
+    if not checked_data.get('val') or not Path(str(checked_data['val'])).is_file():
+        raise RuntimeError('Generated training YAML validation manifest is missing; refusing to start.')
+    missing_train=[p for p in manifest if not Path(p).is_file()]
+    if missing_train:
+        raise RuntimeError(f'Training manifest references {len(missing_train)} missing images; refusing to start.')
+    if len(manifest)<1000 or len(manifest)%2:
+        raise RuntimeError(f'Unexpected balanced training manifest size {len(manifest)}; expected full VisDrone+BDD data.')
+    print('FRESH_TRAINING_PREFLIGHT_OK',json.dumps({'data':str(DATA_YAML),'nc':checked_data['nc'],'names':checked_data['names'],'train_images':len(manifest),'sources':SOURCES,'model_init':MODEL_INIT},sort_keys=True))
 # CPU is permitted only to recover an existing valid checkpoint.
 if not USE_CUDA and checkpoint is None:
     raise RuntimeError('No CUDA GPU is available for a fresh run. In Colab: Runtime → Change runtime type → T4 GPU, then rerun this launcher. CPU recovery is allowed only when a valid Drive checkpoint exists.')
