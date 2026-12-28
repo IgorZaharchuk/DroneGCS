@@ -1,5 +1,5 @@
 # Auto-generated one-click training entry point for DroneGCS YOLO26n Hybrid W8A8 1088.
-LAUNCHER_BUILD_ID='2026-12-28-training-recovery-v7-logger-fix'
+LAUNCHER_BUILD_ID='2026-12-28-training-recovery-v8-fail-closed'
 print('DRONEGCS_LAUNCHER_BUILD',LAUNCHER_BUILD_ID)
 # Keep in sync with the canonical notebook cells; this script restores prepared Drive stages and starts training.
 
@@ -1389,7 +1389,10 @@ def find_recovery_checkpoint():
             return local_checkpoint
         except Exception as exc:
             print('RECOVERY_DIRECT_REJECTED',repr(exc))
-    print('NO_VALID_RECOVERY_CHECKPOINT_FOUND')
+    recovery_artifacts=[p for p in (RECOVERY_ARCHIVE,RECOVERY_PREVIOUS,LAST_DRIVE) if p.is_file()]
+    if recovery_artifacts:
+        raise RuntimeError('RECOVERY ARTIFACTS EXIST BUT NONE PASSED VALIDATION; refusing fresh initialization: '+', '.join(p.name for p in recovery_artifacts))
+    print('NO_VALID_RECOVERY_CHECKPOINT_FOUND; no prior checkpoint artifacts exist, fresh initialization is allowed.')
     return None
 
 # Validate the exact dataset immediately before model initialization/training.
