@@ -1,5 +1,5 @@
 # Auto-generated one-click training entry point for DroneGCS YOLO26n Hybrid W8A8 1088.
-LAUNCHER_BUILD_ID='2026-12-28-training-guard-v2'
+LAUNCHER_BUILD_ID='2026-12-28-training-guard-v3-delete-invalid-artifacts'
 print('DRONEGCS_LAUNCHER_BUILD',LAUNCHER_BUILD_ID)
 # Keep in sync with the canonical notebook cells; this script restores prepared Drive stages and starts training.
 
@@ -1275,22 +1275,29 @@ def find_recovery_checkpoint():
     return None
 
 # Fail closed: this run never resumes a Drive checkpoint.
-# Ultralytics resume=True can restore stale args and silently fall back to coco8.yaml.
-# Quarantine prior run artifacts, then start only from the pinned pretrained model.
-checkpoint=find_recovery_checkpoint()
-quarantine=DRIVE_ROOT/'quarantine'/('pre_guard_training_state_'+datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S'))
-quarantine.mkdir(parents=True,exist_ok=True)
+# The previous run trained COCO8 by mistake. Delete only its model/checkpoint/
+# metrics artifacts; preserve prepared datasets, training indexes and stage archives.
 for stale in (LAST_DRIVE,BEST_DRIVE,QUALITY_BEST_PATH,QUALITY_STATE_PATH,
               EPOCH_METRICS_PATH,COMPACT_RESULTS_PATH,TRAINING_STATE_PATH,
-              DRIVE_OUT/'full_validation_metrics.json'):
+              DRIVE_OUT/'full_validation_metrics.json',
+              RECOVERY_ARCHIVE,RECOVERY_PREVIOUS):
     if stale.is_file():
-        shutil.move(str(stale),str(quarantine/stale.name))
-if checkpoint is not None and Path(checkpoint).is_file():
-    shutil.move(str(checkpoint),str(quarantine/'recovered_checkpoint.pt'))
-print('PRIOR_TRAINING_STATE_QUARANTINED',quarantine)
+        stale.unlink()
+        print('DELETED_INVALID_TRAINING_ARTIFACT',stale)
+for stale in CHECKPOINT_ARCHIVES.glob('epoch_*.zip'):
+    if stale.is_file():
+        stale.unlink()
+        print('DELETED_INVALID_RECOVERY_ARCHIVE',stale)
+for name in ('results_final.csv','args.yaml','quality_gate_state.json',
+             'training_curves.png','final_manifest.json','training_results_final.zip'):
+    stale=METRICS_DIR/name
+    if stale.is_file():
+        stale.unlink()
+        print('DELETED_INVALID_METRIC_ARTIFACT',stale)
 checkpoint=None
 stale_run=Path(PROJECT)/RUN_NAME
 if stale_run.exists(): shutil.rmtree(stale_run)
+print('INVALID_COCO8_TRAINING_STATE_CLEANED')
 
 # Validate the exact dataset immediately before model initialization/training.
 checked_data=yaml.safe_load(DATA_YAML.read_text())
