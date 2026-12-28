@@ -1,5 +1,5 @@
 # Auto-generated one-click training entry point for DroneGCS YOLO26n Hybrid W8A8 1088.
-LAUNCHER_BUILD_ID='2026-12-28-training-recovery-v6-resume-metadata'
+LAUNCHER_BUILD_ID='2026-12-28-training-recovery-v7-logger-fix'
 print('DRONEGCS_LAUNCHER_BUILD',LAUNCHER_BUILD_ID)
 # Keep in sync with the canonical notebook cells; this script restores prepared Drive stages and starts training.
 
@@ -1070,7 +1070,7 @@ class DeviceAwareTrainer(DetectionTrainer):
                 self.model.criterion.updates = -1
                 self.model.criterion.update()
             self.start_epoch = 0
-            LOGGER.info('RECOVERY_RESUME_OK: restoring optimizer/AMP/EMA state and replaying interrupted epoch 1 from its beginning.')
+            print('RECOVERY_RESUME_OK: restoring optimizer/AMP/EMA state and replaying interrupted epoch 1 from its beginning.')
             return
         super().resume_training(ckpt)
 
