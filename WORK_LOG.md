@@ -4097,3 +4097,15 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Root cause in launcher: `source_images()` searched only immediate children matching lowercase `*.jpg`. It did not handle nested restored paths or `.jpeg`/uppercase suffixes.
 - Changed discovery to recursive traversal with case-normalized `.jpg/.jpeg/.png` suffix handling and added diagnostic output when a restored split directory has no discoverable images.
 - Next runtime check: rerun One-click with `TEST_MODE=True`. User's successful archive preflight and restore are confirmed; successful manifest creation is not yet confirmed.
+
+
+## 2026-12-28 — Normalize BDD prepared-stage archive paths during restore
+
+- Follow-up Colab TEST_MODE diagnostics isolated the remaining failure: the BDD train v2 archive stores paths relative to its BDD working directory (images/train/..., labels/train/...), while BDD val v1 stores paths with the source prefix (bdd/images/val/..., bdd/labels/val/...). Both archives pass CRC and manifest checks, but the original restore code wrote train files to prepared/images/train instead of prepared/bdd/images/train.
+- Updated restore_prepared_stage() with a safe canonical path mapper: for BDD only, archive paths beginning with images/ or labels/ are restored under OUT/bdd/; already-prefixed validation paths remain unchanged. ZIP member lookup still uses the original archive path, and path traversal checks remain in place.
+- This is a path-layout compatibility fix; it does not rewrite or require re-uploading the Drive archives.
+
+### Validation status
+- Implemented and committed on feature/colab-training-auto-recovery; main unchanged.
+- Static replacement checks confirmed the canonicalizer is present, ZIP reads use the original member path, and the old direct restore mapping is gone.
+- Colab TEST_MODE rerun is still required to confirm BDD train and val discovery, balanced manifests/YAML generation, and the TEST_MODE_PREPARATION_OK terminal marker. No training, CI, or physical-device validation is claimed.
