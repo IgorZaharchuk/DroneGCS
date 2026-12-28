@@ -1274,74 +1274,56 @@ def find_recovery_checkpoint():
         except Exception as exc: print('Ignoring invalid epoch archive',candidate.name,repr(exc))
     return None
 
-# Never let Ultralytics silently turn a stripped final artifact into a fresh
-# run with its default coco8.yaml. Resume only a genuine checkpoint whose saved
-# dataset is this run's generated VisDrone+BDD data.yaml.
+# Fail closed: this run never resumes a Drive checkpoint.
+# Ultralytics resume=True can restore stale args and silently fall back to coco8.yaml.
+# Quarantine prior run artifacts, then start only from the pinned pretrained model.
 checkpoint=find_recovery_checkpoint()
-def checkpoint_is_resumable(path):
-    try:
-        payload=torch.load(path,map_location='cpu',weights_only=False)
-        if not isinstance(payload,dict) or not isinstance(payload.get('epoch'),int) or payload.get('optimizer') is None:
-            print('CHECKPOINT_REJECTED: missing epoch/optimizer state')
-            return False
-        saved_args=payload.get('train_args') or {}
-        saved_data=saved_args.get('data') if isinstance(saved_args,dict) else None
-        if not saved_data or Path(str(saved_data)).resolve()!=DATA_YAML.resolve():
-            print('CHECKPOINT_REJECTED: saved dataset does not match generated VisDrone+BDD data.yaml:',saved_data)
-            return False
-        return True
-    except Exception as exc:
-        print('CHECKPOINT_REJECTED: cannot verify resumability:',repr(exc))
-        return False
+quarantine=DRIVE_ROOT/'quarantine'/('pre_guard_training_state_'+datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S'))
+quarantine.mkdir(parents=True,exist_ok=True)
+for stale in (LAST_DRIVE,BEST_DRIVE,QUALITY_BEST_PATH,QUALITY_STATE_PATH,
+              EPOCH_METRICS_PATH,COMPACT_RESULTS_PATH,TRAINING_STATE_PATH,
+              DRIVE_OUT/'full_validation_metrics.json'):
+    if stale.is_file():
+        shutil.move(str(stale),str(quarantine/stale.name))
+if checkpoint is not None and Path(checkpoint).is_file():
+    shutil.move(str(checkpoint),str(quarantine/'recovered_checkpoint.pt'))
+print('PRIOR_TRAINING_STATE_QUARANTINED',quarantine)
+checkpoint=None
+stale_run=Path(PROJECT)/RUN_NAME
+if stale_run.exists(): shutil.rmtree(stale_run)
 
-fresh_start = checkpoint is None or not checkpoint_is_resumable(checkpoint)
-if fresh_start and checkpoint is not None:
-    quarantine=DRIVE_ROOT/'quarantine'/('invalid_training_state_'+datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S'))
-    quarantine.mkdir(parents=True,exist_ok=True)
-    for stale in (LAST_DRIVE,BEST_DRIVE,QUALITY_BEST_PATH,QUALITY_STATE_PATH,
-                  EPOCH_METRICS_PATH,COMPACT_RESULTS_PATH,TRAINING_STATE_PATH):
-        if stale.is_file():
-            shutil.move(str(stale),str(quarantine/stale.name))
-    print('INVALID_CHECKPOINT_QUARANTINED',quarantine)
-    checkpoint=None
-if fresh_start:
-    # Do not reuse the previous local run directory or its COCO8 results/weights.
-    stale_run=Path(PROJECT)/RUN_NAME
-    if stale_run.exists(): shutil.rmtree(stale_run)
-    print('FRESH_TRAINING_GUARD data=',DATA_YAML,'classes=',CLASSES,'samples=',len(manifest))
-    checked_data=yaml.safe_load(DATA_YAML.read_text())
-    if checked_data.get('nc')!=len(CLASSES) or list(checked_data.get('names',{}).values())!=CLASSES:
-        raise RuntimeError('Generated training YAML class contract mismatch; refusing to start.')
-    if str(checked_data.get('train'))!=str(TRAIN_TXT) or not TRAIN_TXT.is_file():
-        raise RuntimeError('Generated training YAML does not point to the balanced VisDrone+BDD manifest.')
-    if not checked_data.get('val') or not Path(str(checked_data['val'])).is_file():
-        raise RuntimeError('Generated training YAML validation manifest is missing; refusing to start.')
-    missing_train=[p for p in manifest if not Path(p).is_file()]
-    if missing_train:
-        raise RuntimeError(f'Training manifest references {len(missing_train)} missing images; refusing to start.')
-    if len(manifest)<1000 or len(manifest)%2:
-        raise RuntimeError(f'Unexpected balanced training manifest size {len(manifest)}; expected full VisDrone+BDD data.')
-    print('FRESH_TRAINING_PREFLIGHT_OK',json.dumps({'data':str(DATA_YAML),'nc':checked_data['nc'],'names':checked_data['names'],'train_images':len(manifest),'sources':SOURCES,'model_init':MODEL_INIT},sort_keys=True))
-# CPU is permitted only to recover an existing valid checkpoint.
-if not USE_CUDA and checkpoint is None:
-    raise RuntimeError('No CUDA GPU is available for a fresh run. In Colab: Runtime → Change runtime type → T4 GPU, then rerun this launcher. CPU recovery is allowed only when a valid Drive checkpoint exists.')
-if checkpoint is not None:
-    print('RESUME_FROM_VERIFIED_DRIVE_CHECKPOINT',checkpoint)
-    model=YOLO(str(checkpoint))
-    model.add_callback('on_train_batch_end',on_batch_end)
-    model.add_callback('on_model_save',on_epoch_save)
-    model.add_callback('on_train_epoch_start',on_train_epoch_start)
-    model.add_callback('on_train_epoch_end',on_train_epoch_end)
-    train_result=model.train(resume=True,device=DEVICE,batch=ACTIVE_BATCH,workers=ACTIVE_WORKERS,amp=ACTIVE_AMP,trainer=DeviceAwareTrainer,val=False)
-else:
-    model=YOLO(MODEL_INIT)
-    model.add_callback('on_train_batch_end',on_batch_end)
-    model.add_callback('on_model_save',on_epoch_save)
-    model.add_callback('on_train_epoch_start',on_train_epoch_start)
-    model.add_callback('on_train_epoch_end',on_train_epoch_end)
-    train_result=model.train(data=str(DATA_YAML),imgsz=IMGSZ,epochs=EPOCHS,batch=ACTIVE_BATCH,workers=ACTIVE_WORKERS,
-        project=PROJECT,name=RUN_NAME,exist_ok=True,patience=18,save=True,save_period=1,
-        cache=CACHE_MODE,plots=False,seed=SEED,amp=ACTIVE_AMP,device=DEVICE,trainer=DeviceAwareTrainer,val=False)
+# Validate the exact dataset immediately before model initialization/training.
+checked_data=yaml.safe_load(DATA_YAML.read_text())
+if checked_data.get('nc')!=len(CLASSES) or list(checked_data.get('names',{}).values())!=CLASSES:
+    raise RuntimeError('TRAIN BLOCKED: generated YAML class contract mismatch.')
+if str(checked_data.get('train'))!=str(TRAIN_TXT) or not TRAIN_TXT.is_file():
+    raise RuntimeError('TRAIN BLOCKED: YAML train path is not the balanced VisDrone+BDD manifest.')
+if not checked_data.get('val') or not Path(str(checked_data['val'])).is_file():
+    raise RuntimeError('TRAIN BLOCKED: YAML validation manifest is missing.')
+if len(manifest)<1000 or len(manifest)%2:
+    raise RuntimeError(f'TRAIN BLOCKED: unexpected balanced manifest size {len(manifest)}.')
+missing_train=[p for p in manifest if not Path(p).is_file()]
+if missing_train:
+    raise RuntimeError(f'TRAIN BLOCKED: {len(missing_train)} training image paths are missing.')
+if 'coco' in str(DATA_YAML).lower() or 'coco' in str(checked_data.get('train','')).lower():
+    raise RuntimeError('TRAIN BLOCKED: COCO path detected.')
+print('FRESH_TRAINING_PREFLIGHT_OK',json.dumps({'data':str(DATA_YAML),'nc':checked_data['nc'],'names':checked_data['names'],'train_images':len(manifest),'sources':SOURCES,'model_init':MODEL_INIT},sort_keys=True))
+
+if not USE_CUDA:
+    raise RuntimeError('TRAIN BLOCKED: fresh training requires CUDA.')
+if MODEL_INIT!='yolo26n.pt':
+    raise RuntimeError('TRAIN BLOCKED: unexpected pretrained initialization model.')
+model=YOLO(MODEL_INIT)
+model.add_callback('on_train_batch_end',on_batch_end)
+model.add_callback('on_model_save',on_epoch_save)
+model.add_callback('on_train_epoch_start',on_train_epoch_start)
+model.add_callback('on_train_epoch_end',on_train_epoch_end)
+# Last-moment assertion and explicit data argument: no resume/default-dataset path exists.
+assert str(TRAIN_TXT)==str(checked_data['train']) and DATA_YAML.is_file()
+print('TRAIN_CALL_GUARD_OK data=',str(DATA_YAML),'train=',str(TRAIN_TXT),'images=',len(manifest),'classes=',CLASSES)
+train_result=model.train(data=str(DATA_YAML),imgsz=IMGSZ,epochs=EPOCHS,batch=ACTIVE_BATCH,workers=ACTIVE_WORKERS,
+    project=PROJECT,name=RUN_NAME,exist_ok=False,patience=18,save=True,save_period=1,
+    cache=CACHE_MODE,plots=False,seed=SEED,amp=ACTIVE_AMP,device=DEVICE,trainer=DeviceAwareTrainer,val=False)
 BEST=Path(PROJECT)/RUN_NAME/'weights'/'best.pt'
 if QUALITY_BEST_PATH.exists(): BEST=QUALITY_BEST_PATH
 elif BEST_DRIVE.exists(): BEST=BEST_DRIVE
