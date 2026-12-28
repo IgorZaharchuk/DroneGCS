@@ -4188,3 +4188,24 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Static checks: launcher cleanup block was replaced; notebook JSON parses and pins the exact immutable launcher commit/build marker.
 - Colab execution and actual Drive deletion: NOT yet verified. On the next fresh notebook run, confirm output includes `INVALID_COCO8_TRAINING_STATE_CLEANED` and the individual `DELETED_...` lines. Prepared dataset archives/indexes are intended to remain untouched.
 - CI, model training/quality, and physical-device validation: not run.
+
+
+## 2026-12-28 — Restore verified Colab training recovery (v4)
+
+### Implemented
+- Removed the startup cleanup that deleted Drive checkpoints, recovery ZIPs, quality-gate state, and training metrics. Startup no longer treats all prior training artifacts as invalid COCO8 output.
+- Added strict recovery validation: ZIP CRC, manifest contract, sequence, Ultralytics version, model-init/imgsz contract, five class names, model weights, optimizer state, and AMP GradScaler state.
+- Recovery selection now checks both recovery_latest.zip and recovery_previous.zip, chooses the highest valid manifest sequence, and extracts the checkpoint to a fresh local /content/dronegcs_recovery/ path without overwriting Drive artifacts. Standalone last.pt is a validated fallback only when no valid archive exists.
+- Added a DeviceAwareTrainer.resume_training() override for Ultralytics 8.4.90. Its stock resume implementation rejects epoch=-1 (start_epoch=0); the override explicitly restores optimizer, GradScaler, EMA, and best-fitness state, then replays the interrupted epoch from its beginning. Scheduler is reset to epoch-start by Ultralytics' normal setup. This is intentionally not exact batch/RNG/sampler resume.
+- Recovery archive publication now deserializes and validates the checkpoint before replacing recovery_latest.zip; rotation to recovery_previous.zip uses a temporary copy and ZIP verification. Invalid old latest archives do not block publishing a newly verified archive.
+- Fixed restoration of the quality-gate best score to read the persisted best_mean_map5095 field.
+- Final best-checkpoint selection prefers the local run's best checkpoint and validates a quality-gate checkpoint before selecting it, avoiding accidental use of stale incompatible Drive weights.
+- Updated the notebook's immutable launcher URL and required build marker to 2026-12-28-training-recovery-v4-verified-resume.
+
+### Validation status
+- Implemented on feature/colab-training-auto-recovery; main unchanged; no merge performed.
+- Launcher commit: 8acd0bfdd159bfdccd77a3ffce7814068372bb27.
+- Notebook pin commit: 1b7664bc85b2d47c3dcbf52cf4cabd5c17e3ee0d.
+- Static review against Ultralytics v8.4.90 source confirmed its stock resume_training() asserts start_epoch > 0, while the custom recovery checkpoint intentionally uses epoch=-1. The new override handles this specific start-at-epoch-zero case and calls the pinned trainer's _load_checkpoint_state().
+- Not yet verified: Python syntax/runtime execution in Colab, actual recovery resume from the user's sequence-30 archive, a complete training epoch, per-source validation, model quality, or export. Do not start a GPU run until the updated notebook is reloaded and its build marker is confirmed. First verify the log prints RECOVERY_SELECTED with sequence 30 and then RECOVERY_RESUME_OK; if it prints TRAIN_MODE=FRESH_INITIALIZATION, stop before training because the saved archive was not selected.
+- The current recovery preserves optimizer and scaler state, but does not restore exact batch position, RNG, or balanced-sampler position. The interrupted epoch is replayed from its beginning with the saved optimizer/EMA state. No claim of exact resume is made.
