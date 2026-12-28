@@ -1272,14 +1272,51 @@ def find_recovery_checkpoint():
         except Exception as exc: print('Ignoring invalid epoch archive',candidate.name,repr(exc))
     return None
 
+# Never let Ultralytics silently turn a stripped final artifact into a fresh
+# run with its default coco8.yaml. Resume only a genuine checkpoint whose saved
+# dataset is this run's generated VisDrone+BDD data.yaml.
 checkpoint=find_recovery_checkpoint()
+def checkpoint_is_resumable(path):
+    try:
+        payload=torch.load(path,map_location='cpu',weights_only=False)
+        if not isinstance(payload,dict) or not isinstance(payload.get('epoch'),int) or payload.get('optimizer') is None:
+            print('CHECKPOINT_REJECTED: missing epoch/optimizer state')
+            return False
+        saved_args=payload.get('train_args') or {}
+        saved_data=saved_args.get('data') if isinstance(saved_args,dict) else None
+        if not saved_data or Path(str(saved_data)).resolve()!=DATA_YAML.resolve():
+            print('CHECKPOINT_REJECTED: saved dataset does not match generated VisDrone+BDD data.yaml:',saved_data)
+            return False
+        return True
+    except Exception as exc:
+        print('CHECKPOINT_REJECTED: cannot verify resumability:',repr(exc))
+        return False
 
-# A fresh 80-epoch run must not silently start on a slow CPU-only Colab.
-# CPU is permitted only to recover an existing checkpoint.
+fresh_start = checkpoint is None or not checkpoint_is_resumable(checkpoint)
+if fresh_start and checkpoint is not None:
+    quarantine=DRIVE_ROOT/'quarantine'/('invalid_training_state_'+datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S'))
+    quarantine.mkdir(parents=True,exist_ok=True)
+    for stale in (LAST_DRIVE,BEST_DRIVE,QUALITY_BEST_PATH,QUALITY_STATE_PATH,
+                  EPOCH_METRICS_PATH,COMPACT_RESULTS_PATH,TRAINING_STATE_PATH):
+        if stale.is_file():
+            shutil.move(str(stale),str(quarantine/stale.name))
+    print('INVALID_CHECKPOINT_QUARANTINED',quarantine)
+    checkpoint=None
+if fresh_start:
+    # Do not reuse the previous local run directory or its COCO8 results/weights.
+    stale_run=Path(PROJECT)/RUN_NAME
+    if stale_run.exists(): shutil.rmtree(stale_run)
+    print('FRESH_TRAINING_GUARD data=',DATA_YAML,'classes=',CLASSES,'samples=',len(manifest))
+    checked_data=yaml.safe_load(DATA_YAML.read_text())
+    if checked_data.get('nc')!=len(CLASSES) or list(checked_data.get('names',{}).values())!=CLASSES:
+        raise RuntimeError('Generated training YAML class contract mismatch; refusing to start.')
+    if str(checked_data.get('train'))!=str(TRAIN_TXT) or not TRAIN_TXT.is_file():
+        raise RuntimeError('Generated training YAML does not point to the balanced VisDrone+BDD manifest.')
+# CPU is permitted only to recover an existing valid checkpoint.
 if not USE_CUDA and checkpoint is None:
-    raise RuntimeError('No CUDA GPU is available for a fresh run. In Colab: Runtime → Change runtime type → T4 GPU, then rerun this launcher. CPU recovery is allowed only when a Drive checkpoint exists.')
+    raise RuntimeError('No CUDA GPU is available for a fresh run. In Colab: Runtime → Change runtime type → T4 GPU, then rerun this launcher. CPU recovery is allowed only when a valid Drive checkpoint exists.')
 if checkpoint is not None:
-    print('RESUME_FROM_DRIVE',checkpoint)
+    print('RESUME_FROM_VERIFIED_DRIVE_CHECKPOINT',checkpoint)
     model=YOLO(str(checkpoint))
     model.add_callback('on_train_batch_end',on_batch_end)
     model.add_callback('on_model_save',on_epoch_save)
