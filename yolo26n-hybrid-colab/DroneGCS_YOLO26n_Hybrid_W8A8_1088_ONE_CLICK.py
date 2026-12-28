@@ -7,7 +7,7 @@ from google.colab import drive
 drive.mount('/content/drive')
 from collections import Counter
 from datetime import datetime, timezone
-import os, json, random, shutil, zipfile, math, hashlib, time, pickle
+import os, json, random, shutil, zipfile, math, hashlib, time, pickle, csv
 import requests, yaml
 from PIL import Image
 from tqdm.auto import tqdm
@@ -973,6 +973,15 @@ def archive_training_indexes():
 
 archive_training_indexes()
 
+# CPU-safe preparation test: stop after Drive archives, restored files,
+# balanced manifests and dataset YAMLs have all been validated.
+if os.environ.get('DRONEGCS_TEST_MODE','0') == '1':
+    print('TEST_MODE_PREPARATION_OK')
+    print('Train samples:', len(manifest), 'balanced validation samples:', len(val_manifest))
+    print('Data YAML:', DATA_YAML, 'exists:', DATA_YAML.is_file())
+    print('Training indexes:', INDEX_ARCHIVE_DIR/'training_indexes_v2.zip')
+    print('TRAINING_SKIPPED_TEST_MODE')
+    raise SystemExit(0)
 
 
 from ultralytics import YOLO
@@ -988,6 +997,11 @@ QUALITY_REQUIRED_STREAK=2
 QUALITY_THRESHOLDS={'map50':0.45,'map5095':0.22,'precision':0.40,'recall':0.40}
 QUALITY_STATE_PATH=DRIVE_OUT/'quality_gate_state.json'
 QUALITY_BEST_PATH=DRIVE_OUT/'best_quality.pt'
+METRICS_DIR=DRIVE_OUT/'training_metrics'
+METRICS_DIR.mkdir(parents=True,exist_ok=True)
+EPOCH_METRICS_PATH=METRICS_DIR/'epoch_metrics.jsonl'
+COMPACT_RESULTS_PATH=METRICS_DIR/'results.csv'
+TRAINING_STATE_PATH=METRICS_DIR/'training_state.json'
 _quality_streak=0
 _quality_best_score=-1.0
 if QUALITY_STATE_PATH.exists():
@@ -1032,6 +1046,52 @@ def atomic_copy(src,dst):
         tmp.unlink(missing_ok=True); raise RuntimeError('Checkpoint copy failed verification: '+str(src))
     os.replace(tmp,dst)
 
+def save_compact_training_snapshot(trainer, epoch=None):
+    run_dir=Path(trainer.save_dir)
+    results=run_dir/'results.csv'
+    row=None
+    if results.is_file():
+        raw=results.read_text(errors='replace')
+        tmp=COMPACT_RESULTS_PATH.with_suffix('.csv.uploading')
+        tmp.write_text(raw)
+        os.replace(tmp,COMPACT_RESULTS_PATH)
+        try:
+            with results.open('r',newline='') as f:
+                rows=list(csv.DictReader(f))
+                if rows: row=rows[-1]
+        except Exception as exc: print('Could not parse latest results.csv:',repr(exc))
+    epoch_num=int(epoch if epoch is not None else int(trainer.epoch)+1)
+    record={'epoch':epoch_num,'saved_utc':datetime.now(timezone.utc).isoformat(),'results':row}
+    history=[]
+    if EPOCH_METRICS_PATH.is_file():
+        for line in EPOCH_METRICS_PATH.read_text(errors='replace').splitlines():
+            try:
+                old=json.loads(line)
+                if int(old.get('epoch',-1))!=epoch_num: history.append(old)
+            except Exception: pass
+    history.append(record)
+    local_history=run_dir/'epoch_metrics.jsonl'
+    local_tmp=local_history.with_suffix('.jsonl.uploading')
+    local_tmp.write_text(''.join(json.dumps(x,sort_keys=True)+'\\n' for x in history))
+    os.replace(local_tmp,local_history)
+    drive_tmp=EPOCH_METRICS_PATH.with_suffix('.jsonl.uploading')
+    shutil.copy2(local_history,drive_tmp)
+    os.replace(drive_tmp,EPOCH_METRICS_PATH)
+    state={'run_name':RUN_NAME,'epoch':epoch_num,'total_epochs':EPOCHS,
+           'saved_utc':record['saved_utc'],'device':str(DEVICE),'cuda':bool(USE_CUDA),
+           'latest_metrics':row,'quality_gate':None}
+    if QUALITY_STATE_PATH.is_file():
+        try: state['quality_gate']=json.loads(QUALITY_STATE_PATH.read_text())
+        except Exception: pass
+    state_tmp=TRAINING_STATE_PATH.with_suffix('.json.uploading')
+    state_tmp.write_text(json.dumps(state,indent=2,sort_keys=True))
+    os.replace(state_tmp,TRAINING_STATE_PATH)
+    if QUALITY_STATE_PATH.is_file():
+        qtmp=METRICS_DIR/'quality_gate_state.json.uploading'
+        shutil.copy2(QUALITY_STATE_PATH,qtmp)
+        os.replace(qtmp,METRICS_DIR/'quality_gate_state.json')
+    print('DRIVE_METRICS_SNAPSHOT_OK',epoch_num,'csv',COMPACT_RESULTS_PATH.exists(),'history_records',len(history))
+
 def publish_recovery(trainer,force=False):
     global _last_drive_save,_recovery_seq
     now=time.monotonic()
@@ -1071,6 +1131,7 @@ def publish_recovery(trainer,force=False):
     if RECOVERY_ARCHIVE.exists(): shutil.copy2(RECOVERY_ARCHIVE,RECOVERY_PREVIOUS)
     os.replace(tmp,RECOVERY_ARCHIVE)
     _last_drive_save=now
+    save_compact_training_snapshot(trainer,epoch_now+1)
     print('DRIVE_RECOVERY_OK',meta['epoch_in_progress'],'/',EPOCHS,'archive MB',round(RECOVERY_ARCHIVE.stat().st_size/1024**2,1))
 
 def archive_scan_caches():
@@ -1162,6 +1223,7 @@ def on_epoch_save(trainer):
         atomic_copy(checkpoint,BEST_DRIVE)
         print('QUALITY_TARGET_REACHED: stopping early at epoch',epoch,'of',EPOCHS)
         trainer.stop=True
+    save_compact_training_snapshot(trainer,epoch)
 
 def find_recovery_checkpoint():
     if LAST_DRIVE.is_file() and LAST_DRIVE.stat().st_size>1_000_000: return LAST_DRIVE
@@ -1214,3 +1276,47 @@ if QUALITY_BEST_PATH.exists(): BEST=QUALITY_BEST_PATH
 elif BEST_DRIVE.exists(): BEST=BEST_DRIVE
 assert BEST.exists(),'best.pt not found locally or in Drive'
 print('Best checkpoint:',BEST)
+
+# Publish final model files and a compact, self-contained results bundle to Drive.
+RUN_DIR=Path(PROJECT)/RUN_NAME
+LOCAL_LAST=RUN_DIR/'weights'/'last.pt'
+if BEST.is_file() and BEST.resolve()!=BEST_DRIVE.resolve(): atomic_copy(BEST,BEST_DRIVE)
+if LOCAL_LAST.is_file(): atomic_copy(LOCAL_LAST,LAST_DRIVE)
+final_csv=RUN_DIR/'results.csv'
+if final_csv.is_file():
+    tmp=METRICS_DIR/'results_final.csv.uploading'; shutil.copy2(final_csv,tmp); os.replace(tmp,METRICS_DIR/'results_final.csv')
+final_args=RUN_DIR/'args.yaml'
+if final_args.is_file():
+    tmp=METRICS_DIR/'args.yaml.uploading'; shutil.copy2(final_args,tmp); os.replace(tmp,METRICS_DIR/'args.yaml')
+if QUALITY_STATE_PATH.is_file():
+    tmp=METRICS_DIR/'quality_gate_state.json.uploading'; shutil.copy2(QUALITY_STATE_PATH,tmp); os.replace(tmp,METRICS_DIR/'quality_gate_state.json')
+if final_csv.is_file():
+    try:
+        import pandas as pd
+        import matplotlib.pyplot as plt
+        frame=pd.read_csv(final_csv)
+        cols=[c for c in frame.columns if any(k in c.lower() for k in ('loss','map50','map95','precision','recall'))]
+        if cols:
+            fig,ax=plt.subplots(figsize=(11,6))
+            for col in cols: ax.plot(frame.index+1,frame[col],label=col)
+            ax.set_xlabel('Epoch'); ax.set_ylabel('Metric / loss'); ax.grid(True,alpha=.25); ax.legend(fontsize=7,ncol=2)
+            fig.tight_layout(); fig.savefig(METRICS_DIR/'training_curves.png',dpi=130); plt.close(fig)
+    except Exception as exc: print('Training curve generation skipped:',repr(exc))
+final_meta={'schema_version':1,'run_name':RUN_NAME,'completed_utc':datetime.now(timezone.utc).isoformat(),
+            'best_checkpoint':str(BEST_DRIVE),'last_checkpoint':str(LAST_DRIVE),
+            'imgsz':IMGSZ,'classes':CLASSES,'epochs_requested':EPOCHS,'device':str(DEVICE),
+            'cuda':bool(USE_CUDA),'quality_gate_state':str(QUALITY_STATE_PATH)}
+meta_tmp=METRICS_DIR/'final_manifest.json.uploading'; meta_tmp.write_text(json.dumps(final_meta,indent=2)); os.replace(meta_tmp,METRICS_DIR/'final_manifest.json')
+final_bundle=METRICS_DIR/'training_results_final.zip'
+bundle_tmp=final_bundle.with_suffix('.zip.uploading')
+with zipfile.ZipFile(bundle_tmp,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=3) as z:
+    for p in METRICS_DIR.iterdir():
+        if p.is_file() and p!=bundle_tmp and not p.name.endswith('.uploading') and p.name!='training_results_final.zip': z.write(p,p.name)
+    for name in ('args.yaml','results.csv'):
+        p=RUN_DIR/name
+        if p.is_file(): z.write(p,'run/'+name)
+with zipfile.ZipFile(bundle_tmp,'r') as z:
+    bad=z.testzip()
+    if bad: bundle_tmp.unlink(missing_ok=True); raise RuntimeError('Final results bundle CRC failure: '+bad)
+os.replace(bundle_tmp,final_bundle)
+print('FINAL_DRIVE_RESULTS_OK',final_bundle,'best',BEST_DRIVE.exists(),'last',LAST_DRIVE.exists(),'metrics',COMPACT_RESULTS_PATH.exists())
