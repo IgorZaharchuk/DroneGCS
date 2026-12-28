@@ -4118,3 +4118,12 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Added a final full-split validation pass for the selected best checkpoint: all 548 VisDrone validation images and all 10,000 BDD validation images. Results are atomically written to `full_validation_metrics.json` in the Drive run directory.
 - OUC-UAV-DET remains disabled because its archive/source schema has not been verified; current source mix remains the previously accepted 50/50 VisDrone/BDD configuration.
 - Status: source updated; CI/runtime execution and new Colab validation results are pending. No claim of successful training or model-quality validation is made.
+
+
+## 2026-12-28 — ограничение первого YOLO26n Hybrid прохода
+
+- Первый обучающий проход сокращён с 80 до 5 эпох при сохранении фиксированного `batch=3`, `imgsz=1088` и текущего состава данных. По наблюдавшейся скорости около 1.8 batch/s это ориентировочно около 12 часов вместо порядка 190 часов; фактическое время зависит от Colab GPU и validation.
+- `QUALITY_MIN_EPOCH` снижен с 20 до 3; quality gate остаётся активным и может остановить проход раньше после двух последовательных успешных проверок по обоим источникам.
+- Для восстановления из `last.pt` `DeviceAwareTrainer.check_resume()` теперь явно переопределяет `epochs=5`, поскольку Ultralytics иначе восстанавливает исходную цель эпох из checkpoint. Это ограничивает также продолжение уже начатого 80-эпохового запуска.
+- Это короткий первичный проход для получения и оценки checkpoint, а не утверждение о полной сходимости модели. Полные source-specific validation метрики после обучения остаются обязательными.
+- Изменения записаны в Python launcher и One-Click notebook. CI и фактический Colab запуск не выполнялись.
