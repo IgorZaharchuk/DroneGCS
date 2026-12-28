@@ -1,5 +1,5 @@
 # Auto-generated one-click training entry point for DroneGCS YOLO26n Hybrid W8A8 1088.
-LAUNCHER_BUILD_ID='2026-12-28-training-recovery-v5-yolo26-criterion'
+LAUNCHER_BUILD_ID='2026-12-28-training-recovery-v6-resume-metadata'
 print('DRONEGCS_LAUNCHER_BUILD',LAUNCHER_BUILD_ID)
 # Keep in sync with the canonical notebook cells; this script restores prepared Drive stages and starts training.
 
@@ -1133,8 +1133,10 @@ def validate_recovery_checkpoint_bytes(raw, source):
     args=ckpt.get('train_args') or {}
     if int(args.get('imgsz',-1)) != IMGSZ:
         raise RuntimeError('Checkpoint imgsz mismatch: '+repr(args.get('imgsz')))
-    if args.get('model') != MODEL_INIT:
-        raise RuntimeError('Checkpoint model-init contract mismatch: '+repr(args.get('model')))
+    model_arg=str(args.get('model',''))
+    model_name=Path(model_arg).name
+    if model_arg != MODEL_INIT and not (model_name.startswith('last_sequence_') and model_name.endswith('.pt') or model_name in ('last_direct.pt','last.pt')):
+        raise RuntimeError('Checkpoint model-init contract mismatch: '+repr(model_arg))
     return {'epoch':int(ckpt.get('epoch',-1)),'updates':int(ckpt.get('updates',0)),
             'version':version,'classes':actual,'optimizer_states':len(optimizer['state'])}
 
@@ -1209,6 +1211,7 @@ def publish_recovery(trainer,force=False):
     meta={'schema_version':2,'kind':'periodic_recovery','sequence':_recovery_seq,
           'epoch_in_progress':epoch_now+1,'total_epochs':EPOCHS,
           'saved_utc':datetime.now(timezone.utc).isoformat(),'resume_file':'last.pt',
+          'model_init':MODEL_INIT,'imgsz':IMGSZ,'classes':CLASSES,'sources':list(SOURCES),
           'optimizer_state_included':True,'resume_behavior':'restart_interrupted_epoch',
           'exact_batch_resume':False,'contains_images':False,'contains_graphics':False,'contains_video':False}
     tmp=RECOVERY_ARCHIVE.with_suffix('.zip.uploading')
