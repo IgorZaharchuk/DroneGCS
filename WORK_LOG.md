@@ -4057,3 +4057,20 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Static validation: updated notebook was parsed as JSON before commit; the VisDrone cell now has explicit nonempty source checks, per-split output-pair checks, post-save CRC/manifest verification, and a final two-stage assertion.
 - Colab runtime: not run here. The next Colab execution must confirm VISDRONE_STAGES_VERIFIED with both values True. The previously reported train archive is preserved/reused; no claim is made that val has been generated yet.
 - CI passed: not run. Physical-device verified: not applicable.
+
+
+## 2026-12-28 — one-click Colab preparation and training launcher
+
+### Implemented
+- Added a separate Colab notebook `yolo26n-hybrid-colab/DroneGCS_YOLO26n_Hybrid_W8A8_1088_ONE_CLICK.ipynb` with a single launch cell. It installs the pinned Ultralytics/LiteRT dependencies, downloads the versioned launcher script, mounts Google Drive, checks all four prepared dataset stage ZIPs (CRC + source/split/1088 crop/pad/classes/BDD selector manifest) and `training_indexes_v2.zip`, restores the prepared stages, regenerates balanced training/validation manifests, and starts training.
+- The fast-start path requires all four prepared stages and stops before source download/conversion if an archive is missing, corrupt, or mismatched. It checks for at least 18 GB free local Colab disk before restoring the prepared dataset.
+- Added `yolo26n-hybrid-colab/DroneGCS_YOLO26n_Hybrid_W8A8_1088_ONE_CLICK.py`, generated from the canonical notebook setup/preparation/training cells, as the launcher payload.
+- Fresh training now passes `ACTIVE_BATCH` and `ACTIVE_WORKERS` to Ultralytics (fixing the prior CPU AutoBatch mismatch where `batch=-1` could reach a CPU run despite the configured CPU batch of 2).
+- A fresh run is blocked when CUDA is unavailable; CPU remains permitted only when resuming an existing Drive checkpoint. This avoids accidentally starting a very slow 80-epoch CPU training session.
+- Added a link to the one-click notebook in the main notebook introduction. The original notebook remains available for manual preparation, validation and export workflows. `main` was not changed.
+
+### Validation status
+- Implemented: committed on `feature/colab-training-auto-recovery`.
+- Static validation: notebook and launcher files were created/updated through GitHub. The fast-start notebook contains one executable launch cell; the launcher payload contains Drive stage/index preflight, prepared-stage restore calls, manifest generation and training entry point. The canonical training cell now uses the active device-specific batch/worker values and blocks fresh CPU-only training.
+- Colab runtime: **not run here**. User must open the new notebook, select a GPU runtime, and run its single cell. Package installation, Google Drive authorization, archive restore throughput, CUDA availability, and training startup remain runtime-unverified.
+- CI: not run. Physical-device verified: not applicable.
