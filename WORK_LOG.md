@@ -4135,3 +4135,5 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Fresh training now validates the generated `data.yaml` class contract and balanced training manifest before invoking Ultralytics with explicit `data=DATA_YAML`. This prevents a silent fallback to coco8.
 - Commit: `01a3815b8a7c704ee28d313dc9da8a676467883b` on `feature/colab-training-auto-recovery`.
 - Verification status: launcher source updated on GitHub; CI not run; Colab rerun not yet performed; no model-quality or physical-device validation claimed.
+
+- Follow-up: changed the notebook's code-cell default from `TEST_MODE = True` to `False`, so opening the current one-click notebook runs the guarded training path rather than preparation-only mode. Commit: `27d19c1c379c4b1c62736cd78f634634c58f181b`. Colab execution remains unverified.
