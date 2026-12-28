@@ -4127,3 +4127,11 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Для восстановления из `last.pt` `DeviceAwareTrainer.check_resume()` теперь явно переопределяет `epochs=5`, поскольку Ultralytics иначе восстанавливает исходную цель эпох из checkpoint. Это ограничивает также продолжение уже начатого 80-эпохового запуска.
 - Это короткий первичный проход для получения и оценки checkpoint, а не утверждение о полной сходимости модели. Полные source-specific validation метрики после обучения остаются обязательными.
 - Изменения записаны в Python launcher и One-Click notebook. CI и фактический Colab запуск не выполнялись.
+
+
+## 2026-12-28 — Colab resume guard after invalid COCO8 run
+- User-provided Colab log showed the Drive `last.pt` was a stripped, non-resumable artifact. Ultralytics silently fell back to a fresh run and, because the resume call omitted `data`, selected its default `coco8.yaml`. The run trained only 2 batches/epoch and produced zero validation metrics; it is not valid VisDrone+BDD training evidence.
+- Updated the one-click launcher to verify checkpoint epoch/optimizer state and the saved dataset path before allowing resume. Invalid checkpoints are quarantined on Drive with related stale best/quality/metrics files; the old local run directory is cleared before a fresh start.
+- Fresh training now validates the generated `data.yaml` class contract and balanced training manifest before invoking Ultralytics with explicit `data=DATA_YAML`. This prevents a silent fallback to coco8.
+- Commit: `01a3815b8a7c704ee28d313dc9da8a676467883b` on `feature/colab-training-auto-recovery`.
+- Verification status: launcher source updated on GitHub; CI not run; Colab rerun not yet performed; no model-quality or physical-device validation claimed.
