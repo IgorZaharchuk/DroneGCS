@@ -4217,3 +4217,11 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Final launcher commit: e6ef7c17b53237c40b724e6a3332696414b3f9b2.
 - Final notebook pin commit: 4781b273295deb1c04e2bc82e005227d76a95e67.
 - Python/Colab execution remains pending; this follow-up is source-level only.
+
+
+### Recovery v6 follow-up
+- Fixed validation for subsequent recovery cycles: Ultralytics rewrites train_args.model to the resumed checkpoint path. The validator now accepts only the original yolo26n.pt initialization or the launcher's known local recovery checkpoint filenames, rather than rejecting every checkpoint after the first resume.
+- New recovery manifests also record model_init, imgsz, classes, and source datasets.
+- Final launcher commit: d1aa97a501af77a1c6904d6a3e51d4e4c2e01d86.
+- Final notebook pin commit: 58bf97726acdd30b19c6717ad44d34f236e1051d.
+- Runtime verification remains pending.
