@@ -4241,3 +4241,13 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Final launcher commit: 81b9ad368c29c1bca3e978babe41bdbb8b38f04f.
 - Final notebook pin commit: d1fd8d70427388c94ce971a7d01750fcda23152e.
 - Runtime verification remains pending.
+
+
+### Recovery v9 follow-up — CPU recovery preflight ordering
+- Root cause of the user's CPU run: the launcher checked `if not USE_CUDA` and raised the training guard **before** calling `find_recovery_checkpoint()`. Therefore the recovery archives were never scanned; `FRESH_TRAINING_PREFLIGHT_OK` was followed by the expected CPU training block. This was an ordering bug, not evidence that sequence 30 was corrupt or absent.
+- Moved recovery discovery/validation ahead of the CUDA guard. A CPU-only run now scans both recovery ZIPs, validates the manifest and deserializes the checkpoint (including model/classes/imgsz/optimizer contract), prints `RECOVERY_SELECTED` and `RECOVERY_CPU_PREFLIGHT_OK`, then stops before model training. CPU fresh initialization remains blocked. A GPU run proceeds to resume the selected checkpoint; fresh initialization is still allowed only when no recovery artifacts exist.
+- Drive recovery archives and metrics are read-only during this preflight; no ZIP rotation, deletion, or overwrite is performed.
+- Launcher build marker: `2026-12-28-training-recovery-v9-cpu-recovery-preflight`.
+- Launcher commit: `34022c3d82c70d23254949f40b5536d838d5413d`.
+- Notebook pin commit: `529dd579e18bed2235a6a7b2272de5911a1c77b3`, pinned to the immutable launcher commit above.
+- Validation status: source-level patch and notebook pin updated; Colab execution, sequence-30 selection, GPU resume, completed epoch, quality, export, CI, and physical-device validation remain pending.
