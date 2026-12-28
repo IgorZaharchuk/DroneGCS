@@ -4209,3 +4209,11 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Static review against Ultralytics v8.4.90 source confirmed its stock resume_training() asserts start_epoch > 0, while the custom recovery checkpoint intentionally uses epoch=-1. The new override handles this specific start-at-epoch-zero case and calls the pinned trainer's _load_checkpoint_state().
 - Not yet verified: Python syntax/runtime execution in Colab, actual recovery resume from the user's sequence-30 archive, a complete training epoch, per-source validation, model quality, or export. Do not start a GPU run until the updated notebook is reloaded and its build marker is confirmed. First verify the log prints RECOVERY_SELECTED with sequence 30 and then RECOVERY_RESUME_OK; if it prints TRAIN_MODE=FRESH_INITIALIZATION, stop before training because the saved archive was not selected.
 - The current recovery preserves optimizer and scaler state, but does not restore exact batch position, RNG, or balanced-sampler position. The interrupted epoch is replayed from its beginning with the saved optimizer/EMA state. No claim of exact resume is made.
+
+
+### Recovery v5 follow-up
+- Static review of Ultralytics v8.4.90 showed YOLO26 end-to-end models also require the criterion update counter to be reinitialized on resume. Added this to the epoch-zero recovery override to match the stock resume path's end-to-end handling.
+- Final launcher build marker: 2026-12-28-training-recovery-v5-yolo26-criterion.
+- Final launcher commit: e6ef7c17b53237c40b724e6a3332696414b3f9b2.
+- Final notebook pin commit: 4781b273295deb1c04e2bc82e005227d76a95e67.
+- Python/Colab execution remains pending; this follow-up is source-level only.
