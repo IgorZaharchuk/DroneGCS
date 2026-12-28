@@ -1033,7 +1033,7 @@ if QUALITY_STATE_PATH.exists():
     try:
         _qs=json.loads(QUALITY_STATE_PATH.read_text())
         _quality_streak=int(_qs.get('consecutive_passes',0))
-        _quality_best_score=float(_qs.get('best_score',-1.0))
+        _quality_best_score=float(_qs.get('best_mean_map5095',_qs.get('best_score',-1.0)))
         print('Restored quality-gate state:',_qs)
     except Exception as exc: print('Ignoring invalid quality-gate state:',repr(exc))
 _epoch_started_at=None
@@ -1045,8 +1045,28 @@ class DeviceAwareTrainer(DetectionTrainer):
         super().check_resume(overrides)
         self.args.val=False  # Source-specific quality gate owns validation on resume too.
         self.args.epochs=EPOCHS
+        # The checkpoint's old /content dataset path is expected to be gone in a
+        # fresh Colab runtime. BaseTrainer.check_resume substitutes the current
+        # DATA_YAML from overrides when that old path is missing.
         if str(overrides.get('device','')).lower() == 'cpu':
             self.args.amp=False
+
+    def resume_training(self, ckpt):
+        # Recovery checkpoints deliberately store epoch=-1 so Ultralytics replays
+        # the interrupted first epoch. Stock 8.4.90 rejects start_epoch==0 and
+        # therefore cannot restore this checkpoint through its public resume path.
+        if ckpt is not None and self.resume and int(ckpt.get('epoch', -1)) == -1:
+            if ckpt.get('optimizer') is None:
+                raise RuntimeError('Recovery checkpoint has no optimizer state; refusing unsafe resume.')
+            if ckpt.get('scaler') is None and self.args.amp:
+                raise RuntimeError('AMP recovery checkpoint has no GradScaler state; refusing unsafe resume.')
+            if ckpt.get('best_fitness') is None:
+                ckpt['best_fitness'] = 0.0
+            self._load_checkpoint_state(ckpt)  # restores optimizer, scaler, EMA and best fitness
+            self.start_epoch = 0
+            LOGGER.info('RECOVERY_RESUME_OK: restoring optimizer/AMP state and replaying interrupted epoch 1 from its beginning.')
+            return
+        super().resume_training(ckpt)
 
 if DEVICE_MODE != 'AUTO':
     raise ValueError('Unsupported DEVICE_MODE: '+str(DEVICE_MODE))
@@ -1071,6 +1091,46 @@ def atomic_copy(src,dst):
     if tmp.stat().st_size<1_000_000 or tmp.stat().st_size!=Path(src).stat().st_size:
         tmp.unlink(missing_ok=True); raise RuntimeError('Checkpoint copy failed verification: '+str(src))
     os.replace(tmp,dst)
+
+def validate_recovery_checkpoint_bytes(raw, source):
+    import io
+    try:
+        ckpt=torch.load(io.BytesIO(raw),map_location='cpu',weights_only=False)
+    except Exception as exc:
+        raise RuntimeError('Checkpoint deserialization failed for '+str(source)+': '+repr(exc))
+    if not isinstance(ckpt,dict):
+        raise RuntimeError('Checkpoint root is not a dict: '+str(source))
+    if int(ckpt.get('epoch',-2)) < -1:
+        raise RuntimeError('Unsupported checkpoint epoch in '+str(source))
+    if ckpt.get('optimizer') is None:
+        raise RuntimeError('Checkpoint has no optimizer state: '+str(source))
+    optimizer=ckpt['optimizer']
+    if not isinstance(optimizer,dict) or not optimizer.get('state') or not optimizer.get('param_groups'):
+        raise RuntimeError('Checkpoint optimizer state is empty: '+str(source))
+    model=ckpt.get('ema') or ckpt.get('model')
+    if model is None:
+        raise RuntimeError('Checkpoint has no model/EMA weights: '+str(source))
+    names=getattr(model,'names',None)
+    if isinstance(names,dict):
+        actual=[names.get(i) for i in range(len(CLASSES))]
+    elif isinstance(names,(list,tuple)):
+        actual=list(names)
+    else:
+        raise RuntimeError('Checkpoint has no readable class-name contract: '+str(source))
+    if actual != CLASSES:
+        raise RuntimeError('Checkpoint class mismatch: '+repr(actual)+' expected '+repr(CLASSES))
+    version=str(ckpt.get('version',''))
+    if version and version != '8.4.90':
+        raise RuntimeError('Checkpoint Ultralytics version mismatch: '+version)
+    if ckpt.get('scaler') is None and ACTIVE_AMP:
+        raise RuntimeError('AMP checkpoint has no GradScaler state: '+str(source))
+    args=ckpt.get('train_args') or {}
+    if int(args.get('imgsz',-1)) != IMGSZ:
+        raise RuntimeError('Checkpoint imgsz mismatch: '+repr(args.get('imgsz')))
+    if args.get('model') != MODEL_INIT:
+        raise RuntimeError('Checkpoint model-init contract mismatch: '+repr(args.get('model')))
+    return {'epoch':int(ckpt.get('epoch',-1)),'updates':int(ckpt.get('updates',0)),
+            'version':version,'classes':actual,'optimizer_states':len(optimizer['state'])}
 
 def save_compact_training_snapshot(trainer, epoch=None):
     run_dir=Path(trainer.save_dir)
@@ -1154,7 +1214,24 @@ def publish_recovery(trainer,force=False):
         bad=z.testzip()
         if bad or 'last.pt' not in z.namelist():
             tmp.unlink(missing_ok=True); raise RuntimeError('Recovery archive validation failed: '+str(bad))
-    if RECOVERY_ARCHIVE.exists(): shutil.copy2(RECOVERY_ARCHIVE,RECOVERY_PREVIOUS)
+    # Verify that the ZIP is not merely CRC-clean but contains a loadable,
+    # contract-matching training checkpoint before publishing it.
+    with zipfile.ZipFile(tmp,'r') as z:
+        info=validate_recovery_checkpoint_bytes(z.read('last.pt'),RECOVERY_ARCHIVE.name)
+        if 'optimizer_state_included' not in meta or not meta['optimizer_state_included']:
+            tmp.unlink(missing_ok=True)
+            raise RuntimeError('Recovery manifest does not declare optimizer state.')
+    if RECOVERY_ARCHIVE.exists():
+        previous_tmp=RECOVERY_PREVIOUS.with_suffix('.zip.uploading')
+        shutil.copy2(RECOVERY_ARCHIVE,previous_tmp)
+        try:
+            with zipfile.ZipFile(previous_tmp,'r') as z:
+                if z.testzip() is not None or 'last.pt' not in z.namelist():
+                    raise RuntimeError('Existing latest recovery archive failed verification; preserving previous backup.')
+            os.replace(previous_tmp,RECOVERY_PREVIOUS)
+        except Exception:
+            previous_tmp.unlink(missing_ok=True)
+            raise
     os.replace(tmp,RECOVERY_ARCHIVE)
     _last_drive_save=now
     save_compact_training_snapshot(trainer,epoch_now+1)
@@ -1252,52 +1329,59 @@ def on_epoch_save(trainer):
     save_compact_training_snapshot(trainer,epoch)
 
 def find_recovery_checkpoint():
-    if LAST_DRIVE.is_file() and LAST_DRIVE.stat().st_size>1_000_000: return LAST_DRIVE
-    for candidate in (RECOVERY_ARCHIVE,RECOVERY_PREVIOUS):
-        if not candidate.is_file(): continue
+    global _recovery_seq
+    candidates=[]
+    for archive in (RECOVERY_ARCHIVE,RECOVERY_PREVIOUS):
+        if not archive.is_file(): continue
         try:
-            with zipfile.ZipFile(candidate,'r') as z:
-                if z.testzip() or 'last.pt' not in z.namelist(): continue
-                tmp=DRIVE_OUT/'last.pt.recovering'
-                with z.open('last.pt') as src,open(tmp,'wb') as dst: shutil.copyfileobj(src,dst,8*1024*1024)
-                if tmp.stat().st_size>1_000_000:
-                    os.replace(tmp,LAST_DRIVE); print('RECOVERED_CHECKPOINT_FROM',candidate.name); return LAST_DRIVE
-        except Exception as exc: print('Ignoring invalid recovery archive',candidate.name,repr(exc))
-    for candidate in sorted(CHECKPOINT_ARCHIVES.glob('epoch_*.zip'),reverse=True):
+            with zipfile.ZipFile(archive,'r') as z:
+                if z.testzip() is not None or 'manifest.json' not in z.namelist():
+                    raise RuntimeError('ZIP CRC/manifest check failed')
+                meta=json.loads(z.read('manifest.json'))
+                if meta.get('resume_file')!='last.pt' or meta.get('resume_behavior')!='restart_interrupted_epoch':
+                    raise RuntimeError('Unsupported recovery manifest contract')
+                if int(meta.get('total_epochs',-1)) != EPOCHS:
+                    raise RuntimeError('Recovery epoch target mismatch')
+                raw=z.read('last.pt')
+                details=validate_recovery_checkpoint_bytes(raw,archive.name)
+                seq=int(meta.get('sequence',0))
+                candidates.append((seq,str(meta.get('saved_utc','')),archive,raw,meta,details))
+        except Exception as exc:
+            print('RECOVERY_CANDIDATE_REJECTED',archive.name,repr(exc))
+    # Prefer the highest verified sequence, not filename order or filesystem mtime.
+    if candidates:
+        candidates.sort(key=lambda x:(x[0],x[1]),reverse=True)
+        seq,saved,archive,raw,meta,details=candidates[0]
+        local_dir=Path('/content/dronegcs_recovery')
+        local_dir.mkdir(parents=True,exist_ok=True)
+        local_checkpoint=local_dir/('last_sequence_'+str(seq)+'.pt')
+        tmp=local_checkpoint.with_suffix('.pt.uploading')
+        with open(tmp,'wb') as f: f.write(raw); f.flush(); os.fsync(f.fileno())
+        validate_recovery_checkpoint_bytes(tmp.read_bytes(),local_checkpoint.name)
+        os.replace(tmp,local_checkpoint)
+        _recovery_seq=max(_recovery_seq,seq)
+        print('RECOVERY_SELECTED',json.dumps({'archive':archive.name,'sequence':seq,
+              'saved_utc':saved,'epoch_in_progress':meta.get('epoch_in_progress'),
+              'checkpoint_epoch':details['epoch'],'optimizer_states':details['optimizer_states'],
+              'updates':details['updates'],'local_checkpoint':str(local_checkpoint)},sort_keys=True))
+        return local_checkpoint
+    # A standalone last.pt is only a fallback when no verified archive exists.
+    if LAST_DRIVE.is_file():
         try:
-            with zipfile.ZipFile(candidate,'r') as z:
-                if z.testzip() or 'last.pt' not in z.namelist(): continue
-                tmp=DRIVE_OUT/'last.pt.recovering'
-                with z.open('last.pt') as src,open(tmp,'wb') as dst: shutil.copyfileobj(src,dst,8*1024*1024)
-                if tmp.stat().st_size>1_000_000:
-                    os.replace(tmp,LAST_DRIVE); print('RECOVERED_CHECKPOINT_FROM',candidate.name); return LAST_DRIVE
-        except Exception as exc: print('Ignoring invalid epoch archive',candidate.name,repr(exc))
+            raw=LAST_DRIVE.read_bytes()
+            details=validate_recovery_checkpoint_bytes(raw,LAST_DRIVE.name)
+            local_dir=Path('/content/dronegcs_recovery')
+            local_dir.mkdir(parents=True,exist_ok=True)
+            local_checkpoint=local_dir/'last_direct.pt'
+            tmp=local_checkpoint.with_suffix('.pt.uploading')
+            with open(tmp,'wb') as f: f.write(raw); f.flush(); os.fsync(f.fileno())
+            os.replace(tmp,local_checkpoint)
+            print('RECOVERY_SELECTED_DIRECT',json.dumps(details,sort_keys=True))
+            return local_checkpoint
+        except Exception as exc:
+            print('RECOVERY_DIRECT_REJECTED',repr(exc))
+    print('NO_VALID_RECOVERY_CHECKPOINT_FOUND')
     return None
-
-# Fail closed: this run never resumes a Drive checkpoint.
-# The previous run trained COCO8 by mistake. Delete only its model/checkpoint/
-# metrics artifacts; preserve prepared datasets, training indexes and stage archives.
-for stale in (LAST_DRIVE,BEST_DRIVE,QUALITY_BEST_PATH,QUALITY_STATE_PATH,
-              EPOCH_METRICS_PATH,COMPACT_RESULTS_PATH,TRAINING_STATE_PATH,
-              DRIVE_OUT/'full_validation_metrics.json',
-              RECOVERY_ARCHIVE,RECOVERY_PREVIOUS):
-    if stale.is_file():
-        stale.unlink()
-        print('DELETED_INVALID_TRAINING_ARTIFACT',stale)
-for stale in CHECKPOINT_ARCHIVES.glob('epoch_*.zip'):
-    if stale.is_file():
-        stale.unlink()
-        print('DELETED_INVALID_RECOVERY_ARCHIVE',stale)
-for name in ('results_final.csv','args.yaml','quality_gate_state.json',
-             'training_curves.png','final_manifest.json','training_results_final.zip'):
-    stale=METRICS_DIR/name
-    if stale.is_file():
-        stale.unlink()
-        print('DELETED_INVALID_METRIC_ARTIFACT',stale)
-checkpoint=None
-stale_run=Path(PROJECT)/RUN_NAME
-if stale_run.exists(): shutil.rmtree(stale_run)
-print('INVALID_COCO8_TRAINING_STATE_CLEANED')
 
 # Validate the exact dataset immediately before model initialization/training.
 checked_data=yaml.safe_load(DATA_YAML.read_text())
@@ -1317,20 +1401,36 @@ if 'coco' in str(DATA_YAML).lower() or 'coco' in str(checked_data.get('train',''
 print('FRESH_TRAINING_PREFLIGHT_OK',json.dumps({'data':str(DATA_YAML),'nc':checked_data['nc'],'names':checked_data['names'],'train_images':len(manifest),'sources':SOURCES,'model_init':MODEL_INIT},sort_keys=True))
 
 if not USE_CUDA:
-    raise RuntimeError('TRAIN BLOCKED: fresh training requires CUDA.')
+    raise RuntimeError('TRAIN BLOCKED: training requires CUDA.')
 if MODEL_INIT!='yolo26n.pt':
     raise RuntimeError('TRAIN BLOCKED: unexpected pretrained initialization model.')
-model=YOLO(MODEL_INIT)
+
+# Recovery selection happens only after the current dataset contract is verified.
+# Never delete Drive checkpoints, metrics, or archives as part of startup.
+checkpoint=find_recovery_checkpoint()
+if checkpoint is not None:
+    model=YOLO(str(checkpoint))
+    resume_arg=str(checkpoint)
+    run_exists=True
+    print('TRAIN_MODE=RECOVERY_RESUME checkpoint=',checkpoint)
+else:
+    model=YOLO(MODEL_INIT)
+    resume_arg=False
+    run_exists=False
+    print('TRAIN_MODE=FRESH_INITIALIZATION model=',MODEL_INIT)
+
 model.add_callback('on_train_batch_end',on_batch_end)
 model.add_callback('on_model_save',on_epoch_save)
 model.add_callback('on_train_epoch_start',on_train_epoch_start)
 model.add_callback('on_train_epoch_end',on_train_epoch_end)
-# Last-moment assertion and explicit data argument: no resume/default-dataset path exists.
+# Last-moment assertion: even recovery must use the freshly validated current dataset.
 assert str(TRAIN_TXT)==str(checked_data['train']) and DATA_YAML.is_file()
-print('TRAIN_CALL_GUARD_OK data=',str(DATA_YAML),'train=',str(TRAIN_TXT),'images=',len(manifest),'classes=',CLASSES)
+print('TRAIN_CALL_GUARD_OK data=',str(DATA_YAML),'train=',str(TRAIN_TXT),'images=',len(manifest),'classes=',CLASSES,
+      'resume=',resume_arg if resume_arg else False)
 train_result=model.train(data=str(DATA_YAML),imgsz=IMGSZ,epochs=EPOCHS,batch=ACTIVE_BATCH,workers=ACTIVE_WORKERS,
-    project=PROJECT,name=RUN_NAME,exist_ok=False,patience=18,save=True,save_period=1,
-    cache=CACHE_MODE,plots=False,seed=SEED,amp=ACTIVE_AMP,device=DEVICE,trainer=DeviceAwareTrainer,val=False)
+    project=PROJECT,name=RUN_NAME,exist_ok=run_exists,patience=18,save=True,save_period=1,
+    cache=CACHE_MODE,plots=False,seed=SEED,amp=ACTIVE_AMP,device=DEVICE,trainer=DeviceAwareTrainer,val=False,
+    resume=resume_arg)
 BEST=Path(PROJECT)/RUN_NAME/'weights'/'best.pt'
 if QUALITY_BEST_PATH.exists(): BEST=QUALITY_BEST_PATH
 elif BEST_DRIVE.exists(): BEST=BEST_DRIVE
