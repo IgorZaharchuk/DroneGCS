@@ -4225,3 +4225,11 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Final launcher commit: d1aa97a501af77a1c6904d6a3e51d4e4c2e01d86.
 - Final notebook pin commit: 58bf97726acdd30b19c6717ad44d34f236e1051d.
 - Runtime verification remains pending.
+
+
+### Recovery v7 follow-up
+- Removed a reference to LOGGER from the standalone launcher; it was not imported in the notebook's global namespace. Resume confirmation now uses print(), avoiding a NameError after restoring checkpoint state.
+- Final launcher build marker: 2026-12-28-training-recovery-v7-logger-fix.
+- Final launcher commit: a963fed0e34234bf22c4ec6f518ef236d30e151d.
+- Final notebook pin commit: f8ce009d4baf4b130656dde6754f1a6cc14f7745.
+- Runtime verification remains pending.
