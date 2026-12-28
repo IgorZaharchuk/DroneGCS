@@ -4172,3 +4172,19 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Implemented on feature/colab-training-auto-recovery; main unchanged. Launcher commit: 6a4333a62bb2616abaa348eb6e677e1529f88ec9; notebook pin commit: d135823194fa2fb4bb205405ebc15fc8464dab6d.
 - Static source review: one model.train() call remains and it explicitly passes the generated data YAML; no executable resume=True training branch remains; unconditional preflight and immediate call guard are present.
 - Colab execution, Python runtime validation, training epoch, model quality, CI, and physical-device validation: NOT verified. Do not start GPU training until the notebook is reloaded and the log reaches FRESH_TRAINING_PREFLIGHT_OK and TRAIN_CALL_GUARD_OK; Ultralytics args must show the generated data.yaml, never coco8.yaml.
+
+
+## 2026-12-28 — Delete invalid COCO8 artifacts before fresh Colab training
+
+### Implemented
+- Changed the one-click launcher from quarantining the failed COCO8 run to deleting only its invalid training outputs: Drive `last.pt`, `best.pt`, quality checkpoint/state, compact metrics, full-validation metrics, recovery ZIPs, epoch recovery ZIPs, and known final metric/report files.
+- Preserved the prepared VisDrone/BDD stage archives, `training_indexes_v2.zip`, source/prepared dataset archives, and dataset cache. The cleanup does not recurse into or remove `training_cache/`.
+- Removed the now-unneeded recovery-checkpoint extraction from the startup cleanup path. Fresh training still starts only from `yolo26n.pt`, runs the unconditional VisDrone+BDD preflight, and passes explicit `data=DATA_YAML`.
+- Updated the one-click notebook to pin the immutable launcher commit and require build marker `2026-12-28-training-guard-v3-delete-invalid-artifacts`.
+
+### Validation status
+- Implemented on `feature/colab-training-auto-recovery`; `main` unchanged.
+- Launcher commit: `1c5f201c26fde099bc8ec78249abd3304fb22e7c`; notebook pin commit: `733f27a0f0eb56249ec67ea27b1a5e3ff289321f`.
+- Static checks: launcher cleanup block was replaced; notebook JSON parses and pins the exact immutable launcher commit/build marker.
+- Colab execution and actual Drive deletion: NOT yet verified. On the next fresh notebook run, confirm output includes `INVALID_COCO8_TRAINING_STATE_CLEANED` and the individual `DELETED_...` lines. Prepared dataset archives/indexes are intended to remain untouched.
+- CI, model training/quality, and physical-device validation: not run.
