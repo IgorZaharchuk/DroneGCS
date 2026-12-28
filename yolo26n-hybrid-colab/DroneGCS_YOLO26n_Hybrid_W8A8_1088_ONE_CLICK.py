@@ -831,7 +831,18 @@ convert_bdd('train'); convert_bdd('val')
 # has not been verified. Do not substitute OUC-UAV-SEG here.
 print('OUC-UAV-DET skipped; active sources:', SOURCES)
 
-def source_images(source,split): return sorted((OUT/source/'images'/split).glob('*.jpg'))
+def source_images(source,split):
+    root=OUT/source/'images'/split
+    if not root.is_dir():
+        print('SOURCE_IMAGE_DIR_MISSING',source,split,root)
+        return []
+    # Prepared stages may preserve nested paths or uppercase JPEG suffixes.
+    # Search recursively and normalize suffix case instead of assuming flat *.jpg.
+    images=sorted(p for p in root.rglob('*') if p.is_file() and p.suffix.lower() in ('.jpg','.jpeg','.png'))
+    if not images:
+        sample=[str(p.relative_to(root)) for p in list(root.rglob('*'))[:12]]
+        print('SOURCE_IMAGE_SCAN_EMPTY',source,split,'root',root,'entries_sample',sample)
+    return images
 
 train_by={s:source_images(s,'train') for s in SOURCES}
 
