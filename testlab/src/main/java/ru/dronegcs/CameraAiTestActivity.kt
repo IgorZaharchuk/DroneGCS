@@ -1039,6 +1039,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     videoPlaybackStarted.set(false)
                     receivedFrames = 0L
                     lastCount = 0L
+                    lastCaptureCount = 0L
                     lastUpdateMs = 0L
                     captureFrameCount.set(0L)
                     acquiredFrameCount.set(0L)
