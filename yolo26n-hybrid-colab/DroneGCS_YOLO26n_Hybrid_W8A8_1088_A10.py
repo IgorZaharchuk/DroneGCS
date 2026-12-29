@@ -1098,7 +1098,7 @@ class DeviceAwareTrainer(DetectionTrainer):
         # diagnostic callback therefore returned on every batch and never stopped.
         # Count the guaranteed on_train_batch_end events directly instead.
         super().run_callbacks(event)
-        if (os.environ.get('DRONEGCS_MODE','').strip().lower() == 'resume_batch_check'
+        if (os.environ.get('DRONEGCS_MODE','').strip().lower() in ('resume_batch_check','resume_batch6_check')
                 and event == 'on_train_batch_end'):
             count=int(getattr(self,'_resume_batch_check_count',0))+1
             self._resume_batch_check_count=count
@@ -1151,8 +1151,9 @@ class DeviceAwareTrainer(DetectionTrainer):
         # Pin all three output-path fields here, before BaseTrainer computes
         # self.save_dir and self.wdir. Keep the checkpoint tensors/state intact.
         mode=os.environ.get('DRONEGCS_MODE','').strip().lower()
-        if mode == 'resume_batch_check':
-            resume_run_dir=WORK/'resume_diagnostics'/'sequence_30_batch_check'
+        if mode in ('resume_batch_check','resume_batch6_check'):
+            diagnostic_name='sequence_30_batch6_check' if mode == 'resume_batch6_check' else 'sequence_30_batch_check'
+            resume_run_dir=WORK/'resume_diagnostics'/diagnostic_name
             self.args.exist_ok=False
             # Resume restores non-allowlisted checkpoint args, so enforce every
             # diagnostic-only setting after super().check_resume().
@@ -1205,7 +1206,7 @@ class DeviceAwareTrainer(DetectionTrainer):
             if ckpt.get('best_fitness') is None:
                 ckpt['best_fitness'] = 0.0
             self._load_checkpoint_state(ckpt)  # restores optimizer, scaler, EMA and best fitness
-            if os.environ.get('DRONEGCS_MODE','').strip().lower() == 'resume_batch_check':
+            if os.environ.get('DRONEGCS_MODE','').strip().lower() in ('resume_batch_check','resume_batch6_check'):
                 expected_states=len(ckpt['optimizer'].get('state',{}))
                 restored_states=len(self.optimizer.state)
                 if restored_states != expected_states:
@@ -1227,7 +1228,7 @@ class DeviceAwareTrainer(DetectionTrainer):
                 self.model.criterion.updates = -1
                 self.model.criterion.update()
             self.start_epoch = 0
-            if os.environ.get('DRONEGCS_MODE','').strip().lower() != 'resume_batch_check':
+            if os.environ.get('DRONEGCS_MODE','').strip().lower() not in ('resume_batch_check','resume_batch6_check'):
                 print('RECOVERY_RESUME_OK: restoring optimizer/AMP/EMA state and replaying interrupted epoch 1 from its beginning.')
             else:
                 print('RECOVERY_RESUME_BATCH_CHECK_READY: restored state; diagnostic will stop after first batch.')
@@ -1700,7 +1701,7 @@ else:
     run_exists=False
     print('TRAIN_MODE=FRESH_INITIALIZATION model=',MODEL_INIT)
 
-if DRONEGCS_MODE == 'resume_batch_check':
+if DRONEGCS_MODE in ('resume_batch_check','resume_batch6_check'):
     class _ResumeBatchCheckStop(BaseException):
         pass
     batch_check_result={'seen':False}
@@ -1713,12 +1714,13 @@ else:
 assert str(TRAIN_TXT)==str(checked_data['train']) and DATA_YAML.is_file()
 print('TRAIN_CALL_GUARD_OK data=',str(DATA_YAML),'train=',str(TRAIN_TXT),'images=',len(manifest),'classes=',CLASSES,
       'resume=',resume_arg if resume_arg else False)
-if DRONEGCS_MODE == 'resume_batch_check':
+if DRONEGCS_MODE in ('resume_batch_check','resume_batch6_check'):
+    diagnostic_batch=6 if DRONEGCS_MODE == 'resume_batch6_check' else ACTIVE_BATCH
     checkpoint_sha=hashlib.sha256(Path(checkpoint).read_bytes()).hexdigest()
     archive_sha=hashlib.sha256(RECOVERY_ARCHIVE.read_bytes()).hexdigest()
     try:
-        model.train(data=str(DATA_YAML),imgsz=IMGSZ,epochs=1,batch=ACTIVE_BATCH,workers=0,
-            project=str(WORK/'resume_diagnostics'),name='sequence_30_batch_check',exist_ok=False,
+        model.train(data=str(DATA_YAML),imgsz=IMGSZ,epochs=1,batch=diagnostic_batch,workers=0,
+            project=str(WORK/'resume_diagnostics'),name=('sequence_30_batch6_check' if diagnostic_batch==6 else 'sequence_30_batch_check'),exist_ok=False,
             fraction=0.0001,patience=1,save=False,save_period=0,
             cache=False,plots=False,seed=SEED,amp=ACTIVE_AMP,device=DEVICE,
             trainer=DeviceAwareTrainer,val=False,resume=resume_arg)
