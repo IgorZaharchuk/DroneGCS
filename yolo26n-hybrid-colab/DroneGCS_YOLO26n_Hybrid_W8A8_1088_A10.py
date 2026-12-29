@@ -1248,7 +1248,7 @@ class DeviceAwareTrainer(DetectionTrainer):
 
     def resume_training(self, ckpt):
         mode=os.environ.get('DRONEGCS_MODE','').strip().lower()
-        if mode == 'resume_optimizer_probe':
+        if mode in ('resume_optimizer_probe','resume_optimizer_restore_probe'):
             if ckpt is None or ckpt.get('optimizer') is None or getattr(self,'optimizer',None) is None:
                 raise RuntimeError('A10 optimizer probe cannot inspect missing checkpoint/current optimizer state.')
             saved=ckpt['optimizer']
@@ -1281,6 +1281,37 @@ class DeviceAwareTrainer(DetectionTrainer):
                 'ema_present':ckpt.get('ema') is not None
             }
             print('A10_OPTIMIZER_GROUP_PROBE',json.dumps(payload,sort_keys=True),flush=True)
+            if mode == 'resume_optimizer_probe':
+                raise SystemExit(0)
+            if len(saved.get('param_groups',[])) != len(self.optimizer.param_groups):
+                raise RuntimeError('Optimizer restore probe blocked: parameter-group count mismatch.')
+            if [len(g.get('params',[])) for g in saved.get('param_groups',[])] != [len(g.get('params',[])) for g in self.optimizer.param_groups]:
+                raise RuntimeError('Optimizer restore probe blocked: per-group parameter counts mismatch.')
+            if ckpt.get('scaler') is None and self.args.amp:
+                raise RuntimeError('Optimizer restore probe blocked: AMP scaler state missing.')
+            self._load_checkpoint_state(ckpt)
+            expected_states=len(saved.get('state',{}))
+            restored_states=len(self.optimizer.state)
+            if restored_states != expected_states:
+                raise RuntimeError(f'Optimizer restore probe failed: expected {expected_states} states, got {restored_states}.')
+            scaler_state=self.scaler.state_dict() if getattr(self,'scaler',None) is not None else {}
+            if self.args.amp and not scaler_state:
+                raise RuntimeError('Optimizer restore probe failed: AMP GradScaler state is empty.')
+            if getattr(self,'ema',None) is None or getattr(self.ema,'ema',None) is None:
+                raise RuntimeError('Optimizer restore probe failed: EMA was not restored.')
+            restored_groups=[{
+                'index':i,'parameter_count':len(g.get('params',[])),
+                'lr':g.get('lr'),'initial_lr':g.get('initial_lr'),
+                'weight_decay':g.get('weight_decay')
+            } for i,g in enumerate(self.optimizer.param_groups)]
+            print('A10_OPTIMIZER_STATE_RESTORE_PASS',json.dumps({
+                'optimizer_type':type(self.optimizer).__name__,
+                'optimizer_states_expected':expected_states,
+                'optimizer_states_restored':restored_states,
+                'groups_after_restore':restored_groups,
+                'scaler_state_keys':sorted(scaler_state.keys()),
+                'ema_present':True,'training_started':False
+            },sort_keys=True),flush=True)
             raise SystemExit(0)
         # Recovery checkpoints deliberately store epoch=-1 so Ultralytics replays
         # the interrupted first epoch. Stock 8.4.90 rejects start_epoch==0 and
@@ -1699,8 +1730,8 @@ if checkpoint is None:
 # It calls the real DeviceAwareTrainer.check_resume() against the selected recovery
 # checkpoint, then exits before VDS seeding, CUDA checks, model construction or fit.
 DRONEGCS_MODE=os.environ.get('DRONEGCS_MODE','preflight').strip().lower()
-if DRONEGCS_MODE not in ('preflight','resume','resume_path_check','resume_optimizer_probe','resume_batch_check','resume_batch6_check','resume_batch6_multi_check','resume_batch6_100_check','resume_batch6_500_workers6_check','performance_benchmark'):
-    raise RuntimeError('DRONEGCS_MODE must be preflight, resume_path_check, resume_optimizer_probe, resume_batch_check, resume_batch6_check, resume_batch6_multi_check, resume_batch6_100_check, resume_batch6_500_workers6_check, performance_benchmark or resume.')
+if DRONEGCS_MODE not in ('preflight','resume','resume_path_check','resume_optimizer_probe','resume_optimizer_restore_probe','resume_batch_check','resume_batch6_check','resume_batch6_multi_check','resume_batch6_100_check','resume_batch6_500_workers6_check','performance_benchmark'):
+    raise RuntimeError('DRONEGCS_MODE must be preflight, resume_path_check, resume_optimizer_probe, resume_optimizer_restore_probe, resume_batch_check, resume_batch6_check, resume_batch6_multi_check, resume_batch6_100_check, resume_batch6_500_workers6_check, performance_benchmark or resume.')
 if DRONEGCS_MODE=='resume_path_check':
     from types import SimpleNamespace
     probe=DeviceAwareTrainer.__new__(DeviceAwareTrainer)
