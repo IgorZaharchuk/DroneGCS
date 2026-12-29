@@ -1,5 +1,5 @@
 # Auto-generated one-click training entry point for DroneGCS YOLO26n Hybrid W8A8 1088.
-LAUNCHER_BUILD_ID='2026-12-29-a10-v13-batch6-fullbatch-check'
+LAUNCHER_BUILD_ID='2026-12-29-a10-v14-preprocess-batch-capture'
 print('DRONEGCS_LAUNCHER_BUILD',LAUNCHER_BUILD_ID)
 # Keep in sync with the canonical A10 notebook; prepared stages stay on the A10 volume.
 
@@ -1093,6 +1093,13 @@ class _PerformanceBenchmarkStop(BaseException):
 performance_benchmark_state={}
 
 class DeviceAwareTrainer(DetectionTrainer):
+    def preprocess_batch(self, batch):
+        # Capture the actual incoming tensor batch here. Ultralytics 8.4.90
+        # does not expose the current batch as self.batch in on_train_batch_end.
+        images=batch.get('img') if isinstance(batch,dict) else None
+        self._last_preprocessed_batch_size=int(images.shape[0]) if images is not None else 0
+        return super().preprocess_batch(batch)
+
     def run_callbacks(self, event):
         # Ultralytics 8.4.90 does not define trainer.batch_i. The previous
         # diagnostic callback therefore returned on every batch and never stopped.
@@ -1106,9 +1113,7 @@ class DeviceAwareTrainer(DetectionTrainer):
                 optimizer_states=len(self.optimizer.state)
                 scaler_state=self.scaler.state_dict() if getattr(self,'scaler',None) is not None else {}
                 ema_present=getattr(getattr(self,'ema',None),'ema',None) is not None
-                batch_data=getattr(self,'batch',None)
-                batch_images=batch_data.get('img') if isinstance(batch_data,dict) else None
-                actual_batch_size=int(batch_images.shape[0]) if batch_images is not None else 0
+                actual_batch_size=int(getattr(self,'_last_preprocessed_batch_size',0))
                 expected_batch_size=6 if os.environ.get('DRONEGCS_MODE','').strip().lower() == 'resume_batch6_check' else ACTIVE_BATCH
                 if actual_batch_size != expected_batch_size:
                     raise RuntimeError(f'First-batch size mismatch: expected {expected_batch_size}, got {actual_batch_size}')
