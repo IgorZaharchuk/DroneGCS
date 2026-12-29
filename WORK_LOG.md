@@ -4422,3 +4422,5 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - It emits `A10_RESUME_FIRST_BATCH_OK`, `A10_RESUME_MULTI_BATCH_OK` (ten batches and ten sizes of 6), and the final `A10_RESUME_BATCH_CHECK_PASS` with unchanged artifact guards.
 - Launcher build marker: `2026-12-29-a10-v15-batch6-ten-step-resume-check`. Launcher commit: `5a808f040d2208b45f1302f1c995a7317eb3c2b7`.
 - Pending: A10 `py_compile` and runtime execution. This is still a no-save diagnostic, not full training. Keep the actual recovery batch at 3 until the ten-batch result is reviewed; no changes to `main` or PR merge. Fold 7 physical-device validation remains unverified.
+
+- Read-only refinement: the diagnostic modes now skip the VDS probe upload as well as the initial recovery-artifact seeding, so the ten-batch check does not write to the VDS at all. Launcher follow-up commit: `e96269878e1c0a8074f2abb3f2caa1961689436b`.
