@@ -4660,3 +4660,4 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Статус: изменения исходников закоммичены в feature/colab-training-auto-recovery; Gradle/CI и физическая проверка на Galaxy Z Fold 7 ещё не выполнены. Ранее поставленный CI #1755 собран на предыдущем SHA и не проверяет это исправление. main не менялся.
 
 - CI verification for the per-phase timer fix: a one-shot push trigger is temporarily enabled only for this feature branch and WORK_LOG.md; it will be restored to manual-only immediately after the run is created.
+- CI #1756 (`52577471474`) создан на commit `c911230` с исправленным per-phase timer; на момент проверки ожидает запуска из-за очереди после #1754. Временный push-trigger возвращён к `workflow_dispatch` commit `3277a2b`. `main` unchanged.
