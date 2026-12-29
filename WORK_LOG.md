@@ -4619,3 +4619,12 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - `probe_a10_optimizer_resume.sh` accepts the restore-probe mode as its first argument.
 - Commits: `09ad77b` (restore probe), `d334ac0` (script mode).
 - Status: source committed; A10 execution and state restore remain unverified. `main` unchanged.
+
+
+## 2026-12-29 — Добавлена защищённая read-only панель A10 training
+- Добавлен scripts/training_dashboard.py: лёгкий HTTP-сервер на Python standard library, Basic Auth, обновление интерфейса каждые 5 секунд. Показывает состояние adaptive-resume PID, epoch marker из training log, последние строки лога, results.csv (если найден), GPU utilization/temperature/VRAM через nvidia-smi, host load/RAM/disk и имя последнего локального checkpoint.
+- Добавлен install_training_dashboard.sh: команды install/start/stop/status, detached запуск, случайный пароль, каталог конфигурации с правами 0700 и файл пароля 0600.
+- Безопасность: сервер принудительно bind только на 127.0.0.1; удалённый доступ рассчитан через SSH tunnel. Нет endpoint-ов управления обучением, запуска shell-команд или изменения checkpoint.
+- Добавлена инструкция TRAINING_DASHBOARD.md.
+- Коммиты файлов: 4fc28c3 (dashboard), 5e8a9d5 (installer), ca1a7a2 (docs), последующая правка shell defaults — COMMIT_PENDING.
+- Проверки: файлы записаны в feature branch; installer и сервер ещё не запускались на A10. Python syntax/runtime, browser login, live metrics и сохранение процесса после SSH logout пока не проверены. CI не запускался. main не изменялся.
