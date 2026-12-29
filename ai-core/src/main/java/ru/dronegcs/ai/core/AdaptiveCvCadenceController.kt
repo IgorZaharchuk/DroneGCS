@@ -13,6 +13,8 @@ class AdaptiveCvCadenceController(
     private val stableRampDurationNs: Long = 2_000_000_000L,
     private val motionBoostThresholdPx: Float = 8f,
     private val motionBoostHoldNs: Long = 1_000_000_000L,
+    /** Disabled only by the isolated fixed-rate A/B reference run. */
+    private val forceReacquisitionOnTrackLoss: Boolean = true,
     /** Number of consecutive result updates allowed to miss a prior class/ID set. */
     private val continuityMissGraceResults: Int = 1,
 ) {
@@ -103,7 +105,7 @@ class AdaptiveCvCadenceController(
             stableSinceNs = 0L
             stableTracking = false
             continuityMissStreak = 0
-            forceDetectorOnNextFrame = true
+            forceDetectorOnNextFrame = forceReacquisitionOnTrackLoss
             lastTrackingResetReason = "gmc_motion_boost"
         }
         val activeTracks = trackIdsByClass.filterValues { it.isNotEmpty() }
@@ -118,7 +120,7 @@ class AdaptiveCvCadenceController(
             lastTrackIdsByClass = emptyMap()
             stableTracking = false
             continuityMissStreak = 0
-            forceDetectorOnNextFrame = true
+            forceDetectorOnNextFrame = forceReacquisitionOnTrackLoss
             lastTrackingResetReason = "no_active_tracks"
             return
         }
@@ -142,7 +144,7 @@ class AdaptiveCvCadenceController(
                 lastTrackingResetReason = "continuity_miss_grace"
                 return
             }
-            forceDetectorOnNextFrame = true
+            forceDetectorOnNextFrame = forceReacquisitionOnTrackLoss
             lastTrackingResetReason = "track_id_or_class_continuity_lost"
             stableSinceNs = timestampNs
             stableTracking = false
