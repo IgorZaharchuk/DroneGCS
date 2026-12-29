@@ -65,6 +65,7 @@ import ru.dronegcs.ai.core.VideoColorMetadata
 import ru.dronegcs.testlab.VirtualVideoSource
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.Locale
 import java.util.TreeMap
 import java.nio.ByteBuffer
@@ -1794,13 +1795,16 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 "; display_dropped=" + displayDroppedFrames.get())
         fileSourceActive = false
         fileSourceExecutor.shutdownNow()
+        runCatching { fileSourceExecutor.awaitTermination(2, TimeUnit.SECONDS) }
         AppFileLogger.log(this, "capture_ai_lifecycle", "state=destroyed; source=" + activeSourceId() + "; captured_frames=" + captureFrameCount.get() + "; ai_frames=" + receivedFrames)
         cameraAnalysisUseCase = null
         videoSurfaceView?.holder?.removeCallback(videoSurfaceCallback)
         videoSurfaceView = null
-        cameraExecutor.execute {
-            runCatching { VulkanYuvPreprocessor.detachPresentationSurface() }
-            AppFileLogger.log(this, "vulkan_surface_detach", "activityDestroyed")
+        runCatching {
+            cameraExecutor.submit {
+                VulkanYuvPreprocessor.detachPresentationSurface()
+                AppFileLogger.log(this, "vulkan_surface_detach", "activityDestroyed")
+            }.get(2, TimeUnit.SECONDS)
         }
         displayFrameSubscription?.close()
         displayFrameSubscription = null
@@ -1812,7 +1816,21 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         frameProcessor?.close()
         frameProcessor = null
         cameraExecutor.shutdown()
+        runCatching { cameraExecutor.awaitTermination(2, TimeUnit.SECONDS) }
         super.onDestroy()
+        val nextActivity = pendingCadenceActivityIntent
+        if (isFinishing && nextActivity != null) {
+            pendingCadenceActivityIntent = null
+            Handler(Looper.getMainLooper()).post {
+                runCatching {
+                    nextActivity.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    applicationContext.startActivity(nextActivity)
+                }.onFailure { error ->
+                    AppFileLogger.log(applicationContext, "cadence_activity_transition_failed",
+                        "error=${error.javaClass.simpleName}:${error.message}", "ERROR")
+                }
+            }
+        }
     }
 
     @OptIn(ExperimentalGetImage::class)
