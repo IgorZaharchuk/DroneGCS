@@ -132,8 +132,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private val cadenceComparisonFrameAgeMs = ArrayList<Double>()
     private val cadenceComparisonTrackerIntervalsMs = ArrayList<Double>()
     private val cadenceComparisonDetectorIntervalsMs = ArrayList<Double>()
-    private var cadenceComparisonLastTrackerTimestampNs = 0L
-    private var cadenceComparisonLastDetectorTimestampNs = 0L
+    private var cadenceComparisonLastTrackerTimestampNs = Long.MIN_VALUE
+    private var cadenceComparisonLastDetectorTimestampNs = Long.MIN_VALUE
     private val displayAbSkippedFrames = java.util.concurrent.atomic.AtomicLong(0L)
     private lateinit var statusView: TextView
     private lateinit var sourceStatusView: TextView
@@ -837,13 +837,13 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 if (cadenceComparisonEnabled) synchronized(cadenceComparisonMetricsLock) {
                     cadenceComparisonResults++
                     val timestampNs = result.frameTimestampNs
-                    if (cadenceComparisonLastTrackerTimestampNs > 0L && timestampNs > cadenceComparisonLastTrackerTimestampNs) {
+                    if (cadenceComparisonLastTrackerTimestampNs != Long.MIN_VALUE && timestampNs > cadenceComparisonLastTrackerTimestampNs) {
                         cadenceComparisonTrackerIntervalsMs += (timestampNs - cadenceComparisonLastTrackerTimestampNs) / 1_000_000.0
                     }
                     cadenceComparisonLastTrackerTimestampNs = timestampNs
                     if (result.detectorExecuted) {
                         cadenceComparisonDetectorRuns++
-                        if (cadenceComparisonLastDetectorTimestampNs > 0L && timestampNs > cadenceComparisonLastDetectorTimestampNs) {
+                        if (cadenceComparisonLastDetectorTimestampNs != Long.MIN_VALUE && timestampNs > cadenceComparisonLastDetectorTimestampNs) {
                             cadenceComparisonDetectorIntervalsMs += (timestampNs - cadenceComparisonLastDetectorTimestampNs) / 1_000_000.0
                         }
                         cadenceComparisonLastDetectorTimestampNs = timestampNs
@@ -1230,8 +1230,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             cadenceComparisonFrameAgeMs.clear()
             cadenceComparisonTrackerIntervalsMs.clear()
             cadenceComparisonDetectorIntervalsMs.clear()
-            cadenceComparisonLastTrackerTimestampNs = 0L
-            cadenceComparisonLastDetectorTimestampNs = 0L
+            cadenceComparisonLastTrackerTimestampNs = Long.MIN_VALUE
+            cadenceComparisonLastDetectorTimestampNs = Long.MIN_VALUE
         }
     }
 
