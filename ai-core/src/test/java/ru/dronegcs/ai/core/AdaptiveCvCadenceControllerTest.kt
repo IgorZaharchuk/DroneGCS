@@ -218,7 +218,6 @@ class AdaptiveCvCadenceControllerTest {
         assertTrue(cadence.shouldSubmitFrame(2_000_000_000L))
         assertTrue(cadence.shouldSubmitFrame(1_000_000_000L))
     }
-}
 
     @Test
     fun fixedTwentyTenRatesKeepTwentyTrackerAndTenDetectorUpdatesOnThirtyFpsInput() {
