@@ -4536,3 +4536,24 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 
 - Triggered exactly one Android CI run for `feature/colab-training-auto-recovery` using a temporary push trigger scoped only to this WORK_LOG update; the workflow trigger is restored to `workflow_dispatch` immediately afterward.
 - Build validation covers the current four-pass adaptive cadence + GMC 32/128 early-exit comparison source. Results must be read from the Actions run; source changes are not considered compile-verified until it completes.
+
+
+## 2026-12-29 — Replace inaccessible VisDrone W8A8 package source
+
+### Package verification
+
+- Received `visdrone_yolo26s_1024_w8a8_package.zip` as a conversation attachment and inspected the exact uploaded bytes.
+- ZIP integrity test passed; archive contains exactly `manifest.json` and `model.tflite` (no extra entries).
+- Archive SHA-256: `8554f9398b04099b9e0c05d4ccce604002968865c56b182bf9d138b1ddb42709`.
+- Model size: 10,277,408 bytes; actual model SHA-256 `f3912dd2c5e4b4bae23d449a7e48c0e4ecec2dfe73ed387e362d3e7fb28bba9d` matches both the manifest and the existing CI pin. TFLite FlatBuffer header is valid (`TFL3`).
+- Manifest profile/precision: `visdrone-yolo26s-1024-w8a8` / `w8a8`; checkpoint SHA-256 `1695b3de737b5884fb8d1616147124ad7514e19c0fd21968c5eee48bc6b1b679`; Ultralytics `8.4.90`.
+- Contract verified from manifest: FP32 NCHW RGB input `[1,3,1024,1024]`; detections `[1,14,21504]` with normalized XYXY + 10 scores, no NMS; P3 `[1,128,128,128]`; internal static W8A8 recipe `static_wi8_ai8`; calibration/held-out frame counts `400/400`; calibration profile `visdrone-vid-train-val-v1`.
+
+### CI source update
+
+- Updated only the pinned `DRIVE_FILE_ID` in `.github/workflows/android.yml` to the user-provided direct file ID `1blq7hMtBhGHhsVLsnLWAoiD_03j9_3ch`.
+- Preserved the expected model SHA-256 and all package/manifest/calibration gates unchanged. No checksum bypass or model substitution.
+- The new Drive link's public-download permission cannot be tested from this environment; GitHub Actions will be the definitive check that `gdown` can retrieve it.
+- Implemented: package bytes verified locally; workflow source updated on `feature/colab-training-auto-recovery`.
+- Tests/CI: not yet run. APK compilation and artifacts: not yet verified. Fold 7: not tested.
+- `main` was not modified.
