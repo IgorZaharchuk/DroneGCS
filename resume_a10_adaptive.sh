@@ -54,8 +54,9 @@ nohup setsid bash -lc '
   set -Eeuo pipefail
   cd /home/ubuntu/DroneGCS
   source /home/ubuntu/dronegcs-work/activate.sh
+  cd /home/ubuntu/DroneGCS
   export DRONEGCS_MODE=resume
-  exec python -u yolo26n-hybrid-colab/DroneGCS_YOLO26n_Hybrid_W8A8_1088_A10.py
+  exec python -u /home/ubuntu/DroneGCS/yolo26n-hybrid-colab/DroneGCS_YOLO26n_Hybrid_W8A8_1088_A10.py
 ' >"$LOG" 2>&1 </dev/null &
 NEW_PID=$!
 echo "$NEW_PID" > "$PIDFILE"
