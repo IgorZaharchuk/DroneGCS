@@ -197,6 +197,22 @@ class AdaptiveCvCadenceControllerTest {
     }
 
     @Test
+    fun confirmedNearbyIdReassignmentDoesNotTriggerDetectorReacquisition() {
+        val cadence = AdaptiveCvCadenceController()
+        cadence.onTrackingResult(1_000_000_000L, mapOf(0 to setOf(10L)))
+        assertTrue(cadence.shouldRunDetector(1_000_000_000L))
+
+        cadence.onTrackingResult(
+            1_100_000_000L,
+            mapOf(0 to setOf(11L)),
+            reassignedTrackIds = mapOf(10L to 11L),
+        )
+        cadence.onTrackingResult(1_200_000_000L, mapOf(0 to setOf(11L)))
+        assertTrue(cadence.shouldRunDetector(1_200_000_000L))
+        assertTrue(cadence.diagnosticsSnapshot(1_200_000_000L).contains("detector_forced=1"))
+    }
+
+    @Test
     fun nonMonotonicSourceTimestampResetsSamplingEpoch() {
         val cadence = AdaptiveCvCadenceController()
         assertTrue(cadence.shouldSubmitFrame(2_000_000_000L))
