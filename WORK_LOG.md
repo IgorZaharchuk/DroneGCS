@@ -4499,3 +4499,15 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Removed the completed one-shot Test Lab checks and their runner/checkpoint UI: device identity check, read-only hardware qualification inventory, and GPU steady-state sampler. Removed their catalog and dedicated test-only implementations. Existing persistent session logs, telemetry JSONL, prior last_report content, and archive export paths remain; historical test evidence is not erased.
 - Source changes are on `feature/colab-training-auto-recovery` only. No `main` changes and no PR merge.
 - Validation status: source edits committed; Gradle compilation, unit-test execution, CI build, A/B runtime execution, and Fold 7 physical-device verification are pending. Do not mark the cadence comparison as measured until both passes complete on the same selected video and the exported per-pass summaries are reviewed.
+
+
+## 2026-12-29 — Track lifecycle classification and FOV-aware reacquisition
+
+- Added source-frame lifecycle classification using tracked normalized boxes, source width/height, monotonic timestamps, and GMC camera-motion magnitude.
+- New confirmed tracker IDs emit `new_track_acquired`; a new ID at an image boundary is additionally marked `object_entered_fov`. Nearby same-class ID hand-offs are classified as `track_id_reassigned` and mapped into cadence continuity rather than treated as a new/lost object.
+- A boundary exit requires outward box movement at one of the four source-frame edges. If a track disappears after an outward boundary trajectory, it is classified as `exited_fov`. One missing result is retained as grace; an interior disappearance is reported as `temporarily_lost`, with a later `track_reacquired` event if it returns.
+- Strong GMC camera motion suppresses edge-exit classification for that update. Source-buffer coordinates are used consistently; preview rotation does not alter FOV classification.
+- Cadence now drops confirmed exited IDs from continuity checks and enters periodic search mode after all tracked objects leave the FOV. It does not force the detector on every subsequent empty frame; the normal search scan continues so new entrants can be acquired. Interior track loss still permits one forced reacquisition before returning to periodic search.
+- Added regression tests for all four edges, interior occlusion/loss, nearby ID reassignment, camera-motion suppression, boundary acquisition, smooth T/D ramp, and no repeated forced detector run after FOV exit.
+- The focused A/B test remains fixed T15/D10 versus adaptive on the same selected video replayed from the beginning. Per-pass output includes measured tracker/detector Hz, p50/p95 inference and frame-age latency, track observations, and pipeline counters; the combined result is appended to the prior Test Lab report rather than replacing it.
+- Validation status remains source-only: Gradle compilation, unit-test execution, CI build, same-video A/B runtime, and physical Fold 7 verification have not yet been run. `main` remains unchanged; no PR was merged.
