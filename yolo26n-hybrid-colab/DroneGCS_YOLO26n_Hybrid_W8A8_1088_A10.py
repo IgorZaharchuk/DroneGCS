@@ -1574,4 +1574,9 @@ with zipfile.ZipFile(bundle_tmp,'r') as z:
     bad=z.testzip()
     if bad: bundle_tmp.unlink(missing_ok=True); raise RuntimeError('Final results bundle CRC failure: '+bad)
 os.replace(bundle_tmp,final_bundle)
+for durable in (BEST_DRIVE,LAST_DRIVE,QUALITY_STATE_PATH,EPOCH_METRICS_PATH,
+                COMPACT_RESULTS_PATH,TRAINING_STATE_PATH,METRICS_DIR/'results_final.csv',
+                METRICS_DIR/'args.yaml',METRICS_DIR/'final_manifest.json',final_bundle,
+                METRICS_DIR/'training_curves.png'):
+    sync_to_drive(durable)
 print('FINAL_DRIVE_RESULTS_OK',final_bundle,'best',BEST_DRIVE.exists(),'last',LAST_DRIVE.exists(),'metrics',COMPACT_RESULTS_PATH.exists())
