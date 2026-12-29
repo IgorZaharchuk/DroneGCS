@@ -1261,7 +1261,7 @@ class DeviceAwareTrainer(DetectionTrainer):
             if os.environ.get('DRONEGCS_MODE','').strip().lower() not in ('resume_batch_check','resume_batch6_check','resume_batch6_multi_check','resume_batch6_100_check','resume_batch6_500_workers4_check'):
                 print('RECOVERY_RESUME_OK: restoring optimizer/AMP/EMA state and replaying interrupted epoch 1 from its beginning.')
             else:
-                print('RECOVERY_RESUME_BATCH_CHECK_READY: restored state; diagnostic will stop after first batch.')
+                print('RECOVERY_RESUME_BATCH_CHECK_READY: restored state; diagnostic stop threshold is enforced by the batch callback.')
             return
         super().resume_training(ckpt)
 
@@ -1696,7 +1696,7 @@ if DRONEGCS_MODE=='performance_benchmark':
     raise SystemExit(0)
 
 # Seed the VDS before smoke tests and real resumed training. Isolated
-# one-batch diagnostics are read-only and deliberately skip all remote writes.
+# recovery diagnostics are read-only and deliberately skip all remote writes.
 if DRONEGCS_MODE not in ('resume_batch_check','resume_batch6_check','resume_batch6_multi_check','resume_batch6_100_check','resume_batch6_500_workers4_check'):
     initial_backup=[RECOVERY_ARCHIVE,RECOVERY_PREVIOUS,LAST_DRIVE,BEST_DRIVE,
                     QUALITY_STATE_PATH,QUALITY_BEST_PATH,EPOCH_METRICS_PATH,
