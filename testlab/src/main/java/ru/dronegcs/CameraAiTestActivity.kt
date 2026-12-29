@@ -101,8 +101,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         val fixedCadence: Boolean = false,
     )
     private val cadenceComparisonConfigs = listOf(
-        CadenceComparisonConfig("FIXED_T15_D10_GMC128_FULL", 128, false, fixedCadence = true),
         CadenceComparisonConfig("ADAPTIVE_GMC128_FULL", 128, false),
+        CadenceComparisonConfig("ADAPTIVE_GMC32_FULL", 32, false),
         CadenceComparisonConfig("ADAPTIVE_GMC32_EARLY_EXIT", 32, true),
         CadenceComparisonConfig("ADAPTIVE_GMC128_EARLY_EXIT", 128, true),
     )
@@ -1176,18 +1176,9 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
 
     private fun configureCadenceComparisonPass() {
         val config = cadenceComparisonConfigs[cadenceComparisonPass]
-        cvCadence = if (config.fixedCadence) {
-            // Fixed reference: equal search/stable intervals, no track-loss burst.
-            AdaptiveCvCadenceController(
-                searchTrackerIntervalNs = 66_666_667L,
-                stableTrackerIntervalNs = 66_666_667L,
-                searchDetectorIntervalNs = 100_000_000L,
-                stableDetectorIntervalNs = 100_000_000L,
-                forceReacquisitionOnTrackLoss = false,
-            )
-        } else {
-            AdaptiveCvCadenceController()
-        }
+        // Every comparison pass retains adaptive detector/tracker cadence;
+        // only GMC workgroup and early-exit parameters differ.
+        cvCadence = AdaptiveCvCadenceController()
         synchronized(cadenceComparisonMetricsLock) {
             cadenceComparisonResults = 0L
             cadenceComparisonDetectorRuns = 0L
