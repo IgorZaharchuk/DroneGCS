@@ -4643,3 +4643,5 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Одноразовый CI для проверки этого исправления запускается отдельным push-trigger по изменению WORK_LOG; после запуска trigger будет возвращён к manual-only. Это не меняет `main`.
 
 - Последующее усиление лимита: дедлайн 60 секунд сохраняется при пересоздании Activity, а при его наступлении CameraX unbind и UVC capture stop вызываются до закрытия экрана. Commit: 938ce80.
+
+- Одноразовый CI #1755 проверяет итоговое состояние после сохранения deadline и остановки CameraX/UVC; trigger будет сразу восстановлен в manual-only.
