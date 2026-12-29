@@ -4628,3 +4628,5 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Добавлена инструкция TRAINING_DASHBOARD.md.
 - Коммиты файлов: 4fc28c3 (dashboard), 5e8a9d5 (installer), ca1a7a2 (docs), последующая правка shell defaults — COMMIT_PENDING.
 - Проверки: файлы записаны в feature branch; installer и сервер ещё не запускались на A10. Python syntax/runtime, browser login, live metrics и сохранение процесса после SSH logout пока не проверены. CI не запускался. main не изменялся.
+
+- Installer safety follow-up: PID is now checked against the dashboard command line before reporting, reusing, or stopping it; unrelated processes cannot be killed via a stale PID file. Commit: 578ab30.
