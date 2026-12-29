@@ -1,0 +1,23 @@
+[Unit]
+Description=DroneGCS A10 Training Control Panel
+After=network.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/DroneGCS
+Environment=DRONEGCS_PANEL_ALLOW_START=1
+ExecStart=/usr/bin/python3 -u /home/ubuntu/DroneGCS/scripts/training_panel_server.py --port 8443 --password-file /home/ubuntu/.config/dronegcs-training-panel/password --cert /home/ubuntu/.config/dronegcs-training-panel/server.crt --key /home/ubuntu/.config/dronegcs-training-panel/server.key
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectKernelTunables=true
+ProtectControlGroups=true
+PrivateTmp=true
+ReadWritePaths=/home/ubuntu/dronegcs-work/run /home/ubuntu/dronegcs-work/logs
+
+[Install]
+WantedBy=multi-user.target
