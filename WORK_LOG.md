@@ -4260,3 +4260,5 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Added Tesla A10 CUDA guard and two modes: default `DRONEGCS_MODE=preflight` performs strict data/checkpoint validation plus an isolated short training smoke test; `DRONEGCS_MODE=resume` continues only from the validated prior checkpoint. Missing/invalid recovery state blocks training.
 - Replaced the A10 notebook body with a thin front end to the canonical A10 launcher. The original Colab notebook and `main` were not changed.
 - Validation status: GitHub source fetch and structural checks completed; **A10 runtime smoke test, checkpoint selection, resumed epoch, Drive upload, validation and export remain pending** because this session has no shell/SSH access to the Immers.cloud VM. Do not mark the A10 run as tested until server logs show `A10_RECOVERY_TRAINING_SMOKE_PASS`, `RECOVERY_RESUME_OK`, and `DRIVE_RECOVERY_OK`.
+
+- Final A10 launcher commit: `11ae85e91f7dba39ea5f82ddd688425e751b88cf`; branch head confirmed at this commit. Final recovery/metrics bundles are also mirrored back to the same Drive folder.
