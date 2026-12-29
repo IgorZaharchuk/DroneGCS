@@ -4777,3 +4777,12 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Dashboard показывает три независимых блока: training losses из results.csv, per-epoch validation как N/A (val=False), и FULL VALIDATION (FINAL) по источникам VisDrone/BDD, когда файл появится.
 - Путь файла подтверждён по launcher: `DRIVE_OUT/full_validation_metrics.json`, где `DRIVE_OUT=/home/ubuntu/dronegcs-work/drive/DroneGCS/YOLO26n_Hybrid_W8A8_1088`.
 - Изменён `scripts/training_panel_server.py`. Требуется pull и restart панели на A10; Python compile и API/UI smoke test новой версии ещё не выполнены. Текущий validation JSON не ожидается, поскольку обучение остановлено на epoch 4 до финальной оценки. Обучение не запускалось; Start guard не менялся; `main` не изменялся.
+
+## Этап 2026-12-30 — systemd для A10 training panel и разрешение ручного старта
+
+- Добавлен systemd unit `scripts/dronegcs-training-panel.service`: запуск от пользователя ubuntu, автозапуск после boot, автоматический restart при аварийном завершении, журналирование в journald.
+- Installer `scripts/install_training_panel.sh` теперь устанавливает unit, выполняет daemon-reload и включает/запускает сервис.
+- В unit задано `DRONEGCS_PANEL_ALLOW_START=1`: кнопка «Старт обучения» будет доступна после перехода панели под systemd. Установка/перезапуск панели **не запускает обучение**; запуск возможен только отдельным нажатием в UI.
+- Сохранены HTTPS, Basic Auth и существующие сертификат/пароль. Installer откажется стартовать сервис, если порт занят старым ручным процессом, чтобы не завершать неизвестный процесс автоматически.
+- Проверки на сервере: **ожидаются** после pull и установки сервиса. До этого момента нельзя считать systemd service установленным или Start button включённой.
+- Обучение не запускалось; `main` не изменялся.
