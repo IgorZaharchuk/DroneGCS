@@ -34,7 +34,7 @@ class TrackLifecycleClassifierTest {
         val classifier = TrackLifecycleClassifier()
         classifier.update(
             1_000_000_000L,
-            listOf(detection(8L, NormalizedBox(0.06f, 0.4f, 0.16f, 0.6f))),
+            listOf(detection(8L, NormalizedBox(0.0075f, 0.4f, 0.1075f, 0.6f))),
             1920,
             1080,
         )
