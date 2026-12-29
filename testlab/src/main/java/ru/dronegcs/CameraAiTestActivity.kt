@@ -78,6 +78,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     companion object {
         const val EXTRA_CADENCE_COMPARISON = "ru.dronegcs.extra.CADENCE_COMPARISON"
         const val MAX_VIDEO_VIEWING_DURATION_MS = VideoViewingSessionPolicy.MAX_DURATION_MS
+        private const val STATE_VIDEO_VIEWING_STARTED_AT_MS = "video_viewing_started_at_elapsed_ms"
     }
     private var selectedVideoUri: Uri? = null
     @Volatile private var fileSourceActive = false
@@ -281,7 +282,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         AppFileLogger.log(this, "video_activity_orientation",
             "requested=${ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE}; policy=SENSOR_LANDSCAPE; sources=camerax,uvc,file")
         selectedVideoUri = intent.data
-        startVideoViewingLimit()
+        startVideoViewingLimit(savedInstanceState?.getLong(STATE_VIDEO_VIEWING_STARTED_AT_MS) ?: 0L)
         cadenceComparisonEnabled = intent.getBooleanExtra(EXTRA_CADENCE_COMPARISON, false) && selectedVideoUri != null
         val startWithUsb = intent.getBooleanExtra(UvcCaptureHostActivity.EXTRA_SOURCE_USB, false)
         AppFileLogger.beginTrackHistorySession(this)
@@ -1004,10 +1005,17 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         }
     }
 
-    private fun startVideoViewingLimit() {
-        videoViewingStartedAtMs = SystemClock.elapsedRealtime()
+    private fun startVideoViewingLimit(restoredStartedAtMs: Long = 0L) {
+        val now = SystemClock.elapsedRealtime()
+        videoViewingStartedAtMs = restoredStartedAtMs.takeIf { it > 0L } ?: now
+        val elapsed = (now - videoViewingStartedAtMs).coerceAtLeast(0L)
+        val remaining = (MAX_VIDEO_VIEWING_DURATION_MS - elapsed).coerceAtLeast(0L)
+        if (remaining == 0L) {
+            stopVideoViewingSession("max_viewing_duration_reached_after_restore")
+            return
+        }
         videoViewingTimeout = Runnable { stopVideoViewingSession("max_viewing_duration_reached") }.also {
-            videoViewingHandler.postDelayed(it, MAX_VIDEO_VIEWING_DURATION_MS)
+            videoViewingHandler.postDelayed(it, remaining)
         }
         AppFileLogger.log(this, "video_viewing_limit",
             "started=true;max_duration_ms=$MAX_VIDEO_VIEWING_DURATION_MS;action=finish_activity_at_deadline")
@@ -1028,6 +1036,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             "stopped=true;reason=$reason;elapsed_ms=${(SystemClock.elapsedRealtime() - videoViewingStartedAtMs).coerceAtLeast(0L)}")
         runOnUiThread {
             if (!isFinishing && !isDestroyed) {
+                cameraProvider?.unbindAll()
+                stopUvcCapture()
                 if (::statusView.isInitialized) {
                     statusView.text = "Video viewing stopped after 60 seconds. Return to Test Lab to start a new session."
                 }
@@ -1672,6 +1682,11 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
      */
     private fun presentationRotationDegrees(sourceRotationDegrees: Int): Int =
         resolveLandscapePresentationRotationDegrees(sourceRotationDegrees)
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putLong(STATE_VIDEO_VIEWING_STARTED_AT_MS, videoViewingStartedAtMs)
+        super.onSaveInstanceState(outState)
+    }
 
     override fun onPause() {
         AppFileLogger.log(this, "video_file_lifecycle",
