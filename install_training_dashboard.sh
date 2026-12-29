@@ -3,9 +3,9 @@ set -Eeuo pipefail
 WORK="/home/ubuntu/dronegcs-work"; REPO="/home/ubuntu/DroneGCS"; APP="$REPO/scripts/training_dashboard.py"
 CONF="$HOME/.config/dronegcs-training-dashboard"; PASS="$CONF/password"
 PID="$WORK/run/training-dashboard.pid"; LOG="$WORK/logs/training-dashboard.log"
-HOST=127.0.0.1; PORT="$DRONEGCS_DASHBOARD_PORT"; [[ -n "$PORT" ]] || PORT=8765
+HOST=127.0.0.1; PORT="$(printenv DRONEGCS_DASHBOARD_PORT || true)"; [[ -n "$PORT" ]] || PORT=8765
 mkdir -p "$WORK/run" "$WORK/logs" "$CONF"; chmod 700 "$CONF"
-action="$1"; [[ -n "$action" ]] || action=install
+action=install; if (( $# > 0 )); then action="$1"; fi
 case "$action" in
  install|start)
   command -v python3 >/dev/null; test -f "$APP" || { echo "Missing $APP"; exit 1; }
