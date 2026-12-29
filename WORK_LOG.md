@@ -4611,3 +4611,11 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Pinned `self.args.optimizer='AdamW'` after `super().check_resume()` and before trainer optimizer construction, matching the checkpoint's saved optimizer family and 3-group layout. No optimizer state was discarded; no checkpoint was modified; no training was started.
 - Commit: `4b7e3a8f161472bea0ca28dcc800ca67297db5b1`.
 - Status: source change committed; A10 pull, read-only optimizer probe confirmation (3 current groups), actual optimizer/scaler/EMA restore, and resumed training remain unverified. `main` unchanged.
+
+
+## 2026-12-29 — A10 optimizer group layout confirmed; restore probe added
+- A10 read-only probe after AdamW pin confirmed saved/current group counts 3/3 and parameter counts 126/114/126. Current pre-load LR/weight-decay differ from checkpoint values, as expected before `load_state_dict`; this still requires checking the post-load values.
+- Added `resume_optimizer_restore_probe` mode: calls the real checkpoint-state loader, then asserts all 366 optimizer states, AMP scaler state and EMA are restored, prints post-restore group hyperparameters, and exits before any training batch. No checkpoint writes are enabled.
+- `probe_a10_optimizer_resume.sh` accepts the restore-probe mode as its first argument.
+- Commits: `09ad77b` (restore probe), `d334ac0` (script mode).
+- Status: source committed; A10 execution and state restore remain unverified. `main` unchanged.
