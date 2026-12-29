@@ -4448,3 +4448,13 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Launcher build marker: `2026-12-29-a10-v16-batch6-100-step-resume-check`. Launcher commit: `0640f482aaadd21633fc98a503ace95918d966ed`.
 - Pending A10 `py_compile` and runtime execution. This is a stability diagnostic, not full training or a definitive production-throughput test; workers are intentionally set to zero to isolate recovery-state stability. Review loss/throughput/VRAM and the final integrity marker before deciding whether to authorize the real recovery batch change from 3 to 6.
 - `main` unchanged; no PR merged; Fold 7 physical-device validation remains unverified.
+
+
+
+## 2026-12-29 — 100-step diagnostic allowlist correction
+
+- User's first v16 A10 attempt passed `py_compile`, restored/verified prepared VisDrone + BDD stages and selected sequence-30 recovery checkpoint, but exited at the global `DRONEGCS_MODE` allowlist before model construction or optimizer restoration. The new mode had been added to diagnostic guards and trainer logic but omitted from this separate global allowlist.
+- Added `resume_batch6_100_check` to the global allowlist and its error text. Launcher commit: `e3d3dcc4dd7069c7c4ad00a3aaa9364ddb363faa`.
+- The failed attempt did not reach any training batch and did not report checkpoint/archive hash checks; it is not a diagnostic pass. It used the read-only path and skipped VDS preflight; no training was started.
+- Next: pull the feature branch, rerun `py_compile`, then rerun the same `resume_batch6_100_check` command. Require the complete 100-batch marker and unchanged local/archive SHA256 guards.
+- Production recovery batch remains 3. No changes to `main`, no PR merge, Fold 7 physical validation remains unverified.
