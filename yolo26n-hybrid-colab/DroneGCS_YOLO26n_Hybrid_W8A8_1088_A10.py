@@ -1242,6 +1242,41 @@ class DeviceAwareTrainer(DetectionTrainer):
             self.args.amp=False
 
     def resume_training(self, ckpt):
+        mode=os.environ.get('DRONEGCS_MODE','').strip().lower()
+        if mode == 'resume_optimizer_probe':
+            if ckpt is None or ckpt.get('optimizer') is None or getattr(self,'optimizer',None) is None:
+                raise RuntimeError('A10 optimizer probe cannot inspect missing checkpoint/current optimizer state.')
+            saved=ckpt['optimizer']
+            def group_summary(groups):
+                result=[]
+                for index,group in enumerate(groups):
+                    params=group.get('params',[])
+                    result.append({
+                        'index':index,
+                        'parameter_count':len(params),
+                        'parameter_numel':sum(int(p.numel()) for p in params) if params and hasattr(params[0],'numel') else None,
+                        'lr':group.get('lr'),
+                        'initial_lr':group.get('initial_lr'),
+                        'weight_decay':group.get('weight_decay'),
+                        'momentum':group.get('momentum'),
+                        'keys':sorted(k for k in group.keys() if k != 'params')
+                    })
+                return result
+            payload={
+                'checkpoint':str(getattr(self,'resume',None)),
+                'checkpoint_epoch':int(ckpt.get('epoch',-999)),
+                'optimizer_type':type(self.optimizer).__name__,
+                'saved_group_count':len(saved.get('param_groups',[])),
+                'current_group_count':len(self.optimizer.param_groups),
+                'saved_state_count':len(saved.get('state',{})),
+                'current_state_count':len(self.optimizer.state),
+                'saved_groups':group_summary(saved.get('param_groups',[])),
+                'current_groups':group_summary(self.optimizer.param_groups),
+                'scaler_present':ckpt.get('scaler') is not None,
+                'ema_present':ckpt.get('ema') is not None
+            }
+            print('A10_OPTIMIZER_GROUP_PROBE',json.dumps(payload,sort_keys=True),flush=True)
+            raise SystemExit(0)
         # Recovery checkpoints deliberately store epoch=-1 so Ultralytics replays
         # the interrupted first epoch. Stock 8.4.90 rejects start_epoch==0 and
         # therefore cannot restore this checkpoint through its public resume path.
@@ -1659,8 +1694,8 @@ if checkpoint is None:
 # It calls the real DeviceAwareTrainer.check_resume() against the selected recovery
 # checkpoint, then exits before VDS seeding, CUDA checks, model construction or fit.
 DRONEGCS_MODE=os.environ.get('DRONEGCS_MODE','preflight').strip().lower()
-if DRONEGCS_MODE not in ('preflight','resume','resume_path_check','resume_batch_check','resume_batch6_check','resume_batch6_multi_check','resume_batch6_100_check','resume_batch6_500_workers6_check','performance_benchmark'):
-    raise RuntimeError('DRONEGCS_MODE must be preflight, resume_path_check, resume_batch_check, resume_batch6_check, resume_batch6_multi_check, resume_batch6_100_check, resume_batch6_500_workers6_check, performance_benchmark or resume.')
+if DRONEGCS_MODE not in ('preflight','resume','resume_path_check','resume_optimizer_probe','resume_batch_check','resume_batch6_check','resume_batch6_multi_check','resume_batch6_100_check','resume_batch6_500_workers6_check','performance_benchmark'):
+    raise RuntimeError('DRONEGCS_MODE must be preflight, resume_path_check, resume_optimizer_probe, resume_batch_check, resume_batch6_check, resume_batch6_multi_check, resume_batch6_100_check, resume_batch6_500_workers6_check, performance_benchmark or resume.')
 if DRONEGCS_MODE=='resume_path_check':
     from types import SimpleNamespace
     probe=DeviceAwareTrainer.__new__(DeviceAwareTrainer)
@@ -1804,6 +1839,14 @@ if DRONEGCS_MODE in ('resume_batch_check','resume_batch6_check','resume_batch6_m
             'batch_sizes':batch_check_result.get('batch_sizes')},sort_keys=True))
         raise SystemExit(0)
     raise RuntimeError('Resume batch diagnostic ended without its expected stop marker; full resume is blocked.')
+if DRONEGCS_MODE == 'resume_optimizer_probe':
+    print('A10_OPTIMIZER_PROBE_START',json.dumps({'checkpoint':str(checkpoint),'training_started':False},sort_keys=True),flush=True)
+    model.train(data=str(DATA_YAML),imgsz=IMGSZ,epochs=EPOCHS,batch=ACTIVE_BATCH,workers=ACTIVE_WORKERS,
+        project=PROJECT,name=RUN_NAME,exist_ok=True,patience=0,save=False,save_period=0,
+        cache=CACHE_MODE,plots=False,seed=SEED,amp=ACTIVE_AMP,device=DEVICE,trainer=DeviceAwareTrainer,val=False,
+        resume=resume_arg)
+    raise RuntimeError('Optimizer probe unexpectedly returned without intercepting resume_training; training is blocked.')
+
 train_result=model.train(data=str(DATA_YAML),imgsz=IMGSZ,epochs=EPOCHS,batch=ACTIVE_BATCH,workers=ACTIVE_WORKERS,
     project=PROJECT,name=RUN_NAME,exist_ok=run_exists,patience=0,save=True,save_period=1,
     cache=CACHE_MODE,plots=False,seed=SEED,amp=ACTIVE_AMP,device=DEVICE,trainer=DeviceAwareTrainer,val=False,
