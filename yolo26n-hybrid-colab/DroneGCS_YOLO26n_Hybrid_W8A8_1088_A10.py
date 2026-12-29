@@ -80,8 +80,8 @@ DL=DRIVE_ARCHIVES; RAW=WORK/'raw'; OUT=WORK/'prepared'; CAL=WORK/'calibration'
 for p in (DL,RAW,OUT,CAL): p.mkdir(parents=True,exist_ok=True)
 IMGSZ=1088; CROP=1080; PAD=4
 MODEL_INIT='yolo26n.pt'  # COCO initialization only; no COCO images mixed
-# Keep the checkpoint-compatible batch size from the interrupted run; tune only after resume is verified.
-EPOCHS=5; BATCH=3; WORKERS=min(4,max(2,(os.cpu_count() or 2)//2))
+# A10 profile selected from the measured throughput benchmark: batch 6 / workers 6.
+EPOCHS=5; BATCH=6; WORKERS=6
 DEVICE_MODE='A10'  # Immers.cloud Tesla A10 only; CPU may only validate recovery artifacts, never train.
 CPU_BATCH=2  # Gradient accumulation is used by Ultralytics to preserve nominal effective batch.
 CPU_WORKERS=0
@@ -1207,6 +1207,12 @@ class DeviceAwareTrainer(DetectionTrainer):
         else:
             resume_run_dir=Path(PROJECT)/RUN_NAME
             self.args.exist_ok=True
+            if mode == 'resume':
+                # Explicitly retain the A10 profile passed by model.train(); the
+                # recovery checkpoint may contain older batch/worker settings.
+                self.args.batch=int(overrides.get('batch',ACTIVE_BATCH))
+                self.args.workers=int(overrides.get('workers',ACTIVE_WORKERS))
+                self.args.epochs=int(overrides.get('epochs',EPOCHS))
             self.args.project=str(resume_run_dir.parent)
             self.args.name=resume_run_dir.name
             self.args.epochs=EPOCHS
