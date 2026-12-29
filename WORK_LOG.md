@@ -4641,3 +4641,5 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Статус проверки: изменения закоммичены в `feature/colab-training-auto-recovery`; CI/Gradle и физический повторный тест на Galaxy Z Fold 7 ещё не выполнены. Сборка #1753 остаётся успешной для прежнего исходника, но не содержит этого исправления. `main` не менялся.
 
 - Одноразовый CI для проверки этого исправления запускается отдельным push-trigger по изменению WORK_LOG; после запуска trigger будет возвращён к manual-only. Это не меняет `main`.
+
+- Последующее усиление лимита: дедлайн 60 секунд сохраняется при пересоздании Activity, а при его наступлении CameraX unbind и UVC capture stop вызываются до закрытия экрана. Commit: 938ce80.
