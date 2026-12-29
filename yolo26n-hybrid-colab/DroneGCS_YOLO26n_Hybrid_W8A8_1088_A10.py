@@ -1181,7 +1181,7 @@ class DeviceAwareTrainer(DetectionTrainer):
         # self.save_dir and self.wdir. Keep the checkpoint tensors/state intact.
         mode=os.environ.get('DRONEGCS_MODE','').strip().lower()
         if mode in ('resume_batch_check','resume_batch6_check','resume_batch6_multi_check','resume_batch6_100_check','resume_batch6_500_workers6_check'):
-            diagnostic_name={'resume_batch_check':'sequence_30_batch_check','resume_batch6_check':'sequence_30_batch6_check','resume_batch6_multi_check':'sequence_30_batch6_multi_check','resume_batch6_100_check':'sequence_30_batch6_100_check','resume_batch6_500_workers6_check':'sequence_30_batch6_500_workers4_check'}[mode]
+            diagnostic_name={'resume_batch_check':'sequence_30_batch_check','resume_batch6_check':'sequence_30_batch6_check','resume_batch6_multi_check':'sequence_30_batch6_multi_check','resume_batch6_100_check':'sequence_30_batch6_100_check','resume_batch6_500_workers6_check':'sequence_30_batch6_500_workers6_check'}[mode]
             resume_run_dir=WORK/'resume_diagnostics'/diagnostic_name
             self.args.exist_ok=False
             # Resume restores non-allowlisted checkpoint args, so enforce every
