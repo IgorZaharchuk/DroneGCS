@@ -1050,6 +1050,13 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 } else {
                     fileSourceActive = false
                     val report = cadenceComparisonSummaries.joinToString("\n")
+                    val comparisonReport = "Cadence A/B comparison · same video\n$report"
+                    val reportPrefs = getSharedPreferences("test_lab", Context.MODE_PRIVATE)
+                    val previousReport = reportPrefs.getString("last_report", "").orEmpty()
+                    reportPrefs.edit().putString(
+                        "last_report",
+                        listOf(previousReport, comparisonReport).filter { it.isNotBlank() }.joinToString("\n\n"),
+                    ).apply()
                     AppFileLogger.log(this, "cadence_comparison_complete",
                         "source=${uri.lastPathSegment}; passes=2\n$report")
                     statusView.text = "Cadence A/B completed\n$report"
