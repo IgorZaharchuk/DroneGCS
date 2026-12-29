@@ -1,33 +1,20 @@
-# DroneGCS A10 training dashboard
+# DroneGCS A10 training panel
 
-Lightweight read-only Python standard-library web dashboard. No pip dependencies,
-Docker, or public listening socket.
+After syncing the feature branch on the A10 host:
+```bash
+cd /home/ubuntu/DroneGCS
+git pull --ff-only origin feature/colab-training-auto-recovery
+bash install_training_dashboard.sh
+```
+The installer asks for the server public IP, creates a self-signed TLS certificate with that IP in subjectAltName, generates a random dashboard password, and starts HTTPS on TCP 8765. Credentials and private key stay under `~/.config/dronegcs-training-dashboard` with restricted permissions. Login: `trainer`.
 
-Install/start on A10:
-    cd /home/ubuntu/DroneGCS
-    git pull --ff-only origin feature/colab-training-auto-recovery
-    bash install_training_dashboard.sh
+Open `https://PUBLIC_IP:8765`. The browser will warn because the certificate is self-signed. Verify its fingerprint out-of-band before trusting it. The installer does not alter UFW or provider firewall rules; allow TCP 8765 only from a trusted source IP if possible.
 
-It generates a random password once, stores it at
-~/.config/dronegcs-training-dashboard/password (mode 0600), and binds only to
-127.0.0.1:8765.
+Controls:
+- **Start / continue** launches the fixed A10 launcher in `DRONEGCS_MODE=resume`, only if the matching launcher is not already running. Installation itself never starts training.
+- **Stop** sends SIGINT to the process group and waits up to 30 seconds. It never escalates to SIGKILL. A still-stopping response means do not press Start until status shows stopped.
+- There is no Pause button.
 
-From your phone/computer, create an SSH tunnel (replace <A10_HOST>):
-    ssh -N -L 8765:127.0.0.1:8765 ubuntu@<A10_HOST>
-Open http://127.0.0.1:8765 and log in as trainer. Password is printed by the
-installer or can be read on A10 with:
-    cat ~/.config/dronegcs-training-dashboard/password
+The panel uses Python's standard library, HTTPS and HTTP Basic authentication. Mutating requests are POST-only and same-origin checked. There is no arbitrary shell endpoint. GPU/system telemetry and recent training log are displayed.
 
-Basic authentication is used inside the SSH tunnel. The server refuses
-non-loopback binds; do not expose plain HTTP directly to the Internet. For
-access without SSH, configure a separate HTTPS reverse proxy with access control.
-
-Commands:
-    bash install_training_dashboard.sh status
-    bash install_training_dashboard.sh start
-    bash install_training_dashboard.sh stop
-
-Refreshes every five seconds. Displays adaptive training process state, epoch
-markers, latest results.csv metrics when found, GPU utilization/temperature/memory
-via nvidia-smi, host load/RAM/disk, recent log tail, and latest local checkpoint.
-It is read-only and cannot control training or modify checkpoints.
+Source-level implementation only until installed and exercised on A10. Resume, graceful-stop checkpoint behavior, firewall reachability, browser certificate trust and live telemetry remain to be verified on that host. Do not treat Start as proof that optimizer restore is validated; inspect the training log and restore markers before a long run.
