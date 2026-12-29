@@ -548,7 +548,6 @@ def bdd_postcrop_features(img, record):
         except Exception: continue
 
         if x2<=x1 or y2<=y1: continue
-
         x1=max(0.0,min(float(CROP),x1*scale-x0)); x2=max(0.0,min(float(CROP),x2*scale-x0))
 
         y1=max(0.0,min(float(CROP),y1*scale-y0)); y2=max(0.0,min(float(CROP),y2*scale-y0))
@@ -1097,8 +1096,7 @@ class DeviceAwareTrainer(DetectionTrainer):
         # BaseTrainer.__init__ mkdir('/content/.../weights') on this A10 VM.
         # Pin all three output-path fields here, before BaseTrainer computes
         # self.save_dir and self.wdir. Keep the checkpoint tensors/state intact.
-        resume_run_dir=Path(PROJECT)/RUN_NAME
-        self.args.project=str(PROJECT)
+        resume_run_dir=Path(PROJECT)/RUN_NAME        self.args.project=str(PROJECT)
         self.args.name=RUN_NAME
         self.args.save_dir=str(resume_run_dir)
         self.args.exist_ok=True
@@ -1502,7 +1500,7 @@ if DRONEGCS_MODE not in ('preflight','resume','resume_path_check'):
 if DRONEGCS_MODE=='resume_path_check':
     from types import SimpleNamespace
     probe=DeviceAwareTrainer.__new__(DeviceAwareTrainer)
-    probe.args=SimpleNamespace(resume=str(checkpoint))
+    probe.args=SimpleNamespace(resume=str(checkpoint),data=str(DATA_YAML))
     probe.check_resume({'device':'0','data':str(DATA_YAML),'imgsz':IMGSZ,
                         'batch':BATCH,'workers':WORKERS,'cache':CACHE_MODE,
                         'val':False,'plots':False,'save_period':1})
