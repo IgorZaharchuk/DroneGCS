@@ -1390,7 +1390,7 @@ def on_epoch_save(trainer):
         print('QUALITY_TARGET_REACHED: stopping early at epoch',epoch,'of',EPOCHS)
         trainer.stop=True
     save_compact_training_snapshot(trainer,epoch)
-    for durable in (BEST_DRIVE,QUALITY_BEST_PATH,QUALITY_STATE_PATH,EPOCH_METRICS_PATH,COMPACT_RESULTS_PATH,TRAINING_STATE_PATH): sync_to_drive(durable)
+    for durable in (BEST_DRIVE,QUALITY_BEST_PATH,QUALITY_STATE_PATH,EPOCH_METRICS_PATH,COMPACT_RESULTS_PATH,TRAINING_STATE_PATH): sync_to_vds(durable)
 
 def find_recovery_checkpoint():
     global _recovery_seq
@@ -1610,5 +1610,5 @@ for durable in (BEST_DRIVE,LAST_DRIVE,QUALITY_STATE_PATH,EPOCH_METRICS_PATH,
                 COMPACT_RESULTS_PATH,TRAINING_STATE_PATH,METRICS_DIR/'results_final.csv',
                 METRICS_DIR/'args.yaml',METRICS_DIR/'final_manifest.json',final_bundle,
                 METRICS_DIR/'training_curves.png'):
-    sync_to_drive(durable)
+    sync_to_vds(durable)
 print('FINAL_VDS_RESULTS_OK',final_bundle,'best',BEST_DRIVE.exists(),'last',LAST_DRIVE.exists(),'metrics',COMPACT_RESULTS_PATH.exists())
