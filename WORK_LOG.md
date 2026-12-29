@@ -4719,3 +4719,11 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Последующая проверка fixed scheduler выявила и исправила две граничные ошибки до CI: фазовый остаток теперь сохраняется по modulo (20 Hz на 30 fps даёт 200 tracker / 100 detector обновлений за 10 секунд), а PTS=0 корректно считается допустимой временной меткой. P50 интервалов в Activity также измеряется с sentinel, поддерживающим нулевой PTS.
 - Дополнительные коммиты после первоначальной записи: `b342fd7`, `02fc2c6`, `29f78ef`, `c0ed48a`.
 - Локальный изолированный Kotlin harness для алгоритма fixed-rate scheduler скомпилирован `kotlinc` и показал 20/10 → 200/100 и 15/10 → 150/100 на 30 fps / 10 s. Это не Gradle unit-test run и не Android build; исходные project tests и CI остаются непроверенными.
+
+
+## 2026-12-29 — Добавлен четвёртый GMC A/B проход WG32 + early-exit
+- Сохранены три cadence-прохода на одинаковом базовом GMC: Adaptive WG128/early_exit=0, Fixed T15/D10 WG128/early_exit=0 и Fixed T20/D10 WG128/early_exit=0.
+- Добавлен четвёртый проход `ADAPTIVE_WG32_E1`: тот же адаптивный cadence controller, но GMC `lk_workgroup=32` и `early_exit=true`. Это изолирует влияние нового GMC профиля относительно первого Adaptive WG128/E0 прохода.
+- Каждый проход по-прежнему использует отдельный Activity с перезапуском между проходами; источник воспроизводится с начала. Present остаётся неизменным. После четвёртого прохода запускается отдельный preview.
+- В логах каждого прохода фиксируются фактически заданные GMC параметры и cadence targets; итоговый отчёт теперь четырёхпроходный.
+- Статус: исходник обновлён в `feature/colab-training-auto-recovery`, commit `e0eefe5a763426cba2c7de2ac2754d276c09ab89`. Gradle/unit tests, Android CI и физический прогон на Fold 7 ещё не выполнялись. `main` не изменялся.
