@@ -1163,6 +1163,7 @@ class DeviceAwareTrainer(DetectionTrainer):
             self.args.plots=False
             self.args.fraction=0.0001
             self.args.workers=0
+            self.args.batch=6 if mode == 'resume_batch6_check' else ACTIVE_BATCH
             self.args.project=str(resume_run_dir.parent)
             self.args.name=resume_run_dir.name
             self.args.epochs=1
