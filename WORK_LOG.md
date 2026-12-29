@@ -4359,3 +4359,17 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - **Commit:** `60cd472b41a93adb1c7bae0e79360c56f21108df`.
 - **Verification status:** source edit committed; A10 rerun and isolated-directory verification are still pending. The prior benchmark throughput measurements remain valid as short-run comparative measurements for the batch/worker combinations, but that run did not satisfy output-directory isolation.
 - **Safety:** do not start full training or change the recovery batch size based on this correction. Preserve sequence-30 checkpoint and `recovery_latest.zip`; no changes to `main` or PR merge.
+
+
+## 2026-12-29 — A10 benchmark rerun: output isolation verified
+
+- **Runtime:** user reran `DRONEGCS_MODE=performance_benchmark` on Tesla A10 after commit `562eb2c9`.
+- **Isolation verified in all four trainer logs:** `epochs=1`; project `/home/ubuntu/dronegcs-work/yolo26n_hybrid_1088/performance_benchmarks`; names `b3_w4`, `b4_w6`, `b6_w6`, `b6_w8`. `save=False`, `save_period=0`, `val=False`, `resume=False`.
+- **Results (20 measured batches after 4 warm-up batches):**
+  - batch 3 / workers 4: 19.07 images/s; peak reserved VRAM 1.51 GB.
+  - batch 4 / workers 6: 22.42 images/s; peak reserved VRAM 2.08 GB.
+  - batch 6 / workers 6: 31.51 images/s; peak reserved VRAM 3.13 GB.
+  - batch 6 / workers 8: 26.13 images/s; peak reserved VRAM 3.01 GB.
+- **Final marker:** `A10_PERFORMANCE_BENCHMARK_PASS`; local checkpoint and durable recovery archive both reported unchanged.
+- **Interpretation:** batch 6 / workers 6 was the fastest of these short profiles (about 65% higher measured throughput than batch 3 / workers 4); workers 8 reduced throughput versus workers 6. This is a weights-only microbenchmark with a fresh optimizer, 2% data fraction, no validation, and no checkpoint save. It does not validate optimizer-resume behavior at batch 6 and is not sufficient to change the recovery training batch.
+- **Status:** A10 benchmark runtime PASS and output isolation PASS, based on user-provided terminal output. Full recovery resume/training and Fold 7 device validation remain unverified. Keep recovery batch at 3 until a separate no-save resume diagnostic establishes safe batch-6 optimizer-state handling.
