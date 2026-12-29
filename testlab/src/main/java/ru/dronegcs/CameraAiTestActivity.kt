@@ -83,12 +83,34 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private val fileSourceExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var cvCadence = AdaptiveCvCadenceController()
     private var cadenceComparisonEnabled = false
+    private data class CadenceComparisonConfig(
+        val label: String,
+        val trackerWorkgroup: Int,
+        val earlyExit: Boolean,
+        val fixedCadence: Boolean = false,
+    )
+    private val cadenceComparisonConfigs = listOf(
+        CadenceComparisonConfig("FIXED_T15_D10_GMC128_FULL", 128, false, fixedCadence = true),
+        CadenceComparisonConfig("ADAPTIVE_GMC128_FULL", 128, false),
+        CadenceComparisonConfig("ADAPTIVE_GMC32_EARLY_EXIT", 32, true),
+        CadenceComparisonConfig("ADAPTIVE_GMC128_EARLY_EXIT", 128, true),
+    )
     private var cadenceComparisonPass = 0
     private val cadenceComparisonSummaries = mutableListOf<String>()
     private val cadenceComparisonMetricsLock = Any()
     private var cadenceComparisonResults = 0L
     private var cadenceComparisonDetectorRuns = 0L
     private var cadenceComparisonTrackObservations = 0L
+    private var cadenceComparisonYoloCandidates = 0L
+    private var cadenceComparisonExitedEvents = 0L
+    private var cadenceComparisonLostEvents = 0L
+    private var cadenceComparisonReacquiredEvents = 0L
+    private data class TrackLifetime(
+        val firstSeenNs: Long,
+        var lastSeenNs: Long,
+        var observations: Long,
+    )
+    private val cadenceComparisonTracks = LinkedHashMap<Long, TrackLifetime>()
     private val cadenceComparisonInferenceMs = ArrayList<Double>()
     private val cadenceComparisonFrameAgeMs = ArrayList<Double>()
     private val displayAbSkippedFrames = java.util.concurrent.atomic.AtomicLong(0L)
@@ -961,21 +983,59 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         camera2SensorDiagnostics = "Camera2 sensor metadata: not applicable to file source"
         if (cadenceComparisonEnabled) {
             cadenceComparisonPass = 0
-            configureCadenceComparisonPass()
-            statusView.text = "Cadence A/B · A: fixed T15/D10\nInitializing VisDrone / Vulkan / HTP…"
+            cadenceComparisonSummaries.clear()
+            statusView.text = "Four-pass GMC / cadence comparison\nPreparing the first configuration…"
             AppFileLogger.log(this, "cadence_comparison_start",
-                "source=${uri.lastPathSegment}; order=FIXED_T15_D10_then_ADAPTIVE; same_uri_replayed_from_start=true")
+                "source=${uri.lastPathSegment};passes=4;same_uri_replayed_from_start=true;" +
+                    "plan=FIXED_T15_D10_GMC128_FULL,ADAPTIVE_GMC128_FULL,ADAPTIVE_GMC32_EARLY_EXIT,ADAPTIVE_GMC128_EARLY_EXIT")
+            prepareCadenceComparisonPass(uri)
         } else {
             statusView.text = "Video file AI test\nInitializing VisDrone / Vulkan / HTP before playback…"
+            createAiProcessor()
+            beginVideoPlayback(uri)
         }
-        createAiProcessor()
-        beginVideoPlayback(uri)
+    }
+
+    /**
+     * Apply GMC shader parameters only between closed pipeline passes. The Surface
+     * has already initialized the Vulkan runtime before this callback is reached.
+     */
+    private fun prepareCadenceComparisonPass(uri: Uri) {
+        val config = cadenceComparisonConfigs.getOrNull(cadenceComparisonPass) ?: return
+        cameraExecutor.execute {
+            val workgroupReady = VulkanYuvPreprocessor.setGmcLkWorkgroupSize(config.trackerWorkgroup)
+            val earlyExitReady = VulkanYuvPreprocessor.setGmcLkEarlyExit(config.earlyExit)
+            val gmcStatus = VulkanYuvPreprocessor.gmcStatus()
+            val configured = workgroupReady && earlyExitReady
+            AppFileLogger.log(
+                this,
+                "cadence_comparison_config",
+                "pass=${cadenceComparisonPass + 1};label=${config.label};" +
+                    "lk_workgroup=${config.trackerWorkgroup};early_exit=${config.earlyExit};" +
+                    "workgroup_set=$workgroupReady;early_exit_set=$earlyExitReady;gmc_status=$gmcStatus",
+                if (configured) "INFO" else "ERROR",
+            )
+            runOnUiThread {
+                if (isFinishing || isDestroyed || !fileSourceActive) return@runOnUiThread
+                if (!configured) {
+                    fileSourceActive = false
+                    statusView.text = "GMC A/B setup failed\n$config\n$gmcStatus"
+                    AppFileLogger.log(this, "cadence_comparison_failed",
+                        "reason=gmc_configuration_rejected;pass=${cadenceComparisonPass + 1};$gmcStatus", "ERROR")
+                    return@runOnUiThread
+                }
+                configureCadenceComparisonPass()
+                statusView.text = "Pass ${cadenceComparisonPass + 1}/4: ${config.label}\nInitializing Vulkan / HTP…"
+                createAiProcessor()
+                beginVideoPlayback(uri)
+            }
+        }
     }
 
     private fun configureCadenceComparisonPass() {
-        cvCadence = if (cadenceComparisonPass == 0) {
-            // One controlled reference only: the strongest prior matrix candidate.
-            // Equal search/stable intervals make this controller fixed at T=15 Hz, D=10 Hz.
+        val config = cadenceComparisonConfigs[cadenceComparisonPass]
+        cvCadence = if (config.fixedCadence) {
+            // Fixed reference: equal search/stable intervals, no track-loss burst.
             AdaptiveCvCadenceController(
                 searchTrackerIntervalNs = 66_666_667L,
                 stableTrackerIntervalNs = 66_666_667L,
@@ -990,10 +1050,16 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             cadenceComparisonResults = 0L
             cadenceComparisonDetectorRuns = 0L
             cadenceComparisonTrackObservations = 0L
+            cadenceComparisonYoloCandidates = 0L
+            cadenceComparisonExitedEvents = 0L
+            cadenceComparisonLostEvents = 0L
+            cadenceComparisonReacquiredEvents = 0L
+            cadenceComparisonTracks.clear()
             cadenceComparisonInferenceMs.clear()
             cadenceComparisonFrameAgeMs.clear()
         }
     }
+
 
     private fun cadencePercentile(values: List<Double>, fraction: Double): String {
         if (values.isEmpty()) return "n/a"
