@@ -4738,3 +4738,5 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Финальный preview после пятого прохода не запускается: после сохранения результатов Activity закрывается и освобождает ресурсы.
 - Изменён файл `testlab/src/main/java/ru/dronegcs/CameraAiTestActivity.kt`, commit `0efe5c917f2095002901e6bccdc0351ca1dbb84f`.
 - Статус: исходник обновлён в `feature/colab-training-auto-recovery`. Gradle/unit tests, Android CI и физический прогон на Galaxy Z Fold 7 ещё не выполнены. Не считать AI/HTP/GMC/tracker runtime pass подтверждённым до получения пятого тестового архива. `main` не изменялся.
+
+- Follow-up commit `9533ab4736e165e4a61c1341df6c327dba03ae8f`: после пятого прохода отчёт сохраняется и Activity завершается; preview replay удалён из автоматической последовательности.
