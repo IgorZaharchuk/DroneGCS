@@ -1330,8 +1330,11 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                         listOf(previousReport, comparisonReport).filter { it.isNotBlank() }.joinToString("\n\n"),
                     ).apply()
                     AppFileLogger.log(this, "cadence_comparison_complete",
-                        "source=${uri.lastPathSegment};passes=${cadenceComparisonConfigs.size};activity_restart_between_passes=true\\n$report")
-                    queueCadenceActivityRestart(uri, cadenceComparisonPass, cadenceComparisonSummaries, previewOnly = true)
+                        "source=${uri.lastPathSegment};passes=${cadenceComparisonConfigs.size};activity_restart_between_passes=true;final_preview=false\\n$report")
+                    fileSourceActive = false
+                    filePlaybackStopRequested.set(true)
+                    statusView.text = "Five passes complete. Results saved. Present-off pass included."
+                    finish()
                 }
             }
         }
