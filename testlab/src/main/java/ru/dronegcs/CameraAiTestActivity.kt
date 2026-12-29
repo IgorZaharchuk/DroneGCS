@@ -1001,7 +1001,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         return "%.2f".format(Locale.US, sorted[((sorted.size - 1) * fraction).toInt().coerceIn(0, sorted.lastIndex)])
     }
 
-    private fun finishCadenceComparisonPass(uri: Uri, sourceSummary: String) {
+    private fun finishCadenceComparisonPass(uri: Uri, sourceSummary: String, playbackElapsedMs: Long) {
         val pipeline = frameProcessor
         if (pipeline == null) {
             fileSourceActive = false
@@ -1013,7 +1013,12 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         val passLabel = if (cadenceComparisonPass == 0) "FIXED_T15_D10" else "ADAPTIVE"
         pipeline.closeAsync {
             val metrics = synchronized(cadenceComparisonMetricsLock) {
-                "ai_results=$cadenceComparisonResults;detector_runs=$cadenceComparisonDetectorRuns;" +
+                val elapsedSeconds = playbackElapsedMs / 1000.0
+                val trackerHz = if (elapsedSeconds > 0.0) cadenceComparisonResults / elapsedSeconds else Double.NaN
+                val detectorHz = if (elapsedSeconds > 0.0) cadenceComparisonDetectorRuns / elapsedSeconds else Double.NaN
+                "playback_elapsed_ms=$playbackElapsedMs;tracker_hz=${"%.2f".format(Locale.US, trackerHz)};" +
+                    "detector_hz=${"%.2f".format(Locale.US, detectorHz)};" +
+                    "ai_results=$cadenceComparisonResults;detector_runs=$cadenceComparisonDetectorRuns;" +
                     "track_observations=$cadenceComparisonTrackObservations;" +
                     "inference_p50_ms=${cadencePercentile(cadenceComparisonInferenceMs, 0.50)};" +
                     "inference_p95_ms=${cadencePercentile(cadenceComparisonInferenceMs, 0.95)};" +
@@ -1136,14 +1141,16 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                     "replaced=${frameProcessor?.replacedFrames ?: 0}; ${source.timingSummary()}; pts_ns=$ptsNs")
                         }
                     }
+                    val playbackElapsedMs = if (wallStartNs > 0L)
+                        (SystemClock.elapsedRealtimeNanos() - wallStartNs).coerceAtLeast(0L) / 1_000_000L else 0L
                     val sourceSummary =
-                        "decoded=${source.decodedFrames};decoder_cadence_skipped=${source.cadenceSkippedFrames};" +
+                        "playback_elapsed_ms=$playbackElapsedMs;decoded=${source.decodedFrames};decoder_cadence_skipped=${source.cadenceSkippedFrames};" +
                             "selected=$selected;published=$submitted;ai_cadence_skipped=$aiCadenceSkipped;stale_dropped=$stale;" +
                             source.timingSummary()
                     AppFileLogger.log(this, "video_file_common_capture_complete",
                         "$sourceSummary; processed=${frameProcessor?.processedFrames ?: 0}; failed=${frameProcessor?.failedFrames ?: 0}")
                     if (cadenceComparisonEnabled && fileSourceActive) {
-                        finishCadenceComparisonPass(uri, sourceSummary)
+                        finishCadenceComparisonPass(uri, sourceSummary, playbackElapsedMs)
                     }
                 }
             } catch (error: Throwable) {
