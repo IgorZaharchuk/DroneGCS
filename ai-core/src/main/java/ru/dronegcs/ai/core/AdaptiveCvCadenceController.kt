@@ -17,8 +17,19 @@ class AdaptiveCvCadenceController(
     private val forceReacquisitionOnTrackLoss: Boolean = true,
     /** Number of consecutive result updates allowed to miss a prior class/ID set. */
     private val continuityMissGraceResults: Int = 1,
+    /** Optional fixed-rate reference cadence. When set, timestamp credit is accumulated
+     * across source frames so fractional frame ratios (e.g. 20 Hz on a 30 fps source)
+     * are represented without quantizing every 50 ms target to every second frame.
+     */
+    private val fixedTrackerIntervalNs: Long? = null,
+    private val fixedDetectorIntervalNs: Long? = null,
 ) {
     private var lastSubmittedNs = Long.MIN_VALUE
+    private var lastTrackerInputNs = Long.MIN_VALUE
+    private var trackerCreditNs = 0L
+    private var lastDetectorInputNs = 0L
+    private var detectorCreditNs = 0L
+    private val fixedRateMode = fixedTrackerIntervalNs != null && fixedDetectorIntervalNs != null
     private var lastDetectionNs = 0L
     private var stableSinceNs = 0L
     private var lastTrackIdsByClass: Map<Int, Set<Long>> = emptyMap()
@@ -39,12 +50,31 @@ class AdaptiveCvCadenceController(
         require(searchDetectorIntervalNs > 0L && stableDetectorIntervalNs >= searchDetectorIntervalNs)
         require(stableRampDurationNs > 0L && motionBoostThresholdPx > 0f && motionBoostHoldNs > 0L)
         require(continuityMissGraceResults >= 0)
+        require((fixedTrackerIntervalNs == null) == (fixedDetectorIntervalNs == null)) {
+            "Fixed tracker and detector intervals must be supplied together"
+        }
+        require(fixedTrackerIntervalNs == null || fixedTrackerIntervalNs > 0L)
+        require(fixedDetectorIntervalNs == null || fixedDetectorIntervalNs > 0L)
     }
 
     @Synchronized
     fun shouldSubmitFrame(timestampNs: Long): Boolean {
         if (timestampNs < 0L) return false
-        if (lastSubmittedNs != Long.MIN_VALUE && timestampNs <= lastSubmittedNs) resetLocked()
+        if (lastTrackerInputNs != Long.MIN_VALUE && timestampNs <= lastTrackerInputNs) resetLocked()
+        val previousInputNs = lastTrackerInputNs
+        lastTrackerInputNs = timestampNs
+        if (fixedRateMode) {
+            val interval = fixedTrackerIntervalNs!!
+            if (previousInputNs == Long.MIN_VALUE) {
+                lastSubmittedNs = timestampNs
+                return true
+            }
+            trackerCreditNs = (trackerCreditNs + (timestampNs - previousInputNs)).coerceAtMost(interval)
+            if (trackerCreditNs < interval) return false
+            trackerCreditNs -= interval
+            lastSubmittedNs = timestampNs
+            return true
+        }
         val interval = interpolatedInterval(
             searchTrackerIntervalNs,
             stableTrackerIntervalNs,
@@ -62,12 +92,36 @@ class AdaptiveCvCadenceController(
             lastDetectorDecision = "invalid_or_zero_timestamp_run"
             return true
         }
+        if (lastDetectorInputNs != 0L && timestampNs <= lastDetectorInputNs) {
+            lastDetectorInputNs = 0L
+            detectorCreditNs = 0L
+            lastDetectionNs = 0L
+            lastDetectorDecision = "timestamp_reset"
+        }
+        val previousInputNs = lastDetectorInputNs
+        lastDetectorInputNs = timestampNs
         if (forceDetectorOnNextFrame) {
             forceDetectorOnNextFrame = false
             lastDetectionNs = timestampNs
+            detectorCreditNs = 0L
             detectorRunCount++
             forcedDetectorCount++
             lastDetectorDecision = "forced_reacquisition"
+            return true
+        }
+        if (fixedRateMode) {
+            val interval = fixedDetectorIntervalNs!!
+            val deltaNs = if (previousInputNs == 0L) 0L else timestampNs - previousInputNs
+            detectorCreditNs = (detectorCreditNs + deltaNs).coerceAtMost(interval)
+            if (detectorCreditNs < interval) {
+                detectorSkipCount++
+                lastDetectorDecision = "fixed_interval_skip"
+                return false
+            }
+            detectorCreditNs -= interval
+            lastDetectionNs = timestampNs
+            detectorRunCount++
+            lastDetectorDecision = "fixed_interval_elapsed"
             return true
         }
         if (lastDetectionNs != 0L && timestampNs <= lastDetectionNs) {
@@ -199,6 +253,10 @@ class AdaptiveCvCadenceController(
 
     private fun resetLocked() {
         lastSubmittedNs = Long.MIN_VALUE
+        lastTrackerInputNs = Long.MIN_VALUE
+        trackerCreditNs = 0L
+        lastDetectorInputNs = 0L
+        detectorCreditNs = 0L
         lastDetectionNs = 0L
         stableSinceNs = 0L
         stableTracking = false
@@ -218,9 +276,13 @@ class AdaptiveCvCadenceController(
     @Synchronized
     fun diagnosticsSnapshot(timestampNs: Long): String {
         val progress = cadenceProgress(timestampNs)
-        val trackerInterval = interpolatedInterval(searchTrackerIntervalNs, stableTrackerIntervalNs, progress)
-        val detectorInterval = interpolatedInterval(searchDetectorIntervalNs, stableDetectorIntervalNs, progress)
-        return "tracker_interval_ms=%.2f;detector_interval_ms=%.2f;stable=$stableTracking;cadence_ramp=%.3f;forced_next_detector=$forceDetectorOnNextFrame;boost_remaining_ms=%.1f;detector_runs=$detectorRunCount;detector_skips=$detectorSkipCount;detector_forced=$forcedDetectorCount;detector_last_decision=$lastDetectorDecision;tracking_reset_reason=$lastTrackingResetReason;continuity_miss_streak=$continuityMissStreak;untracked_yolo_candidate_classes=$lastUntrackedYoloCandidateClassCount".format(
+        val trackerInterval = fixedTrackerIntervalNs
+            ?: interpolatedInterval(searchTrackerIntervalNs, stableTrackerIntervalNs, progress)
+        val detectorInterval = fixedDetectorIntervalNs
+            ?: interpolatedInterval(searchDetectorIntervalNs, stableDetectorIntervalNs, progress)
+        val trackerTargetHz = if (fixedRateMode) 1_000_000_000.0 / trackerInterval else Double.NaN
+        val detectorTargetHz = if (fixedRateMode) 1_000_000_000.0 / detectorInterval else Double.NaN
+        return "cadence_mode=${if (fixedRateMode) "fixed" else "adaptive"};tracker_target_hz=${"%.2f".format(java.util.Locale.US, trackerTargetHz)};detector_target_hz=${"%.2f".format(java.util.Locale.US, detectorTargetHz)};tracker_interval_ms=%.2f;detector_interval_ms=%.2f;stable=$stableTracking;cadence_ramp=%.3f;forced_next_detector=$forceDetectorOnNextFrame;boost_remaining_ms=%.1f;detector_runs=$detectorRunCount;detector_skips=$detectorSkipCount;detector_forced=$forcedDetectorCount;detector_last_decision=$lastDetectorDecision;tracking_reset_reason=$lastTrackingResetReason;continuity_miss_streak=$continuityMissStreak;untracked_yolo_candidate_classes=$lastUntrackedYoloCandidateClassCount".format(
             java.util.Locale.US,
             trackerInterval / 1_000_000.0,
             detectorInterval / 1_000_000.0,
