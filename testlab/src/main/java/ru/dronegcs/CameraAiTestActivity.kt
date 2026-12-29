@@ -13,6 +13,8 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.net.Uri
 import android.content.res.Configuration
 import android.os.SystemClock
@@ -75,11 +77,16 @@ import java.util.concurrent.atomic.AtomicBoolean
 class CameraAiTestActivity : UvcCaptureHostActivity() {
     companion object {
         const val EXTRA_CADENCE_COMPARISON = "ru.dronegcs.extra.CADENCE_COMPARISON"
+        const val MAX_VIDEO_VIEWING_DURATION_MS = VideoViewingSessionPolicy.MAX_DURATION_MS
     }
     private var selectedVideoUri: Uri? = null
     @Volatile private var fileSourceActive = false
     @Volatile private var detectorReady = false
     private val videoPlaybackStarted = AtomicBoolean(false)
+    private val videoViewingHandler = Handler(Looper.getMainLooper())
+    private val videoViewingStopRequested = AtomicBoolean(false)
+    @Volatile private var videoViewingStartedAtMs = 0L
+    private var videoViewingTimeout: Runnable? = null
     private val fileSourceExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var cvCadence = AdaptiveCvCadenceController()
     private var cadenceComparisonEnabled = false
@@ -274,6 +281,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         AppFileLogger.log(this, "video_activity_orientation",
             "requested=${ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE}; policy=SENSOR_LANDSCAPE; sources=camerax,uvc,file")
         selectedVideoUri = intent.data
+        startVideoViewingLimit()
         cadenceComparisonEnabled = intent.getBooleanExtra(EXTRA_CADENCE_COMPARISON, false) && selectedVideoUri != null
         val startWithUsb = intent.getBooleanExtra(UvcCaptureHostActivity.EXTRA_SOURCE_USB, false)
         AppFileLogger.beginTrackHistorySession(this)
@@ -996,6 +1004,68 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         }
     }
 
+    private fun startVideoViewingLimit() {
+        videoViewingStartedAtMs = SystemClock.elapsedRealtime()
+        videoViewingTimeout = Runnable { stopVideoViewingSession("max_viewing_duration_reached") }.also {
+            videoViewingHandler.postDelayed(it, MAX_VIDEO_VIEWING_DURATION_MS)
+        }
+        AppFileLogger.log(this, "video_viewing_limit",
+            "started=true;max_duration_ms=$MAX_VIDEO_VIEWING_DURATION_MS;action=finish_activity_at_deadline")
+    }
+
+    private fun hasVideoViewingTimeRemaining(): Boolean =
+        VideoViewingSessionPolicy.hasTimeRemaining(
+            videoViewingStartedAtMs,
+            SystemClock.elapsedRealtime(),
+        )
+
+    private fun stopVideoViewingSession(reason: String) {
+        if (!videoViewingStopRequested.compareAndSet(false, true)) return
+        fileSourceActive = false
+        videoPlaybackStarted.set(false)
+        uvcRestartPending = false
+        AppFileLogger.log(this, "video_viewing_limit",
+            "stopped=true;reason=$reason;elapsed_ms=\${(SystemClock.elapsedRealtime() - videoViewingStartedAtMs).coerceAtLeast(0L)}")
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) {
+                if (::statusView.isInitialized) {
+                    statusView.text = "Video viewing stopped after 60 seconds. Return to Test Lab to start a new session."
+                }
+                finish()
+            }
+        }
+    }
+
+    /**
+     * Recreate the decoder from the beginning and explicitly reattach the Vulkan
+     * presentation surface after a completed file pass.
+     */
+    private fun restartVideoFilePlayback(uri: Uri, reason: String) {
+        if (!fileSourceActive || isFinishing || isDestroyed) return
+        if (!hasVideoViewingTimeRemaining()) {
+            stopVideoViewingSession("max_viewing_duration_reached_before_restart")
+            return
+        }
+        videoPlaybackStarted.set(false)
+        cameraExecutor.execute {
+            val report = runCatching { restorePresentationSurface() }
+                .getOrElse { "FAIL | \${it.javaClass.simpleName}: \${it.message}" }
+            AppFileLogger.log(this, "video_file_preview_restart",
+                "reason=$reason;surface_restore=$report;elapsed_ms=\${(SystemClock.elapsedRealtime() - videoViewingStartedAtMs).coerceAtLeast(0L)}",
+                if (report.startsWith("FAIL") || report.startsWith("NOT_READY")) "ERROR" else "INFO")
+            runOnUiThread {
+                if (!fileSourceActive || isFinishing || isDestroyed) return@runOnUiThread
+                if (report.startsWith("FAIL") || report.startsWith("NOT_READY")) {
+                    statusView.text = "Video preview restart failed: $report"
+                    AppFileLogger.log(this, "video_file_preview_restart_failed", "reason=$reason;$report", "ERROR")
+                    return@runOnUiThread
+                }
+                statusView.text = "Video preview restarted from the beginning. Viewing limit: 60 seconds."
+                beginVideoPlayback(uri)
+            }
+        }
+    }
+
     private fun startVideoFile(uri: Uri) {
         fileSourceActive = true
         cameraTimestampSource = "VIDEO_PTS"
@@ -1148,7 +1218,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                         "${cadenceComparisonConfigs[cadenceComparisonPass].label}\nReplaying the same video…"
                     prepareCadenceComparisonPass(uri)
                 } else {
-                    fileSourceActive = false
                     val report = cadenceComparisonSummaries.joinToString("\n")
                     val comparisonReport = "Four-pass GMC / cadence comparison · same video\n$report"
                     val reportPrefs = getSharedPreferences("test_lab", Context.MODE_PRIVATE)
@@ -1161,6 +1230,9 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                         "source=${uri.lastPathSegment};passes=${cadenceComparisonConfigs.size}\n$report")
                     statusView.text = "Four-pass comparison completed\n$report"
                     sourceStatusView.text = "All passes replayed the same selected video, decoder path and model. See cadence_comparison_pass_complete in the exported logs."
+                    cadenceComparisonEnabled = false
+                    videoPlaybackStarted.set(false)
+                    restartVideoFilePlayback(uri, "cadence_comparison_complete")
                 }
             }
         }
@@ -1169,7 +1241,14 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
 
     /** Start paced YUV decoding independently; AI joins the same router when HTP is ready. */
     private fun beginVideoPlayback(uri: Uri) {
-        if (!fileSourceActive || !videoPlaybackStarted.compareAndSet(false, true)) return
+        if (!fileSourceActive || !hasVideoViewingTimeRemaining() ||
+            !videoPlaybackStarted.compareAndSet(false, true)
+        ) {
+            if (fileSourceActive && !hasVideoViewingTimeRemaining()) {
+                stopVideoViewingSession("max_viewing_duration_reached")
+            }
+            return
+        }
         AppFileLogger.log(this, "video_file_common_capture_start",
             "source=${uri.lastPathSegment}; display=VulkanLatestFrameSlot; ai_processor=independent_when_ready;" +
                 "cadence=${if (cadenceComparisonEnabled) cadenceComparisonConfigs[cadenceComparisonPass].label else "adaptive"}")
@@ -1259,6 +1338,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                         "$sourceSummary; processed=${frameProcessor?.processedFrames ?: 0}; failed=${frameProcessor?.failedFrames ?: 0}")
                     if (cadenceComparisonEnabled && fileSourceActive) {
                         finishCadenceComparisonPass(uri, sourceSummary, playbackElapsedMs)
+                    } else if (fileSourceActive && !isFinishing && !isDestroyed) {
+                        restartVideoFilePlayback(uri, "source_eof")
                     }
                 }
             } catch (error: Throwable) {
@@ -1617,6 +1698,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     }
 
     override fun onDestroy() {
+        videoViewingTimeout?.let(videoViewingHandler::removeCallbacks)
+        videoViewingTimeout = null
         AppFileLogger.log(this, "video_file_lifecycle",
             "state=onDestroy; source=" + activeSourceId() +
                 "; file_source_active_before_stop=" + fileSourceActive +
