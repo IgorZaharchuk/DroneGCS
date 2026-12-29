@@ -104,11 +104,14 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         val label: String,
         val trackerHz: Int?,
         val detectorHz: Int?,
+        val gmcWorkgroup: Int,
+        val gmcEarlyExit: Boolean,
     )
     private val cadenceComparisonConfigs = listOf(
-        CadenceComparisonConfig("ADAPTIVE", null, null),
-        CadenceComparisonConfig("FIXED_T15_D10", 15, 10),
-        CadenceComparisonConfig("FIXED_T20_D10", 20, 10),
+        CadenceComparisonConfig("ADAPTIVE_WG128_E0", null, null, 128, false),
+        CadenceComparisonConfig("FIXED_T15_D10_WG128_E0", 15, 10, 128, false),
+        CadenceComparisonConfig("FIXED_T20_D10_WG128_E0", 20, 10, 128, false),
+        CadenceComparisonConfig("ADAPTIVE_WG32_E1", null, null, 32, true),
     )
     private var cadenceComparisonPass = 0
     private val cadenceComparisonSummaries = mutableListOf<String>()
@@ -1142,11 +1145,11 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         cameraModeDiagnostics = "Video file source · MediaCodec YUV_420_888"
         camera2SensorDiagnostics = "Camera2 sensor metadata: not applicable to file source"
         if (cadenceComparisonEnabled) {
-            statusView.text = "Three-pass cadence comparison\nPreparing pass ${cadenceComparisonPass + 1}/3…"
+            statusView.text = "Four-pass cadence/GMC comparison\nPreparing pass ${cadenceComparisonPass + 1}/4…"
             if (cadenceComparisonPass == 0 && cadenceComparisonSummaries.isEmpty()) {
                 AppFileLogger.log(this, "cadence_comparison_start",
-                    "source=${uri.lastPathSegment};passes=3;same_uri_replayed_from_start=true;" +
-                        "plan=ADAPTIVE,FIXED_T15_D10,FIXED_T20_D10;gmc_lk_workgroup=128;gmc_early_exit=false;" +
+                    "source=${uri.lastPathSegment};passes=4;same_uri_replayed_from_start=true;" +
+                        "plan=ADAPTIVE_WG128_E0,FIXED_T15_D10_WG128_E0,FIXED_T20_D10_WG128_E0,ADAPTIVE_WG32_E1;" +
                         "present_mode=unchanged;activity_restart_between_passes=true")
             }
             prepareCadenceComparisonPass(uri)
@@ -1168,9 +1171,10 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         val config = cadenceComparisonConfigs.getOrNull(cadenceComparisonPass) ?: return
         filePlaybackStopRequested.set(false)
         cameraExecutor.execute {
-            // Hold the previously validated flight GMC profile constant across cadence modes.
-            val workgroupReady = VulkanYuvPreprocessor.setGmcLkWorkgroupSize(128)
-            val earlyExitReady = VulkanYuvPreprocessor.setGmcLkEarlyExit(false)
+            // First three passes isolate cadence under baseline GMC; pass four keeps
+            // adaptive cadence and changes only GMC to WG32/early-exit.
+            val workgroupReady = VulkanYuvPreprocessor.setGmcLkWorkgroupSize(config.gmcWorkgroup)
+            val earlyExitReady = VulkanYuvPreprocessor.setGmcLkEarlyExit(config.gmcEarlyExit)
             val surfaceReport = runCatching { restorePresentationSurface() }
                 .getOrElse { "FAIL | ${it.javaClass.simpleName}: ${it.message}" }
             val surfaceReady = !surfaceReport.startsWith("FAIL") && !surfaceReport.startsWith("NOT_READY")
@@ -1180,7 +1184,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 this,
                 "cadence_comparison_config",
                 "pass=${cadenceComparisonPass + 1};label=${config.label};" +
-                    "lk_workgroup=128;early_exit=false;workgroup_set=$workgroupReady;" +
+                    "lk_workgroup=${config.gmcWorkgroup};early_exit=${config.gmcEarlyExit};workgroup_set=$workgroupReady;" +
                     "early_exit_set=$earlyExitReady;surface_restore=$surfaceReport;gmc_status=$gmcStatus;" +
                     "cadence_mode=${if (config.trackerHz == null) "adaptive" else "fixed"};" +
                     "tracker_target_hz=${config.trackerHz ?: "adaptive"};detector_target_hz=${config.detectorHz ?: "adaptive"};",
@@ -1196,7 +1200,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     return@runOnUiThread
                 }
                 configureCadenceComparisonPass(config)
-                statusView.text = "Pass ${cadenceComparisonPass + 1}/3: ${config.label}\nInitializing Vulkan / HTP…"
+                statusView.text = "Pass ${cadenceComparisonPass + 1}/4: ${config.label}\nInitializing Vulkan / HTP…"
                 createAiProcessor()
                 beginVideoPlayback(uri)
             }
@@ -1283,7 +1287,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     "frame_age_p50_ms=${cadencePercentile(cadenceComparisonFrameAgeMs, 0.50)};" +
                     "frame_age_p95_ms=${cadencePercentile(cadenceComparisonFrameAgeMs, 0.95)}"
             }
-            val summary = "pass=${config.label};gmc_lk_workgroup=128;gmc_early_exit=false;" +
+            val summary = "pass=${config.label};gmc_lk_workgroup=${config.gmcWorkgroup};gmc_early_exit=${config.gmcEarlyExit};" +
                 "$sourceSummary;$metrics;" +
                 "pipeline_processed=${pipeline.processedFrames};pipeline_replaced=${pipeline.replacedFrames};" +
                 "pipeline_failed=${pipeline.failedFrames};pipeline_dropped=${pipeline.droppedFrames}"
@@ -1296,7 +1300,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     queueCadenceActivityRestart(uri, cadenceComparisonPass + 1, cadenceComparisonSummaries, previewOnly = false)
                 } else {
                     val report = cadenceComparisonSummaries.joinToString("\n")
-                    val comparisonReport = "Three-pass cadence comparison · fixed GMC128 early_exit=0 · same video\n$report"
+                    val comparisonReport = "Four-pass cadence/GMC comparison · same video · adaptive WG32/E1 added\n$report"
                     val reportPrefs = getSharedPreferences("test_lab", Context.MODE_PRIVATE)
                     val previousReport = reportPrefs.getString("last_report", "").orEmpty()
                     reportPrefs.edit().putString(
