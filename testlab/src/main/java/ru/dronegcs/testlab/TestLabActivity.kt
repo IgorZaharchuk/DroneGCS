@@ -14,8 +14,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
-import android.provider.MediaStore
-import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -31,7 +29,6 @@ import org.json.JSONObject
 
 class TestLabActivity : Activity() {
     companion object { private const val REQUEST_VIDEO_FILE = 4201 }
-    private val executor = Executors.newSingleThreadExecutor()
     private lateinit var logView: TextView
     private lateinit var statusView: TextView
     private lateinit var telemetryView: TextView
@@ -304,8 +301,6 @@ class TestLabActivity : Activity() {
     override fun onDestroy() {
         telemetryHandler.removeCallbacks(telemetryTicker)
         if (::rootTelemetry.isInitialized) rootTelemetry.close()
-        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        executor.shutdownNow()
         archiveExecutor.shutdownNow()
         super.onDestroy()
     }
