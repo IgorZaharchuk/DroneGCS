@@ -4585,3 +4585,11 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Script commit: `579f367f874b57d416ad91e586d14ab3e9f053a4`.
 - Execution remains pending: no SSH/remote shell access is available in this ChatGPT session. The old process has not been killed and the new process has not been started or verified.
 - `main` unchanged. The script's stop/start behavior has not yet been exercised on the A10 VM.
+
+
+## 2026-12-29 — A10 detached restart path correction
+
+- User ran `resume_a10_adaptive.sh`; the detached child exited because `activate.sh` changed the working directory to `/home/ubuntu/dronegcs-work`, while the launcher was invoked using a repository-relative path.
+- Corrected the child command to return to `/home/ubuntu/DroneGCS` after environment activation and invoke the launcher via its absolute repository path.
+- Commit: `ef61f77c2b1e09bd76dce7b61b034910048ee105`.
+- Runtime status: the attempted child process exited during startup; this correction is committed but has not yet been executed on the A10 VM. Training is not confirmed running. The output did not report finding an old launcher PID, so termination of an earlier process is not confirmed.
