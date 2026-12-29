@@ -1088,6 +1088,30 @@ _epoch_started_at=None
 # Keep resumed runs bounded to the configured short first pass.
 # Ultralytics restores the checkpoint's original epoch target, so override it explicitly.
 class DeviceAwareTrainer(DetectionTrainer):
+    def run_callbacks(self, event):
+        # Ultralytics 8.4.90 does not define trainer.batch_i. The previous
+        # diagnostic callback therefore returned on every batch and never stopped.
+        # Count the guaranteed on_train_batch_end events directly instead.
+        super().run_callbacks(event)
+        if (os.environ.get('DRONEGCS_MODE','').strip().lower() == 'resume_batch_check'
+                and event == 'on_train_batch_end'):
+            count=int(getattr(self,'_resume_batch_check_count',0))+1
+            self._resume_batch_check_count=count
+            if count == 1:
+                optimizer_states=len(self.optimizer.state)
+                scaler_state=self.scaler.state_dict() if getattr(self,'scaler',None) is not None else {}
+                ema_present=getattr(getattr(self,'ema',None),'ema',None) is not None
+                if optimizer_states < 1 or (ACTIVE_AMP and not scaler_state) or not ema_present:
+                    raise RuntimeError('First-batch state verification failed: '+str({
+                        'optimizer_states':optimizer_states,
+                        'scaler_state_keys':sorted(scaler_state.keys()),
+                        'ema_present':ema_present}))
+                batch_check_result.update({'seen':True,'batch_index':0,'completed_batches':1,
+                    'optimizer_states':optimizer_states,'scaler_state_keys':sorted(scaler_state.keys()),
+                    'ema_present':ema_present})
+                print('A10_RESUME_FIRST_BATCH_OK',json.dumps(batch_check_result,sort_keys=True))
+                raise _ResumeBatchCheckStop()
+
     def check_resume(self, overrides):
         super().check_resume(overrides)
         # Ultralytics 8.4.90 restores project/name/save_dir from checkpoint args,
@@ -1099,6 +1123,14 @@ class DeviceAwareTrainer(DetectionTrainer):
         if os.environ.get('DRONEGCS_MODE','').strip().lower() == 'resume_batch_check':
             resume_run_dir=WORK/'resume_diagnostics'/'sequence_30_batch_check'
             self.args.exist_ok=False
+            # Resume restores non-allowlisted checkpoint args, so enforce every
+            # diagnostic-only setting after super().check_resume().
+            self.args.save=False
+            self.args.save_period=0
+            self.args.val=False
+            self.args.plots=False
+            self.args.fraction=0.0001
+            self.args.workers=0
         else:
             resume_run_dir=Path(PROJECT)/RUN_NAME
             self.args.exist_ok=True
@@ -1581,23 +1613,6 @@ if DRONEGCS_MODE == 'resume_batch_check':
     class _ResumeBatchCheckStop(BaseException):
         pass
     batch_check_result={'seen':False}
-    def stop_after_first_batch(trainer):
-        if int(getattr(trainer,'batch_i',-1)) != 0:
-            return
-        optimizer_states=len(trainer.optimizer.state)
-        scaler_state=trainer.scaler.state_dict() if getattr(trainer,'scaler',None) is not None else {}
-        ema_present=getattr(getattr(trainer,'ema',None),'ema',None) is not None
-        if optimizer_states < 1 or (ACTIVE_AMP and not scaler_state) or not ema_present:
-            raise RuntimeError('First-batch state verification failed: '+str({
-                'optimizer_states':optimizer_states,
-                'scaler_state_keys':sorted(scaler_state.keys()),
-                'ema_present':ema_present}))
-        batch_check_result.update({'seen':True,'batch_index':int(trainer.batch_i),
-            'optimizer_states':optimizer_states,'scaler_state_keys':sorted(scaler_state.keys()),
-            'ema_present':ema_present})
-        print('A10_RESUME_FIRST_BATCH_OK',json.dumps(batch_check_result,sort_keys=True))
-        raise _ResumeBatchCheckStop()
-    model.add_callback('on_train_batch_end',stop_after_first_batch)
 else:
     model.add_callback('on_train_batch_end',on_batch_end)
     model.add_callback('on_model_save',on_epoch_save)
