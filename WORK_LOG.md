@@ -4402,3 +4402,13 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Launcher commit: `d1a9aefbdd44d8d74be7be20efb05500d2f776e0`.
 - Validation still required on A10: pull the feature branch, run `py_compile`, then rerun `DRONEGCS_MODE=resume_batch6_check`. A valid pass must show `actual_batch_size: 6` in `A10_RESUME_FIRST_BATCH_OK` and `A10_RESUME_BATCH_CHECK_PASS`, with both recovery hashes unchanged.
 - This remains a one-batch diagnostic only. It does not authorize changing the real recovery profile from batch 3 to batch 6 or starting full training. `main`, PR state, and sequence-30 recovery artifacts remain untouched by this source update.
+
+
+## 2026-12-29 — Correct batch-size instrumentation for Ultralytics 8.4.90
+
+- The v13 A10 run restored all 366 optimizer states, GradScaler and EMA, and the loader scanned 14 images with a three-batch epoch at configured batch 6. The new assertion failed because `self.batch` is not populated by Ultralytics 8.4.90 at `on_train_batch_end`; it reported 0. This was an instrumentation error, not evidence of a batch-size or optimizer-resume failure.
+- Replaced the invalid `self.batch` lookup with capture in `DeviceAwareTrainer.preprocess_batch(batch)`, recording the incoming `batch['img'].shape[0]`. The end-of-batch diagnostic now asserts that captured tensor size equals six and includes it in both pass markers.
+- Launcher build marker: `2026-12-29-a10-v14-preprocess-batch-capture`.
+- Launcher commit: `d34dc6f86b3ddc35609362938ef7b95a81d3cdae`.
+- A10 `py_compile` and rerun are pending. The failed v13 run did not reach its final hash-check marker, so unchanged recovery hashes were not verified by that run. It had `save=False`, and the assertion occurred after one in-memory training step; do not treat it as a checkpoint write. Reverify hashes on the next diagnostic pass.
+- No full recovery training started. Keep production recovery batch at 3 pending the corrected test. `main` and PR state unchanged.
