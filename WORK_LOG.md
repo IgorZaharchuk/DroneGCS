@@ -4348,3 +4348,5 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Launcher commit: 7f043eb59873ab2e49d7ca008978fcaa85167b2d.
 - Static GitHub re-fetch confirms all four configurations, 4+20 batch stop, weights-only load (resume=False), save=False, and before/after checkpoint/archive hash guards are present.
 - Pending: Python compilation and runtime on the A10. This benchmark has not yet been executed; no throughput conclusions or full-training parameter changes are authorized by this source-only update. Main remains unchanged; no PR merge.
+
+- Launcher build marker advanced to 2026-12-29-a10-v12-performance-benchmark in follow-up commit 75f2b928f80c3cedaf4760644a76ef38930a19fb; this is the exact launcher revision to pull for the benchmark.
