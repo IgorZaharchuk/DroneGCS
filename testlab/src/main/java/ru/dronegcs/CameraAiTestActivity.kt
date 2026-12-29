@@ -1025,7 +1025,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         videoPlaybackStarted.set(false)
         uvcRestartPending = false
         AppFileLogger.log(this, "video_viewing_limit",
-            "stopped=true;reason=$reason;elapsed_ms=\${(SystemClock.elapsedRealtime() - videoViewingStartedAtMs).coerceAtLeast(0L)}")
+            "stopped=true;reason=$reason;elapsed_ms=${(SystemClock.elapsedRealtime() - videoViewingStartedAtMs).coerceAtLeast(0L)}")
         runOnUiThread {
             if (!isFinishing && !isDestroyed) {
                 if (::statusView.isInitialized) {
@@ -1049,9 +1049,9 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         videoPlaybackStarted.set(false)
         cameraExecutor.execute {
             val report = runCatching { restorePresentationSurface() }
-                .getOrElse { "FAIL | \${it.javaClass.simpleName}: \${it.message}" }
+                .getOrElse { "FAIL | ${it.javaClass.simpleName}: ${it.message}" }
             AppFileLogger.log(this, "video_file_preview_restart",
-                "reason=$reason;surface_restore=$report;elapsed_ms=\${(SystemClock.elapsedRealtime() - videoViewingStartedAtMs).coerceAtLeast(0L)}",
+                "reason=$reason;surface_restore=$report;elapsed_ms=${(SystemClock.elapsedRealtime() - videoViewingStartedAtMs).coerceAtLeast(0L)}",
                 if (report.startsWith("FAIL") || report.startsWith("NOT_READY")) "ERROR" else "INFO")
             runOnUiThread {
                 if (!fileSourceActive || isFinishing || isDestroyed) return@runOnUiThread
