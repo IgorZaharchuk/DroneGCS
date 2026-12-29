@@ -1,5 +1,5 @@
 # Auto-generated one-click training entry point for DroneGCS YOLO26n Hybrid W8A8 1088.
-LAUNCHER_BUILD_ID='2026-12-29-a10-v18-batch6-500-workers6-check'
+LAUNCHER_BUILD_ID='2026-12-29-a10-v19-adaptive-80'
 print('DRONEGCS_LAUNCHER_BUILD',LAUNCHER_BUILD_ID)
 # Keep in sync with the canonical A10 notebook; prepared stages stay on the A10 volume.
 
@@ -81,7 +81,8 @@ for p in (DL,RAW,OUT,CAL): p.mkdir(parents=True,exist_ok=True)
 IMGSZ=1088; CROP=1080; PAD=4
 MODEL_INIT='yolo26n.pt'  # COCO initialization only; no COCO images mixed
 # A10 profile selected from the measured throughput benchmark: batch 6 / workers 6.
-EPOCHS=5; BATCH=6; WORKERS=6
+# Resume the existing optimizer state toward an 80-epoch horizon; adaptive plateau stopping owns termination.
+EPOCHS=80; BATCH=6; WORKERS=6
 DEVICE_MODE='A10'  # Immers.cloud Tesla A10 only; CPU may only validate recovery artifacts, never train.
 CPU_BATCH=2  # Gradient accumulation is used by Ultralytics to preserve nominal effective batch.
 CPU_WORKERS=0
@@ -1070,8 +1071,12 @@ RECOVERY_ARCHIVE=CHECKPOINT_ARCHIVES/'recovery_latest.zip'
 RECOVERY_PREVIOUS=CHECKPOINT_ARCHIVES/'recovery_previous.zip'
 SAVE_INTERVAL_SECONDS=120; _last_vds_save=0.0; _recovery_seq=0
 QUALITY_MIN_EPOCH=3
-QUALITY_REQUIRED_STREAK=2
+QUALITY_REQUIRED_STREAK=2  # Reporting-only legacy gate; no longer stops training.
 QUALITY_THRESHOLDS={'map50':0.45,'map5095':0.22,'precision':0.40,'recall':0.40}
+ADAPTIVE_MIN_EPOCH=20
+ADAPTIVE_PATIENCE=12
+ADAPTIVE_MIN_DELTA=0.0015
+ADAPTIVE_SMOOTHING_WINDOW=3
 QUALITY_STATE_PATH=DRIVE_OUT/'quality_gate_state.json'
 QUALITY_BEST_PATH=DRIVE_OUT/'best_quality.pt'
 METRICS_DIR=DRIVE_OUT/'training_metrics'
@@ -1081,12 +1086,18 @@ COMPACT_RESULTS_PATH=METRICS_DIR/'results.csv'
 TRAINING_STATE_PATH=METRICS_DIR/'training_state.json'
 _quality_streak=0
 _quality_best_score=-1.0
+_adaptive_bad_epochs=0
+_adaptive_recent_scores=[]
+_adaptive_best_smooth=-1.0
 if QUALITY_STATE_PATH.exists():
     try:
         _qs=json.loads(QUALITY_STATE_PATH.read_text())
         _quality_streak=int(_qs.get('consecutive_passes',0))
         _quality_best_score=float(_qs.get('best_mean_map5095',_qs.get('best_score',-1.0)))
-        print('Restored quality-gate state:',_qs)
+        _adaptive_bad_epochs=int(_qs.get('adaptive_bad_epochs',0))
+        _adaptive_recent_scores=[float(x) for x in _qs.get('adaptive_recent_scores',[])][-ADAPTIVE_SMOOTHING_WINDOW:]
+        _adaptive_best_smooth=float(_qs.get('adaptive_best_smooth',_quality_best_score))
+        print('Restored quality/adaptive-stop state:',_qs)
     except Exception as exc: print('Ignoring invalid quality-gate state:',repr(exc))
 _epoch_started_at=None
 
@@ -1498,7 +1509,7 @@ def on_batch_end(trainer):
     publish_recovery(trainer)
 
 def on_epoch_save(trainer):
-    global _quality_streak,_quality_best_score
+    global _quality_streak,_quality_best_score,_adaptive_bad_epochs,_adaptive_recent_scores,_adaptive_best_smooth
     publish_recovery(trainer,True)
     # This callback runs after the epoch checkpoint has been written.
     epoch=int(trainer.epoch)+1
@@ -1528,16 +1539,33 @@ def on_epoch_save(trainer):
         atomic_copy(checkpoint,QUALITY_BEST_PATH)
         atomic_copy(checkpoint,BEST_DRIVE)
     _quality_streak=_quality_streak+1 if gate_pass and epoch>=QUALITY_MIN_EPOCH else 0
+    _adaptive_recent_scores=(_adaptive_recent_scores+[score])[-ADAPTIVE_SMOOTHING_WINDOW:]
+    adaptive_smooth=sum(_adaptive_recent_scores)/len(_adaptive_recent_scores)
+    if adaptive_smooth >= _adaptive_best_smooth + ADAPTIVE_MIN_DELTA:
+        _adaptive_best_smooth=adaptive_smooth
+        _adaptive_bad_epochs=0
+    else:
+        _adaptive_bad_epochs+=1
     state={'epoch':epoch,'thresholds':QUALITY_THRESHOLDS,'min_epoch':QUALITY_MIN_EPOCH,
            'required_consecutive_passes':QUALITY_REQUIRED_STREAK,'consecutive_passes':_quality_streak,
            'passed_this_epoch':gate_pass,'source_metrics':gate_results,'best_mean_map5095':_quality_best_score,
+           'adaptive_stopping':{'min_epoch':ADAPTIVE_MIN_EPOCH,'patience':ADAPTIVE_PATIENCE,
+               'min_delta':ADAPTIVE_MIN_DELTA,'smoothing_window':ADAPTIVE_SMOOTHING_WINDOW,
+               'recent_scores':_adaptive_recent_scores,'smoothed_score':adaptive_smooth,
+               'best_smoothed_score':_adaptive_best_smooth,'epochs_without_improvement':_adaptive_bad_epochs},
+           'adaptive_recent_scores':_adaptive_recent_scores,'adaptive_best_smooth':_adaptive_best_smooth,
+           'adaptive_bad_epochs':_adaptive_bad_epochs,
            'updated_utc':datetime.now(timezone.utc).isoformat()}
     tmp=QUALITY_STATE_PATH.with_suffix('.json.uploading')
     tmp.write_text(json.dumps(state,indent=2)); os.replace(tmp,QUALITY_STATE_PATH)
     print('QUALITY_GATE',json.dumps(state,sort_keys=True))
     if _quality_streak>=QUALITY_REQUIRED_STREAK:
+        print('QUALITY_THRESHOLDS_MET: reporting only; adaptive stopping remains active.')
+    if epoch>=ADAPTIVE_MIN_EPOCH and _adaptive_bad_epochs>=ADAPTIVE_PATIENCE:
         atomic_copy(checkpoint,BEST_DRIVE)
-        print('QUALITY_TARGET_REACHED: stopping early at epoch',epoch,'of',EPOCHS)
+        print('ADAPTIVE_EARLY_STOP: plateau detected at epoch',epoch,'of',EPOCHS,
+              'best_smoothed_map5095',round(_adaptive_best_smooth,6),
+              'epochs_without_improvement',_adaptive_bad_epochs)
         trainer.stop=True
     save_compact_training_snapshot(trainer,epoch)
     for durable in (BEST_DRIVE,QUALITY_BEST_PATH,QUALITY_STATE_PATH,EPOCH_METRICS_PATH,COMPACT_RESULTS_PATH,TRAINING_STATE_PATH): sync_to_vds(durable)
@@ -1554,8 +1582,8 @@ def find_recovery_checkpoint():
                 meta=json.loads(z.read('manifest.json'))
                 if meta.get('resume_file')!='last.pt' or meta.get('resume_behavior')!='restart_interrupted_epoch':
                     raise RuntimeError('Unsupported recovery manifest contract')
-                if int(meta.get('total_epochs',-1)) != EPOCHS:
-                    raise RuntimeError('Recovery epoch target mismatch')
+                if int(meta.get('total_epochs',-1)) not in (5,EPOCHS):
+                    raise RuntimeError('Recovery epoch target mismatch; expected legacy 5 or current '+str(EPOCHS))
                 raw=z.read('last.pt')
                 details=validate_recovery_checkpoint_bytes(raw,archive.name)
                 seq=int(meta.get('sequence',0))
@@ -1777,7 +1805,7 @@ if DRONEGCS_MODE in ('resume_batch_check','resume_batch6_check','resume_batch6_m
         raise SystemExit(0)
     raise RuntimeError('Resume batch diagnostic ended without its expected stop marker; full resume is blocked.')
 train_result=model.train(data=str(DATA_YAML),imgsz=IMGSZ,epochs=EPOCHS,batch=ACTIVE_BATCH,workers=ACTIVE_WORKERS,
-    project=PROJECT,name=RUN_NAME,exist_ok=run_exists,patience=18,save=True,save_period=1,
+    project=PROJECT,name=RUN_NAME,exist_ok=run_exists,patience=0,save=True,save_period=1,
     cache=CACHE_MODE,plots=False,seed=SEED,amp=ACTIVE_AMP,device=DEVICE,trainer=DeviceAwareTrainer,val=False,
     resume=resume_arg)
 BEST=Path(PROJECT)/RUN_NAME/'weights'/'best.pt'
