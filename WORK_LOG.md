@@ -4469,3 +4469,9 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Required A10 markers: `A10_RESUME_STATE_RESTORE_PASS`, `A10_RESUME_FIRST_BATCH_OK`, `A10_RESUME_MULTI_BATCH_OK` with `completed_batches=500`, then `A10_RESUME_BATCH_CHECK_PASS` with `checkpoint_unchanged=true`, `recovery_archive_unchanged=true`, and `save_enabled=false`.
 - Launcher build marker: `2026-12-29-a10-v17-batch6-500-workers4-check`. Launcher commits: `318787cbbcd78a9fe2afe1481125b1bac0b82809` (initial mode) and `4482f170acecd90877e81ae6b77c64cd87205484` (mode-guard and resume-override correction).
 - Pending A10 `py_compile` and runtime execution. This is the final planned batch-6/DataLoader gate before deciding the production recovery batch. Do not start full training or alter the production batch until the result is reviewed. Sequence 30 remains protected; `main` and PR state unchanged; Fold 7 physical validation remains unverified.
+
+
+## 2026-12-29 — A10 batch-6 / 500-step diagnostic worker correction
+- Corrected the isolated 500-step recovery diagnostic from `workers=4` to `workers=6`, matching the previously measured A10 microbenchmark: batch 6 / workers 6 reached 31.51 images/s, while batch 6 / workers 8 reached 26.13 images/s. Batch 6 / workers 4 was not benchmarked, so it was not justified as the preferred setting.
+- Renamed the mode to `resume_batch6_500_workers6_check`; both the trainer resume overrides and `model.train()` arguments now pin six workers. The diagnostic remains batch 6, 500 completed batches, fraction 0.07, no validation, no checkpoint saving, production callbacks disabled, and SHA256 protection for the sequence-30 checkpoint and recovery archive.
+- Scope: `feature/colab-training-auto-recovery` only. Runtime/py_compile pending on A10; no training or device validation claimed.
