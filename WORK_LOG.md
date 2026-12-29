@@ -4489,3 +4489,13 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Completed exactly 500 training-batch callbacks; all 500 observed tensor batch sizes were 6. Final optimizer state count remained 366; scaler and EMA remained present.
 - Final `A10_RESUME_BATCH_CHECK_PASS`: local checkpoint unchanged, durable recovery archive unchanged, saving disabled, production callbacks disabled. Diagnostic elapsed approximately 84 seconds for the 500-step segment; this is not full-epoch/full-training evidence.
 - A10 syntax/runtime diagnostic PASS. Full five-epoch recovery training has not yet started; no model-quality or Fold 7 device result claimed.
+
+
+## 2026-12-29 — Simplify Test Lab and add same-video cadence comparison
+
+- Replaced the old stepwise adaptive cadence transition with a linear 2-second ramp from search cadence (T20/D10) to stable cadence (T15/D5). The interpolation is calculated independently for tracker and detector intervals from the continuous-track start time; camera capture and presentation remain independent.
+- Removed the old diagnostic fixed-cadence override API. The only fixed cadence left is the isolated A/B reference configuration: T15/D10, matching the strongest prior cadence-matrix candidate. That reference disables track-loss reacquisition bursts so it remains a genuine fixed-rate comparator; the adaptive pass retains normal reacquisition behavior.
+- Added a Test Lab video A/B flow. The selected URI is decoded twice from the beginning through the same MediaCodec → YUV_420_888 → Vulkan → HTP pipeline: first fixed T15/D10, then adaptive. The archive logs per-pass decoded/published frames, detector runs, track observations, inference/frame-age p50/p95, and pipeline processed/replaced/failed/dropped counts.
+- Removed the completed one-shot Test Lab checks and their runner/checkpoint UI: device identity check, read-only hardware qualification inventory, and GPU steady-state sampler. Removed their catalog and dedicated test-only implementations. Existing persistent session logs, telemetry JSONL, prior last_report content, and archive export paths remain; historical test evidence is not erased.
+- Source changes are on `feature/colab-training-auto-recovery` only. No `main` changes and no PR merge.
+- Validation status: source edits committed; Gradle compilation, unit-test execution, CI build, A/B runtime execution, and Fold 7 physical-device verification are pending. Do not mark the cadence comparison as measured until both passes complete on the same selected video and the exported per-pass summaries are reviewed.
