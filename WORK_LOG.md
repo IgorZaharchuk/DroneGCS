@@ -4329,3 +4329,12 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Launcher commit: `6c0bc03de9d37beb60f6923a124212fcb4753e60`.
 - Validation: exact Ultralytics 8.4.90 source inspection confirms the callback event is invoked after each completed batch and that `trainer.batch_i` is absent. GitHub source update completed. Python compilation and A10 runtime verification are pending; do not start full resume until the corrected `resume_batch_check` prints `A10_RESUME_BATCH_CHECK_PASS`.
 - The user's interrupted process is confirmed exited and A10 GPU memory is 0 MiB. The sequence-30 archive/checkpoint have not yet been re-hashed after the diagnostic. No changes to `main`, no PR merge, and no Fold 7 validation.
+
+
+### A10 one-batch recovery diagnostic — runtime PASS (2026-12-29)
+- User executed the corrected resume_batch_check on the Immers.cloud Tesla A10 using launcher build 2026-12-29-a10-v11-resume-batch-check.
+- Runtime markers observed: A10_RESUME_STATE_RESTORE_PASS, A10_RESUME_FIRST_BATCH_OK, and A10_RESUME_BATCH_CHECK_PASS.
+- The real sequence-30 checkpoint restored EMA, all 366 optimizer states, and AMP GradScaler state; the first completed batch reached on_train_batch_end.
+- Diagnostic exited immediately after that batch. It reported checkpoint_unchanged=true, recovery_archive_unchanged=true, save_enabled=false, and production_callbacks_disabled=true.
+- The run's diagnostic profile intentionally used workers=0, fraction=0.0001, save=False, and no validation. Its 1.43 GiB reported GPU memory and single-batch duration are not representative of full training throughput or normal GPU utilization.
+- Status: corrected one-batch resume diagnostic runtime passed on A10. Full resumed training, throughput tuning, model quality, export, CI, and Fold 7 physical-device validation remain unverified. Do not infer full-resume safety solely from this diagnostic.
