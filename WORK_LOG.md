@@ -4679,3 +4679,5 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Все четыре варианта используют адаптивное управление cadence; фиксированный T15/D10 вариант удалён. Сравниваются только GMC workgroup и early-exit.
 - Изменения находятся в feature/colab-training-auto-recovery. Android CI ещё не запущен для этого состояния; Gradle compilation, последовательность Activity и фактическое освобождение Surface пока не подтверждены на CI/устройстве. main не изменялся.
 
+
+- Android CI #1758 (52588077799) запущен временным push-trigger на commit c48bebf, который содержит реализацию Activity restart. Workflow сразу возвращён к workflow_dispatch only; временная отметка удалена. На момент записи build выполняется; CI result и физическая проверка Fold 7 ещё не подтверждены.
