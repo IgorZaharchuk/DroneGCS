@@ -1666,15 +1666,16 @@ if DRONEGCS_MODE=='performance_benchmark':
     print('A10_PERFORMANCE_BENCHMARK_PASS',json.dumps(report,sort_keys=True))
     raise SystemExit(0)
 
-# Seed the VDS before any smoke test or resumed training. The remote receiver
-# is rrsync -wo restricted; rsync publishes each file by temporary-file rename.
-initial_backup=[RECOVERY_ARCHIVE,RECOVERY_PREVIOUS,LAST_DRIVE,BEST_DRIVE,
-                QUALITY_STATE_PATH,QUALITY_BEST_PATH,EPOCH_METRICS_PATH,
-                COMPACT_RESULTS_PATH,TRAINING_STATE_PATH]
-for durable in initial_backup:
-    sync_to_vds(durable)
-print('VDS_INITIAL_RECOVERY_BACKUP_OK',RECOVERY_ARCHIVE,
-      'bytes',RECOVERY_ARCHIVE.stat().st_size)
+# Seed the VDS before smoke tests and real resumed training. Isolated
+# one-batch diagnostics are read-only and deliberately skip all remote writes.
+if DRONEGCS_MODE not in ('resume_batch_check','resume_batch6_check'):
+    initial_backup=[RECOVERY_ARCHIVE,RECOVERY_PREVIOUS,LAST_DRIVE,BEST_DRIVE,
+                    QUALITY_STATE_PATH,QUALITY_BEST_PATH,EPOCH_METRICS_PATH,
+                    COMPACT_RESULTS_PATH,TRAINING_STATE_PATH]
+    for durable in initial_backup:
+        sync_to_vds(durable)
+    print('VDS_INITIAL_RECOVERY_BACKUP_OK',RECOVERY_ARCHIVE,
+          'bytes',RECOVERY_ARCHIVE.stat().st_size)
 if not USE_CUDA:
     print('RECOVERY_CPU_PREFLIGHT_OK',checkpoint,
           'VDS recovery backups preserved; optimizer/model contract validated; no training started.')
