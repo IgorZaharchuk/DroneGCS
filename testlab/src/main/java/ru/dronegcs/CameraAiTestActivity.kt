@@ -79,6 +79,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         const val EXTRA_CADENCE_COMPARISON = "ru.dronegcs.extra.CADENCE_COMPARISON"
         const val MAX_VIDEO_VIEWING_DURATION_MS = VideoViewingSessionPolicy.MAX_DURATION_MS
         private const val STATE_VIDEO_VIEWING_STARTED_AT_MS = "video_viewing_started_at_elapsed_ms"
+        private const val STATE_VIDEO_VIEWING_PHASE = "video_viewing_phase"
     }
     private var selectedVideoUri: Uri? = null
     @Volatile private var fileSourceActive = false
@@ -87,6 +88,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private val videoViewingHandler = Handler(Looper.getMainLooper())
     private val videoViewingStopRequested = AtomicBoolean(false)
     @Volatile private var videoViewingStartedAtMs = 0L
+    @Volatile private var videoViewingPhase = "single_test"
     private var videoViewingTimeout: Runnable? = null
     private val fileSourceExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var cvCadence = AdaptiveCvCadenceController()
@@ -282,7 +284,10 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         AppFileLogger.log(this, "video_activity_orientation",
             "requested=${ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE}; policy=SENSOR_LANDSCAPE; sources=camerax,uvc,file")
         selectedVideoUri = intent.data
-        startVideoViewingLimit(savedInstanceState?.getLong(STATE_VIDEO_VIEWING_STARTED_AT_MS) ?: 0L)
+        startVideoViewingLimit(
+            savedInstanceState?.getLong(STATE_VIDEO_VIEWING_STARTED_AT_MS) ?: 0L,
+            savedInstanceState?.getString(STATE_VIDEO_VIEWING_PHASE) ?: "single_test",
+        )
         cadenceComparisonEnabled = intent.getBooleanExtra(EXTRA_CADENCE_COMPARISON, false) && selectedVideoUri != null
         val startWithUsb = intent.getBooleanExtra(UvcCaptureHostActivity.EXTRA_SOURCE_USB, false)
         AppFileLogger.beginTrackHistorySession(this)
@@ -1005,7 +1010,12 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         }
     }
 
-    private fun startVideoViewingLimit(restoredStartedAtMs: Long = 0L) {
+    private fun startVideoViewingLimit(
+        restoredStartedAtMs: Long = 0L,
+        phase: String = "single_test",
+    ) {
+        videoViewingTimeout?.let(videoViewingHandler::removeCallbacks)
+        videoViewingPhase = phase
         val now = SystemClock.elapsedRealtime()
         videoViewingStartedAtMs = restoredStartedAtMs.takeIf { it > 0L } ?: now
         val elapsed = (now - videoViewingStartedAtMs).coerceAtLeast(0L)
@@ -1014,11 +1024,18 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             stopVideoViewingSession("max_viewing_duration_reached_after_restore")
             return
         }
-        videoViewingTimeout = Runnable { stopVideoViewingSession("max_viewing_duration_reached") }.also {
-            videoViewingHandler.postDelayed(it, remaining)
-        }
+        videoViewingTimeout = Runnable {
+            stopVideoViewingSession("max_viewing_duration_reached")
+        }.also { videoViewingHandler.postDelayed(it, remaining) }
         AppFileLogger.log(this, "video_viewing_limit",
-            "started=true;max_duration_ms=$MAX_VIDEO_VIEWING_DURATION_MS;action=finish_activity_at_deadline")
+            "started=true;phase=$videoViewingPhase;max_duration_ms=$MAX_VIDEO_VIEWING_DURATION_MS;" +
+                "elapsed_ms=$elapsed;remaining_ms=$remaining;action=finish_activity_at_deadline")
+    }
+
+    /** Start a fresh independent 60-second budget for the next test or preview phase. */
+    private fun startNextVideoViewingPhase(phase: String) {
+        if (videoViewingStopRequested.get() || isFinishing || isDestroyed) return
+        startVideoViewingLimit(phase = phase)
     }
 
     private fun hasVideoViewingTimeRemaining(): Boolean =
@@ -1102,6 +1119,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
      */
     private fun prepareCadenceComparisonPass(uri: Uri) {
         val config = cadenceComparisonConfigs.getOrNull(cadenceComparisonPass) ?: return
+        startNextVideoViewingPhase("cadence_pass_${cadenceComparisonPass + 1}_of_${cadenceComparisonConfigs.size}")
         cameraExecutor.execute {
             val workgroupReady = VulkanYuvPreprocessor.setGmcLkWorkgroupSize(config.trackerWorkgroup)
             val earlyExitReady = VulkanYuvPreprocessor.setGmcLkEarlyExit(config.earlyExit)
@@ -1245,6 +1263,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     sourceStatusView.text = "All passes replayed the same selected video, decoder path and model. See cadence_comparison_pass_complete in the exported logs."
                     cadenceComparisonEnabled = false
                     videoPlaybackStarted.set(false)
+                    startNextVideoViewingPhase("post_comparison_preview")
                     restartVideoFilePlayback(uri, "cadence_comparison_complete")
                 }
             }
@@ -1685,6 +1704,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putLong(STATE_VIDEO_VIEWING_STARTED_AT_MS, videoViewingStartedAtMs)
+        outState.putString(STATE_VIDEO_VIEWING_PHASE, videoViewingPhase)
         super.onSaveInstanceState(outState)
     }
 
