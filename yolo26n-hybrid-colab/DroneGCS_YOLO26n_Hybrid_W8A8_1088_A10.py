@@ -447,7 +447,9 @@ def find_bdd_images(split):
 
 def load_bdd_records(split):
 
-    root=RAW/'bdd'; files=sorted(root.rglob('*.json'))    cache_dir=DRIVE_ROOT/'training_cache'; cache_dir.mkdir(parents=True,exist_ok=True)
+    root=RAW/'bdd'; files=sorted(root.rglob('*.json'))
+
+    cache_dir=DRIVE_ROOT/'training_cache'; cache_dir.mkdir(parents=True,exist_ok=True)
 
     cache_path=cache_dir/f'bdd_records_{split}.pkl'
 
@@ -895,8 +897,10 @@ def source_images(source,split):
     if not root.is_dir():
         print('SOURCE_IMAGE_DIR_MISSING',source,split,root)
         return []
-    # Prepared stages may preserve nested paths or uppercase JPEG suffixes.    # Search recursively and normalize suffix case instead of assuming flat *.jpg.
-    images=sorted(p for p in root.rglob('*') if p.is_file() and p.suffix.lower() in ('.jpg','.jpeg','.png'))    if not images:
+    # Prepared stages may preserve nested paths or uppercase JPEG suffixes.
+    # Search recursively and normalize suffix case instead of assuming flat *.jpg.
+    images=sorted(p for p in root.rglob('*') if p.is_file() and p.suffix.lower() in ('.jpg','.jpeg','.png'))
+    if not images:
         sample=[str(p.relative_to(root)) for p in list(root.rglob('*'))[:12]]
         print('SOURCE_IMAGE_SCAN_EMPTY',source,split,'root',root,'entries_sample',sample)
     return images
@@ -1345,7 +1349,8 @@ def archive_scan_caches():
         except Exception: pass
     tmp=archive.with_suffix('.zip.uploading')
     meta={'schema_version':1,'files':signature,'contains_images':False,'contains_graphics':False,'contains_video':False}
-    with zipfile.ZipFile(tmp,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=1) as z:        for p in files: z.write(p,'dataset_cache/'+p.relative_to(OUT).as_posix())
+    with zipfile.ZipFile(tmp,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=1) as z:
+        for p in files: z.write(p,'dataset_cache/'+p.relative_to(OUT).as_posix())
         z.writestr('manifest.json',json.dumps(meta,indent=2))
     with zipfile.ZipFile(tmp,'r') as z:
         bad=z.testzip()
@@ -1364,7 +1369,8 @@ def on_train_epoch_end(trainer):
     except Exception: samples=None
     speed=(samples/elapsed) if samples else None
     if USE_CUDA:
-        allocated=torch.cuda.max_memory_allocated()/1024**3        reserved=torch.cuda.max_memory_reserved()/1024**3
+        allocated=torch.cuda.max_memory_allocated()/1024**3
+        reserved=torch.cuda.max_memory_reserved()/1024**3
     else:
         allocated=reserved='n/a'
     print('EPOCH_PERF',int(trainer.epoch)+1,
