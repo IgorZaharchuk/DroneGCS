@@ -1281,11 +1281,39 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     }
 
 
+    private fun queueCadenceActivityRestart(
+        uri: Uri,
+        nextPass: Int,
+        summaries: List<String>,
+        previewOnly: Boolean,
+    ) {
+        if (isFinishing || isDestroyed) return
+        val next = Intent(this, CameraAiTestActivity::class.java).apply {
+            data = uri
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            putExtra(EXTRA_CADENCE_COMPARISON, !previewOnly)
+            putExtra(EXTRA_CADENCE_PREVIEW_ONLY, previewOnly)
+            putExtra(EXTRA_CADENCE_PASS_INDEX, nextPass)
+            putStringArrayListExtra(EXTRA_CADENCE_SUMMARIES, ArrayList(summaries))
+        }
+        pendingCadenceActivityIntent = next
+        AppFileLogger.log(this, "cadence_activity_transition",
+            "action=finish_then_launch_after_destroy;next_pass=${if (previewOnly) "preview" else nextPass + 1};" +
+                "preview_only=$previewOnly;summaries=${summaries.size};uri=${uri.lastPathSegment}")
+        videoViewingTimeout?.let(videoViewingHandler::removeCallbacks)
+        videoViewingTimeout = null
+        fileSourceActive = false
+        filePlaybackStopRequested.set(true)
+        videoPlaybackStarted.set(false)
+        finish()
+    }
+
     /** Start paced YUV decoding independently; AI joins the same router when HTP is ready. */
     private fun beginVideoPlayback(uri: Uri) {
         if (!fileSourceActive || !videoPlaybackStarted.compareAndSet(false, true)) return
-        if (cadenceComparisonEnabled) {
-            val phase = "cadence_pass_${cadenceComparisonPass + 1}_of_${cadenceComparisonConfigs.size}"
+        if (cadenceComparisonEnabled || cadencePreviewOnly) {
+            val phase = if (cadencePreviewOnly) "post_comparison_preview" else
+                "cadence_pass_${cadenceComparisonPass + 1}_of_${cadenceComparisonConfigs.size}"
             if (videoViewingPhase != phase || videoViewingStartedAtMs == 0L) {
                 startNextVideoViewingPhase(phase)
             } else if (!hasVideoViewingTimeRemaining()) {
@@ -1384,6 +1412,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                         "$sourceSummary; processed=${frameProcessor?.processedFrames ?: 0}; failed=${frameProcessor?.failedFrames ?: 0}")
                     if (cadenceComparisonEnabled && fileSourceActive) {
                         finishCadenceComparisonPass(uri, sourceSummary, playbackElapsedMs)
+                    } else if (fileSourceActive && cadencePreviewOnly) {
+                        stopVideoViewingSession("post_comparison_preview_eof")
                     } else if (fileSourceActive && !isFinishing && !isDestroyed) {
                         restartVideoFilePlayback(uri, "source_eof")
                     }
