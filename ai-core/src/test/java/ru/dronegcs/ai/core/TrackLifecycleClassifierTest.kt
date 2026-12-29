@@ -30,6 +30,30 @@ class TrackLifecycleClassifierTest {
     }
 
     @Test
+    fun outwardTrajectoryAtBoundaryIsClassifiedAsExitAfterMissingGrace() {
+        val classifier = TrackLifecycleClassifier()
+        classifier.update(
+            1_000_000_000L,
+            listOf(detection(8L, NormalizedBox(0.06f, 0.4f, 0.16f, 0.6f))),
+            1920,
+            1080,
+        )
+        val boundary = classifier.update(
+            1_100_000_000L,
+            listOf(detection(8L, NormalizedBox(0.006f, 0.4f, 0.106f, 0.6f))),
+            1920,
+            1080,
+        )
+        assertTrue(boundary.exitedTrackIds.isEmpty())
+
+        val grace = classifier.update(1_200_000_000L, emptyList(), 1920, 1080)
+        assertTrue(grace.effectiveTrackIdsByClass[0].orEmpty().contains(8L))
+        val exited = classifier.update(1_300_000_000L, emptyList(), 1920, 1080)
+        assertTrue(exited.exitedTrackIds.contains(8L))
+        assertTrue(exited.events.any { it.kind == "exited_fov" })
+    }
+
+    @Test
     fun oneMissingResultGetsGraceAndInteriorLossIsNotClassifiedAsExit() {
         val classifier = TrackLifecycleClassifier()
         classifier.update(1_000_000_000L, listOf(detection(9L, centerBox)), 1920, 1080)
