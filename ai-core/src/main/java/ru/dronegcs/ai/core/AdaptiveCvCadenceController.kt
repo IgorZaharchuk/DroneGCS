@@ -130,7 +130,7 @@ class AdaptiveCvCadenceController(
             return true
         }
         if (lastDetectionNs != Long.MIN_VALUE && timestampNs <= lastDetectionNs) {
-            lastDetectionNs = 0L
+            lastDetectionNs = Long.MIN_VALUE
             lastDetectorDecision = "timestamp_reset"
         }
         val progress = cadenceProgress(timestampNs)
@@ -190,7 +190,7 @@ class AdaptiveCvCadenceController(
             forceDetectorOnNextFrame = when {
                 allPreviousTracksExited -> false
                 previousIds.isNotEmpty() -> forceReacquisitionOnTrackLoss
-                else -> forceReacquisitionOnTrackLoss && !wasAlreadySearching && lastDetectionNs == 0L
+                else -> forceReacquisitionOnTrackLoss && !wasAlreadySearching && lastDetectionNs == Long.MIN_VALUE
             }
             lastTrackingResetReason = when {
                 allPreviousTracksExited -> "all_tracks_exited_fov_scan"
