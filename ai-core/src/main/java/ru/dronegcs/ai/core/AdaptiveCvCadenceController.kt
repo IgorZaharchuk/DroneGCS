@@ -31,6 +31,7 @@ class AdaptiveCvCadenceController(
     private var lastDetectorDecision = "initial_forced"
     private var lastTrackingResetReason = "initial"
     private var continuityMissStreak = 0
+    private var noTrackSearchMode = false
     private var lastUntrackedYoloCandidateClassCount = 0
 
     init {
@@ -99,6 +100,7 @@ class AdaptiveCvCadenceController(
         motionMagnitudePx: Float = 0f,
         detectorExecuted: Boolean = true,
         yoloCandidateClassIds: Set<Int> = emptySet(),
+        exitedTrackIds: Set<Long> = emptySet(),
     ) {
         if (motionMagnitudePx.isFinite() && motionMagnitudePx >= motionBoostThresholdPx) {
             boostUntilNs = maxOf(boostUntilNs, timestampNs + motionBoostHoldNs)
@@ -116,14 +118,28 @@ class AdaptiveCvCadenceController(
         } else 0
 
         if (activeTracks.isEmpty()) {
+            val wasAlreadySearching = noTrackSearchMode
+            val previousIds = lastTrackIdsByClass.values.flatten().toSet()
+            val allPreviousTracksExited = previousIds.isNotEmpty() &&
+                previousIds.all { it in exitedTrackIds }
             stableSinceNs = 0L
             lastTrackIdsByClass = emptyMap()
             stableTracking = false
             continuityMissStreak = 0
-            forceDetectorOnNextFrame = forceReacquisitionOnTrackLoss
-            lastTrackingResetReason = "no_active_tracks"
+            noTrackSearchMode = true
+            forceDetectorOnNextFrame = when {
+                allPreviousTracksExited -> false
+                previousIds.isNotEmpty() -> forceReacquisitionOnTrackLoss
+                else -> forceReacquisitionOnTrackLoss && !wasAlreadySearching
+            }
+            lastTrackingResetReason = when {
+                allPreviousTracksExited -> "all_tracks_exited_fov_scan"
+                previousIds.isNotEmpty() -> "tracks_lost_inside_fov"
+                else -> "searching_for_new_tracks"
+            }
             return
         }
+        noTrackSearchMode = false
         if (timestampNs < boostUntilNs) {
             stableSinceNs = 0L
             stableTracking = false
@@ -132,9 +148,12 @@ class AdaptiveCvCadenceController(
             return
         }
 
-        val hasPreviousTracks = lastTrackIdsByClass.isNotEmpty()
+        val previousTrackIdsByClass = lastTrackIdsByClass.mapValues { (_, ids) ->
+            ids - exitedTrackIds
+        }.filterValues { it.isNotEmpty() }
+        val hasPreviousTracks = previousTrackIdsByClass.isNotEmpty()
         val continuous = hasPreviousTracks &&
-            lastTrackIdsByClass.all { (classId, previousIds) ->
+            previousTrackIdsByClass.all { (classId, previousIds) ->
                 val currentIds = activeTracks[classId].orEmpty()
                 currentIds.isNotEmpty() && previousIds.intersect(currentIds).isNotEmpty()
             }
@@ -189,6 +208,7 @@ class AdaptiveCvCadenceController(
         lastDetectorDecision = "initial_forced"
         lastTrackingResetReason = "reset"
         continuityMissStreak = 0
+        noTrackSearchMode = false
         lastUntrackedYoloCandidateClassCount = 0
     }
 
