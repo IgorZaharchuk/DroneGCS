@@ -47,8 +47,12 @@ internal class TrackLifecycleClassifier(
         sourceHeight: Int,
         cameraMotionMagnitudePx: Float = 0f,
     ): Update {
-        if (timestampNs <= 0L || sourceWidth <= 0 || sourceHeight <= 0) {
-            return Update(emptyMap(), emptySet(), emptyList())
+        if (timestampNs <= 0L) return Update(emptyMap(), emptySet(), emptyList())
+        if (sourceWidth <= 0 || sourceHeight <= 0) {
+            val passthrough = detections.mapNotNull { detection ->
+                detection.trackId?.let { (detection.canonicalClassId ?: detection.classId) to it }
+            }.groupBy({ it.first }, { it.second }).mapValues { it.value.toSet() }
+            return Update(passthrough, emptySet(), emptyList())
         }
         if (lastTimestampNs > 0L && timestampNs <= lastTimestampNs) resetLocked()
         lastTimestampNs = timestampNs
