@@ -27,10 +27,10 @@ class AdaptiveCvCadenceController(
     private var lastSubmittedNs = Long.MIN_VALUE
     private var lastTrackerInputNs = Long.MIN_VALUE
     private var trackerCreditNs = 0L
-    private var lastDetectorInputNs = 0L
+    private var lastDetectorInputNs = Long.MIN_VALUE
     private var detectorCreditNs = 0L
     private val fixedRateMode = fixedTrackerIntervalNs != null && fixedDetectorIntervalNs != null
-    private var lastDetectionNs = 0L
+    private var lastDetectionNs = Long.MIN_VALUE
     private var stableSinceNs = 0L
     private var lastTrackIdsByClass: Map<Int, Set<Long>> = emptyMap()
     @Volatile private var stableTracking = false
@@ -75,8 +75,6 @@ class AdaptiveCvCadenceController(
                 return false
             }
             trackerCreditNs = accumulated % interval
-            if (trackerCreditNs < interval) return false
-            trackerCreditNs -= interval
             lastSubmittedNs = timestampNs
             return true
         }
@@ -92,15 +90,15 @@ class AdaptiveCvCadenceController(
 
     @Synchronized
     fun shouldRunDetector(timestampNs: Long): Boolean {
-        if (timestampNs <= 0L) {
+        if (timestampNs < 0L) {
             detectorRunCount++
-            lastDetectorDecision = "invalid_or_zero_timestamp_run"
+            lastDetectorDecision = "invalid_timestamp_run"
             return true
         }
-        if (lastDetectorInputNs != 0L && timestampNs <= lastDetectorInputNs) {
-            lastDetectorInputNs = 0L
+        if (lastDetectorInputNs != Long.MIN_VALUE && timestampNs <= lastDetectorInputNs) {
+            lastDetectorInputNs = Long.MIN_VALUE
             detectorCreditNs = 0L
-            lastDetectionNs = 0L
+            lastDetectionNs = Long.MIN_VALUE
             forceDetectorOnNextFrame = true
             lastDetectorDecision = "timestamp_reset"
         }
@@ -117,7 +115,7 @@ class AdaptiveCvCadenceController(
         }
         if (fixedRateMode) {
             val interval = fixedDetectorIntervalNs!!
-            val deltaNs = if (previousInputNs == 0L) 0L else timestampNs - previousInputNs
+            val deltaNs = if (previousInputNs == Long.MIN_VALUE) 0L else timestampNs - previousInputNs
             val accumulated = detectorCreditNs + deltaNs
             if (accumulated < interval) {
                 detectorCreditNs = accumulated
@@ -131,7 +129,7 @@ class AdaptiveCvCadenceController(
             lastDetectorDecision = "fixed_interval_elapsed"
             return true
         }
-        if (lastDetectionNs != 0L && timestampNs <= lastDetectionNs) {
+        if (lastDetectionNs != Long.MIN_VALUE && timestampNs <= lastDetectionNs) {
             lastDetectionNs = 0L
             lastDetectorDecision = "timestamp_reset"
         }
@@ -141,7 +139,7 @@ class AdaptiveCvCadenceController(
             stableDetectorIntervalNs,
             progress,
         )
-        if (lastDetectionNs != 0L && timestampNs - lastDetectionNs < interval) {
+        if (lastDetectionNs != Long.MIN_VALUE && timestampNs - lastDetectionNs < interval) {
             detectorSkipCount++
             lastDetectorDecision = if (progress >= 1f) "stable_interval_skip"
                 else if (progress > 0f) "ramp_interval_skip" else "search_interval_skip"
@@ -262,9 +260,9 @@ class AdaptiveCvCadenceController(
         lastSubmittedNs = Long.MIN_VALUE
         lastTrackerInputNs = Long.MIN_VALUE
         trackerCreditNs = 0L
-        lastDetectorInputNs = 0L
+        lastDetectorInputNs = Long.MIN_VALUE
         detectorCreditNs = 0L
-        lastDetectionNs = 0L
+        lastDetectionNs = Long.MIN_VALUE
         stableSinceNs = 0L
         stableTracking = false
         lastTrackIdsByClass = emptyMap()
