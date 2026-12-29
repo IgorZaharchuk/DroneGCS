@@ -65,29 +65,28 @@ internal class TrackLifecycleClassifier(
 
         current.forEach { (trackId, detection) ->
             val classId = detection.canonicalClassId ?: detection.classId
-            var state = tracks[trackId]
-            if (state == null) {
-                val center = center(detection.box)
+            val existingState = tracks[trackId]
+            if (existingState == null) {
+                val newCenter = center(detection.box)
                 val replacement = tracks.entries
                     .filter { (oldId, old) ->
                         oldId !in currentIds &&
                             old.classId == classId &&
                             timestampNs - old.timestampNs in 0L..500_000_000L &&
-                            distance(center, center(old.box)) <= 0.025f
+                            distance(newCenter, center(old.box)) <= 0.025f
                     }
-                    .minByOrNull { (_, old) -> distance(center, center(old.box)) }
+                    .minByOrNull { (_, old) -> distance(newCenter, center(old.box)) }
                 if (replacement != null) {
                     val oldId = replacement.key
-                    state = replacement.value
+                    val replacementState = replacement.value
                     tracks.remove(oldId)
-                    tracks[trackId] = state
+                    tracks[trackId] = replacementState
                     events += Event(
                         "track_id_reassigned", trackId, classId,
                         "previous_id=$oldId;nearby_box_match=true",
                     )
                 } else {
-                    state = TrackState(classId, detection.box, timestampNs)
-                    tracks[trackId] = state
+                    tracks[trackId] = TrackState(classId, detection.box, timestampNs)
                     events += Event("new_track_acquired", trackId, classId, "confirmed_tracker_id=true")
                     boundaryName(detection.box, sourceWidth, sourceHeight)?.let { edge ->
                         events += Event(
@@ -97,6 +96,7 @@ internal class TrackLifecycleClassifier(
                     }
                 }
             } else {
+                val state = existingState
                 val oldCenter = center(state.box)
                 val newCenter = center(detection.box)
                 val dx = newCenter.first - oldCenter.first
