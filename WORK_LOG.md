@@ -4412,3 +4412,13 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Launcher commit: `d34dc6f86b3ddc35609362938ef7b95a81d3cdae`.
 - A10 `py_compile` and rerun are pending. The failed v13 run did not reach its final hash-check marker, so unchanged recovery hashes were not verified by that run. It had `save=False`, and the assertion occurred after one in-memory training step; do not treat it as a checkpoint write. Reverify hashes on the next diagnostic pass.
 - No full recovery training started. Keep production recovery batch at 3 pending the corrected test. `main` and PR state unchanged.
+
+
+## 2026-12-29 — Ten-batch batch-6 recovery diagnostic
+
+- User-provided A10 v14 output passed: sequence-30 recovery restored all 366 optimizer states, GradScaler and EMA; the actual preprocessed first tensor batch was 6 images; the run completed its diagnostic stop; local checkpoint and durable recovery archive SHA256 guards both passed unchanged.
+- Added a separate `DRONEGCS_MODE=resume_batch6_multi_check` on `feature/colab-training-auto-recovery`. It resumes the same sequence-30 checkpoint and validates ten consecutive completed batches, asserting every preprocessed tensor batch has size 6 and rechecking optimizer state, GradScaler and EMA at the end.
+- The diagnostic subset is increased to `fraction=0.002` so the loader has enough samples for ten full batches. It uses `workers=0`, `save=False`, `save_period=0`, `val=False`, `plots=False`, isolated output directory `resume_diagnostics/sequence_30_batch6_multi_check`, and no production recovery callbacks or VDS uploads. It hashes the local checkpoint and `recovery_latest.zip` before/after, failing if either changes.
+- It emits `A10_RESUME_FIRST_BATCH_OK`, `A10_RESUME_MULTI_BATCH_OK` (ten batches and ten sizes of 6), and the final `A10_RESUME_BATCH_CHECK_PASS` with unchanged artifact guards.
+- Launcher build marker: `2026-12-29-a10-v15-batch6-ten-step-resume-check`. Launcher commit: `5a808f040d2208b45f1302f1c995a7317eb3c2b7`.
+- Pending: A10 `py_compile` and runtime execution. This is still a no-save diagnostic, not full training. Keep the actual recovery batch at 3 until the ten-batch result is reviewed; no changes to `main` or PR merge. Fold 7 physical-device validation remains unverified.
