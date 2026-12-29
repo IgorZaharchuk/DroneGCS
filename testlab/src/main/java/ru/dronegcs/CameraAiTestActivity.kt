@@ -981,6 +981,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 stableTrackerIntervalNs = 66_666_667L,
                 searchDetectorIntervalNs = 100_000_000L,
                 stableDetectorIntervalNs = 100_000_000L,
+                forceReacquisitionOnTrackLoss = false,
             )
         } else {
             AdaptiveCvCadenceController()
