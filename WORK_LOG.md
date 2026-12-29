@@ -4604,3 +4604,10 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Source commit: ff92f5ceb9553019643ea674941453ab6df9d890; probe script commit: 36c38629a978c8d7562fc4b89586110457eab40e.
 - Execution status: diagnostic has not yet been run on A10. Training remains stopped; no checkpoint was modified. Do not start the full adaptive resume until the probe identifies the exact group mismatch and the state-preserving restore path is validated.
 - main unchanged.
+
+
+## 2026-12-29 — A10 optimizer mismatch diagnosed and corrected in source
+- Read-only A10 probe confirmed the selected recovery checkpoint is epoch 2 with 366 optimizer states, AMP scaler and EMA present. Saved optimizer state has 3 AdamW-style groups (126/114/126); current `optimizer=auto` constructed MuSGD with 8 groups (including empty/split Muon groups), causing PyTorch's parameter-group mismatch.
+- Pinned `self.args.optimizer='AdamW'` after `super().check_resume()` and before trainer optimizer construction, matching the checkpoint's saved optimizer family and 3-group layout. No optimizer state was discarded; no checkpoint was modified; no training was started.
+- Commit: `4b7e3a8f161472bea0ca28dcc800ca67297db5b1`.
+- Status: source change committed; A10 pull, read-only optimizer probe confirmation (3 current groups), actual optimizer/scaler/EMA restore, and resumed training remain unverified. `main` unchanged.
