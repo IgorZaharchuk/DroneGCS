@@ -4350,3 +4350,12 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Pending: Python compilation and runtime on the A10. This benchmark has not yet been executed; no throughput conclusions or full-training parameter changes are authorized by this source-only update. Main remains unchanged; no PR merge.
 
 - Launcher build marker advanced to 2026-12-29-a10-v12-performance-benchmark in follow-up commit 75f2b928f80c3cedaf4760644a76ef38930a19fb; this is the exact launcher revision to pull for the benchmark.
+
+
+## 2026-12-29 — A10 benchmark output isolation correction
+
+- **Observed runtime discrepancy:** the completed four-profile benchmark used the requested batch/worker values, but Ultralytics checkpoint argument restoration overrode `epochs=1`, `project`, and `name`. Logs showed `epochs=5` and the normal recovery run directory rather than the isolated benchmark directory.
+- **Correction implemented on `feature/colab-training-auto-recovery`:** `DeviceAwareTrainer.check_resume()` now has a dedicated `performance_benchmark` branch that reapplies the explicit benchmark `project`, `name`, `epochs`, and `exist_ok` overrides after checkpoint argument restoration. Benchmark output is directed to `performance_benchmarks/b{batch}_w{workers}`; the regular recovery-resume path remains separate.
+- **Commit:** `60cd472b41a93adb1c7bae0e79360c56f21108df`.
+- **Verification status:** source edit committed; A10 rerun and isolated-directory verification are still pending. The prior benchmark throughput measurements remain valid as short-run comparative measurements for the batch/worker combinations, but that run did not satisfy output-directory isolation.
+- **Safety:** do not start full training or change the recovery batch size based on this correction. Preserve sequence-30 checkpoint and `recovery_latest.zip`; no changes to `main` or PR merge.
