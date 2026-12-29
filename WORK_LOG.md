@@ -4681,3 +4681,12 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 
 
 - Android CI #1758 (52588077799) запущен временным push-trigger на commit c48bebf, который содержит реализацию Activity restart. Workflow сразу возвращён к workflow_dispatch only; временная отметка удалена. На момент записи build выполняется; CI result и физическая проверка Fold 7 ещё не подтверждены.
+
+
+## 2026-12-29 — Training panel: HTTPS и управление Start/Stop
+- Расширен `scripts/training_dashboard.py`: панель слушает HTTPS, требует Basic Auth, показывает GPU/system/log status, добавлены POST endpoints Start/Stop.
+- Start запускает только фиксированный A10 launcher с `DRONEGCS_MODE=resume` и отказывается запускать второй экземпляр; установка панели сама обучение не стартует.
+- Stop отправляет SIGINT группе процесса и ждёт до 30 секунд; SIGKILL не применяется. Checkpoint при остановке зависит от фактического поведения trainer и требует проверки на A10.
+- `install_training_dashboard.sh` создаёт самоподписанный TLS-сертификат с SAN публичного IP, случайный пароль, сохраняет секреты локально с ограниченными правами. Порт 8765; firewall автоматически не меняется.
+- Нет Pause; нет произвольного shell endpoint. Документация обновлена.
+- Проверки: изменения записаны в feature branch. Установка, Python runtime, TLS/browser, firewall reachability, Start/Stop, сохранение checkpoint и optimizer resume на A10 ещё не проверены. Установка не должна запускать обучение. `main` не изменялся.
