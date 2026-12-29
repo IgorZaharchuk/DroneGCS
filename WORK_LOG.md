@@ -4645,3 +4645,5 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Последующее усиление лимита: дедлайн 60 секунд сохраняется при пересоздании Activity, а при его наступлении CameraX unbind и UVC capture stop вызываются до закрытия экрана. Commit: 938ce80.
 
 - Одноразовый CI #1755 проверяет итоговое состояние после сохранения deadline и остановки CameraX/UVC; trigger будет сразу восстановлен в manual-only.
+
+- CI: run #1754 (`ef9aeca`) запущен на промежуточном состоянии до persistence-hardening; run #1755 (`a11ec88`) создан для итогового состояния после commit `938ce80`. Временный push-trigger восстановлен к `workflow_dispatch` commit `9ef0fa6`. На момент записи #1755 ожидает очередь, #1754 выполняется. `main` не изменялся.
