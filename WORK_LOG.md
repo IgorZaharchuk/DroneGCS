@@ -4515,4 +4515,4 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 
 - Follow-up refinement: lifecycle classification now emits an explicit old-ID → new-ID mapping for nearby same-class tracker hand-offs; the cadence controller consumes it so an ID switch does not trigger a false reacquisition. If frame dimensions are unavailable, active track IDs pass through unchanged rather than being dropped.
 - Final source scan of the changed Kotlin files found no remaining references to the deleted test runner/catalog, old fixed-cadence override, or removed diagnostic classes. The deleted test implementation files are absent from the branch tree.
-- The latest branch head has no associated GitHub Actions push run. No local Gradle toolchain was available in this session; compile and unit-test status therefore remains pending, not passed.
+- The latest branch head has no associated GitHub Actions push run. A local checkout could not be established in this session; compile and unit-test status therefore remains pending, not passed.
