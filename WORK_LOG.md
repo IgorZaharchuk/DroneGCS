@@ -4262,3 +4262,29 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Validation status: GitHub source fetch and structural checks completed; **A10 runtime smoke test, checkpoint selection, resumed epoch, Drive upload, validation and export remain pending** because this session has no shell/SSH access to the Immers.cloud VM. Do not mark the A10 run as tested until server logs show `A10_RECOVERY_TRAINING_SMOKE_PASS`, `RECOVERY_RESUME_OK`, and `DRIVE_RECOVERY_OK`.
 
 - Final A10 launcher commit: `11ae85e91f7dba39ea5f82ddd688425e751b88cf`; branch head confirmed at this commit. Final recovery/metrics bundles are also mirrored back to the same Drive folder.
+
+
+## 2026-12-29 — A10 recovery backup moved from Google Drive OAuth to Swedish VDS
+
+### Implemented on `feature/colab-training-auto-recovery`
+- Removed the A10 launcher's hard dependency on the unusable Google Drive OAuth/rclone remote. Prepared datasets and indexes are consumed from the existing A10 persistent-volume mirror.
+- Added a restricted SSH/rsync backup target for `hiplet-156991` (`185.153.181.90`), using the existing A10 key `~/.ssh/dronegcs_backup`. The VDS key is restricted by `rrsync -wo` to `/home/zip/dronegcs-backups`; no shell or port forwarding is granted.
+- Backup filenames are flattened/namespaced to avoid requiring remote directory creation. Transfers use rsync checksums and its temporary-file/rename publication behavior.
+- Added an early backup-channel probe and initial seeding of the current recovery ZIP/state before the smoke test or real resume. Periodic recovery, best weights, quality state and compact metrics now sync to the VDS on the existing 120-second cadence.
+- Added import of the already downloaded `recovery_inspection/recovery_latest.zip` into the launcher's canonical local checkpoint path when it is not already present. The checkpoint itself is not modified by this copy.
+- Updated the A10 notebook instructions and verification markers to describe the local prepared-data path and Swedish VDS backup instead of rclone/Google Drive.
+
+### Verified evidence
+- The user manually transferred a 34-byte test file from A10 to the VDS using the dedicated SSH key and `rsync`.
+- SHA256 matched on both machines: `a4d06f9f269e92127d0a5419e90272153e38cbc77f5aed648ac9ad26f43fe0d2`.
+- The VDS confirmed the file landed under `/home/zip/dronegcs-backups/`.
+- The user confirmed all four prepared VisDrone/BDD stage ZIPs and `training_indexes_v2.zip` were downloaded to A10 and passed ZIP CRC validation.
+
+### Commits and validation status
+- Launcher: `c7236d912f11157d34d87f5dd96725a475e0a958`.
+- A10 notebook: `13593c3d24efe565921301263fa5de78bf2a410b`.
+- This WORK_LOG update is being committed separately after those source updates.
+- Implemented: GitHub source updated on the feature branch; `main` unchanged and no PR merged.
+- Static source checks: rclone references and old `sync_to_drive` calls removed from the launcher; VDS channel probe, initial recovery seed and periodic rsync callbacks are present.
+- Not yet verified: launcher Python compilation/runtime on A10, actual rsync upload from the launcher, recovery sequence selection after import, smoke test, resumed training epoch, model quality, CI, or export. Do not claim training has started or passed.
+- The VDS key is write-only. This is sufficient for off-machine backup publication; automated restoration to a newly provisioned A10 would require a separately authorized read-only key. Existing A10 persistent-volume recovery remains local.
