@@ -4511,3 +4511,8 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Added regression tests for all four edges, interior occlusion/loss, nearby ID reassignment, camera-motion suppression, boundary acquisition, smooth T/D ramp, and no repeated forced detector run after FOV exit.
 - The focused A/B test remains fixed T15/D10 versus adaptive on the same selected video replayed from the beginning. Per-pass output includes measured tracker/detector Hz, p50/p95 inference and frame-age latency, track observations, and pipeline counters; the combined result is appended to the prior Test Lab report rather than replacing it.
 - Validation status remains source-only: Gradle compilation, unit-test execution, CI build, same-video A/B runtime, and physical Fold 7 verification have not yet been run. `main` remains unchanged; no PR was merged.
+
+
+- Follow-up refinement: lifecycle classification now emits an explicit old-ID → new-ID mapping for nearby same-class tracker hand-offs; the cadence controller consumes it so an ID switch does not trigger a false reacquisition. If frame dimensions are unavailable, active track IDs pass through unchanged rather than being dropped.
+- Final source scan of the changed Kotlin files found no remaining references to the deleted test runner/catalog, old fixed-cadence override, or removed diagnostic classes. The deleted test implementation files are absent from the branch tree.
+- The latest branch head has no associated GitHub Actions push run. No local Gradle toolchain was available in this session; compile and unit-test status therefore remains pending, not passed.
