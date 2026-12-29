@@ -4516,3 +4516,18 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Follow-up refinement: lifecycle classification now emits an explicit old-ID → new-ID mapping for nearby same-class tracker hand-offs; the cadence controller consumes it so an ID switch does not trigger a false reacquisition. If frame dimensions are unavailable, active track IDs pass through unchanged rather than being dropped.
 - Final source scan of the changed Kotlin files found no remaining references to the deleted test runner/catalog, old fixed-cadence override, or removed diagnostic classes. The deleted test implementation files are absent from the branch tree.
 - The latest branch head has no associated GitHub Actions push run. A local checkout could not be established in this session; compile and unit-test status therefore remains pending, not passed.
+
+
+## 2026-12-29 — Extend same-video comparison with adaptive GMC 32/128 early-exit
+
+- Expanded the replay test from two to four passes, always replaying the same selected video from the beginning through the same MediaCodec → Vulkan → HTP pipeline:
+  1. Fixed T15/D10 reference with GMC LK 128 and full iterations.
+  2. Adaptive T20→15 / D10→5 with GMC LK 128 and full iterations.
+  3. Adaptive cadence with GMC LK 32 and convergence early-exit enabled.
+  4. Adaptive cadence with GMC LK 128 and convergence early-exit enabled.
+- The requested GMC comparison is isolated: passes 3 and 4 differ only in LK workgroup variant (32 vs 128); both use early-exit and the same adaptive T/D controller.
+- GMC workgroup and early-exit settings are applied between closed pipeline passes on the camera executor, after the presentation Surface has initialized the Vulkan runtime and before the next AI pipeline is created. The test records whether both native settings were accepted and the native GMC status; a rejected setting aborts the comparison rather than silently testing the wrong variant.
+- Added per-pass counters for YOLO candidates, unique track IDs, tracks with 3+ observations, median observations per ID, median/p95 track lifetime, FOV exits, interior losses, reacquisitions, inference latency, frame age, and pipeline processed/replaced/failed/dropped counts.
+- Results are appended to the existing Test Lab report and exported session logs; the old report is preserved.
+- Validation is still pending: no Gradle compilation, unit-test execution, CI build, actual four-pass video replay, or physical Fold 7 test has been completed for this change.
+- All changes remain on `feature/colab-training-auto-recovery`; `main` is unchanged and no PR was merged.
