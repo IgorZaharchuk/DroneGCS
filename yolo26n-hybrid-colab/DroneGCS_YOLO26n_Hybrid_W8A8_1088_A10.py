@@ -448,7 +448,6 @@ def find_bdd_images(split):
 def load_bdd_records(split):
 
     root=RAW/'bdd'; files=sorted(root.rglob('*.json'))
-
     cache_dir=DRIVE_ROOT/'training_cache'; cache_dir.mkdir(parents=True,exist_ok=True)
 
     cache_path=cache_dir/f'bdd_records_{split}.pkl'
@@ -897,8 +896,7 @@ def source_images(source,split):
     if not root.is_dir():
         print('SOURCE_IMAGE_DIR_MISSING',source,split,root)
         return []
-    # Prepared stages may preserve nested paths or uppercase JPEG suffixes.
-    # Search recursively and normalize suffix case instead of assuming flat *.jpg.
+    # Prepared stages may preserve nested paths or uppercase JPEG suffixes.    # Search recursively and normalize suffix case instead of assuming flat *.jpg.
     images=sorted(p for p in root.rglob('*') if p.is_file() and p.suffix.lower() in ('.jpg','.jpeg','.png'))
     if not images:
         sample=[str(p.relative_to(root)) for p in list(root.rglob('*'))[:12]]
@@ -1096,18 +1094,22 @@ class DeviceAwareTrainer(DetectionTrainer):
         # BaseTrainer.__init__ mkdir('/content/.../weights') on this A10 VM.
         # Pin all three output-path fields here, before BaseTrainer computes
         # self.save_dir and self.wdir. Keep the checkpoint tensors/state intact.
-        resume_run_dir=Path(PROJECT)/RUN_NAME
-        self.args.project=str(PROJECT)
-        self.args.name=RUN_NAME
+        if os.environ.get('DRONEGCS_MODE','').strip().lower() == 'resume_batch_check':
+            resume_run_dir=WORK/'resume_diagnostics'/'sequence_30_batch_check'
+            self.args.exist_ok=False
+        else:
+            resume_run_dir=Path(PROJECT)/RUN_NAME
+            self.args.exist_ok=True
+        self.args.project=str(resume_run_dir.parent)
+        self.args.name=resume_run_dir.name
         self.args.save_dir=str(resume_run_dir)
-        self.args.exist_ok=True
         print('RESUME_OUTPUT_PATH_OVERRIDE',json.dumps({
             'project':self.args.project,
             'name':self.args.name,
             'save_dir':self.args.save_dir
         },sort_keys=True))
         self.args.val=False  # Source-specific quality gate owns validation on resume too.
-        self.args.epochs=EPOCHS
+        self.args.epochs=1 if os.environ.get('DRONEGCS_MODE','').strip().lower() == 'resume_batch_check' else EPOCHS
         # The checkpoint's old Colab dataset path is expected to be gone on A10. BaseTrainer.check_resume substitutes the current
         # DATA_YAML from overrides when that old path is missing.
         if str(overrides.get('device','')).lower() == 'cpu':
@@ -1125,6 +1127,21 @@ class DeviceAwareTrainer(DetectionTrainer):
             if ckpt.get('best_fitness') is None:
                 ckpt['best_fitness'] = 0.0
             self._load_checkpoint_state(ckpt)  # restores optimizer, scaler, EMA and best fitness
+            if os.environ.get('DRONEGCS_MODE','').strip().lower() == 'resume_batch_check':
+                expected_states=len(ckpt['optimizer'].get('state',{}))
+                restored_states=len(self.optimizer.state)
+                if restored_states != expected_states:
+                    raise RuntimeError(f'Optimizer restore mismatch: expected {expected_states} states, got {restored_states}')
+                scaler_state=self.scaler.state_dict() if getattr(self,'scaler',None) is not None else {}
+                if self.args.amp and not scaler_state:
+                    raise RuntimeError('AMP GradScaler state was not restored.')
+                if getattr(self,'ema',None) is None or getattr(self.ema,'ema',None) is None:
+                    raise RuntimeError('EMA model was not restored.')
+                print('A10_RESUME_STATE_RESTORE_PASS',json.dumps({
+                    'optimizer_states_expected':expected_states,
+                    'optimizer_states_restored':restored_states,
+                    'scaler_state_keys':sorted(scaler_state.keys()),
+                    'ema_present':True},sort_keys=True))
             # YOLO26 is end-to-end: reinitialize its criterion update counter at
             # the replayed epoch boundary, matching Ultralytics' normal resume path.
             if getattr(self.model, 'end2end', False):
@@ -1132,7 +1149,10 @@ class DeviceAwareTrainer(DetectionTrainer):
                 self.model.criterion.updates = -1
                 self.model.criterion.update()
             self.start_epoch = 0
-            print('RECOVERY_RESUME_OK: restoring optimizer/AMP/EMA state and replaying interrupted epoch 1 from its beginning.')
+            if os.environ.get('DRONEGCS_MODE','').strip().lower() != 'resume_batch_check':
+                print('RECOVERY_RESUME_OK: restoring optimizer/AMP/EMA state and replaying interrupted epoch 1 from its beginning.')
+            else:
+                print('RECOVERY_RESUME_BATCH_CHECK_READY: restored state; diagnostic will stop after first batch.')
             return
         super().resume_training(ckpt)
 
@@ -1347,8 +1367,7 @@ def on_train_epoch_end(trainer):
     except Exception: samples=None
     speed=(samples/elapsed) if samples else None
     if USE_CUDA:
-        allocated=torch.cuda.max_memory_allocated()/1024**3
-        reserved=torch.cuda.max_memory_reserved()/1024**3
+        allocated=torch.cuda.max_memory_allocated()/1024**3        reserved=torch.cuda.max_memory_reserved()/1024**3
     else:
         allocated=reserved='n/a'
     print('EPOCH_PERF',int(trainer.epoch)+1,
@@ -1496,8 +1515,8 @@ if checkpoint is None:
 # It calls the real DeviceAwareTrainer.check_resume() against the selected recovery
 # checkpoint, then exits before VDS seeding, CUDA checks, model construction or fit.
 DRONEGCS_MODE=os.environ.get('DRONEGCS_MODE','preflight').strip().lower()
-if DRONEGCS_MODE not in ('preflight','resume','resume_path_check'):
-    raise RuntimeError('DRONEGCS_MODE must be preflight, resume_path_check or resume.')
+if DRONEGCS_MODE not in ('preflight','resume','resume_path_check','resume_batch_check'):
+    raise RuntimeError('DRONEGCS_MODE must be preflight, resume_path_check, resume_batch_check or resume.')
 if DRONEGCS_MODE=='resume_path_check':
     from types import SimpleNamespace
     probe=DeviceAwareTrainer.__new__(DeviceAwareTrainer)
@@ -1555,14 +1574,58 @@ else:
     run_exists=False
     print('TRAIN_MODE=FRESH_INITIALIZATION model=',MODEL_INIT)
 
-model.add_callback('on_train_batch_end',on_batch_end)
-model.add_callback('on_model_save',on_epoch_save)
-model.add_callback('on_train_epoch_start',on_train_epoch_start)
-model.add_callback('on_train_epoch_end',on_train_epoch_end)
+if DRONEGCS_MODE == 'resume_batch_check':
+    class _ResumeBatchCheckStop(BaseException):
+        pass
+    batch_check_result={'seen':False}
+    def stop_after_first_batch(trainer):
+        if int(getattr(trainer,'batch_i',-1)) != 0:
+            return
+        optimizer_states=len(trainer.optimizer.state)
+        scaler_state=trainer.scaler.state_dict() if getattr(trainer,'scaler',None) is not None else {}
+        ema_present=getattr(getattr(trainer,'ema',None),'ema',None) is not None
+        if optimizer_states < 1 or (ACTIVE_AMP and not scaler_state) or not ema_present:
+            raise RuntimeError('First-batch state verification failed: '+str({
+                'optimizer_states':optimizer_states,
+                'scaler_state_keys':sorted(scaler_state.keys()),
+                'ema_present':ema_present}))
+        batch_check_result.update({'seen':True,'batch_index':int(trainer.batch_i),
+            'optimizer_states':optimizer_states,'scaler_state_keys':sorted(scaler_state.keys()),
+            'ema_present':ema_present})
+        print('A10_RESUME_FIRST_BATCH_OK',json.dumps(batch_check_result,sort_keys=True))
+        raise _ResumeBatchCheckStop()
+    model.add_callback('on_train_batch_end',stop_after_first_batch)
+else:
+    model.add_callback('on_train_batch_end',on_batch_end)
+    model.add_callback('on_model_save',on_epoch_save)
+    model.add_callback('on_train_epoch_start',on_train_epoch_start)
+    model.add_callback('on_train_epoch_end',on_train_epoch_end)
 # Last-moment assertion: even recovery must use the freshly validated current dataset.
 assert str(TRAIN_TXT)==str(checked_data['train']) and DATA_YAML.is_file()
 print('TRAIN_CALL_GUARD_OK data=',str(DATA_YAML),'train=',str(TRAIN_TXT),'images=',len(manifest),'classes=',CLASSES,
       'resume=',resume_arg if resume_arg else False)
+if DRONEGCS_MODE == 'resume_batch_check':
+    checkpoint_sha=hashlib.sha256(Path(checkpoint).read_bytes()).hexdigest()
+    archive_sha=hashlib.sha256(RECOVERY_ARCHIVE.read_bytes()).hexdigest()
+    try:
+        model.train(data=str(DATA_YAML),imgsz=IMGSZ,epochs=1,batch=ACTIVE_BATCH,workers=0,
+            project=str(WORK/'resume_diagnostics'),name='sequence_30_batch_check',exist_ok=False,
+            fraction=0.0001,patience=1,save=False,save_period=0,
+            cache=False,plots=False,seed=SEED,amp=ACTIVE_AMP,device=DEVICE,
+            trainer=DeviceAwareTrainer,val=False,resume=resume_arg)
+    except _ResumeBatchCheckStop:
+        if not batch_check_result.get('seen'):
+            raise RuntimeError('Resume diagnostic stop occurred before a verified batch.')
+        if hashlib.sha256(Path(checkpoint).read_bytes()).hexdigest()!=checkpoint_sha:
+            raise RuntimeError('Local sequence 30 checkpoint changed during diagnostic.')
+        if hashlib.sha256(RECOVERY_ARCHIVE.read_bytes()).hexdigest()!=archive_sha:
+            raise RuntimeError('Durable recovery archive changed during diagnostic.')
+        print('A10_RESUME_BATCH_CHECK_PASS',json.dumps({
+            'checkpoint':str(checkpoint),'first_batch':batch_check_result,
+            'checkpoint_unchanged':True,'recovery_archive_unchanged':True,
+            'production_callbacks_disabled':True,'save_enabled':False},sort_keys=True))
+        raise SystemExit(0)
+    raise RuntimeError('Resume batch diagnostic ended without the one-batch stop marker; full resume is blocked.')
 train_result=model.train(data=str(DATA_YAML),imgsz=IMGSZ,epochs=EPOCHS,batch=ACTIVE_BATCH,workers=ACTIVE_WORKERS,
     project=PROJECT,name=RUN_NAME,exist_ok=run_exists,patience=18,save=True,save_period=1,
     cache=CACHE_MODE,plots=False,seed=SEED,amp=ACTIVE_AMP,device=DEVICE,trainer=DeviceAwareTrainer,val=False,
