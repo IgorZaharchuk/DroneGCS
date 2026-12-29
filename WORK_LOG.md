@@ -4458,3 +4458,14 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - The failed attempt did not reach any training batch and did not report checkpoint/archive hash checks; it is not a diagnostic pass. It used the read-only path and skipped VDS preflight; no training was started.
 - Next: pull the feature branch, rerun `py_compile`, then rerun the same `resume_batch6_100_check` command. Require the complete 100-batch marker and unchanged local/archive SHA256 guards.
 - Production recovery batch remains 3. No changes to `main`, no PR merge, Fold 7 physical validation remains unverified.
+
+
+## 2026-12-29 — 500-step batch-6 / four-worker recovery diagnostic
+
+- Added isolated `DRONEGCS_MODE=resume_batch6_500_workers4_check` on `feature/colab-training-auto-recovery`.
+- The mode resumes the sequence-30 checkpoint through Ultralytics' real resume path and executes exactly 500 consecutive optimizer steps with batch size 6 and DataLoader workers=4. It uses a 7% subset of the balanced 47,492-image manifest (enough for more than 500 full batches), 1088px input, AMP, and the same prepared VisDrone + BDD100K data.
+- The diagnostic-only overrides are enforced after checkpoint argument restoration: batch=6, workers=4, fraction=0.07, epochs=1, `save=False`, `save_period=0`, `val=False`, `plots=False`, and isolated output under `resume_diagnostics/sequence_30_batch6_500_workers4_check`.
+- The mode skips VDS probe/initial backup writes and production recovery/quality callbacks. It hashes the local sequence-30 checkpoint and durable `recovery_latest.zip` before/after, and must finish with both unchanged. It asserts every preprocessed tensor batch has exactly six images and verifies optimizer state, GradScaler and EMA at the end.
+- Required A10 markers: `A10_RESUME_STATE_RESTORE_PASS`, `A10_RESUME_FIRST_BATCH_OK`, `A10_RESUME_MULTI_BATCH_OK` with `completed_batches=500`, then `A10_RESUME_BATCH_CHECK_PASS` with `checkpoint_unchanged=true`, `recovery_archive_unchanged=true`, and `save_enabled=false`.
+- Launcher build marker: `2026-12-29-a10-v17-batch6-500-workers4-check` (set in the next source update if not already present). Launcher commits: `318787cbbcd78a9fe2afe1481125b1bac0b82809` (initial mode) and `4482f170acecd90877e81ae6b77c64cd87205484` (mode-guard and resume-override correction).
+- Pending A10 `py_compile` and runtime execution. This is the final planned batch-6/DataLoader gate before deciding the production recovery batch. Do not start full training or alter the production batch until the result is reviewed. Sequence 30 remains protected; `main` and PR state unchanged; Fold 7 physical validation remains unverified.
