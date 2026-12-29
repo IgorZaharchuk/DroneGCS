@@ -4678,3 +4678,5 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Каждый из четырёх проходов получает отдельную Activity и отдельный лимит 60 секунд; после 4/4 запускается отдельная preview-only Activity на 60 секунд без повторной инициализации AI pipeline.
 - Все четыре варианта используют адаптивное управление cadence; фиксированный T15/D10 вариант удалён. Сравниваются только GMC workgroup и early-exit.
 - Изменения находятся в feature/colab-training-auto-recovery. Android CI ещё не запущен для этого состояния; Gradle compilation, последовательность Activity и фактическое освобождение Surface пока не подтверждены на CI/устройстве. main не изменялся.
+
+- Temporary Android CI push-trigger marker: verify the Activity-restart implementation; remove this marker after run creation.
