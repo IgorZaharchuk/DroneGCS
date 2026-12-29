@@ -4338,3 +4338,13 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Diagnostic exited immediately after that batch. It reported checkpoint_unchanged=true, recovery_archive_unchanged=true, save_enabled=false, and production_callbacks_disabled=true.
 - The run's diagnostic profile intentionally used workers=0, fraction=0.0001, save=False, and no validation. Its 1.43 GiB reported GPU memory and single-batch duration are not representative of full training throughput or normal GPU utilization.
 - Status: corrected one-batch resume diagnostic runtime passed on A10. Full resumed training, throughput tuning, model quality, export, CI, and Fold 7 physical-device validation remain unverified. Do not infer full-resume safety solely from this diagnostic.
+
+
+### A10 isolated throughput benchmark mode — implemented (2026-12-29)
+- Added DRONEGCS_MODE=performance_benchmark to the A10 launcher on feature/colab-training-auto-recovery.
+- The benchmark tests four profiles: batch/workers 3/4, 4/6, 6/6, and 6/8. Each profile reloads the selected sequence-30 model weights into a fresh in-memory YOLO instance, creates a fresh optimizer, excludes four warm-up batches, and measures the next 20 completed batches at 1088 resolution with AMP.
+- The diagnostic stops after batch 24 via a BaseException sentinel. It does not resume optimizer state, run validation, register production recovery callbacks, save model/checkpoint files, or seed/update the VDS backup. It verifies SHA256 of the local recovery checkpoint and recovery_latest.zip before and after all profiles.
+- Reported metrics include images/sec, elapsed measurement time, peak allocated/reserved VRAM, and average process CPU cores consumed including DataLoader worker CPU time. GPU utilization should be observed separately with nvidia-smi dmon during the run.
+- Launcher commit: 7f043eb59873ab2e49d7ca008978fcaa85167b2d.
+- Static GitHub re-fetch confirms all four configurations, 4+20 batch stop, weights-only load (resume=False), save=False, and before/after checkpoint/archive hash guards are present.
+- Pending: Python compilation and runtime on the A10. This benchmark has not yet been executed; no throughput conclusions or full-training parameter changes are authorized by this source-only update. Main remains unchanged; no PR merge.
