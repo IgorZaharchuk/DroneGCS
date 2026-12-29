@@ -1,8 +1,8 @@
 package ru.dronegcs
 
 /**
- * Monotonic-clock policy for the temporary Test Lab video viewing Activity.
- * A session is allowed for strictly less than one minute.
+ * Monotonic-clock policy for one Test Lab video test/preview phase.
+ * Each phase gets an independent budget of strictly less than one minute.
  */
 internal object VideoViewingSessionPolicy {
     const val MAX_DURATION_MS = 60_000L
