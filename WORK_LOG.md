@@ -4435,3 +4435,16 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Final `A10_RESUME_BATCH_CHECK_PASS`: `checkpoint_unchanged=true`, `recovery_archive_unchanged=true`, `save_enabled=false`, `production_callbacks_disabled=true`.
 - This establishes a successful ten-step batch-6 recovery-state diagnostic on the A10, not a full epoch or full training run. The checkpoint epoch remains -1 with interrupted epoch 1 replayed from its beginning; this is not exact mid-epoch continuation.
 - Recommended next gate: a short no-save stability run at batch 6 over a substantially larger sample (e.g. 100 consecutive batches), then review loss/throughput/VRAM and recovery behavior before authorizing the full resumed training. Do not silently change the production recovery batch or start full training. No changes to `main`; PR remains untouched; Fold 7 physical validation remains unverified.
+
+
+
+## 2026-12-29 — 100-step batch-6 recovery stability diagnostic added
+
+- Added isolated `DRONEGCS_MODE=resume_batch6_100_check` to the A10 launcher on `feature/colab-training-auto-recovery`.
+- The mode resumes the sequence-30 recovery checkpoint through the real Ultralytics recovery path, verifies optimizer/GradScaler/EMA restoration, and executes exactly 100 consecutive optimizer steps with every incoming preprocessed image tensor asserted to contain six images.
+- Uses `fraction=0.02` (about 950 of the 47,492 balanced training images, sufficient for 100 full batches), `workers=0`, `save=False`, `save_period=0`, `val=False`, `plots=False`, and isolated output `resume_diagnostics/sequence_30_batch6_100_check`.
+- Diagnostic mode skips the VDS preflight probe, initial VDS artifact seeding, and all production recovery/quality callbacks. It hashes the local checkpoint and durable `recovery_latest.zip` before and after the run and fails if either changes. It does not change the production `BATCH=3` setting or start full training.
+- Expected runtime markers: `A10_RESUME_STATE_RESTORE_PASS`, `A10_RESUME_FIRST_BATCH_OK`, `A10_RESUME_MULTI_BATCH_OK` with `completed_batches=100` and 100 batch sizes of 6, then `A10_RESUME_BATCH_CHECK_PASS` with both artifact hashes unchanged.
+- Launcher build marker: `2026-12-29-a10-v16-batch6-100-step-resume-check`. Launcher commit: `0640f482aaadd21633fc98a503ace95918d966ed`.
+- Pending A10 `py_compile` and runtime execution. This is a stability diagnostic, not full training or a definitive production-throughput test; workers are intentionally set to zero to isolate recovery-state stability. Review loss/throughput/VRAM and the final integrity marker before deciding whether to authorize the real recovery batch change from 3 to 6.
+- `main` unchanged; no PR merged; Fold 7 physical-device validation remains unverified.
