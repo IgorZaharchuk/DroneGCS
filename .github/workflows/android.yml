@@ -2,6 +2,9 @@ name: Android CI
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - feature/colab-training-auto-recovery
 permissions:
   contents: read
 
@@ -11,6 +14,7 @@ concurrency:
 
 jobs:
   build:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, '[one-shot-build]')
     name: Build Production and Test Lab release APKs
     runs-on: ubuntu-latest
     steps:
