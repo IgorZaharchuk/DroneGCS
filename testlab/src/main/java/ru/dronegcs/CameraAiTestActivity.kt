@@ -105,6 +105,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private var cadenceComparisonExitedEvents = 0L
     private var cadenceComparisonLostEvents = 0L
     private var cadenceComparisonReacquiredEvents = 0L
+    private var cadenceComparisonNewTrackEvents = 0L
+    private var cadenceComparisonEnteredFovEvents = 0L
     private data class TrackLifetime(
         val firstSeenNs: Long,
         var lastSeenNs: Long,
@@ -807,7 +809,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 if (cadenceComparisonEnabled) synchronized(cadenceComparisonMetricsLock) {
                     cadenceComparisonResults++
                     if (result.detectorExecuted) cadenceComparisonDetectorRuns++
-                    cadenceComparisonTrackObservations += result.detections.size
+                    cadenceComparisonTrackObservations += result.detections.count { it.trackId != null }
                     cadenceComparisonYoloCandidates += result.yoloCandidates.size
                     val timestampNs = result.frameTimestampNs
                     result.detections.forEach { detection ->
@@ -824,6 +826,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     cadenceComparisonExitedEvents += lifecycle.split("exited_fov(").size - 1L
                     cadenceComparisonLostEvents += lifecycle.split("temporarily_lost(").size - 1L
                     cadenceComparisonReacquiredEvents += lifecycle.split("track_reacquired(").size - 1L
+                    cadenceComparisonNewTrackEvents += lifecycle.split("new_track_acquired(").size - 1L
+                    cadenceComparisonEnteredFovEvents += lifecycle.split("object_entered_fov(").size - 1L
                     cadenceComparisonInferenceMs += (result.inferenceCompletedNs - result.inferenceStartedNs)
                         .coerceAtLeast(0L) / 1_000_000.0
                     if (result.frameReceivedNs > 0L) {
@@ -1070,6 +1074,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             cadenceComparisonExitedEvents = 0L
             cadenceComparisonLostEvents = 0L
             cadenceComparisonReacquiredEvents = 0L
+            cadenceComparisonNewTrackEvents = 0L
+            cadenceComparisonEnteredFovEvents = 0L
             cadenceComparisonTracks.clear()
             cadenceComparisonInferenceMs.clear()
             cadenceComparisonFrameAgeMs.clear()
@@ -1112,6 +1118,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     "track_lifetime_ms_p95=${cadencePercentile(trackLifetimesMs, 0.95)};" +
                     "exited_fov_events=$cadenceComparisonExitedEvents;temporarily_lost_events=$cadenceComparisonLostEvents;" +
                     "track_reacquired_events=$cadenceComparisonReacquiredEvents;" +
+                    "new_track_acquired_events=$cadenceComparisonNewTrackEvents;object_entered_fov_events=$cadenceComparisonEnteredFovEvents;" +
                     "inference_p50_ms=${cadencePercentile(cadenceComparisonInferenceMs, 0.50)};" +
                     "inference_p95_ms=${cadencePercentile(cadenceComparisonInferenceMs, 0.95)};" +
                     "frame_age_p50_ms=${cadencePercentile(cadenceComparisonFrameAgeMs, 0.50)};" +
