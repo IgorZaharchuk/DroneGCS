@@ -4296,3 +4296,13 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Notebook commit remains `13593c3d24efe565921301263fa5de78bf2a410b`.
 - Static GitHub re-fetch confirms: zero rclone references, zero old `sync_to_drive` calls, six VDS sync references, four VDS save-timer references, and valid notebook JSON.
 - Runtime compilation and launcher-driven VDS upload remain pending on A10.
+
+
+### A10 resume path correction — 2026-12-29
+- The first background resume attempt exited before training because Ultralytics 8.4.90 restored the checkpoint's Colab save_dir (/content/dronegcs_runs/yolo26n_hybrid_1088) and attempted to create its weights directory on the A10 VM.
+- Updated DeviceAwareTrainer.check_resume() on feature/colab-training-auto-recovery to override project, name, save_dir, and exist_ok after the base resume arguments are restored and before BaseTrainer.__init__ computes self.save_dir/self.wdir. The output is pinned to the A10 local run directory; checkpoint tensors, optimizer, scaler and EMA are not edited.
+- Added an explicit RESUME_OUTPUT_PATH_OVERRIDE log marker.
+- Launcher commit: 2bee0745432e88a4e4384353ea653939b992ce67.
+- Validation: fetched the exact Ultralytics 8.4.90 BaseTrainer.__init__, check_resume, and get_save_dir source. Confirmed check_resume restores checkpoint args, then BaseTrainer.__init__ derives save_dir and creates weights; setting args.save_dir after super().check_resume() redirects this mkdir before it occurs. GitHub re-fetch confirms the patch is present.
+- Not yet verified: Python compile on A10, trainer initialization with the real recovery checkpoint, restoration of optimizer/scaler/EMA, RECOVERY_RESUME_OK, or any training batches. The failed process is confirmed exited; GPU was idle. Do not start paid training until the A10 path-only validation succeeds.
+- main and pull requests remain unchanged; recovery sequence 30 and its VDS backup remain preserved.
