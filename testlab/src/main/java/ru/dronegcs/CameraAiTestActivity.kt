@@ -1035,7 +1035,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         }
         videoViewingTimeout = Runnable {
             videoViewingTimeout = null
-            if (cadenceComparisonEnabled && fileSourceActive) {
+            if (cadenceComparisonEnabled) {
                 AppFileLogger.log(this, "video_viewing_limit",
                     "phase=$videoViewingPhase;reason=max_duration_reached;elapsed_ms=$MAX_VIDEO_VIEWING_DURATION_MS;" +
                         "action=stop_current_pass_and_advance")
