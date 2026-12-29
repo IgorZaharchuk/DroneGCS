@@ -1492,6 +1492,34 @@ if MODEL_INIT!='yolo26n.pt':
 checkpoint=find_recovery_checkpoint()
 if checkpoint is None:
     raise RuntimeError('TRAIN BLOCKED: no validated previous checkpoint exists. This A10 migration is resume-only; fresh training is disabled.')
+
+# CPU-only, no-training probe of the exact Ultralytics resume argument restoration.
+# It calls the real DeviceAwareTrainer.check_resume() against the selected recovery
+# checkpoint, then exits before VDS seeding, CUDA checks, model construction or fit.
+DRONEGCS_MODE=os.environ.get('DRONEGCS_MODE','preflight').strip().lower()
+if DRONEGCS_MODE not in ('preflight','resume','resume_path_check'):
+    raise RuntimeError('DRONEGCS_MODE must be preflight, resume_path_check or resume.')
+if DRONEGCS_MODE=='resume_path_check':
+    from types import SimpleNamespace
+    probe=DeviceAwareTrainer.__new__(DeviceAwareTrainer)
+    probe.args=SimpleNamespace(resume=str(checkpoint))
+    probe.check_resume({'device':'0','data':str(DATA_YAML),'imgsz':IMGSZ,
+                        'batch':BATCH,'workers':WORKERS,'cache':CACHE_MODE,
+                        'val':False,'plots':False,'save_period':1})
+    expected_run_dir=Path(PROJECT)/RUN_NAME
+    if (Path(str(probe.args.save_dir))!=expected_run_dir or
+        str(probe.args.project)!=str(PROJECT) or str(probe.args.name)!=RUN_NAME):
+        raise RuntimeError('A10 resume path probe failed: '+str({
+            'project':getattr(probe.args,'project',None),
+            'name':getattr(probe.args,'name',None),
+            'save_dir':getattr(probe.args,'save_dir',None),
+            'expected':str(expected_run_dir)}))
+    print('A10_RESUME_PATH_CHECK_PASS',json.dumps({
+        'checkpoint':str(checkpoint),'project':str(probe.args.project),
+        'name':str(probe.args.name),'save_dir':str(probe.args.save_dir),
+        'cuda_training_started':False},sort_keys=True))
+    raise SystemExit(0)
+
 # Seed the VDS before any smoke test or resumed training. The remote receiver
 # is rrsync -wo restricted; rsync publishes each file by temporary-file rename.
 initial_backup=[RECOVERY_ARCHIVE,RECOVERY_PREVIOUS,LAST_DRIVE,BEST_DRIVE,
@@ -1508,9 +1536,6 @@ if not USE_CUDA:
 
 # First run in preflight mode: run a short isolated training smoke test from the
 # recovered weights. The durable checkpoint and optimizer state remain untouched.
-DRONEGCS_MODE=os.environ.get('DRONEGCS_MODE','preflight').strip().lower()
-if DRONEGCS_MODE not in ('preflight','resume'):
-    raise RuntimeError('DRONEGCS_MODE must be preflight or resume.')
 if DRONEGCS_MODE=='preflight':
     smoke=YOLO(str(checkpoint))
     smoke.train(data=str(DATA_YAML),imgsz=IMGSZ,epochs=1,batch=2,workers=2,
