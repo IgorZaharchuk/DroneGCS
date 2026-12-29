@@ -25,7 +25,7 @@ internal class TrackLifecycleClassifier(
     )
 
     private data class TrackState(
-        val classId: Int,
+        var classId: Int,
         var box: NormalizedBox,
         var timestampNs: Long,
         var velocityX: Float = 0f,
