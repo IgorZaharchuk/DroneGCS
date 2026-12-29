@@ -4593,3 +4593,14 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Corrected the child command to return to `/home/ubuntu/DroneGCS` after environment activation and invoke the launcher via its absolute repository path.
 - Commit: `ef61f77c2b1e09bd76dce7b61b034910048ee105`.
 - Runtime status: the attempted child process exited during startup; this correction is committed but has not yet been executed on the A10 VM. Training is not confirmed running. The output did not report finding an old launcher PID, so termination of an earlier process is not confirmed.
+
+
+## 2026-12-29 — Diagnose A10 optimizer resume group mismatch
+
+- User confirmed the detached resume process exited; the log's primary failure remains PyTorch ValueError: loaded state dict has a different number of parameter groups.
+- Inspected last_sequence_136.pt: epoch 2 (zero-based), 3 saved optimizer groups, 366 optimizer state entries, AMP scaler present, EMA present. Saved group sizes are 126/114/126; the prior startup log printed a current MuSGD grouping of 114/126/126, so group count alone does not yet explain the failure.
+- Added a safe resume_optimizer_probe mode to the A10 launcher. It reports saved/current group counts, parameter counts and numel, learning rates, weight decay, optimizer type, state counts, and AMP/EMA presence, then exits before any training batch or checkpoint write.
+- Added probe_a10_optimizer_resume.sh; it refuses to interfere if the launcher is already running, fast-forwards the feature branch, activates the A10 environment, and runs only the diagnostic mode.
+- Source commit: ff92f5ceb9553019643ea674941453ab6df9d890; probe script commit: 36c38629a978c8d7562fc4b89586110457eab40e.
+- Execution status: diagnostic has not yet been run on A10. Training remains stopped; no checkpoint was modified. Do not start the full adaptive resume until the probe identifies the exact group mismatch and the state-preserving restore path is validated.
+- main unchanged.
