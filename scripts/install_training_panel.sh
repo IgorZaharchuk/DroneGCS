@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 REPO="/home/ubuntu/DroneGCS"; APP="$REPO/scripts/training_panel_server.py"
-CONF="$HOME/.config/dronegcs-training-panel"; RUN="/home/ubuntu/dronegcs-work/run"; LOGS="/home/ubuntu/dronegcs-work/logs"
-PORT="${DRONEGCS_PANEL_PORT:-8443}"; PID="$RUN/training-panel.pid"
-mkdir -p "$CONF" "$RUN" "$LOGS"; chmod 700 "$CONF"
-command -v python3 >/dev/null; command -v openssl >/dev/null
+CONF="$HOME/.config/dronegcs-training-panel"; RUN="/home/ubuntu/dronegcs-work/run"
+PORT="${DRONEGCS_PANEL_PORT:-8443}"
+SERVICE="dronegcs-training-panel.service"
+mkdir -p "$CONF" "$RUN" "/home/ubuntu/dronegcs-work/logs"; chmod 700 "$CONF"
+command -v python3 >/dev/null; command -v openssl >/dev/null; command -v systemctl >/dev/null
 test -f "$APP" || { echo "Missing $APP; run git pull first."; exit 1; }
+[[ "$(id -un)" == "ubuntu" ]] || { echo "Run this installer as ubuntu (sudo is requested only for systemd installation)."; exit 1; }
 read -r -p "Public IP used in browser (certificate SAN): " PUBLIC_IP
 python3 - "$PUBLIC_IP" <<'PY'
 import ipaddress,sys
@@ -17,19 +19,54 @@ if [[ ! -s "$CONF/server.key" || ! -s "$CONF/server.crt" ]]; then
  openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days 825 -keyout "$CONF/server.key" -out "$CONF/server.crt" -subj "/CN=$PUBLIC_IP" -addext "subjectAltName=IP:$PUBLIC_IP" >/dev/null 2>&1
  chmod 600 "$CONF/server.key"; chmod 644 "$CONF/server.crt"
 fi
-if [[ -s "$PID" ]] && kill -0 "$(cat "$PID")" 2>/dev/null && tr '\0' ' ' < "/proc/$(cat "$PID")/cmdline" | grep -Fq "$APP"; then
- echo "Panel already running, PID $(cat "$PID")"
-else
- rm -f "$PID"
- nohup python3 -u "$APP" --port "$PORT" --password-file "$CONF/password" --cert "$CONF/server.crt" --key "$CONF/server.key" >> "$LOGS/training-panel.log" 2>&1 </dev/null &
- echo "$!" > "$PID"; sleep 2
- if ! kill -0 "$(cat "$PID")" 2>/dev/null; then echo "Panel failed:"; tail -n 60 "$LOGS/training-panel.log"; exit 1; fi
+TMP_UNIT="$(mktemp)"
+trap 'rm -f "$TMP_UNIT"' EXIT
+cat > "$TMP_UNIT" <<EOF
+[Unit]
+Description=DroneGCS A10 Training Control Panel
+After=network.target
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=$REPO
+Environment=DRONEGCS_PANEL_ALLOW_START=1
+ExecStart=/usr/bin/python3 -u $APP --port $PORT --password-file $CONF/password --cert $CONF/server.crt --key $CONF/server.key
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectKernelTunables=true
+ProtectControlGroups=true
+PrivateTmp=true
+ReadWritePaths=/home/ubuntu/dronegcs-work/run /home/ubuntu/dronegcs-work/logs
+
+[Install]
+WantedBy=multi-user.target
+EOF
+echo "Installing systemd service (sudo may request your password)..."
+sudo install -m 0644 "$TMP_UNIT" "/etc/systemd/system/$SERVICE"
+sudo systemctl daemon-reload
+if sudo ss -ltnp 2>/dev/null | grep -q ":$PORT "; then
+ echo "Port $PORT is already occupied. Stop the old manually-started panel process, then run:"
+ echo "sudo systemctl enable --now $SERVICE"
+ exit 2
+fi
+sudo systemctl enable --now "$SERVICE"
+sleep 2
+if ! sudo systemctl is-active --quiet "$SERVICE"; then
+ echo "Panel service failed:"
+ sudo systemctl status "$SERVICE" --no-pager -l || true
+ sudo journalctl -u "$SERVICE" -n 60 --no-pager || true
+ exit 1
 fi
 echo
 echo "HTTPS panel: https://$PUBLIC_IP:$PORT"
 echo "Username: trainer"
 echo "Password: $(cat "$CONF/password")"
-echo "Certificate: $CONF/server.crt"
-echo "Panel log: $LOGS/training-panel.log"
+echo "Service: $SERVICE (enabled at boot; restart on failure)"
+echo "Start button: enabled; training is NOT started by installing/starting this service."
+echo "Logs: sudo journalctl -u $SERVICE -f"
 echo "Open TCP port $PORT in the provider firewall/security group before connecting."
-echo "The installer does NOT start or stop training."
