@@ -4481,3 +4481,11 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Updated the production recovery-training profile to `batch=6`, `workers=6` (five epochs, 1088 input, AMP), matching the best measured A10 microbenchmark configuration at 31.51 images/s. The prior `batch=3`, `workers=4` defaults were conservative placeholders and did not reflect the measured optimum.
 - Added an explicit `resume`-mode pin in `DeviceAwareTrainer.check_resume()` so Ultralytics cannot silently restore the old checkpoint's batch/worker settings over the A10 values passed to `model.train()`.
 - The 500-step read-only diagnostic is separately configured as `resume_batch6_500_workers6_check`; full recovery training is still not started. A10 py_compile/runtime validation of the revised v18 launcher is pending. Recovery sequence 30 and its durable archive remain protected; no main-branch or PR changes.
+
+
+## 2026-12-29 — A10 batch-6 / workers-6 500-step resume diagnostic PASS
+- User-run v18 launcher passed `python3 -m py_compile` and the real A10 `resume_batch6_500_workers6_check` diagnostic.
+- Runtime confirmed Tesla A10, batch=6, DataLoader workers=6, imgsz=1088, AMP enabled; restored sequence-30 recovery state with 366/366 optimizer entries, GradScaler state, and EMA.
+- Completed exactly 500 training-batch callbacks; all 500 observed tensor batch sizes were 6. Final optimizer state count remained 366; scaler and EMA remained present.
+- Final `A10_RESUME_BATCH_CHECK_PASS`: local checkpoint unchanged, durable recovery archive unchanged, saving disabled, production callbacks disabled. Diagnostic elapsed approximately 84 seconds for the 500-step segment; this is not full-epoch/full-training evidence.
+- A10 syntax/runtime diagnostic PASS. Full five-epoch recovery training has not yet started; no model-quality or Fold 7 device result claimed.
