@@ -964,7 +964,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             configureCadenceComparisonPass()
             statusView.text = "Cadence A/B · A: fixed T15/D10\nInitializing VisDrone / Vulkan / HTP…"
             AppFileLogger.log(this, "cadence_comparison_start",
-                "source=\${uri.lastPathSegment}; order=FIXED_T15_D10_then_ADAPTIVE; same_uri_replayed_from_start=true")
+                "source=${uri.lastPathSegment}; order=FIXED_T15_D10_then_ADAPTIVE; same_uri_replayed_from_start=true")
         } else {
             statusView.text = "Video file AI test\nInitializing VisDrone / Vulkan / HTP before playback…"
         }
@@ -1015,14 +1015,14 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             val metrics = synchronized(cadenceComparisonMetricsLock) {
                 "ai_results=$cadenceComparisonResults;detector_runs=$cadenceComparisonDetectorRuns;" +
                     "track_observations=$cadenceComparisonTrackObservations;" +
-                    "inference_p50_ms=\${cadencePercentile(cadenceComparisonInferenceMs, 0.50)};" +
-                    "inference_p95_ms=\${cadencePercentile(cadenceComparisonInferenceMs, 0.95)};" +
-                    "frame_age_p50_ms=\${cadencePercentile(cadenceComparisonFrameAgeMs, 0.50)};" +
-                    "frame_age_p95_ms=\${cadencePercentile(cadenceComparisonFrameAgeMs, 0.95)}"
+                    "inference_p50_ms=${cadencePercentile(cadenceComparisonInferenceMs, 0.50)};" +
+                    "inference_p95_ms=${cadencePercentile(cadenceComparisonInferenceMs, 0.95)};" +
+                    "frame_age_p50_ms=${cadencePercentile(cadenceComparisonFrameAgeMs, 0.50)};" +
+                    "frame_age_p95_ms=${cadencePercentile(cadenceComparisonFrameAgeMs, 0.95)}"
             }
             val summary = "pass=$passLabel;$sourceSummary;$metrics;" +
-                "pipeline_processed=\${pipeline.processedFrames};pipeline_replaced=\${pipeline.replacedFrames};" +
-                "pipeline_failed=\${pipeline.failedFrames};pipeline_dropped=\${pipeline.droppedFrames}"
+                "pipeline_processed=${pipeline.processedFrames};pipeline_replaced=${pipeline.replacedFrames};" +
+                "pipeline_failed=${pipeline.failedFrames};pipeline_dropped=${pipeline.droppedFrames}"
             cadenceComparisonSummaries += summary
             AppFileLogger.log(this, "cadence_comparison_pass_complete", summary)
             runOnUiThread {
@@ -1046,7 +1046,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     fileSourceActive = false
                     val report = cadenceComparisonSummaries.joinToString("\n")
                     AppFileLogger.log(this, "cadence_comparison_complete",
-                        "source=\${uri.lastPathSegment}; passes=2\n$report")
+                        "source=${uri.lastPathSegment}; passes=2\n$report")
                     statusView.text = "Cadence A/B completed\n$report"
                     sourceStatusView.text = "Both passes used the same selected video, decoder path and model. See cadence_comparison_pass_complete in the exported logs."
                 }
@@ -1058,8 +1058,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private fun beginVideoPlayback(uri: Uri) {
         if (!fileSourceActive || !videoPlaybackStarted.compareAndSet(false, true)) return
         AppFileLogger.log(this, "video_file_common_capture_start",
-            "source=\${uri.lastPathSegment}; display=VulkanLatestFrameSlot; ai_processor=independent_when_ready;" +
-                "cadence=\${if (cadenceComparisonEnabled) if (cadenceComparisonPass == 0) "fixed_T15_D10" else "adaptive" else "adaptive"}")
+            "source=${uri.lastPathSegment}; display=VulkanLatestFrameSlot; ai_processor=independent_when_ready;" +
+                "cadence=${if (cadenceComparisonEnabled) if (cadenceComparisonPass == 0) "fixed_T15_D10" else "adaptive" else "adaptive"}")
         fileSourceExecutor.execute {
             try {
                 VirtualVideoSource(this, uri).use { source ->
@@ -1137,11 +1137,11 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                         }
                     }
                     val sourceSummary =
-                        "decoded=\${source.decodedFrames};decoder_cadence_skipped=\${source.cadenceSkippedFrames};" +
+                        "decoded=${source.decodedFrames};decoder_cadence_skipped=${source.cadenceSkippedFrames};" +
                             "selected=$selected;published=$submitted;ai_cadence_skipped=$aiCadenceSkipped;stale_dropped=$stale;" +
                             source.timingSummary()
                     AppFileLogger.log(this, "video_file_common_capture_complete",
-                        "$sourceSummary; processed=\${frameProcessor?.processedFrames ?: 0}; failed=\${frameProcessor?.failedFrames ?: 0}")
+                        "$sourceSummary; processed=${frameProcessor?.processedFrames ?: 0}; failed=${frameProcessor?.failedFrames ?: 0}")
                     if (cadenceComparisonEnabled && fileSourceActive) {
                         finishCadenceComparisonPass(uri, sourceSummary)
                     }
