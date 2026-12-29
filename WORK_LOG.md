@@ -4575,3 +4575,13 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Implemented in source: launcher build `2026-12-29-a10-v19-adaptive-80`, commit `d45c29288cddfcec72051b8e913c24835d724650`.
 - Execution status: not started from this session. No live A10 shell/remote execution tool is available here, so no claim is made that training has resumed. The user must run the launcher on the existing A10 VM.
 - Validation status: source edit committed; Python syntax check, A10 resume preflight, actual training, adaptive-stop behavior, and post-resume metrics remain pending. `main` unchanged.
+
+
+## 2026-12-29 — Add detached A10 restart procedure
+
+- Added `resume_a10_adaptive.sh` to stop only processes whose command line matches the exact hybrid A10 launcher, first with SIGTERM and then SIGKILL after a 30-second grace period.
+- The script switches to `feature/colab-training-auto-recovery`, refuses to pull over a dirty working tree, fast-forwards from origin, verifies the activation script and launcher, then starts the adaptive resume in a detached `nohup setsid` session.
+- stdout/stderr are persisted under `/home/ubuntu/dronegcs-work/logs/`; PID is written under `/home/ubuntu/dronegcs-work/run/`.
+- Script commit: `579f367f874b57d416ad91e586d14ab3e9f053a4`.
+- Execution remains pending: no SSH/remote shell access is available in this ChatGPT session. The old process has not been killed and the new process has not been started or verified.
+- `main` unchanged. The script's stop/start behavior has not yet been exercised on the A10 VM.
