@@ -53,7 +53,12 @@ def sync_to_vds(path):
     cmd=['rsync','-a','--checksum','--timeout=300','-e',ssh_cmd,str(path),remote]
     subprocess.run(cmd,check=True)
 
+DRONEGCS_MODE_EARLY=os.environ.get('DRONEGCS_MODE','preflight').strip().lower()
+
 def verify_vds_backup_channel():
+    if DRONEGCS_MODE_EARLY in ('resume_batch_check','resume_batch6_check','resume_batch6_multi_check'):
+        print('VDS_BACKUP_PREFLIGHT_SKIPPED_READ_ONLY_DIAGNOSTIC',DRONEGCS_MODE_EARLY)
+        return
     if shutil.which('rsync') is None:
         raise RuntimeError('rsync is required for the Swedish VDS recovery backup.')
     if not VDS_BACKUP_KEY.is_file():
