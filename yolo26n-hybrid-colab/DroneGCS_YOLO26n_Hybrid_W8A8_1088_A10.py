@@ -30,7 +30,7 @@ for recovery_name in ('recovery_latest.zip','recovery_previous.zip'):
         print('RECOVERY_ARCHIVE_IMPORTED',inspected,'->',canonical)
 
 # Prepared datasets live on the A10 persistent volume. Only recovery artifacts
-# are copied to the Swedish VDS; Google Drive OAuth is not required.
+# are copied to the Swedish VDS; no cloud-drive OAuth is required.
 VDS_BACKUP_HOST='185.153.181.90'
 VDS_BACKUP_USER='zip'
 VDS_BACKUP_PREFIX='YOLO26n_Hybrid_W8A8_1088'
@@ -89,7 +89,7 @@ print('A10 free disk GB:',round(shutil.disk_usage(ROOT).free/1024**3,1))
 print('A10 persistent data root:',DRIVE_ROOT)
 
 
-# Strict preflight: this fast-start path uses the prepared Drive stages only.
+# Strict preflight: this fast-start path uses the prepared local stages only.
 required_stages = {
     'prepared_visdrone_train_stage_v1.zip': ('visdrone','train',None),
     'prepared_visdrone_val_stage_v1.zip': ('visdrone','val',None),
@@ -115,14 +115,14 @@ for filename, (source, split, selection_version) in required_stages.items():
             expected = expected and meta.get('selection_version') == selection_version
         if not expected:
             raise RuntimeError(f'Prepared stage manifest mismatch: {filename}')
-    print('DRIVE_STAGE_PREFLIGHT_OK', filename, round(archive.stat().st_size/1024**3,2),'GiB')
+    print('A10_STAGE_PREFLIGHT_OK', filename, round(archive.stat().st_size/1024**3,2),'GiB')
 index_archive=DRIVE_ROOT/'training_cache'/'training_indexes_v2.zip'
 if not index_archive.is_file():
     raise FileNotFoundError(f'Required training index archive missing: {index_archive}')
 with zipfile.ZipFile(index_archive,'r') as z:
     bad=z.testzip()
     if bad: raise RuntimeError(f'Training index CRC failure: {bad}')
-print('DRIVE_INDEX_PREFLIGHT_OK',index_archive.name)
+print('A10_INDEX_PREFLIGHT_OK',index_archive.name)
 free_gb = shutil.disk_usage(ROOT).free/1024**3
 print('A10_FREE_DISK_GB',round(free_gb,1))
 if free_gb < 18:
@@ -181,7 +181,7 @@ def extract_and_remove(archive, dest, min_free_after=5):
             target=(dest/x.filename).resolve()
             if dest.resolve() not in target.parents: raise RuntimeError('Unsafe ZIP path: '+x.filename)
             z.extract(x,dest)
-    print('Extracted; persistent Drive archive retained:',archive.name,'free A10 disk GB:',round(free_gb(),1))
+    print('Extracted; persistent local archive retained:',archive.name,'free A10 disk GB:',round(free_gb(),1))
 
 # Source ZIPs are retained only until both transformed train/val stages are CRC- and manifest-verified.
 # On reconnect, verified prepared stages are restored directly; source ZIPs are downloaded only if a stage is missing/invalid.
@@ -284,7 +284,7 @@ def cleanup_source_after_stages(source):
             removed.append((name,round(p.stat().st_size/1024**3,2))); p.unlink()
     raw_dir=RAW/source
     if raw_dir.exists(): shutil.rmtree(raw_dir); print('Removed extracted temporary source data:',raw_dir)
-    print('SOURCE_ARCHIVES_CLEANED',source,removed,'Empty Google Drive trash if quota does not update.')
+    print('SOURCE_ARCHIVES_CLEANED',source,removed,'Local source cleanup completed after prepared stages were verified.')
     return True
 
 def save_prepared_stage(source, split, signature):
@@ -385,7 +385,7 @@ def find_vis(split):
     if not dirs: raise FileNotFoundError(f'VisDrone {split} folder not found')
     d=dirs[0]; return d/'images',d/'annotations'
 def convert_vis(split):
-    # A verified Drive stage is the recovery source; do not touch RAW or reconvert it.
+    # A verified local stage is the recovery source; do not touch RAW or reconvert it.
     if restore_prepared_stage('visdrone',split,None):
         if not verified_stage_archive('visdrone',split):
             raise RuntimeError('Restored VisDrone stage did not pass verification: '+split)
@@ -463,7 +463,7 @@ def load_bdd_records(split):
 
             if cached.get('signature')==signature:
 
-                print('BDD annotation index restored from Drive:',split,len(cached['records']))
+                print('BDD annotation index restored from local cache: ',split,len(cached['records']))
 
                 return cached['records']
 
@@ -499,7 +499,7 @@ def load_bdd_records(split):
 
     os.replace(tmp,cache_path)
 
-    print('BDD annotation index saved to Drive:',split,len(records))
+    print('BDD annotation index saved to local cache: ',split,len(records))
 
     return records
 
@@ -1046,7 +1046,7 @@ def archive_training_indexes():
 
 archive_training_indexes()
 
-# CPU-safe preparation test: stop after Drive archives, restored files,
+# CPU-safe preparation test: stop after local archives, restored files,
 # balanced manifests and dataset YAMLs have all been validated.
 if os.environ.get('DRONEGCS_TEST_MODE','0') == '1':
     print('TEST_MODE_PREPARATION_OK')
@@ -1217,9 +1217,9 @@ def save_compact_training_snapshot(trainer, epoch=None):
     local_tmp=local_history.with_suffix('.jsonl.uploading')
     local_tmp.write_text(''.join(json.dumps(x,sort_keys=True)+'\n' for x in history))
     os.replace(local_tmp,local_history)
-    drive_tmp=EPOCH_METRICS_PATH.with_suffix('.jsonl.uploading')
-    shutil.copy2(local_history,drive_tmp)
-    os.replace(drive_tmp,EPOCH_METRICS_PATH)
+    local_tmp=EPOCH_METRICS_PATH.with_suffix('.jsonl.uploading')
+    shutil.copy2(local_history,local_tmp)
+    os.replace(local_tmp,EPOCH_METRICS_PATH)
     state={'run_name':RUN_NAME,'epoch':epoch_num,'total_epochs':EPOCHS,
            'saved_utc':record['saved_utc'],'device':str(DEVICE),'cuda':bool(USE_CUDA),
            'latest_metrics':row,'quality_gate':None}
@@ -1233,7 +1233,7 @@ def save_compact_training_snapshot(trainer, epoch=None):
         qtmp=METRICS_DIR/'quality_gate_state.json.uploading'
         shutil.copy2(QUALITY_STATE_PATH,qtmp)
         os.replace(qtmp,METRICS_DIR/'quality_gate_state.json')
-    print('DRIVE_METRICS_SNAPSHOT_OK',epoch_num,'csv',COMPACT_RESULTS_PATH.exists(),'history_records',len(history))
+    print('LOCAL_METRICS_SNAPSHOT_OK',epoch_num,'csv',COMPACT_RESULTS_PATH.exists(),'history_records',len(history))
 
 def publish_recovery(trainer,force=False):
     global _last_vds_save,_recovery_seq
@@ -1471,8 +1471,8 @@ if MODEL_INIT!='yolo26n.pt':
     raise RuntimeError('TRAIN BLOCKED: unexpected pretrained initialization model.')
 
 # Recovery selection must run before the CUDA training guard. This lets a CPU-only
-# reconnect validate and identify the durable Drive checkpoint without training.
-# Never delete Drive checkpoints, metrics, or archives as part of startup.
+# reconnect validates and identifies the durable local checkpoint without training.
+# Never delete local checkpoints, metrics, or archives as part of startup.
 checkpoint=find_recovery_checkpoint()
 if checkpoint is None:
     raise RuntimeError('TRAIN BLOCKED: no validated previous checkpoint exists. This A10 migration is resume-only; fresh training is disabled.')
@@ -1539,8 +1539,8 @@ if not BEST.is_file() and BEST_DRIVE.is_file():
         validate_recovery_checkpoint_bytes(BEST_DRIVE.read_bytes(),BEST_DRIVE.name)
         BEST=BEST_DRIVE
     except Exception as exc:
-        print('DRIVE_BEST_REJECTED',repr(exc))
-assert BEST.is_file(),'No validated local or Drive best checkpoint is available.'
+        print('BEST_CHECKPOINT_REJECTED',repr(exc))
+assert BEST.is_file(),'No validated local best checkpoint is available.'
 print('Best checkpoint:',BEST)
 
 # Final reporting uses every image in each source validation split.
