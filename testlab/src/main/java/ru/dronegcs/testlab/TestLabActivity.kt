@@ -291,7 +291,7 @@ class TestLabActivity : Activity() {
         if (requestCode != REQUEST_VIDEO_FILE || resultCode != Activity.RESULT_OK) return
         val uri = data?.data ?: return
         runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-        statusView.text = "A/B cadence test started · fixed T15/D10, then adaptive"
+        statusView.text = "Four-pass test started · cadence + GMC 32/128 with early-exit"
         appendLog("INFO", "Selected video source: scheme=${uri.scheme}; name=${uri.lastPathSegment}")
         AppFileLogger.log(this, "video_file_selected", "uri_scheme=${uri.scheme}; source=${uri.lastPathSegment}")
         startActivity(Intent(this, ru.dronegcs.CameraAiTestActivity::class.java)
