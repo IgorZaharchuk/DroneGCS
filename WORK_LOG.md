@@ -4690,3 +4690,10 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - `install_training_dashboard.sh` создаёт самоподписанный TLS-сертификат с SAN публичного IP, случайный пароль, сохраняет секреты локально с ограниченными правами. Порт 8765; firewall автоматически не меняется.
 - Нет Pause; нет произвольного shell endpoint. Документация обновлена.
 - Проверки: изменения записаны в feature branch. Установка, Python runtime, TLS/browser, firewall reachability, Start/Stop, сохранение checkpoint и optimizer resume на A10 ещё не проверены. Установка не должна запускать обучение. `main` не изменялся.
+
+
+## 2026-12-29 — Добавлена публичная HTTPS-панель A10 training
+- Добавлены `scripts/training_panel_server.py` и `scripts/install_training_panel.sh`: HTTPS/TLS 1.2+, Basic Auth, self-signed сертификат с IP SAN, случайный пароль, мониторинг процесса/GPU/RAM/лога и кнопки Start/Stop.
+- Start запускает фиксированный launcher в режиме `DRONEGCS_MODE=resume`, не создаёт второй процесс, если launcher уже работает. Stop отправляет SIGINT и ждёт до 180 секунд; принудительное убийство не выполняется. Проверка сохранения checkpoint после SIGINT обязательна.
+- Установка не запускает обучение и не меняет SSH/UFW. Панель слушает TCP 8443; порт нужно разрешить в firewall/security group провайдера.
+- Коммиты server `34d9f988`, installer `e6b2d33b` в feature/colab-training-auto-recovery. A10 runtime/TLS/auth/Start/Stop и checkpoint-on-SIGINT пока не проверены. `main` не изменялся.
