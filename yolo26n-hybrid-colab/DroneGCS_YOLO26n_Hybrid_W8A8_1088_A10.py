@@ -1091,6 +1091,22 @@ _epoch_started_at=None
 class DeviceAwareTrainer(DetectionTrainer):
     def check_resume(self, overrides):
         super().check_resume(overrides)
+        # Ultralytics 8.4.90 restores project/name/save_dir from checkpoint args,
+        # but its resume override allowlist excludes project/name. The recovery
+        # checkpoint was created in Colab, so leaving save_dir untouched makes
+        # BaseTrainer.__init__ mkdir('/content/.../weights') on this A10 VM.
+        # Pin all three output-path fields here, before BaseTrainer computes
+        # self.save_dir and self.wdir. Keep the checkpoint tensors/state intact.
+        resume_run_dir=Path(PROJECT)/RUN_NAME
+        self.args.project=str(PROJECT)
+        self.args.name=RUN_NAME
+        self.args.save_dir=str(resume_run_dir)
+        self.args.exist_ok=True
+        print('RESUME_OUTPUT_PATH_OVERRIDE',json.dumps({
+            'project':self.args.project,
+            'name':self.args.name,
+            'save_dir':self.args.save_dir
+        },sort_keys=True))
         self.args.val=False  # Source-specific quality gate owns validation on resume too.
         self.args.epochs=EPOCHS
         # The checkpoint's old Colab dataset path is expected to be gone on A10. BaseTrainer.check_resume substitutes the current
