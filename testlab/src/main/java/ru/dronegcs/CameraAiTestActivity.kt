@@ -106,12 +106,14 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         val detectorHz: Int?,
         val gmcWorkgroup: Int,
         val gmcEarlyExit: Boolean,
+        val presentEnabled: Boolean = true,
     )
     private val cadenceComparisonConfigs = listOf(
         CadenceComparisonConfig("ADAPTIVE_WG128_E0", null, null, 128, false),
         CadenceComparisonConfig("FIXED_T15_D10_WG128_E0", 15, 10, 128, false),
         CadenceComparisonConfig("FIXED_T20_D10_WG128_E0", 20, 10, 128, false),
         CadenceComparisonConfig("ADAPTIVE_WG32_E1", null, null, 32, true),
+        CadenceComparisonConfig("ADAPTIVE_WG128_E0_PRESENT_OFF", null, null, 128, false, presentEnabled = false),
     )
     private var cadenceComparisonPass = 0
     private val cadenceComparisonSummaries = mutableListOf<String>()
@@ -202,15 +204,21 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             AppFileLogger.log(this@CameraAiTestActivity, "vulkan_video_viewport",
                 "event=surface_changed; viewport=${width}x${height}; aspect=${"%.4f".format(Locale.US, width.toDouble() / height)}; " +
                     "configuration_orientation=${resources.configuration.orientation}; fit=CENTER_CROP")
-            cameraExecutor.execute {
-                val report = runCatching {
-                    VulkanYuvPreprocessor.attachPresentationSurface(surface, width, height)
-                }.getOrElse { "FAIL | ${it.javaClass.simpleName}: ${it.message}" }
-                AppFileLogger.log(this@CameraAiTestActivity, "vulkan_surface_attach", report,
-                    if (report.startsWith("SWAPCHAIN_READY")) "INFO" else "ERROR")
-                // The first native runtime must see the real Surface before any
-                // source/AI call can lazily create a headless VkDevice.
-                runOnUiThread { startPendingCaptureSource() }
+            if (!isPresentEnabledForCurrentPass()) {
+                AppFileLogger.log(this@CameraAiTestActivity, "vulkan_surface_attach",
+                    "SKIPPED | present_disabled_for_ab_test; ai_compute_remains_enabled", "INFO")
+                startPendingCaptureSource()
+            } else {
+                cameraExecutor.execute {
+                    val report = runCatching {
+                        VulkanYuvPreprocessor.attachPresentationSurface(surface, width, height)
+                    }.getOrElse { "FAIL | ${it.javaClass.simpleName}: ${it.message}" }
+                    AppFileLogger.log(this@CameraAiTestActivity, "vulkan_surface_attach", report,
+                        if (report.startsWith("SWAPCHAIN_READY")) "INFO" else "ERROR")
+                    // The native runtime must see the real Surface before any
+                    // source/AI call can lazily create a headless VkDevice.
+                    runOnUiThread { startPendingCaptureSource() }
+                }
             }
         }
 
@@ -493,9 +501,17 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
 
         setContentView(root)
 
-        displayFrameSubscription = sharedVideoFrameRouter.subscribe { frame -> offerDisplayFrame(frame) }
+        if (isPresentEnabledForCurrentPass()) {
+            displayFrameSubscription = sharedVideoFrameRouter.subscribe { frame -> offerDisplayFrame(frame) }
+        } else {
+            AppFileLogger.log(this, "vulkan_video_present",
+                "disabled=true;reason=cadence_comparison_pass_5;display_subscription=not_created;vkQueuePresentKHR=not_called")
+        }
     }
 
+    private fun isPresentEnabledForCurrentPass(): Boolean =
+        !cadenceComparisonEnabled || cadencePreviewOnly ||
+            cadenceComparisonConfigs.getOrNull(cadenceComparisonPass)?.presentEnabled != false
 
     /** Reattaches the current Surface after an out-of-date swapchain report. */
     private fun restorePresentationSurface(): String {
@@ -1145,12 +1161,12 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         cameraModeDiagnostics = "Video file source · MediaCodec YUV_420_888"
         camera2SensorDiagnostics = "Camera2 sensor metadata: not applicable to file source"
         if (cadenceComparisonEnabled) {
-            statusView.text = "Four-pass cadence/GMC comparison\nPreparing pass ${cadenceComparisonPass + 1}/4…"
+            statusView.text = "Five-pass cadence/GMC/Present comparison\nPreparing pass ${cadenceComparisonPass + 1}/${cadenceComparisonConfigs.size}…"
             if (cadenceComparisonPass == 0 && cadenceComparisonSummaries.isEmpty()) {
                 AppFileLogger.log(this, "cadence_comparison_start",
-                    "source=${uri.lastPathSegment};passes=4;same_uri_replayed_from_start=true;" +
-                        "plan=ADAPTIVE_WG128_E0,FIXED_T15_D10_WG128_E0,FIXED_T20_D10_WG128_E0,ADAPTIVE_WG32_E1;" +
-                        "present_mode=unchanged;activity_restart_between_passes=true")
+                    "source=${uri.lastPathSegment};passes=${cadenceComparisonConfigs.size};same_uri_replayed_from_start=true;" +
+                        "plan=ADAPTIVE_WG128_E0,FIXED_T15_D10_WG128_E0,FIXED_T20_D10_WG128_E0,ADAPTIVE_WG32_E1,ADAPTIVE_WG128_E0_PRESENT_OFF;" +
+                        "present_enabled_for_passes_1_to_4=true;present_enabled_for_pass_5=false;activity_restart_between_passes=true")
             }
             prepareCadenceComparisonPass(uri)
         } else if (cadencePreviewOnly) {
@@ -1164,20 +1180,24 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     }
 
     /**
-     * Apply GMC shader parameters only between closed pipeline passes. The Surface
-     * has already initialized the Vulkan runtime before this callback is reached.
+     * Apply GMC shader parameters only between closed pipeline passes. For the
+     * Present-off pass, retain the Vulkan compute device but do not attach a
+     * swapchain or submit any vkQueuePresentKHR work.
      */
     private fun prepareCadenceComparisonPass(uri: Uri) {
         val config = cadenceComparisonConfigs.getOrNull(cadenceComparisonPass) ?: return
         filePlaybackStopRequested.set(false)
         cameraExecutor.execute {
-            // First three passes isolate cadence under baseline GMC; pass four keeps
-            // adaptive cadence and changes only GMC to WG32/early-exit.
+            // Passes 1–3 isolate cadence; pass 4 changes GMC only; pass 5 restores
+            // pass-1 settings and disables the display/Present consumer entirely.
             val workgroupReady = VulkanYuvPreprocessor.setGmcLkWorkgroupSize(config.gmcWorkgroup)
             val earlyExitReady = VulkanYuvPreprocessor.setGmcLkEarlyExit(config.gmcEarlyExit)
-            val surfaceReport = runCatching { restorePresentationSurface() }
-                .getOrElse { "FAIL | ${it.javaClass.simpleName}: ${it.message}" }
-            val surfaceReady = !surfaceReport.startsWith("FAIL") && !surfaceReport.startsWith("NOT_READY")
+            val surfaceReport = if (config.presentEnabled) {
+                runCatching { restorePresentationSurface() }
+                    .getOrElse { "FAIL | ${it.javaClass.simpleName}: ${it.message}" }
+            } else "SKIPPED | present_disabled; no_swapchain_restore"
+            val surfaceReady = !config.presentEnabled ||
+                (!surfaceReport.startsWith("FAIL") && !surfaceReport.startsWith("NOT_READY"))
             val gmcStatus = VulkanYuvPreprocessor.gmcStatus()
             val configured = workgroupReady && earlyExitReady && surfaceReady
             AppFileLogger.log(
@@ -1185,7 +1205,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 "cadence_comparison_config",
                 "pass=${cadenceComparisonPass + 1};label=${config.label};" +
                     "lk_workgroup=${config.gmcWorkgroup};early_exit=${config.gmcEarlyExit};workgroup_set=$workgroupReady;" +
-                    "early_exit_set=$earlyExitReady;surface_restore=$surfaceReport;gmc_status=$gmcStatus;" +
+                    "early_exit_set=$earlyExitReady;present_enabled=${config.presentEnabled};surface_restore=$surfaceReport;gmc_status=$gmcStatus;" +
                     "cadence_mode=${if (config.trackerHz == null) "adaptive" else "fixed"};" +
                     "tracker_target_hz=${config.trackerHz ?: "adaptive"};detector_target_hz=${config.detectorHz ?: "adaptive"};",
                 if (configured) "INFO" else "ERROR",
@@ -1200,7 +1220,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     return@runOnUiThread
                 }
                 configureCadenceComparisonPass(config)
-                statusView.text = "Pass ${cadenceComparisonPass + 1}/4: ${config.label}\nInitializing Vulkan / HTP…"
+                statusView.text = "Pass ${cadenceComparisonPass + 1}/${cadenceComparisonConfigs.size}: ${config.label}\nPresent=${if (config.presentEnabled) "ON" else "OFF"} · Initializing AI / HTP…"
                 createAiProcessor()
                 beginVideoPlayback(uri)
             }
@@ -1287,10 +1307,12 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     "frame_age_p50_ms=${cadencePercentile(cadenceComparisonFrameAgeMs, 0.50)};" +
                     "frame_age_p95_ms=${cadencePercentile(cadenceComparisonFrameAgeMs, 0.95)}"
             }
-            val summary = "pass=${config.label};gmc_lk_workgroup=${config.gmcWorkgroup};gmc_early_exit=${config.gmcEarlyExit};" +
+            val summary = "pass=${config.label};gmc_lk_workgroup=${config.gmcWorkgroup};gmc_early_exit=${config.gmcEarlyExit};present_enabled=${config.presentEnabled};" +
                 "$sourceSummary;$metrics;" +
                 "pipeline_processed=${pipeline.processedFrames};pipeline_replaced=${pipeline.replacedFrames};" +
-                "pipeline_failed=${pipeline.failedFrames};pipeline_dropped=${pipeline.droppedFrames}"
+                "pipeline_failed=${pipeline.failedFrames};pipeline_dropped=${pipeline.droppedFrames};" +
+                "display_presented=${displayPresentedFrames.get()};display_dropped=${displayDroppedFrames.get()};" +
+                "display_failed=${displayFailedFrames.get()};display_subscription_active=${displayFrameSubscription != null}"
             cadenceComparisonSummaries += summary
             AppFileLogger.log(this, "cadence_comparison_pass_complete", summary)
             runOnUiThread {
@@ -1300,7 +1322,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     queueCadenceActivityRestart(uri, cadenceComparisonPass + 1, cadenceComparisonSummaries, previewOnly = false)
                 } else {
                     val report = cadenceComparisonSummaries.joinToString("\n")
-                    val comparisonReport = "Four-pass cadence/GMC comparison · same video · adaptive WG32/E1 added\n$report"
+                    val comparisonReport = "Five-pass cadence/GMC/Present comparison · pass 5 disables Present only\n$report"
                     val reportPrefs = getSharedPreferences("test_lab", Context.MODE_PRIVATE)
                     val previousReport = reportPrefs.getString("last_report", "").orEmpty()
                     reportPrefs.edit().putString(
@@ -1359,7 +1381,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             return
         }
         AppFileLogger.log(this, "video_file_common_capture_start",
-            "source=${uri.lastPathSegment}; display=VulkanLatestFrameSlot; ai_processor=independent_when_ready;" +
+            "source=${uri.lastPathSegment}; display=${if (isPresentEnabledForCurrentPass()) "VulkanLatestFrameSlot" else "disabled_no_present"};" +
+                "ai_processor=independent_when_ready;present_enabled=${isPresentEnabledForCurrentPass()};" +
                 "cadence=${if (cadenceComparisonEnabled) cadenceComparisonConfigs[cadenceComparisonPass].label else "adaptive"}")
         fileSourceExecutor.execute {
             try {
@@ -1408,9 +1431,9 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                         if (selected == 1L || progressNowMs - lastUiProgressAtMs >= 500L) {
                             lastUiProgressAtMs = progressNowMs
                             val progressText =
-                                "Video file · MediaCodec → Vulkan\n" +
+                                "Video file · MediaCodec → ${if (isPresentEnabledForCurrentPass()) "Vulkan Present" else "AI-only · Present OFF"}\n" +
                                 "Decode: ${source.decodedFrames} frames | selected: $selected | published: $submitted\n" +
-                                "Vulkan: presented=${displayPresentedFrames.get()} | dropped=${displayDroppedFrames.get()} | failed=${displayFailedFrames.get()}\n" +
+                                "Present: ${if (isPresentEnabledForCurrentPass()) "presented=${displayPresentedFrames.get()} | dropped=${displayDroppedFrames.get()} | failed=${displayFailedFrames.get()}" else "DISABLED (no display subscriber / no vkQueuePresentKHR)"}\n" +
                                 "AI: ${if (detectorReady) "ready" else detectorInitializationStage} | results=$receivedFrames\n" +
                                 "Frame: ${frame.width}×${frame.height} | PTS=${ptsNs / 1_000_000L} ms"
                             runOnUiThread {
@@ -1423,7 +1446,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                     sourceStatusView.text =
                                         "Source: VIDEO_PTS · YUV_420_888\n" +
                                         "Decoded=${source.decodedFrames} · published=$submitted · stale=$stale\n" +
-                                        "Vulkan presented=${displayPresentedFrames.get()} · dropped=${displayDroppedFrames.get()} · failed=${displayFailedFrames.get()}\n" +
+                                        "Present: ${if (isPresentEnabledForCurrentPass()) "presented=${displayPresentedFrames.get()} · dropped=${displayDroppedFrames.get()} · failed=${displayFailedFrames.get()}" else "DISABLED · AI compute/tracker active"}\n" +
                                         "AI init: $detectorInitializationStage"
                                 }
                             }
