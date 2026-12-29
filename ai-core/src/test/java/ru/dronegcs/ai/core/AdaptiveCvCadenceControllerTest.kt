@@ -178,6 +178,25 @@ class AdaptiveCvCadenceControllerTest {
     }
 
     @Test
+    fun exitedFovTrackFallsBackToPeriodicSearchWithoutRepeatedForcedReacquisition() {
+        val cadence = AdaptiveCvCadenceController()
+        cadence.onTrackingResult(1_000_000_000L, mapOf(0 to setOf(42L)))
+        assertTrue(cadence.shouldRunDetector(1_000_000_000L))
+
+        cadence.onTrackingResult(
+            1_050_000_000L,
+            emptyMap(),
+            exitedTrackIds = setOf(42L),
+        )
+        assertFalse(cadence.shouldRunDetector(1_050_000_000L))
+
+        cadence.onTrackingResult(1_100_000_000L, emptyMap())
+        assertTrue(cadence.shouldRunDetector(1_100_000_000L))
+        cadence.onTrackingResult(1_150_000_000L, emptyMap())
+        assertFalse(cadence.shouldRunDetector(1_150_000_000L))
+    }
+
+    @Test
     fun nonMonotonicSourceTimestampResetsSamplingEpoch() {
         val cadence = AdaptiveCvCadenceController()
         assertTrue(cadence.shouldSubmitFrame(2_000_000_000L))
