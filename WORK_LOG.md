@@ -4750,3 +4750,11 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Панель по-прежнему показывает GPU/температуру/VRAM/RAM и журнал; блок training metrics пока placeholder, не реальная визуализация results.csv.
 - На A10 подтверждены checkout feature/colab-training-auto-recovery, HEAD=origin HEAD 2127086, CUDA PyTorch 2.14.1+cu126, torch.cuda.is_available()=True, GPU NVIDIA A10. Panel process и listener :8443 отсутствуют.
 - Файлы пока только добавлены в GitHub; установка и HTTP/TLS/API-проверка на сервере не выполнены. Обучение не запускалось. yolo26n.pt и __pycache__ на сервере не трогали. main не изменялся.
+
+
+## 2026-12-30 — Подключены live training metrics к A10 HTTPS-панели
+
+- Панель теперь читает последнюю строку Ultralytics `results.csv` из основного A10 run: `/home/ubuntu/dronegcs-work/yolo26n_hybrid_1088/runs/yolo26n_hybrid_1088/results.csv`; если локальный файл ещё отсутствует, проверяется durable-копия в `drive/DroneGCS/YOLO26n_Hybrid_W8A8_1088/training_metrics/results.csv`.
+- Из CSV извлекаются epoch, loss-поля, precision, recall и mAP-поля; показываются источник и время изменения файла. Обновление идёт вместе с существующим polling раз в 5 секунд. Пустой/отсутствующий CSV отображается явно, без выдуманных нулевых метрик.
+- Изменён `scripts/training_panel_server.py`, commits `9f85136`, `bb4dc90`, `bf4ec8e`. Start guard сохранён: без `DRONEGCS_PANEL_ALLOW_START=1` запуск обучения заблокирован; installer этот флаг не выставляет.
+- Проверка содержимого GitHub-файла выполнена; Python compile, HTTP/API smoke test после обновления и отображение на внешнем телефоне ещё не выполнены. Обучение не запускалось. `main` не изменялся.
