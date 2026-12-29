@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 ROOT=Path("/home/ubuntu/dronegcs-work"); REPO=Path("/home/ubuntu/DroneGCS")
 LAUNCHER=REPO/"yolo26n-hybrid-colab/DroneGCS_YOLO26n_Hybrid_W8A8_1088_A10.py"; ACTIVATE=ROOT/"activate.sh"
 RUN=ROOT/"run"; LOGS=ROOT/"logs"; PID=RUN/"training-panel-training.pid"; LOG=LOGS/"training-panel-training.log"
-PAGE=r"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DroneGCS A10</title><style>body{background:#0b1220;color:#e8eef8;font:15px system-ui;max-width:950px;margin:25px auto;padding:0 12px}.c{background:#172438;border:1px solid #30435c;border-radius:12px;padding:15px;margin:12px 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}.v{font-size:21px;font-weight:bold}button{padding:12px 18px;border:0;border-radius:8px;margin:4px;background:#24734e;color:white;font-weight:bold}.stop{background:#a33}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:400px;overflow:auto}small{color:#9aabc2}</style><h2>DroneGCS · A10 Training</h2><small>Защищённая панель · обновление каждые 5 секунд</small><section class=c><button id=s onclick="act('start')">Старт обучения</button><button class=stop id=t onclick="act('stop')">Стоп обучения</button><p id=m>Подключение…</p><small>Стоп отправляет SIGINT и ждёт штатного выхода до 180 секунд; принудительное завершение не выполняется.</small></section><div class=grid id=c></div><section class=c><b>Метрики</b><pre id=metrics>—</pre></section><section class=c><b>Журнал</b><pre id=log>—</pre></section><script>async function act(a){if(a==='stop'&&!confirm('Остановить обучение?'))return;document.querySelectorAll('button').forEach(b=>b.disabled=true);try{let r=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:a})}),d=await r.json();m.textContent=d.message||d.error}catch(e){m.textContent=e.message}refresh()}async function refresh(){try{let r=await fetch('/api/status',{cache:'no-store'}),d=await r.json();c.innerHTML=[['Состояние',d.p.running?'РАБОТАЕТ':'ОСТАНОВЛЕНО'],['PID',d.p.pid||'—'],['Epoch',d.epoch],['GPU',d.g.name||'—'],['GPU load',d.g.util==null?'—':d.g.util+'%'],['Температура',d.g.temp==null?'—':d.g.temp+' °C'],['VRAM',d.g.mem||'—'],['RAM',d.ram]].map(x=>'<div class=c><small>'+x[0]+'</small><div class=v>'+x[1]+'</div></div>').join('');metrics.textContent=JSON.stringify(d.metrics,null,2);log.textContent=d.log;m.textContent='Обновлено '+d.time;s.disabled=d.p.running||!d.can_start;t.disabled=!d.p.running}catch(e){m.textContent='Ошибка: '+e.message}}refresh();setInterval(refresh,5000)</script>"""
+PAGE=r"""<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DroneGCS A10</title><style>body{background:#0b1220;color:#e8eef8;font:15px system-ui;max-width:950px;margin:25px auto;padding:0 12px}.c{background:#172438;border:1px solid #30435c;border-radius:12px;padding:15px;margin:12px 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}.v{font-size:21px;font-weight:bold}button{padding:12px 18px;border:0;border-radius:8px;margin:4px;background:#24734e;color:white;font-weight:bold}.stop{background:#a33}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:400px;overflow:auto}small{color:#9aabc2}</style><h2>DroneGCS · A10 Training</h2><small>Защищённая панель · обновление каждые 5 секунд</small><section class=c><button id=s onclick="act('start')">Старт обучения</button><button class=stop id=t onclick="act('stop')">Стоп обучения</button><p id=m>Подключение…</p><small>Стоп отправляет SIGINT и ждёт штатного выхода до 180 секунд; принудительное завершение не выполняется.</small></section><div class=grid id=c></div><section class=c><b>Метрики</b><pre id=metrics>—</pre></section><section class=c><b>Журнал</b><pre id=log>—</pre></section><script>async function act(a){if(a==='stop'&&!confirm('Остановить обучение?'))return;document.querySelectorAll('button').forEach(b=>b.disabled=true);try{let r=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:a})}),d=await r.json();m.textContent=d.message||d.error}catch(e){m.textContent=e.message}refresh()}async function refresh(){try{let r=await fetch('/api/status',{cache:'no-store'}),d=await r.json();c.innerHTML=[['Состояние',d.p.running?'РАБОТАЕТ':'ОСТАНОВЛЕНО'],['PID',d.p.pid||'—'],['Epoch',d.epoch],['GPU',d.g.name||'—'],['GPU load',d.g.util==null?'—':d.g.util+'%'],['Температура',d.g.temp==null?'—':d.g.temp+' °C'],['VRAM',d.g.mem||'—'],['RAM',d.ram]].map(x=>'<div class=c><small>'+x[0]+'</small><div class=v>'+x[1]+'</div></div>').join('');metrics.textContent=d.metrics.available?('CSV: '+d.metrics.source+'\\nОбновлён: '+d.metrics.updated+'\\n'+Object.entries(d.metrics.values).map(([k,v])=>k+': '+(Number.isFinite(v)?v.toFixed(5):v)).join('\\n')):'results.csv пока не найден или ещё пуст.\\nОжидаемые пути проверяются автоматически.';log.textContent=d.log;m.textContent='Обновлено '+d.time;s.disabled=d.p.running||!d.can_start;t.disabled=!d.p.running}catch(e){m.textContent='Ошибка: '+e.message}}refresh();setInterval(refresh,5000)</script>"""
 def info():
  try:pid=int(PID.read_text()); cmd=(Path("/proc")/str(pid)/"cmdline").read_bytes().replace(b"\0",b" ").decode()
  except Exception:return {"pid":None,"running":False}
@@ -23,6 +23,33 @@ def gpu():
   x=subprocess.run(["nvidia-smi","--query-gpu=name,utilization.gpu,temperature.gpu,memory.used,memory.total","--format=csv,noheader,nounits"],capture_output=True,text=True,timeout=3,check=True).stdout.splitlines()[0].split(",")
   return {"name":x[0].strip(),"util":int(x[1]),"temp":int(x[2]),"mem":x[3].strip()+" / "+x[4].strip()+" MiB"}
  except Exception:return {"name":None,"util":None,"temp":None,"mem":None}
+METRICS_CANDIDATES=[
+ ROOT/"yolo26n_hybrid_1088"/"runs"/"yolo26n_hybrid_1088"/"results.csv",
+ ROOT/"drive"/"DroneGCS"/"YOLO26n_Hybrid_W8A8_1088"/"training_metrics"/"results.csv",
+]
+def training_metrics():
+ for path in METRICS_CANDIDATES:
+  try:
+   if not path.is_file():continue
+   with path.open("r",newline="",encoding="utf-8-sig") as f:
+    rows=list(csv.DictReader(f))
+   if not rows:continue
+   row=rows[-1]
+   values={}
+   for key,value in row.items():
+    if value is None:continue
+    k=key.strip()
+    low=k.lower().replace(" ","")
+    if low=="epoch" or any(term in low for term in ("loss","precision","recall","map50","map95")):
+     try:values[k]=float(value.strip())
+     except (TypeError,ValueError):continue
+   epoch=row.get("epoch","—")
+   try:epoch=str(int(float(epoch)))
+   except (TypeError,ValueError):epoch="—"
+   return {"available":True,"source":str(path),"updated":datetime.fromtimestamp(path.stat().st_mtime,timezone.utc).isoformat(timespec="seconds"),"epoch":epoch,"values":values}
+  except (OSError,csv.Error,UnicodeError):
+   continue
+ return {"available":False,"source":None,"updated":None,"epoch":"—","values":{}}
 def find_launchers():
  found=[]
  try:
@@ -67,11 +94,12 @@ class H(BaseHTTPRequestHandler):
   if self.path=="/":
    b=PAGE.encode();self.send_response(200);self.send_header("Content-Type","text/html; charset=utf-8");self.send_header("Content-Length",str(len(b)));self.end_headers();self.wfile.write(b);return
   if self.path!="/api/status":self.out({"error":"not found"},404);return
-  log=tail();m=re.findall(r"Epoch\s+(\d+)\s*/\s*(\d+)",log,re.I);ram="—"
+  log=tail();m=re.findall(r"Epoch\s+(\d+)\s*/\s*(\d+)",log,re.I);ram="—";metrics=training_metrics()
   try:
    z={x.split(":")[0]:int(x.split(":")[1].split()[0]) for x in Path("/proc/meminfo").read_text().splitlines() if ":" in x};ram=f"{(z['MemTotal']-z['MemAvailable'])//1024}/{z['MemTotal']//1024} MiB"
   except Exception:pass
-  self.out({"time":datetime.now(timezone.utc).isoformat(timespec="seconds"),"p":info(),"g":gpu(),"ram":ram,"epoch":m[-1][0]+" / "+m[-1][1] if m else "—","metrics":{"status":"results.csv доступен в каталоге training output"},"can_start":os.environ.get("DRONEGCS_PANEL_ALLOW_START","0")=="1","log":log})
+  epoch=(metrics["epoch"] if metrics["available"] else (m[-1][0]+" / "+m[-1][1] if m else "—"))
+  self.out({"time":datetime.now(timezone.utc).isoformat(timespec="seconds"),"p":info(),"g":gpu(),"ram":ram,"epoch":epoch,"metrics":metrics,"can_start":os.environ.get("DRONEGCS_PANEL_ALLOW_START","0")=="1","log":log})
  def do_POST(self):
   if not self.auth():return
   if self.path!="/api/action" or not self.headers.get("Origin") or urlparse(self.headers["Origin"]).netloc!=self.headers.get("Host",""):self.out({"error":"request rejected"},403);return
