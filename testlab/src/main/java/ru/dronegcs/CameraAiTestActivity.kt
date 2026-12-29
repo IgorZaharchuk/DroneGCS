@@ -1095,14 +1095,17 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         cameraExecutor.execute {
             val workgroupReady = VulkanYuvPreprocessor.setGmcLkWorkgroupSize(config.trackerWorkgroup)
             val earlyExitReady = VulkanYuvPreprocessor.setGmcLkEarlyExit(config.earlyExit)
+            val surfaceReport = runCatching { restorePresentationSurface() }
+                .getOrElse { "FAIL | ${it.javaClass.simpleName}: ${it.message}" }
+            val surfaceReady = !surfaceReport.startsWith("FAIL") && !surfaceReport.startsWith("NOT_READY")
             val gmcStatus = VulkanYuvPreprocessor.gmcStatus()
-            val configured = workgroupReady && earlyExitReady
+            val configured = workgroupReady && earlyExitReady && surfaceReady
             AppFileLogger.log(
                 this,
                 "cadence_comparison_config",
                 "pass=${cadenceComparisonPass + 1};label=${config.label};" +
                     "lk_workgroup=${config.trackerWorkgroup};early_exit=${config.earlyExit};" +
-                    "workgroup_set=$workgroupReady;early_exit_set=$earlyExitReady;gmc_status=$gmcStatus",
+                    "workgroup_set=$workgroupReady;early_exit_set=$earlyExitReady;surface_restore=$surfaceReport;gmc_status=$gmcStatus",
                 if (configured) "INFO" else "ERROR",
             )
             runOnUiThread {
