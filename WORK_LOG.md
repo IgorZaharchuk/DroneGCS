@@ -4373,3 +4373,13 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - **Final marker:** `A10_PERFORMANCE_BENCHMARK_PASS`; local checkpoint and durable recovery archive both reported unchanged.
 - **Interpretation:** batch 6 / workers 6 was the fastest of these short profiles (about 65% higher measured throughput than batch 3 / workers 4); workers 8 reduced throughput versus workers 6. This is a weights-only microbenchmark with a fresh optimizer, 2% data fraction, no validation, and no checkpoint save. It does not validate optimizer-resume behavior at batch 6 and is not sufficient to change the recovery training batch.
 - **Status:** A10 benchmark runtime PASS and output isolation PASS, based on user-provided terminal output. Full recovery resume/training and Fold 7 device validation remain unverified. Keep recovery batch at 3 until a separate no-save resume diagnostic establishes safe batch-6 optimizer-state handling.
+
+
+## 2026-12-29 — Isolated batch-6 recovery diagnostic added
+- Added a separate `DRONEGCS_MODE=resume_batch6_check` path on `feature/colab-training-auto-recovery`; the existing `resume_batch_check` path and production recovery batch setting remain unchanged.
+- The new diagnostic uses the validated sequence-30 recovery checkpoint, restores optimizer/AMP GradScaler/EMA through the real Ultralytics resume path, explicitly pins trainer batch size to 6 and workers to 0, and stops after the first completed batch.
+- Output is isolated under `resume_diagnostics/sequence_30_batch6_check`; diagnostic-only `save=False`, `save_period=0`, `val=False`, `plots=False`, tiny data fraction, and production recovery callbacks disabled. Local checkpoint and durable archive SHA256 guards are retained.
+- It does not seed or write to the VDS backup and does not change `BATCH=3` for actual recovery training. Passing this diagnostic would establish only that the restored state can execute one batch of size 6; it would not prove equivalent optimization dynamics or authorize changing the real training batch.
+- Launcher commits: `43892f2f3781d6faac67dfe2087e035c9326462a` (new mode) and `86199e3a9a612c38c095eaf5077510215db07665` (explicit trainer batch pin).
+- Validation status: GitHub source update completed; A10 `py_compile` and runtime execution are pending. Do not start full training until the A10 run prints `A10_RESUME_STATE_RESTORE_PASS`, `A10_RESUME_FIRST_BATCH_OK`, and `A10_RESUME_BATCH_CHECK_PASS` with batch size 6 and unchanged checkpoint/archive hashes.
+- `main` unchanged; no PR merged; Fold 7 physical-device validation remains unverified.
