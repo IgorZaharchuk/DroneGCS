@@ -4288,3 +4288,11 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Static source checks: rclone references and old `sync_to_drive` calls removed from the launcher; VDS channel probe, initial recovery seed and periodic rsync callbacks are present.
 - Not yet verified: launcher Python compilation/runtime on A10, actual rsync upload from the launcher, recovery sequence selection after import, smoke test, resumed training epoch, model quality, CI, or export. Do not claim training has started or passed.
 - The VDS key is write-only. This is sufficient for off-machine backup publication; automated restoration to a newly provisioned A10 would require a separately authorized read-only key. Existing A10 persistent-volume recovery remains local.
+
+
+### A10 VDS launcher follow-up
+- Replaced all remaining recovery callback references with `sync_to_vds` and removed stale Drive-specific preflight/log wording from the launcher. Local prepared-stage/cache paths remain under the existing persistent-volume directory; the VDS receives recovery outputs only.
+- Final launcher source commit after this follow-up: `6e6eb426e17c35b7af4ba58b70d4baf3c364e37d`.
+- Notebook commit remains `13593c3d24efe565921301263fa5de78bf2a410b`.
+- Static GitHub re-fetch confirms: zero rclone references, zero old `sync_to_drive` calls, six VDS sync references, four VDS save-timer references, and valid notebook JSON.
+- Runtime compilation and launcher-driven VDS upload remain pending on A10.
