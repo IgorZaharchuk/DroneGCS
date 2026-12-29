@@ -1625,8 +1625,8 @@ if checkpoint is None:
 # It calls the real DeviceAwareTrainer.check_resume() against the selected recovery
 # checkpoint, then exits before VDS seeding, CUDA checks, model construction or fit.
 DRONEGCS_MODE=os.environ.get('DRONEGCS_MODE','preflight').strip().lower()
-if DRONEGCS_MODE not in ('preflight','resume','resume_path_check','resume_batch_check','resume_batch6_check','resume_batch6_multi_check','performance_benchmark'):
-    raise RuntimeError('DRONEGCS_MODE must be preflight, resume_path_check, resume_batch_check, resume_batch6_check, resume_batch6_multi_check, performance_benchmark or resume.')
+if DRONEGCS_MODE not in ('preflight','resume','resume_path_check','resume_batch_check','resume_batch6_check','resume_batch6_multi_check','resume_batch6_100_check','performance_benchmark'):
+    raise RuntimeError('DRONEGCS_MODE must be preflight, resume_path_check, resume_batch_check, resume_batch6_check, resume_batch6_multi_check, resume_batch6_100_check, performance_benchmark or resume.')
 if DRONEGCS_MODE=='resume_path_check':
     from types import SimpleNamespace
     probe=DeviceAwareTrainer.__new__(DeviceAwareTrainer)
