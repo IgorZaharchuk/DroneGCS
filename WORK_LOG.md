@@ -4658,3 +4658,5 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Unit test дополнен проверкой пяти независимых окон (четыре теста + preview) с проверкой границы 59 999/60 000 мс.
 - Коммиты: Activity 6e6b2e1; policy docs 71a9ab6; unit test a8001cf.
 - Статус: изменения исходников закоммичены в feature/colab-training-auto-recovery; Gradle/CI и физическая проверка на Galaxy Z Fold 7 ещё не выполнены. Ранее поставленный CI #1755 собран на предыдущем SHA и не проверяет это исправление. main не менялся.
+
+- CI verification for the per-phase timer fix: a one-shot push trigger is temporarily enabled only for this feature branch and WORK_LOG.md; it will be restored to manual-only immediately after the run is created.
