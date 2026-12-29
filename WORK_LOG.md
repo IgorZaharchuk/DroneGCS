@@ -4475,3 +4475,9 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Corrected the isolated 500-step recovery diagnostic from `workers=4` to `workers=6`, matching the previously measured A10 microbenchmark: batch 6 / workers 6 reached 31.51 images/s, while batch 6 / workers 8 reached 26.13 images/s. Batch 6 / workers 4 was not benchmarked, so it was not justified as the preferred setting.
 - Renamed the mode to `resume_batch6_500_workers6_check`; both the trainer resume overrides and `model.train()` arguments now pin six workers. The diagnostic remains batch 6, 500 completed batches, fraction 0.07, no validation, no checkpoint saving, production callbacks disabled, and SHA256 protection for the sequence-30 checkpoint and recovery archive.
 - Scope: `feature/colab-training-auto-recovery` only. Runtime/py_compile pending on A10; no training or device validation claimed.
+
+
+## 2026-12-29 — Select measured A10 profile for full recovery training
+- Updated the production recovery-training profile to `batch=6`, `workers=6` (five epochs, 1088 input, AMP), matching the best measured A10 microbenchmark configuration at 31.51 images/s. The prior `batch=3`, `workers=4` defaults were conservative placeholders and did not reflect the measured optimum.
+- Added an explicit `resume`-mode pin in `DeviceAwareTrainer.check_resume()` so Ultralytics cannot silently restore the old checkpoint's batch/worker settings over the A10 values passed to `model.train()`.
+- The 500-step read-only diagnostic is separately configured as `resume_batch6_500_workers6_check`; full recovery training is still not started. A10 py_compile/runtime validation of the revised v18 launcher is pending. Recovery sequence 30 and its durable archive remain protected; no main-branch or PR changes.
