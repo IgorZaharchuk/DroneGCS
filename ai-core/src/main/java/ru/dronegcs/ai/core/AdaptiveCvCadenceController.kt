@@ -69,7 +69,12 @@ class AdaptiveCvCadenceController(
                 lastSubmittedNs = timestampNs
                 return true
             }
-            trackerCreditNs = (trackerCreditNs + (timestampNs - previousInputNs)).coerceAtMost(interval)
+            val accumulated = trackerCreditNs + (timestampNs - previousInputNs)
+            if (accumulated < interval) {
+                trackerCreditNs = accumulated
+                return false
+            }
+            trackerCreditNs = accumulated % interval
             if (trackerCreditNs < interval) return false
             trackerCreditNs -= interval
             lastSubmittedNs = timestampNs
@@ -112,13 +117,14 @@ class AdaptiveCvCadenceController(
         if (fixedRateMode) {
             val interval = fixedDetectorIntervalNs!!
             val deltaNs = if (previousInputNs == 0L) 0L else timestampNs - previousInputNs
-            detectorCreditNs = (detectorCreditNs + deltaNs).coerceAtMost(interval)
-            if (detectorCreditNs < interval) {
+            val accumulated = detectorCreditNs + deltaNs
+            if (accumulated < interval) {
+                detectorCreditNs = accumulated
                 detectorSkipCount++
                 lastDetectorDecision = "fixed_interval_skip"
                 return false
             }
-            detectorCreditNs -= interval
+            detectorCreditNs = accumulated % interval
             lastDetectionNs = timestampNs
             detectorRunCount++
             lastDetectorDecision = "fixed_interval_elapsed"
