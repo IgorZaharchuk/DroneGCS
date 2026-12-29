@@ -4700,3 +4700,18 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 
 
 - Дополнительная защита Start: перед запуском сканируется `/proc` на любой уже работающий экземпляр фиксированного A10 launcher, включая процесс, запущенный старым `resume_a10_adaptive.sh`; второй процесс не создаётся. Commit `2e8dd2c3`.
+## 2026-12-29 — Исправлена матрица cadence: Adaptive против фиксированных частот
+
+- Предыдущая четырёхпроходная серия была некорректной для цели cadence: все четыре прохода использовали `AdaptiveCvCadenceController()`, а менялись только GMC WG/early-exit. Эта серия не проверяла преимущество адаптивной частоты.
+- Заменена на три прохода одного и того же видео/full UI с отдельным Activity на каждый проход:
+  1. `ADAPTIVE` — существующий adaptive controller без изменения его search/stable профиля.
+  2. `FIXED_T15_D10` — tracker 15 Hz, detector 10 Hz.
+  3. `FIXED_T20_D10` — tracker 20 Hz, detector 10 Hz.
+- Present оставлен неизменным и не включён в сравнение повторно.
+- GMC зафиксирован одинаково для всех проходов: `lk_workgroup=128`, `early_exit=false`.
+- Для fixed-reference режимов добавлен фазовый аккумулятор по временным меткам исходных кадров. Он сохраняет дробное соотношение частот (например, 20 Hz на источнике 30 fps чередует интервалы в 1 и 2 кадра), вместо ошибочного округления 50 ms до каждого второго кадра и фактических 15 Hz.
+- Fixed reference отключает внеплановый detector reacquisition после потери треков, чтобы контрольный режим действительно измерял заданную частоту; первоначальный запуск detector остаётся принудительным для первичного поиска.
+- В отчёт добавлены target и measured tracker/detector Hz, p50 фактических интервалов, IDs3+, потери/повторные захваты, inference/frame age и pipeline counters.
+- Добавлены unit tests для fixed 15/10 и 20/10 на синтетическом 30 fps timestamp stream. Ожидаемые counts: около 150/100 и 200/100 обновлений за 10 секунд.
+- Коммиты: controller fixed-rate scheduler `d49dc91`, Activity matrix `fb740b0`, cadence tests `a3842c8`, fractional phase correction `5afda32`, test class correction `9c11374` + `04260f7`, timestamp-reset reacquisition `9d5463e`.
+- Статус: изменения закоммичены в `feature/colab-training-auto-recovery`. Unit tests, Gradle compilation, Android CI и физический прогон на Galaxy Z Fold 7 ещё не выполнены. Результат эффективности Adaptive пока не известен — его даст только новый прогон. `main` не изменялся.
