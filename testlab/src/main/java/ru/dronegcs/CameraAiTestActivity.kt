@@ -1024,7 +1024,13 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         val elapsed = (now - videoViewingStartedAtMs).coerceAtLeast(0L)
         val remaining = (MAX_VIDEO_VIEWING_DURATION_MS - elapsed).coerceAtLeast(0L)
         if (remaining == 0L) {
-            stopVideoViewingSession("max_viewing_duration_reached_after_restore")
+            if (cadenceComparisonEnabled) {
+                filePlaybackStopRequested.set(true)
+                AppFileLogger.log(this, "video_viewing_limit",
+                    "phase=$videoViewingPhase;reason=deadline_expired_during_restore;action=advance_current_pass")
+            } else {
+                stopVideoViewingSession("max_viewing_duration_reached_after_restore")
+            }
             return
         }
         videoViewingTimeout = Runnable {
@@ -1040,7 +1046,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         }.also { videoViewingHandler.postDelayed(it, remaining) }
         AppFileLogger.log(this, "video_viewing_limit",
             "started=true;phase=$videoViewingPhase;max_duration_ms=$MAX_VIDEO_VIEWING_DURATION_MS;" +
-                "elapsed_ms=$elapsed;remaining_ms=$remaining;action=finish_activity_at_deadline")
+                "elapsed_ms=$elapsed;remaining_ms=$remaining;" +
+                "timeout_action=${if (cadenceComparisonEnabled) "advance_cadence_pass" else "finish_activity"}")
     }
 
     /** Start a fresh independent 60-second budget for the next test or preview phase. */
