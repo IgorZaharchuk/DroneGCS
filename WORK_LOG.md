@@ -4768,3 +4768,12 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Если CSV отсутствует, API возвращает пустые training values и отдельный N/A для validation.
 - Изменён scripts/training_panel_server.py, commit 1a428dd1f3392704e42d5d5f0ad66201a0c398f2.
 - Исходник обновлён в feature/colab-training-auto-recovery; Python compile и HTTP/API smoke test после обновления ещё не выполнены. A10 training не запускалось; Start guard остаётся включённым (без DRONEGCS_PANEL_ALLOW_START=1 запуск заблокирован). main не изменялся.
+
+
+## 2026-12-30 — Подключена финальная full-split validation к A10-панели
+
+- Панель отдельно читает `drive/DroneGCS/YOLO26n_Hybrid_W8A8_1088/full_validation_metrics.json`, который launcher атомарно записывает после полной финальной оценки VisDrone и BDD100K.
+- API возвращает отдельный объект `full_validation`; значения mAP50, mAP50-95, precision, recall и число изображений валидируются по типам. Отсутствующий файл отображается как N/A, повреждённый JSON — как ошибка чтения; нулевые значения не подставляются.
+- Dashboard показывает три независимых блока: training losses из results.csv, per-epoch validation как N/A (val=False), и FULL VALIDATION (FINAL) по источникам VisDrone/BDD, когда файл появится.
+- Путь файла подтверждён по launcher: `DRIVE_OUT/full_validation_metrics.json`, где `DRIVE_OUT=/home/ubuntu/dronegcs-work/drive/DroneGCS/YOLO26n_Hybrid_W8A8_1088`.
+- Изменён `scripts/training_panel_server.py`. Требуется pull и restart панели на A10; Python compile и API/UI smoke test новой версии ещё не выполнены. Текущий validation JSON не ожидается, поскольку обучение остановлено на epoch 4 до финальной оценки. Обучение не запускалось; Start guard не менялся; `main` не изменялся.
