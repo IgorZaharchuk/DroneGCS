@@ -52,7 +52,7 @@ DL=DRIVE_ARCHIVES; RAW=WORK/'raw'; OUT=WORK/'prepared'; CAL=WORK/'calibration'
 for p in (DL,RAW,OUT,CAL): p.mkdir(parents=True,exist_ok=True)
 IMGSZ=1088; CROP=1080; PAD=4
 MODEL_INIT='yolo26n.pt'  # COCO initialization only; no COCO images mixed
-# Fixed T4-safe batch avoids AutoBatch probing/OOM retries; this run's T4 selected 3 anyway.
+# Keep the checkpoint-compatible batch size from the interrupted run; tune only after resume is verified.
 EPOCHS=5; BATCH=3; WORKERS=min(4,max(2,(os.cpu_count() or 2)//2))
 DEVICE_MODE='A10'  # Immers.cloud Tesla A10 only; CPU may only validate recovery artifacts, never train.
 CPU_BATCH=2  # Gradient accumulation is used by Ultralytics to preserve nominal effective batch.
@@ -100,7 +100,7 @@ with zipfile.ZipFile(index_archive,'r') as z:
     bad=z.testzip()
     if bad: raise RuntimeError(f'Training index CRC failure: {bad}')
 print('DRIVE_INDEX_PREFLIGHT_OK',index_archive.name)
-free_gb = shutil.disk_usage('/content').free/1024**3
+free_gb = shutil.disk_usage(ROOT).free/1024**3
 print('A10_FREE_DISK_GB',round(free_gb,1))
 if free_gb < 18:
     raise RuntimeError(f'At least 18 GB free local disk is required to restore the prepared dataset; available {free_gb:.1f} GB')
@@ -115,7 +115,7 @@ BDD_URLS = {
  'labels':'http://128.32.162.150/bdd100k/bdd100k_labels.zip',
 }
 
-def free_gb(): return shutil.disk_usage('/content').free/1024**3
+def free_gb(): return shutil.disk_usage(ROOT).free/1024**3
 
 def prepared_stage_valid(source, split):
     stage_name='prepared_bdd_train_stage_v2.zip' if source=='bdd' and split=='train' else f'prepared_{source}_{split}_stage_v1.zip'
@@ -1070,8 +1070,7 @@ class DeviceAwareTrainer(DetectionTrainer):
         super().check_resume(overrides)
         self.args.val=False  # Source-specific quality gate owns validation on resume too.
         self.args.epochs=EPOCHS
-        # The checkpoint's old /content dataset path is expected to be gone in a
-        # fresh Colab runtime. BaseTrainer.check_resume substitutes the current
+        # The checkpoint's old Colab dataset path is expected to be gone on A10. BaseTrainer.check_resume substitutes the current
         # DATA_YAML from overrides when that old path is missing.
         if str(overrides.get('device','')).lower() == 'cpu':
             self.args.amp=False
@@ -1412,7 +1411,7 @@ def find_recovery_checkpoint():
         try:
             raw=LAST_DRIVE.read_bytes()
             details=validate_recovery_checkpoint_bytes(raw,LAST_DRIVE.name)
-            local_dir=Path('/content/dronegcs_recovery')
+            local_dir=WORK/'recovery'
             local_dir.mkdir(parents=True,exist_ok=True)
             local_checkpoint=local_dir/'last_direct.pt'
             tmp=local_checkpoint.with_suffix('.pt.uploading')
