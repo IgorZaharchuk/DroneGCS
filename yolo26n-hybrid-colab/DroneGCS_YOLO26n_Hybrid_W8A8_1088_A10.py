@@ -1087,6 +1087,11 @@ _epoch_started_at=None
 
 # Keep resumed runs bounded to the configured short first pass.
 # Ultralytics restores the checkpoint's original epoch target, so override it explicitly.
+class _PerformanceBenchmarkStop(BaseException):
+    pass
+
+performance_benchmark_state={}
+
 class DeviceAwareTrainer(DetectionTrainer):
     def run_callbacks(self, event):
         # Ultralytics 8.4.90 does not define trainer.batch_i. The previous
@@ -1111,6 +1116,31 @@ class DeviceAwareTrainer(DetectionTrainer):
                     'ema_present':ema_present})
                 print('A10_RESUME_FIRST_BATCH_OK',json.dumps(batch_check_result,sort_keys=True))
                 raise _ResumeBatchCheckStop()
+
+        if (os.environ.get('DRONEGCS_MODE','').strip().lower() == 'performance_benchmark'
+                and event == 'on_train_batch_end'):
+            count=int(getattr(self,'_benchmark_batch_count',0))+1
+            self._benchmark_batch_count=count
+            # Four warm-up batches are excluded. Synchronize at the measurement
+            # boundaries only, so the measured interval includes normal GPU/CPU overlap.
+            if count == 4:
+                torch.cuda.synchronize()
+                self._benchmark_started_at=time.monotonic()
+                self._benchmark_cpu_started=os.times()
+            elif count == 24:
+                torch.cuda.synchronize()
+                elapsed=max(0.001,time.monotonic()-self._benchmark_started_at)
+                cpu_end=os.times()
+                cpu_start=self._benchmark_cpu_started
+                cpu_seconds=(cpu_end.user-cpu_start.user)+(cpu_end.system-cpu_start.system)+((cpu_end.children_user-cpu_start.children_user)+(cpu_end.children_system-cpu_start.children_system))
+                performance_benchmark_state.update({
+                    'seen':True,'batch':int(self.args.batch),'workers':int(self.args.workers),
+                    'warmup_batches':4,'measured_batches':20,'elapsed_seconds':round(elapsed,3),
+                    'images_per_second':round((20*int(self.args.batch))/elapsed,2),
+                    'process_cpu_seconds_including_workers':round(cpu_seconds,3),
+                    'average_cpu_cores_used':round(cpu_seconds/elapsed,2)
+                })
+                raise _PerformanceBenchmarkStop()
 
     def check_resume(self, overrides):
         super().check_resume(overrides)
@@ -1550,8 +1580,8 @@ if checkpoint is None:
 # It calls the real DeviceAwareTrainer.check_resume() against the selected recovery
 # checkpoint, then exits before VDS seeding, CUDA checks, model construction or fit.
 DRONEGCS_MODE=os.environ.get('DRONEGCS_MODE','preflight').strip().lower()
-if DRONEGCS_MODE not in ('preflight','resume','resume_path_check','resume_batch_check'):
-    raise RuntimeError('DRONEGCS_MODE must be preflight, resume_path_check, resume_batch_check or resume.')
+if DRONEGCS_MODE not in ('preflight','resume','resume_path_check','resume_batch_check','performance_benchmark'):
+    raise RuntimeError('DRONEGCS_MODE must be preflight, resume_path_check, resume_batch_check, performance_benchmark or resume.')
 if DRONEGCS_MODE=='resume_path_check':
     from types import SimpleNamespace
     probe=DeviceAwareTrainer.__new__(DeviceAwareTrainer)
@@ -1571,6 +1601,53 @@ if DRONEGCS_MODE=='resume_path_check':
         'checkpoint':str(checkpoint),'project':str(probe.args.project),
         'name':str(probe.args.name),'save_dir':str(probe.args.save_dir),
         'cuda_training_started':False},sort_keys=True))
+    raise SystemExit(0)
+
+# Isolated throughput benchmark: reload checkpoint weights only (no optimizer resume),
+# use separate in-memory trainers, stop each run after 4 warm-up + 20 measured batches,
+# and never save model/checkpoint/recovery artifacts or invoke production callbacks.
+if DRONEGCS_MODE=='performance_benchmark':
+    if not USE_CUDA:
+        raise RuntimeError('PERFORMANCE_BENCHMARK_BLOCKED: Tesla A10 CUDA is required.')
+    benchmark_configs=[(3,4),(4,6),(6,6),(6,8)]
+    checkpoint_sha_before=hashlib.sha256(Path(checkpoint).read_bytes()).hexdigest()
+    archive_sha_before=hashlib.sha256(RECOVERY_ARCHIVE.read_bytes()).hexdigest()
+    benchmark_results=[]
+    for batch_size,worker_count in benchmark_configs:
+        performance_benchmark_state.clear()
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats()
+        benchmark_model=YOLO(str(checkpoint))
+        print('A10_BENCHMARK_CONFIG_START',json.dumps({
+            'batch':batch_size,'workers':worker_count,'imgsz':IMGSZ,
+            'warmup_batches':4,'measured_batches':20,'amp':True},sort_keys=True))
+        try:
+            benchmark_model.train(data=str(DATA_YAML),imgsz=IMGSZ,epochs=1,
+                batch=batch_size,workers=worker_count,project=str(WORK/'performance_benchmarks'),
+                name=f'b{batch_size}_w{worker_count}',exist_ok=True,fraction=0.02,
+                cache=False,plots=False,seed=SEED,amp=True,device=0,
+                trainer=DeviceAwareTrainer,val=False,save=False,save_period=0,resume=False)
+        except _PerformanceBenchmarkStop:
+            if not performance_benchmark_state.get('seen'):
+                raise RuntimeError('Benchmark stop occurred before measured batches.')
+        else:
+            raise RuntimeError('Benchmark run did not stop at the expected 24th batch.')
+        peak_allocated=torch.cuda.max_memory_allocated()/1024**3
+        peak_reserved=torch.cuda.max_memory_reserved()/1024**3
+        result={**performance_benchmark_state,
+            'peak_allocated_gb':round(peak_allocated,2),
+            'peak_reserved_gb':round(peak_reserved,2)}
+        benchmark_results.append(result)
+        print('A10_BENCHMARK_CONFIG_PASS',json.dumps(result,sort_keys=True))
+        del benchmark_model
+        torch.cuda.empty_cache()
+    if hashlib.sha256(Path(checkpoint).read_bytes()).hexdigest()!=checkpoint_sha_before:
+        raise RuntimeError('Benchmark changed the local recovery checkpoint.')
+    if hashlib.sha256(RECOVERY_ARCHIVE.read_bytes()).hexdigest()!=archive_sha_before:
+        raise RuntimeError('Benchmark changed the durable recovery archive.')
+    report={'checkpoint_unchanged':True,'recovery_archive_unchanged':True,
+        'configs':benchmark_results,'note':'Weights-only microbenchmark; no optimizer resume, validation, checkpoint save or production callbacks.'}
+    print('A10_PERFORMANCE_BENCHMARK_PASS',json.dumps(report,sort_keys=True))
     raise SystemExit(0)
 
 # Seed the VDS before any smoke test or resumed training. The remote receiver
