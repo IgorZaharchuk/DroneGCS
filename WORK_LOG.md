@@ -4697,3 +4697,6 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Start запускает фиксированный launcher в режиме `DRONEGCS_MODE=resume`, не создаёт второй процесс, если launcher уже работает. Stop отправляет SIGINT и ждёт до 180 секунд; принудительное убийство не выполняется. Проверка сохранения checkpoint после SIGINT обязательна.
 - Установка не запускает обучение и не меняет SSH/UFW. Панель слушает TCP 8443; порт нужно разрешить в firewall/security group провайдера.
 - Коммиты server `34d9f988`, installer `e6b2d33b` в feature/colab-training-auto-recovery. A10 runtime/TLS/auth/Start/Stop и checkpoint-on-SIGINT пока не проверены. `main` не изменялся.
+
+
+- Дополнительная защита Start: перед запуском сканируется `/proc` на любой уже работающий экземпляр фиксированного A10 launcher, включая процесс, запущенный старым `resume_a10_adaptive.sh`; второй процесс не создаётся. Commit `2e8dd2c3`.
