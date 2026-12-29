@@ -4661,3 +4661,11 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 
 - CI verification for the per-phase timer fix: a one-shot push trigger is temporarily enabled only for this feature branch and WORK_LOG.md; it will be restored to manual-only immediately after the run is created.
 - CI #1756 (`52577471474`) создан на commit `c911230` с исправленным per-phase timer; на момент проверки ожидает запуска из-за очереди после #1754. Временный push-trigger возвращён к `workflow_dispatch` commit `3277a2b`. `main` unchanged.
+
+
+## 2026-12-29 — Исправлен переход между четырьмя GMC-проходами по таймауту
+- Причина возврата на главный экран: 60-секундный watchdog каждого cadence-прохода всё ещё вызывал stopVideoViewingSession(), который закрывал Activity целиком. Это не соответствовало требованию.
+- Теперь при таймауте cadence-прохода выставляется отдельный filePlaybackStopRequested; декодирующий цикл корректно закрывает текущий кадр/источник и передаёт частичные метрики в finishCadenceComparisonPass(). Следующий проход стартует автоматически, без finish Activity.
+- 60-секундный бюджет cadence-прохода начинается с фактического старта воспроизведения, а не с подготовки GMC/HTP; таймер отменяется при обычном EOF. Каждый следующий проход получает собственный дедлайн. Восстановленный истёкший дедлайн также завершает только текущий проход.
+- После четвёртого прохода остаётся отдельный 60-секундный preview; его таймаут завершает Activity штатно.
+- Изменения: commits `99b1652`, `8876290`, `ba5c8cb`. Проверка исходника выполнена чтением изменённых участков; CI ещё не запущен на этих SHA, физическая проверка Fold 7 не выполнена.
