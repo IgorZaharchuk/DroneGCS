@@ -1,17 +1,16 @@
 package ru.dronegcs.ai.core
 
 /**
- * Separates camera cadence from CV cadence. Starts in search mode (20 Hz tracker,
- * 10 Hz detector) and reduces work after a sustained period with live tracks
- * (15 Hz tracker, 5 Hz detector). Losing all tracks immediately restores search
- * cadence. All decisions use source monotonic timestamps.
+ * Separates camera cadence from CV cadence. After a continuous track is acquired,
+ * tracker and detector intervals ramp independently and linearly from search to
+ * stable cadence. Camera capture/presentation remains outside this controller.
  */
 class AdaptiveCvCadenceController(
     private val searchTrackerIntervalNs: Long = 50_000_000L,
     private val stableTrackerIntervalNs: Long = 66_666_667L,
     private val searchDetectorIntervalNs: Long = 100_000_000L,
     private val stableDetectorIntervalNs: Long = 200_000_000L,
-    private val stableAfterNs: Long = 2_000_000_000L,
+    private val stableRampDurationNs: Long = 2_000_000_000L,
     private val motionBoostThresholdPx: Float = 8f,
     private val motionBoostHoldNs: Long = 1_000_000_000L,
     /** Number of consecutive result updates allowed to miss a prior class/ID set. */
@@ -31,24 +30,23 @@ class AdaptiveCvCadenceController(
     private var lastTrackingResetReason = "initial"
     private var continuityMissStreak = 0
     private var lastUntrackedYoloCandidateClassCount = 0
-    @Volatile private var diagnosticTrackerIntervalNs: Long? = null
-    @Volatile private var diagnosticDetectorIntervalNs: Long? = null
 
     init {
         require(searchTrackerIntervalNs > 0L && stableTrackerIntervalNs >= searchTrackerIntervalNs)
         require(searchDetectorIntervalNs > 0L && stableDetectorIntervalNs >= searchDetectorIntervalNs)
-        require(stableAfterNs > 0L && motionBoostThresholdPx > 0f && motionBoostHoldNs > 0L)
+        require(stableRampDurationNs > 0L && motionBoostThresholdPx > 0f && motionBoostHoldNs > 0L)
         require(continuityMissGraceResults >= 0)
     }
 
     @Synchronized
     fun shouldSubmitFrame(timestampNs: Long): Boolean {
         if (timestampNs < 0L) return false
-        if (lastSubmittedNs != Long.MIN_VALUE && timestampNs <= lastSubmittedNs) {
-            resetLocked()
-        }
-        val interval = diagnosticTrackerIntervalNs
-            ?: if (stableTracking && timestampNs >= boostUntilNs) stableTrackerIntervalNs else searchTrackerIntervalNs
+        if (lastSubmittedNs != Long.MIN_VALUE && timestampNs <= lastSubmittedNs) resetLocked()
+        val interval = interpolatedInterval(
+            searchTrackerIntervalNs,
+            stableTrackerIntervalNs,
+            cadenceProgress(timestampNs),
+        )
         if (lastSubmittedNs != Long.MIN_VALUE && timestampNs - lastSubmittedNs < interval) return false
         lastSubmittedNs = timestampNs
         return true
@@ -61,9 +59,7 @@ class AdaptiveCvCadenceController(
             lastDetectorDecision = "invalid_or_zero_timestamp_run"
             return true
         }
-        if (forceDetectorOnNextFrame &&
-            (diagnosticDetectorIntervalNs == null || lastDetectionNs == 0L)
-        ) {
+        if (forceDetectorOnNextFrame) {
             forceDetectorOnNextFrame = false
             lastDetectionNs = timestampNs
             detectorRunCount++
@@ -75,17 +71,22 @@ class AdaptiveCvCadenceController(
             lastDetectionNs = 0L
             lastDetectorDecision = "timestamp_reset"
         }
-        val stableMode = stableTracking && timestampNs >= boostUntilNs
-        val interval = diagnosticDetectorIntervalNs ?: if (stableMode) stableDetectorIntervalNs else searchDetectorIntervalNs
+        val progress = cadenceProgress(timestampNs)
+        val interval = interpolatedInterval(
+            searchDetectorIntervalNs,
+            stableDetectorIntervalNs,
+            progress,
+        )
         if (lastDetectionNs != 0L && timestampNs - lastDetectionNs < interval) {
             detectorSkipCount++
-            lastDetectorDecision = if (stableMode) "stable_interval_skip" else "search_interval_skip"
+            lastDetectorDecision = if (progress >= 1f) "stable_interval_skip"
+                else if (progress > 0f) "ramp_interval_skip" else "search_interval_skip"
             return false
         }
         lastDetectionNs = timestampNs
-        if (diagnosticDetectorIntervalNs != null) forceDetectorOnNextFrame = false
         detectorRunCount++
-        lastDetectorDecision = if (stableMode) "stable_interval_elapsed" else "search_interval_elapsed"
+        lastDetectorDecision = if (progress >= 1f) "stable_interval_elapsed"
+            else if (progress > 0f) "ramp_interval_elapsed" else "search_interval_elapsed"
         return true
     }
 
@@ -106,15 +107,12 @@ class AdaptiveCvCadenceController(
             lastTrackingResetReason = "gmc_motion_boost"
         }
         val activeTracks = trackIdsByClass.filterValues { it.isNotEmpty() }
-        // YOLO candidates are reported before Rust association. An unmatched
-        // candidate is not a lost track: it may be a duplicate, low-quality box,
-        // or a background object in a dense scene. Keep it as diagnostic data,
-        // but never force the next detector run from this signal alone.
+        // Unmatched YOLO candidates are diagnostic only: a raw candidate is not
+        // proof that an existing tracked object was lost.
         lastUntrackedYoloCandidateClassCount = if (detectorExecuted) {
             yoloCandidateClassIds.count { it !in activeTracks }
-        } else {
-            0
-        }
+        } else 0
+
         if (activeTracks.isEmpty()) {
             stableSinceNs = 0L
             lastTrackIdsByClass = emptyMap()
@@ -131,9 +129,7 @@ class AdaptiveCvCadenceController(
             lastTrackIdsByClass = activeTracks
             return
         }
-        // A single missing class/ID update can be caused by occlusion or a
-        // short tracker hand-off. Keep the previous identity snapshot during
-        // this grace result; only persistent loss triggers detector reacquisition.
+
         val hasPreviousTracks = lastTrackIdsByClass.isNotEmpty()
         val continuous = hasPreviousTracks &&
             lastTrackIdsByClass.all { (classId, previousIds) ->
@@ -154,38 +150,28 @@ class AdaptiveCvCadenceController(
             lastTrackIdsByClass = activeTracks
             return
         }
+
         continuityMissStreak = 0
         if (!continuous || stableSinceNs == 0L || timestampNs <= stableSinceNs) {
             stableSinceNs = timestampNs
             stableTracking = false
-        } else if (timestampNs - stableSinceNs >= stableAfterNs) {
-            stableTracking = true
+        } else {
+            stableTracking = timestampNs - stableSinceNs >= stableRampDurationNs
         }
         lastTrackIdsByClass = activeTracks
     }
 
-    /**
-     * Diagnostic-only fixed cadence override for controlled GMC A/B runs.
-     * 20 Hz tracker pairs with 10 Hz detector; 15 Hz pairs with 5 Hz.
-     * Passing null restores the normal adaptive controller.
-     */
-    @Synchronized
-    fun setDiagnosticCadence(trackerHz: Int?, detectorHz: Int?) {
-        require((trackerHz == null) == (detectorHz == null))
-        if (trackerHz == null) {
-            diagnosticTrackerIntervalNs = null
-            diagnosticDetectorIntervalNs = null
-        } else {
-            val resolvedDetectorHz = requireNotNull(detectorHz)
-            require(trackerHz in 1..60 && resolvedDetectorHz in 1..30)
-            diagnosticTrackerIntervalNs = 1_000_000_000L / trackerHz
-            diagnosticDetectorIntervalNs = 1_000_000_000L / resolvedDetectorHz
-        }
-        resetLocked()
-    }
-
     @Synchronized
     fun reset() = resetLocked()
+
+    private fun cadenceProgress(timestampNs: Long): Float {
+        if (stableSinceNs == 0L || timestampNs < boostUntilNs) return 0f
+        return ((timestampNs - stableSinceNs).toDouble() / stableRampDurationNs)
+            .coerceIn(0.0, 1.0).toFloat()
+    }
+
+    private fun interpolatedInterval(searchNs: Long, stableNs: Long, progress: Float): Long =
+        (searchNs + (stableNs - searchNs) * progress).toLong().coerceAtLeast(searchNs)
 
     private fun resetLocked() {
         lastSubmittedNs = Long.MIN_VALUE
@@ -206,15 +192,14 @@ class AdaptiveCvCadenceController(
 
     @Synchronized
     fun diagnosticsSnapshot(timestampNs: Long): String {
-        val stableMode = stableTracking && timestampNs >= boostUntilNs
-        val trackerInterval = diagnosticTrackerIntervalNs
-            ?: if (stableMode) stableTrackerIntervalNs else searchTrackerIntervalNs
-        val detectorInterval = diagnosticDetectorIntervalNs
-            ?: if (stableMode) stableDetectorIntervalNs else searchDetectorIntervalNs
-        return "tracker_interval_ms=%.2f;detector_interval_ms=%.2f;stable=$stableTracking;forced_next_detector=$forceDetectorOnNextFrame;boost_remaining_ms=%.1f;detector_runs=$detectorRunCount;detector_skips=$detectorSkipCount;detector_forced=$forcedDetectorCount;detector_last_decision=$lastDetectorDecision;tracking_reset_reason=$lastTrackingResetReason;continuity_miss_streak=$continuityMissStreak;untracked_yolo_candidate_classes=$lastUntrackedYoloCandidateClassCount".format(
+        val progress = cadenceProgress(timestampNs)
+        val trackerInterval = interpolatedInterval(searchTrackerIntervalNs, stableTrackerIntervalNs, progress)
+        val detectorInterval = interpolatedInterval(searchDetectorIntervalNs, stableDetectorIntervalNs, progress)
+        return "tracker_interval_ms=%.2f;detector_interval_ms=%.2f;stable=$stableTracking;cadence_ramp=%.3f;forced_next_detector=$forceDetectorOnNextFrame;boost_remaining_ms=%.1f;detector_runs=$detectorRunCount;detector_skips=$detectorSkipCount;detector_forced=$forcedDetectorCount;detector_last_decision=$lastDetectorDecision;tracking_reset_reason=$lastTrackingResetReason;continuity_miss_streak=$continuityMissStreak;untracked_yolo_candidate_classes=$lastUntrackedYoloCandidateClassCount".format(
             java.util.Locale.US,
             trackerInterval / 1_000_000.0,
             detectorInterval / 1_000_000.0,
+            progress,
             (boostUntilNs - timestampNs).coerceAtLeast(0L) / 1_000_000.0,
         )
     }
