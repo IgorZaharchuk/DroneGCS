@@ -101,6 +101,7 @@ class AdaptiveCvCadenceController(
             lastDetectorInputNs = 0L
             detectorCreditNs = 0L
             lastDetectionNs = 0L
+            forceDetectorOnNextFrame = true
             lastDetectorDecision = "timestamp_reset"
         }
         val previousInputNs = lastDetectorInputNs
