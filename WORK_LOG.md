@@ -4715,3 +4715,7 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Добавлены unit tests для fixed 15/10 и 20/10 на синтетическом 30 fps timestamp stream. Ожидаемые counts: около 150/100 и 200/100 обновлений за 10 секунд.
 - Коммиты: controller fixed-rate scheduler `d49dc91`, Activity matrix `fb740b0`, cadence tests `a3842c8`, fractional phase correction `5afda32`, test class correction `9c11374` + `04260f7`, timestamp-reset reacquisition `9d5463e`.
 - Статус: изменения закоммичены в `feature/colab-training-auto-recovery`. Unit tests, Gradle compilation, Android CI и физический прогон на Galaxy Z Fold 7 ещё не выполнены. Результат эффективности Adaptive пока не известен — его даст только новый прогон. `main` не изменялся.
+
+- Последующая проверка fixed scheduler выявила и исправила две граничные ошибки до CI: фазовый остаток теперь сохраняется по modulo (20 Hz на 30 fps даёт 200 tracker / 100 detector обновлений за 10 секунд), а PTS=0 корректно считается допустимой временной меткой. P50 интервалов в Activity также измеряется с sentinel, поддерживающим нулевой PTS.
+- Дополнительные коммиты после первоначальной записи: `b342fd7`, `02fc2c6`, `29f78ef`, `c0ed48a`.
+- Локальный изолированный Kotlin harness для алгоритма fixed-rate scheduler скомпилирован `kotlinc` и показал 20/10 → 200/100 и 15/10 → 150/100 на 30 fps / 10 s. Это не Gradle unit-test run и не Android build; исходные project tests и CI остаются непроверенными.
