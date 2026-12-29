@@ -4727,3 +4727,14 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Каждый проход по-прежнему использует отдельный Activity с перезапуском между проходами; источник воспроизводится с начала. Present остаётся неизменным. После четвёртого прохода запускается отдельный preview.
 - В логах каждого прохода фиксируются фактически заданные GMC параметры и cadence targets; итоговый отчёт теперь четырёхпроходный.
 - Статус: исходник обновлён в `feature/colab-training-auto-recovery`, commit `e0eefe5a763426cba2c7de2ac2754d276c09ab89`. Gradle/unit tests, Android CI и физический прогон на Fold 7 ещё не выполнялись. `main` не изменялся.
+
+
+## 2026-12-29 — Добавлен пятый AI-only проход для оценки влияния Present
+
+- К четырём существующим проходам добавлен пятый: `ADAPTIVE_WG128_E0_PRESENT_OFF`.
+- Пятый проход повторяет настройки первого прохода: adaptive cadence, GMC workgroup 128, `early_exit=false`; меняется только Present.
+- Present отключается на уровне потребителя кадров: display subscription не создаётся, Vulkan presentation Surface/swapchain не подключается и `vkQueuePresentKHR` не вызывается. Декодирование исходного видео, Vulkan compute/preprocessing, YOLO/HTP, GMC и Rust tracker остаются активными.
+- В конфигурационном логе и итоговой сводке фиксируются `present_enabled=false`, факт отсутствия display subscription и нулевые display counters; это позволяет сопоставить пятый проход с первым и оценить влияние именно display/Present нагрузки.
+- Финальный preview после пятого прохода не запускается: после сохранения результатов Activity закрывается и освобождает ресурсы.
+- Изменён файл `testlab/src/main/java/ru/dronegcs/CameraAiTestActivity.kt`, commit `0efe5c917f2095002901e6bccdc0351ca1dbb84f`.
+- Статус: исходник обновлён в `feature/colab-training-auto-recovery`. Gradle/unit tests, Android CI и физический прогон на Galaxy Z Fold 7 ещё не выполнены. Не считать AI/HTP/GMC/tracker runtime pass подтверждённым до получения пятого тестового архива. `main` не изменялся.
