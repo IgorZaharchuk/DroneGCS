@@ -1150,7 +1150,8 @@ class DeviceAwareTrainer(DetectionTrainer):
         # BaseTrainer.__init__ mkdir('/content/.../weights') on this A10 VM.
         # Pin all three output-path fields here, before BaseTrainer computes
         # self.save_dir and self.wdir. Keep the checkpoint tensors/state intact.
-        if os.environ.get('DRONEGCS_MODE','').strip().lower() == 'resume_batch_check':
+        mode=os.environ.get('DRONEGCS_MODE','').strip().lower()
+        if mode == 'resume_batch_check':
             resume_run_dir=WORK/'resume_diagnostics'/'sequence_30_batch_check'
             self.args.exist_ok=False
             # Resume restores non-allowlisted checkpoint args, so enforce every
@@ -1161,19 +1162,32 @@ class DeviceAwareTrainer(DetectionTrainer):
             self.args.plots=False
             self.args.fraction=0.0001
             self.args.workers=0
+            self.args.project=str(resume_run_dir.parent)
+            self.args.name=resume_run_dir.name
+            self.args.epochs=1
+        elif mode == 'performance_benchmark':
+            # This mode is weights-only (resume=False). Preserve the explicit,
+            # isolated benchmark output/epoch overrides instead of restoring
+            # the recovery checkpoint's original training run metadata.
+            self.args.project=str(overrides.get('project',WORK/'performance_benchmarks'))
+            self.args.name=str(overrides.get('name','benchmark'))
+            self.args.epochs=int(overrides.get('epochs',1))
+            self.args.exist_ok=bool(overrides.get('exist_ok',False))
         else:
             resume_run_dir=Path(PROJECT)/RUN_NAME
             self.args.exist_ok=True
-        self.args.project=str(resume_run_dir.parent)
-        self.args.name=resume_run_dir.name
-        self.args.save_dir=str(resume_run_dir)
+            self.args.project=str(resume_run_dir.parent)
+            self.args.name=resume_run_dir.name
+            self.args.epochs=EPOCHS
+        self.args.save_dir=str(Path(self.args.project)/self.args.name)
         print('RESUME_OUTPUT_PATH_OVERRIDE',json.dumps({
             'project':self.args.project,
             'name':self.args.name,
-            'save_dir':self.args.save_dir
+            'save_dir':self.args.save_dir,
+            'mode':mode,
+            'epochs':self.args.epochs
         },sort_keys=True))
         self.args.val=False  # Source-specific quality gate owns validation on resume too.
-        self.args.epochs=1 if os.environ.get('DRONEGCS_MODE','').strip().lower() == 'resume_batch_check' else EPOCHS
         # The checkpoint's old Colab dataset path is expected to be gone on A10. BaseTrainer.check_resume substitutes the current
         # DATA_YAML from overrides when that old path is missing.
         if str(overrides.get('device','')).lower() == 'cpu':
