@@ -1096,7 +1096,8 @@ class DeviceAwareTrainer(DetectionTrainer):
         # BaseTrainer.__init__ mkdir('/content/.../weights') on this A10 VM.
         # Pin all three output-path fields here, before BaseTrainer computes
         # self.save_dir and self.wdir. Keep the checkpoint tensors/state intact.
-        resume_run_dir=Path(PROJECT)/RUN_NAME        self.args.project=str(PROJECT)
+        resume_run_dir=Path(PROJECT)/RUN_NAME
+        self.args.project=str(PROJECT)
         self.args.name=RUN_NAME
         self.args.save_dir=str(resume_run_dir)
         self.args.exist_ok=True
