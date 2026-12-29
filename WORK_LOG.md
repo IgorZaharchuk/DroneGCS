@@ -4251,3 +4251,12 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Launcher commit: `34022c3d82c70d23254949f40b5536d838d5413d`.
 - Notebook pin commit: `529dd579e18bed2235a6a7b2272de5911a1c77b3`, pinned to the immutable launcher commit above.
 - Validation status: source-level patch and notebook pin updated; Colab execution, sequence-30 selection, GPU resume, completed epoch, quality, export, CI, and physical-device validation remain pending.
+
+
+### Immers.cloud Tesla A10 migration — 2026-12-29
+- Added `yolo26n-hybrid-colab/DroneGCS_YOLO26n_Hybrid_W8A8_1088_A10.py`, adapted from the canonical v9 one-click recovery launcher rather than the older notebook-only resume logic.
+- Preserved the v9 recovery contract and its checkpoint compatibility settings (`EPOCHS=5`, `BATCH=3`, model/classes/imgsz, optimizer/AMP state validation, interrupted-epoch replay). Do not silently change the epoch target or initialize fresh weights.
+- A10 launcher uses the persistent `/home/ubuntu/dronegcs-work` volume, copies only prepared VisDrone/BDD100K stages, indexes and recovery artifacts from Google Drive via rclone, and uploads new checkpoints/metrics back to Drive after recovery saves.
+- Added Tesla A10 CUDA guard and two modes: default `DRONEGCS_MODE=preflight` performs strict data/checkpoint validation plus an isolated short training smoke test; `DRONEGCS_MODE=resume` continues only from the validated prior checkpoint. Missing/invalid recovery state blocks training.
+- Replaced the A10 notebook body with a thin front end to the canonical A10 launcher. The original Colab notebook and `main` were not changed.
+- Validation status: GitHub source fetch and structural checks completed; **A10 runtime smoke test, checkpoint selection, resumed epoch, Drive upload, validation and export remain pending** because this session has no shell/SSH access to the Immers.cloud VM. Do not mark the A10 run as tested until server logs show `A10_RECOVERY_TRAINING_SMOKE_PASS`, `RECOVERY_RESUME_OK`, and `DRIVE_RECOVERY_OK`.
