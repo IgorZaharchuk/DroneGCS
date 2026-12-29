@@ -1110,7 +1110,7 @@ class DeviceAwareTrainer(DetectionTrainer):
         # diagnostic callback therefore returned on every batch and never stopped.
         # Count the guaranteed on_train_batch_end events directly instead.
         super().run_callbacks(event)
-        if (os.environ.get('DRONEGCS_MODE','').strip().lower() in ('resume_batch_check','resume_batch6_check','resume_batch6_multi_check','resume_batch6_100_check')
+        if (os.environ.get('DRONEGCS_MODE','').strip().lower() in ('resume_batch_check','resume_batch6_check','resume_batch6_multi_check','resume_batch6_100_check','resume_batch6_500_workers4_check')
                 and event == 'on_train_batch_end'):
             count=int(getattr(self,'_resume_batch_check_count',0))+1
             self._resume_batch_check_count=count
@@ -1180,8 +1180,8 @@ class DeviceAwareTrainer(DetectionTrainer):
         # Pin all three output-path fields here, before BaseTrainer computes
         # self.save_dir and self.wdir. Keep the checkpoint tensors/state intact.
         mode=os.environ.get('DRONEGCS_MODE','').strip().lower()
-        if mode in ('resume_batch_check','resume_batch6_check','resume_batch6_multi_check','resume_batch6_100_check'):
-            diagnostic_name=('sequence_30_batch6_100_check' if mode == 'resume_batch6_500_workers4_check' else (mode == 'resume_batch6_100_check' else ('sequence_30_batch6_multi_check' if mode == 'resume_batch6_multi_check' else ('sequence_30_batch6_check' if mode == 'resume_batch6_check' else 'sequence_30_batch_check')))
+        if mode in ('resume_batch_check','resume_batch6_check','resume_batch6_multi_check','resume_batch6_100_check','resume_batch6_500_workers4_check'):
+            diagnostic_name={'resume_batch_check':'sequence_30_batch_check','resume_batch6_check':'sequence_30_batch6_check','resume_batch6_multi_check':'sequence_30_batch6_multi_check','resume_batch6_100_check':'sequence_30_batch6_100_check','resume_batch6_500_workers4_check':'sequence_30_batch6_500_workers4_check'}[mode]
             resume_run_dir=WORK/'resume_diagnostics'/diagnostic_name
             self.args.exist_ok=False
             # Resume restores non-allowlisted checkpoint args, so enforce every
@@ -1192,7 +1192,7 @@ class DeviceAwareTrainer(DetectionTrainer):
             self.args.plots=False
             self.args.fraction=0.07 if mode == 'resume_batch6_500_workers4_check' else (0.02 if mode == 'resume_batch6_100_check' else (0.002 if mode == 'resume_batch6_multi_check' else 0.0003))
             self.args.workers=4 if mode == 'resume_batch6_500_workers4_check' else 0
-            self.args.batch=6 if mode in ('resume_batch6_check','resume_batch6_multi_check','resume_batch6_100_check') else ACTIVE_BATCH
+            self.args.batch=6 if mode in ('resume_batch6_check','resume_batch6_multi_check','resume_batch6_100_check','resume_batch6_500_workers4_check') else ACTIVE_BATCH
             self.args.project=str(resume_run_dir.parent)
             self.args.name=resume_run_dir.name
             self.args.epochs=1
@@ -1236,7 +1236,7 @@ class DeviceAwareTrainer(DetectionTrainer):
             if ckpt.get('best_fitness') is None:
                 ckpt['best_fitness'] = 0.0
             self._load_checkpoint_state(ckpt)  # restores optimizer, scaler, EMA and best fitness
-            if os.environ.get('DRONEGCS_MODE','').strip().lower() in ('resume_batch_check','resume_batch6_check','resume_batch6_multi_check','resume_batch6_100_check'):
+            if os.environ.get('DRONEGCS_MODE','').strip().lower() in ('resume_batch_check','resume_batch6_check','resume_batch6_multi_check','resume_batch6_100_check','resume_batch6_500_workers4_check'):
                 expected_states=len(ckpt['optimizer'].get('state',{}))
                 restored_states=len(self.optimizer.state)
                 if restored_states != expected_states:
@@ -1258,7 +1258,7 @@ class DeviceAwareTrainer(DetectionTrainer):
                 self.model.criterion.updates = -1
                 self.model.criterion.update()
             self.start_epoch = 0
-            if os.environ.get('DRONEGCS_MODE','').strip().lower() not in ('resume_batch_check','resume_batch6_check','resume_batch6_multi_check','resume_batch6_100_check'):
+            if os.environ.get('DRONEGCS_MODE','').strip().lower() not in ('resume_batch_check','resume_batch6_check','resume_batch6_multi_check','resume_batch6_100_check','resume_batch6_500_workers4_check'):
                 print('RECOVERY_RESUME_OK: restoring optimizer/AMP/EMA state and replaying interrupted epoch 1 from its beginning.')
             else:
                 print('RECOVERY_RESUME_BATCH_CHECK_READY: restored state; diagnostic will stop after first batch.')
