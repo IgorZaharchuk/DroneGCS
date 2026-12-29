@@ -4626,7 +4626,16 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Добавлен install_training_dashboard.sh: команды install/start/stop/status, detached запуск, случайный пароль, каталог конфигурации с правами 0700 и файл пароля 0600.
 - Безопасность: сервер принудительно bind только на 127.0.0.1; удалённый доступ рассчитан через SSH tunnel. Нет endpoint-ов управления обучением, запуска shell-команд или изменения checkpoint.
 - Добавлена инструкция TRAINING_DASHBOARD.md.
-- Коммиты файлов: 4fc28c3 (dashboard), 5e8a9d5 (installer), ca1a7a2 (docs), последующая правка shell defaults — COMMIT_PENDING.
+- Коммиты файлов: 4fc28c3 (dashboard), 5e8a9d5 (installer), ca1a7a2 (docs), последующая правка shell defaults — 17ab655.
 - Проверки: файлы записаны в feature branch; installer и сервер ещё не запускались на A10. Python syntax/runtime, browser login, live metrics и сохранение процесса после SSH logout пока не проверены. CI не запускался. main не изменялся.
 
 - Installer safety follow-up: PID is now checked against the dashboard command line before reporting, reusing, or stopping it; unrelated processes cannot be killed via a stale PID file. Commit: 578ab30.
+
+ 
+## 2026-12-29 — Исправлен жизненный цикл видео в Test Lab (после сборки #1753)
+- В `CameraAiTestActivity` добавлен жёсткий предел просмотра 60 000 мс на одну сессию для file/CameraX/UVC. По истечении времени Activity закрывается, что запускает штатную очистку источника, подписок, pipeline и Surface.
+- После EOF обычного видеофайла декодер закрывается через `use`, затем выполняется явное повторное подключение текущего Vulkan presentation Surface и создаётся новый `VirtualVideoSource` с начала файла. Это повторяется только в пределах 60-секундной сессии.
+- После каждого прохода GMC/cadence перед следующим проходом заново подключается Vulkan Surface; после четвёртого прохода AI pipeline закрыт, Surface восстановлен и запускается preview-only replay до истечения общей минуты.
+- Добавлена чистая политика `VideoViewingSessionPolicy` и unit tests на границу 60 секунд, превышение лимита и некорректные monotonic timestamps.
+- Коммиты: Activity lifecycle/replay `8e74dd1`, policy `f12b552`, tests `e75c6a7`, Surface reattach per pass `be44df8`, Kotlin interpolation fix `1c1af73`.
+- Статус проверки: изменения закоммичены в `feature/colab-training-auto-recovery`; CI/Gradle и физический повторный тест на Galaxy Z Fold 7 ещё не выполнены. Сборка #1753 остаётся успешной для прежнего исходника, но не содержит этого исправления. `main` не менялся.
