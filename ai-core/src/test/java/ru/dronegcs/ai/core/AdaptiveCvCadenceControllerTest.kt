@@ -229,7 +229,7 @@ class AdaptiveCvCadenceControllerTest {
         var trackerUpdates = 0
         var detectorUpdates = 0
         repeat(301) { frameIndex ->
-            val timestampNs = 1_000_000_000L + frameIndex * 33_333_333L
+            val timestampNs = frameIndex * 33_333_333L
             if (cadence.shouldSubmitFrame(timestampNs)) {
                 trackerUpdates++
                 if (cadence.shouldRunDetector(timestampNs)) detectorUpdates++
@@ -237,7 +237,7 @@ class AdaptiveCvCadenceControllerTest {
         }
         assertTrue("tracker updates=$trackerUpdates", trackerUpdates in 199..201)
         assertTrue("detector updates=$detectorUpdates", detectorUpdates in 99..101)
-        val diagnostics = cadence.diagnosticsSnapshot(11_000_000_000L)
+        val diagnostics = cadence.diagnosticsSnapshot(10_000_000_000L)
         assertTrue(diagnostics.contains("cadence_mode=fixed"))
         assertTrue(diagnostics.contains("tracker_target_hz=20.00"))
         assertTrue(diagnostics.contains("detector_target_hz=10.00"))
@@ -253,7 +253,7 @@ class AdaptiveCvCadenceControllerTest {
         var trackerUpdates = 0
         var detectorUpdates = 0
         repeat(301) { frameIndex ->
-            val timestampNs = 1_000_000_000L + frameIndex * 33_333_333L
+            val timestampNs = frameIndex * 33_333_333L
             if (cadence.shouldSubmitFrame(timestampNs)) {
                 trackerUpdates++
                 if (cadence.shouldRunDetector(timestampNs)) detectorUpdates++
@@ -261,7 +261,7 @@ class AdaptiveCvCadenceControllerTest {
         }
         assertTrue("tracker updates=$trackerUpdates", trackerUpdates in 149..151)
         assertTrue("detector updates=$detectorUpdates", detectorUpdates in 99..101)
-        val diagnostics = cadence.diagnosticsSnapshot(11_000_000_000L)
+        val diagnostics = cadence.diagnosticsSnapshot(10_000_000_000L)
         assertTrue(diagnostics.contains("tracker_target_hz=15.00"))
         assertTrue(diagnostics.contains("detector_target_hz=10.00"))
     }
