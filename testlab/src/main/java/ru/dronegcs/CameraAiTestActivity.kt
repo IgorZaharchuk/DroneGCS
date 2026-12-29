@@ -1129,17 +1129,22 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         cameraModeDiagnostics = "Video file source · MediaCodec YUV_420_888"
         camera2SensorDiagnostics = "Camera2 sensor metadata: not applicable to file source"
         if (cadenceComparisonEnabled) {
-            cadenceComparisonPass = 0
-            cadenceComparisonSummaries.clear()
-            statusView.text = "Four-pass GMC / cadence comparison\nPreparing the first configuration…"
-            AppFileLogger.log(this, "cadence_comparison_start",
-                "source=${uri.lastPathSegment};passes=4;same_uri_replayed_from_start=true;" +
-                    "plan=FIXED_T15_D10_GMC128_FULL,ADAPTIVE_GMC128_FULL,ADAPTIVE_GMC32_EARLY_EXIT,ADAPTIVE_GMC128_EARLY_EXIT")
+            statusView.text = "Four-pass adaptive GMC comparison\\nPreparing pass ${cadenceComparisonPass + 1}/4…"
+            if (cadenceComparisonPass == 0 && cadenceComparisonSummaries.isEmpty()) {
+                AppFileLogger.log(this, "cadence_comparison_start",
+                    "source=${uri.lastPathSegment};passes=4;same_uri_replayed_from_start=true;" +
+                        "plan=ADAPTIVE_GMC128_FULL,ADAPTIVE_GMC32_FULL,ADAPTIVE_GMC32_EARLY_EXIT,ADAPTIVE_GMC128_EARLY_EXIT;" +
+                        "activity_restart_between_passes=true")
+            }
             prepareCadenceComparisonPass(uri)
+        } else if (cadencePreviewOnly) {
+            statusView.text = "Post-comparison preview · no AI pipeline · 60 seconds"
+            beginVideoPlayback(uri)
         } else {
-            statusView.text = "Video file AI test\nInitializing VisDrone / Vulkan / HTP before playback…"
+            statusView.text = "Video file AI test\\nInitializing VisDrone / Vulkan / HTP before playback…"
             createAiProcessor()
             beginVideoPlayback(uri)
+        }
         }
     }
 
