@@ -4320,3 +4320,12 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - The diagnostic uses a dedicated `resume_diagnostics/sequence_30_batch_check` output directory, one tiny dataset fraction, zero DataLoader workers, `save=False`, and does not register production recovery/epoch callbacks. It hashes the local checkpoint and durable recovery archive before/after to detect mutation.
 - The stop sentinel derives from `BaseException` so it cannot be swallowed by ordinary trainer exception handlers; if the expected first-batch marker is not reached, the diagnostic exits as failure rather than authorizing a normal resume.
 - Validation status: source updated; syntax/runtime verification on the A10 is pending. This is not a full training run and does not establish physical-device validation.
+
+
+### A10 resume diagnostic stop-condition correction — 2026-12-29
+- The interrupted `resume_batch_check` reached backward on batch 452 without stopping. Inspection of the exact Ultralytics 8.4.90 `BaseTrainer` source identified the defect: that version does not define `trainer.batch_i`, so the diagnostic callback's `getattr(..., -1)` guard returned on every batch.
+- Replaced the nonexistent batch-index check with a `DeviceAwareTrainer.run_callbacks()` override that counts the guaranteed `on_train_batch_end` events and raises the diagnostic sentinel after the first completed batch. The first-batch marker records the event ordinal rather than reading a nonexistent trainer attribute.
+- Explicitly force diagnostic-only `save=False`, `save_period=0`, `val=False`, `plots=False`, `fraction=0.0001`, and `workers=0` after `super().check_resume()`, because Ultralytics restores these values from checkpoint args and does not honor all call-site overrides during resume.
+- Launcher commit: `6c0bc03de9d37beb60f6923a124212fcb4753e60`.
+- Validation: exact Ultralytics 8.4.90 source inspection confirms the callback event is invoked after each completed batch and that `trainer.batch_i` is absent. GitHub source update completed. Python compilation and A10 runtime verification are pending; do not start full resume until the corrected `resume_batch_check` prints `A10_RESUME_BATCH_CHECK_PASS`.
+- The user's interrupted process is confirmed exited and A10 GPU memory is 0 MiB. The sequence-30 archive/checkpoint have not yet been re-hashed after the diagnostic. No changes to `main`, no PR merge, and no Fold 7 validation.
