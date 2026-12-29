@@ -1218,6 +1218,11 @@ class DeviceAwareTrainer(DetectionTrainer):
         else:
             resume_run_dir=Path(PROJECT)/RUN_NAME
             self.args.exist_ok=True
+            # The durable epoch-4 checkpoint contains AdamW state (3 groups:
+            # decay weights, no-decay weights, biases). `auto` now selects
+            # MuSGD (8 groups), which is structurally incompatible. Pin the
+            # original optimizer before BaseTrainer builds parameter groups.
+            self.args.optimizer='AdamW'
             if mode == 'resume':
                 # Explicitly retain the A10 profile passed by model.train(); the
                 # recovery checkpoint may contain older batch/worker settings.
