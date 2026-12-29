@@ -4383,3 +4383,5 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Launcher commits: `43892f2f3781d6faac67dfe2087e035c9326462a` (new mode) and `86199e3a9a612c38c095eaf5077510215db07665` (explicit trainer batch pin).
 - Validation status: GitHub source update completed; A10 `py_compile` and runtime execution are pending. Do not start full training until the A10 run prints `A10_RESUME_STATE_RESTORE_PASS`, `A10_RESUME_FIRST_BATCH_OK`, and `A10_RESUME_BATCH_CHECK_PASS` with batch size 6 and unchanged checkpoint/archive hashes.
 - `main` unchanged; no PR merged; Fold 7 physical-device validation remains unverified.
+
+- Read-only safeguard follow-up: the shared initial VDS seeding block is now explicitly skipped for both one-batch diagnostic modes, so `resume_batch6_check` performs no VDS upload or remote mutation. Launcher commit: `ddd867b68ef5f2dfd0ca8b386fe96d3232d1efc8`.
