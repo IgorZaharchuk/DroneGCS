@@ -1,5 +1,5 @@
 # Auto-generated one-click training entry point for DroneGCS YOLO26n Hybrid W8A8 1088.
-LAUNCHER_BUILD_ID='2026-12-29-a10-v12-performance-benchmark'
+LAUNCHER_BUILD_ID='2026-12-29-a10-v13-batch6-fullbatch-check'
 print('DRONEGCS_LAUNCHER_BUILD',LAUNCHER_BUILD_ID)
 # Keep in sync with the canonical A10 notebook; prepared stages stay on the A10 volume.
 
@@ -1106,12 +1106,20 @@ class DeviceAwareTrainer(DetectionTrainer):
                 optimizer_states=len(self.optimizer.state)
                 scaler_state=self.scaler.state_dict() if getattr(self,'scaler',None) is not None else {}
                 ema_present=getattr(getattr(self,'ema',None),'ema',None) is not None
+                batch_data=getattr(self,'batch',None)
+                batch_images=batch_data.get('img') if isinstance(batch_data,dict) else None
+                actual_batch_size=int(batch_images.shape[0]) if batch_images is not None else 0
+                expected_batch_size=6 if os.environ.get('DRONEGCS_MODE','').strip().lower() == 'resume_batch6_check' else ACTIVE_BATCH
+                if actual_batch_size != expected_batch_size:
+                    raise RuntimeError(f'First-batch size mismatch: expected {expected_batch_size}, got {actual_batch_size}')
                 if optimizer_states < 1 or (ACTIVE_AMP and not scaler_state) or not ema_present:
                     raise RuntimeError('First-batch state verification failed: '+str({
                         'optimizer_states':optimizer_states,
                         'scaler_state_keys':sorted(scaler_state.keys()),
-                        'ema_present':ema_present}))
+                        'ema_present':ema_present,
+                        'actual_batch_size':actual_batch_size}))
                 batch_check_result.update({'seen':True,'batch_index':0,'completed_batches':1,
+                    'actual_batch_size':actual_batch_size,'expected_batch_size':expected_batch_size,
                     'optimizer_states':optimizer_states,'scaler_state_keys':sorted(scaler_state.keys()),
                     'ema_present':ema_present})
                 print('A10_RESUME_FIRST_BATCH_OK',json.dumps(batch_check_result,sort_keys=True))
@@ -1161,7 +1169,7 @@ class DeviceAwareTrainer(DetectionTrainer):
             self.args.save_period=0
             self.args.val=False
             self.args.plots=False
-            self.args.fraction=0.0001
+            self.args.fraction=0.0003
             self.args.workers=0
             self.args.batch=6 if mode == 'resume_batch6_check' else ACTIVE_BATCH
             self.args.project=str(resume_run_dir.parent)
@@ -1723,7 +1731,7 @@ if DRONEGCS_MODE in ('resume_batch_check','resume_batch6_check'):
     try:
         model.train(data=str(DATA_YAML),imgsz=IMGSZ,epochs=1,batch=diagnostic_batch,workers=0,
             project=str(WORK/'resume_diagnostics'),name=('sequence_30_batch6_check' if diagnostic_batch==6 else 'sequence_30_batch_check'),exist_ok=False,
-            fraction=0.0001,patience=1,save=False,save_period=0,
+            fraction=0.0003,patience=1,save=False,save_period=0,
             cache=False,plots=False,seed=SEED,amp=ACTIVE_AMP,device=DEVICE,
             trainer=DeviceAwareTrainer,val=False,resume=resume_arg)
     except _ResumeBatchCheckStop:
