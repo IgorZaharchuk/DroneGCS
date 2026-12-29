@@ -39,6 +39,12 @@ internal class TrackLifecycleClassifier(
     private val exitedUntilNs = HashMap<Long, Long>()
     private var lastTimestampNs = 0L
 
+    init {
+        require(missingGraceResults >= 0)
+        require(lostRetentionNs > 0L)
+        require(edgeMarginPx > 0f && minimumMotionPx > 0f && cameraMotionThresholdPx > 0f)
+    }
+
     @Synchronized
     fun update(
         timestampNs: Long,
