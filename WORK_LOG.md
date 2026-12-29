@@ -4385,3 +4385,10 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - `main` unchanged; no PR merged; Fold 7 physical-device validation remains unverified.
 
 - Read-only safeguard follow-up: the shared initial VDS seeding block is now explicitly skipped for both one-batch diagnostic modes, so `resume_batch6_check` performs no VDS upload or remote mutation. Launcher commit: `ddd867b68ef5f2dfd0ca8b386fe96d3232d1efc8`.
+
+
+## 2026-12-29 — Batch-6 diagnostic mode whitelist correction
+- User ran `resume_batch6_check`; the launcher passed Python compilation, restored/verified prepared datasets, selected recovery sequence 30, then stopped at the global `DRONEGCS_MODE` allowlist before model construction, optimizer restoration, or training.
+- Added `resume_batch6_check` to the global mode allowlist and updated the error message. Launcher commit: `e28507018f6aef635ab1140daa70f39639d50b25`.
+- User-provided output confirms this attempt did not reach `A10_RESUME_STATE_RESTORE_PASS` or execute a training batch. No evidence of checkpoint/archive mutation was reported; do not mark the diagnostic as passed.
+- Next validation: pull feature branch, rerun `py_compile`, then rerun the same `DRONEGCS_MODE=resume_batch6_check` command. Full training remains blocked pending all three diagnostic pass markers and unchanged SHA256 guards.
