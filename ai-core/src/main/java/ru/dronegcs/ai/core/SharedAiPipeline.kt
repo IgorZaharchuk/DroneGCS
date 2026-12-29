@@ -34,6 +34,7 @@ class SharedAiPipeline(
                 detectorExecuted = result.detectorExecuted,
                 yoloCandidateClassIds = result.yoloCandidates.map { it.canonicalClassId ?: it.classId }.toSet(),
                 exitedTrackIds = lifecycle.exitedTrackIds,
+                reassignedTrackIds = lifecycle.reassignedTrackIds,
             )
             val cadenceDetails = cadence.diagnosticsSnapshot(result.frameTimestampNs)
             val lifecycleDetails = lifecycle.events.joinToString("|") {
