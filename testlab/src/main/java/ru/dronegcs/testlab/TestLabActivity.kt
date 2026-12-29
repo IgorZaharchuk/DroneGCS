@@ -633,6 +633,7 @@ class TestLabActivity : Activity() {
         AppFileLogger.log(this, "video_file_selected", "uri_scheme=${uri.scheme}; source=${uri.lastPathSegment}")
         startActivity(Intent(this, ru.dronegcs.CameraAiTestActivity::class.java)
             .setData(uri)
+            .putExtra(ru.dronegcs.CameraAiTestActivity.EXTRA_CADENCE_COMPARISON, true)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
     }
     override fun onDestroy() {
