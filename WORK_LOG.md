@@ -4670,3 +4670,4 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - После четвёртого прохода остаётся отдельный 60-секундный preview; его таймаут завершает Activity штатно.
 - Изменения: commits `99b1652`, `8876290`, `ba5c8cb`. Проверка исходника выполнена чтением изменённых участков; CI ещё не запущен на этих SHA, физическая проверка Fold 7 не выполнена.
 - Для проверки исправления запущен временный push-trigger только на feature/colab-training-auto-recovery и изменение WORK_LOG.md; после создания run workflow возвращается к workflow_dispatch.
+- CI #1757 (`52586003221`) создан на коде с исправленным переходом по таймауту; сейчас queued. Workflow возвращён к manual-only commit `b36ddd3`. Предыдущий CI #1756 успешно собрал APK, но не содержал исправления перехода на следующий тест. `main` не изменён.
