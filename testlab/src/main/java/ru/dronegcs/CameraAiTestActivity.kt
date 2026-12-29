@@ -104,7 +104,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         val label: String,
         val trackerWorkgroup: Int,
         val earlyExit: Boolean,
-        val fixedCadence: Boolean = false,
     )
     private val cadenceComparisonConfigs = listOf(
         CadenceComparisonConfig("ADAPTIVE_GMC128_FULL", 128, false),
@@ -1189,7 +1188,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     }
 
     private fun configureCadenceComparisonPass() {
-        val config = cadenceComparisonConfigs[cadenceComparisonPass]
         // Every comparison pass retains adaptive detector/tracker cadence;
         // only GMC workgroup and early-exit parameters differ.
         cvCadence = AdaptiveCvCadenceController()
@@ -1265,13 +1263,13 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 if (cadenceComparisonPass < cadenceComparisonConfigs.lastIndex) {
                     queueCadenceActivityRestart(uri, cadenceComparisonPass + 1, cadenceComparisonSummaries, previewOnly = false)
                 } else {
-                    val report = cadenceComparisonSummaries.joinToString("\\n")
-                    val comparisonReport = "Four-pass adaptive GMC comparison · same video\\n$report"
+                    val report = cadenceComparisonSummaries.joinToString("\n")
+                    val comparisonReport = "Four-pass adaptive GMC comparison · same video\n$report"
                     val reportPrefs = getSharedPreferences("test_lab", Context.MODE_PRIVATE)
                     val previousReport = reportPrefs.getString("last_report", "").orEmpty()
                     reportPrefs.edit().putString(
                         "last_report",
-                        listOf(previousReport, comparisonReport).filter { it.isNotBlank() }.joinToString("\\n\\n"),
+                        listOf(previousReport, comparisonReport).filter { it.isNotBlank() }.joinToString("\n\n"),
                     ).apply()
                     AppFileLogger.log(this, "cadence_comparison_complete",
                         "source=${uri.lastPathSegment};passes=${cadenceComparisonConfigs.size};activity_restart_between_passes=true\\n$report")
