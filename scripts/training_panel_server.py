@@ -23,9 +23,20 @@ def gpu():
   x=subprocess.run(["nvidia-smi","--query-gpu=name,utilization.gpu,temperature.gpu,memory.used,memory.total","--format=csv,noheader,nounits"],capture_output=True,text=True,timeout=3,check=True).stdout.splitlines()[0].split(",")
   return {"name":x[0].strip(),"util":int(x[1]),"temp":int(x[2]),"mem":x[3].strip()+" / "+x[4].strip()+" MiB"}
  except Exception:return {"name":None,"util":None,"temp":None,"mem":None}
+def find_launchers():
+ found=[]
+ try:
+  for q in Path("/proc").iterdir():
+   if not q.name.isdigit():continue
+   try: cmd=(q/"cmdline").read_bytes().replace(b"\\0",b" ").decode()
+   except OSError:continue
+   if str(LAUNCHER) in cmd:found.append(int(q.name))
+ except OSError:pass
+ return found
 def start():
  RUN.mkdir(parents=True,exist_ok=True);LOGS.mkdir(parents=True,exist_ok=True)
- if info()["running"]:return {"ok":False,"message":"Обучение уже работает; второй процесс не запускался."}
+ running=find_launchers()
+ if running:return {"ok":False,"message":"Launcher уже запущен (PID "+", ".join(map(str,running))+"); второй процесс не создавался."}
  if not LAUNCHER.is_file() or not ACTIVATE.is_file():return {"ok":False,"message":"Не найден launcher или activate.sh."}
  cmd=["bash","-lc",f"set -e; source {ACTIVATE}; cd {REPO}; export DRONEGCS_MODE=resume; exec python -u {LAUNCHER}"]
  with LOG.open("ab",buffering=0) as f:p=subprocess.Popen(cmd,cwd=REPO,stdin=subprocess.DEVNULL,stdout=f,stderr=subprocess.STDOUT,start_new_session=True,close_fds=True)
