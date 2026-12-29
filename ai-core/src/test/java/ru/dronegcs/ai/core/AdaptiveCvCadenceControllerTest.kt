@@ -219,3 +219,51 @@ class AdaptiveCvCadenceControllerTest {
         assertTrue(cadence.shouldSubmitFrame(1_000_000_000L))
     }
 }
+
+    @Test
+    fun fixedTwentyTenRatesKeepTwentyTrackerAndTenDetectorUpdatesOnThirtyFpsInput() {
+        val cadence = AdaptiveCvCadenceController(
+            forceReacquisitionOnTrackLoss = false,
+            fixedTrackerIntervalNs = 50_000_000L,
+            fixedDetectorIntervalNs = 100_000_000L,
+        )
+        var trackerUpdates = 0
+        var detectorUpdates = 0
+        repeat(301) { frameIndex ->
+            val timestampNs = 1_000_000_000L + frameIndex * 33_333_333L
+            if (cadence.shouldSubmitFrame(timestampNs)) {
+                trackerUpdates++
+                if (cadence.shouldRunDetector(timestampNs)) detectorUpdates++
+            }
+        }
+        assertTrue("tracker updates=$trackerUpdates", trackerUpdates in 199..201)
+        assertTrue("detector updates=$detectorUpdates", detectorUpdates in 99..101)
+        val diagnostics = cadence.diagnosticsSnapshot(11_000_000_000L)
+        assertTrue(diagnostics.contains("cadence_mode=fixed"))
+        assertTrue(diagnostics.contains("tracker_target_hz=20.00"))
+        assertTrue(diagnostics.contains("detector_target_hz=10.00"))
+    }
+
+    @Test
+    fun fixedFifteenTenRatesRemainIndependentOnThirtyFpsInput() {
+        val cadence = AdaptiveCvCadenceController(
+            forceReacquisitionOnTrackLoss = false,
+            fixedTrackerIntervalNs = 66_666_667L,
+            fixedDetectorIntervalNs = 100_000_000L,
+        )
+        var trackerUpdates = 0
+        var detectorUpdates = 0
+        repeat(301) { frameIndex ->
+            val timestampNs = 1_000_000_000L + frameIndex * 33_333_333L
+            if (cadence.shouldSubmitFrame(timestampNs)) {
+                trackerUpdates++
+                if (cadence.shouldRunDetector(timestampNs)) detectorUpdates++
+            }
+        }
+        assertTrue("tracker updates=$trackerUpdates", trackerUpdates in 149..151)
+        assertTrue("detector updates=$detectorUpdates", detectorUpdates in 99..101)
+        val diagnostics = cadence.diagnosticsSnapshot(11_000_000_000L)
+        assertTrue(diagnostics.contains("tracker_target_hz=15.00"))
+        assertTrue(diagnostics.contains("detector_target_hz=10.00"))
+    }
+
