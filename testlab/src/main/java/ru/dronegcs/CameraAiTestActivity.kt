@@ -77,6 +77,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 class CameraAiTestActivity : UvcCaptureHostActivity() {
     companion object {
         const val EXTRA_CADENCE_COMPARISON = "ru.dronegcs.extra.CADENCE_COMPARISON"
+        private const val EXTRA_CADENCE_PASS_INDEX = "ru.dronegcs.extra.CADENCE_PASS_INDEX"
+        private const val EXTRA_CADENCE_SUMMARIES = "ru.dronegcs.extra.CADENCE_SUMMARIES"
+        private const val EXTRA_CADENCE_PREVIEW_ONLY = "ru.dronegcs.extra.CADENCE_PREVIEW_ONLY"
+        @Volatile private var pendingCadenceActivityIntent: Intent? = null
         const val MAX_VIDEO_VIEWING_DURATION_MS = VideoViewingSessionPolicy.MAX_DURATION_MS
         private const val STATE_VIDEO_VIEWING_STARTED_AT_MS = "video_viewing_started_at_elapsed_ms"
         private const val STATE_VIDEO_VIEWING_PHASE = "video_viewing_phase"
@@ -94,6 +98,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private val fileSourceExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var cvCadence = AdaptiveCvCadenceController()
     private var cadenceComparisonEnabled = false
+    private var cadencePreviewOnly = false
     private data class CadenceComparisonConfig(
         val label: String,
         val trackerWorkgroup: Int,
@@ -286,6 +291,10 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             "requested=${ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE}; policy=SENSOR_LANDSCAPE; sources=camerax,uvc,file")
         selectedVideoUri = intent.data
         cadenceComparisonEnabled = intent.getBooleanExtra(EXTRA_CADENCE_COMPARISON, false) && selectedVideoUri != null
+        cadencePreviewOnly = intent.getBooleanExtra(EXTRA_CADENCE_PREVIEW_ONLY, false) && selectedVideoUri != null
+        cadenceComparisonPass = intent.getIntExtra(EXTRA_CADENCE_PASS_INDEX, 0).coerceIn(0, cadenceComparisonConfigs.lastIndex)
+        cadenceComparisonSummaries.clear()
+        cadenceComparisonSummaries.addAll(intent.getStringArrayListExtra(EXTRA_CADENCE_SUMMARIES).orEmpty())
         val restoredViewingStartedAtMs = savedInstanceState?.getLong(STATE_VIDEO_VIEWING_STARTED_AT_MS) ?: 0L
         val restoredViewingPhase = savedInstanceState?.getString(STATE_VIDEO_VIEWING_PHASE) ?: "single_test"
         if (restoredViewingStartedAtMs > 0L || !cadenceComparisonEnabled) {
