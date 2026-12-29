@@ -4564,3 +4564,14 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Retrying Android CI once after locally verifying the uploaded W8A8 ZIP and updating the pinned Drive file ID.
 - Temporary push trigger is restricted to this exact branch and `WORK_LOG.md`; it will be removed immediately after the triggering commit.
 - This run validates the current feature-branch source plus the new Drive download. No APK/build success is assumed until Actions reports completion.
+
+
+## 2026-12-29 — Resume hybrid training with adaptive plateau stopping
+
+- Updated the A10 launcher to resume the existing recovery checkpoint with the optimizer/AMP/EMA state and an 80-epoch training horizon; existing recovery manifests from the prior 5-epoch run remain accepted.
+- Replaced the old two-consecutive-passes stop condition with adaptive plateau stopping on the mean VisDrone + BDD mAP50-95 from the balanced per-epoch validation subset. The score is smoothed over the latest 3 epochs; stopping is allowed only after epoch 20 and 12 consecutive epochs without an improvement of at least 0.0015.
+- The previous quality thresholds remain reported as diagnostics but no longer terminate training. Ultralytics' independent patience stop is disabled so only the adaptive controller decides early stopping.
+- Best raw-score checkpoint selection, periodic recovery archives, optimizer-state validation, VDS backup, and full validation/reporting are retained.
+- Implemented in source: launcher build `2026-12-29-a10-v19-adaptive-80`, commit `d45c29288cddfcec72051b8e913c24835d724650`.
+- Execution status: not started from this session. No live A10 shell/remote execution tool is available here, so no claim is made that training has resumed. The user must run the launcher on the existing A10 VM.
+- Validation status: source edit committed; Python syntax check, A10 resume preflight, actual training, adaptive-stop behavior, and post-resume metrics remain pending. `main` unchanged.
