@@ -4424,3 +4424,14 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Pending: A10 `py_compile` and runtime execution. This is still a no-save diagnostic, not full training. Keep the actual recovery batch at 3 until the ten-batch result is reviewed; no changes to `main` or PR merge. Fold 7 physical-device validation remains unverified.
 
 - Read-only refinement: the diagnostic modes now skip the VDS probe upload as well as the initial recovery-artifact seeding, so the ten-batch check does not write to the VDS at all. Launcher follow-up commit: `e96269878e1c0a8074f2abb3f2caa1961689436b`.
+
+
+## 2026-12-29 — A10 ten-batch batch-6 recovery diagnostic PASS
+
+- User-provided A10 v15 runtime output confirms `py_compile` completed without errors and launcher marker `2026-12-29-a10-v15-batch6-ten-step-resume-check` ran.
+- Recovery sequence 30 restored all 366/366 optimizer states, GradScaler state, and EMA.
+- Ten consecutive optimizer steps completed. The instrumentation captured all ten incoming preprocessed image tensors and verified every batch had exactly 6 images: `batch_sizes=[6,6,6,6,6,6,6,6,6,6]`.
+- `A10_RESUME_MULTI_BATCH_OK` reported `completed_batches=10`, `expected_batches=10`, final optimizer state count 366, GradScaler state keys present, and final EMA present.
+- Final `A10_RESUME_BATCH_CHECK_PASS`: `checkpoint_unchanged=true`, `recovery_archive_unchanged=true`, `save_enabled=false`, `production_callbacks_disabled=true`.
+- This establishes a successful ten-step batch-6 recovery-state diagnostic on the A10, not a full epoch or full training run. The checkpoint epoch remains -1 with interrupted epoch 1 replayed from its beginning; this is not exact mid-epoch continuation.
+- Recommended next gate: a short no-save stability run at batch 6 over a substantially larger sample (e.g. 100 consecutive batches), then review loss/throughput/VRAM and recovery behavior before authorizing the full resumed training. Do not silently change the production recovery batch or start full training. No changes to `main`; PR remains untouched; Fold 7 physical validation remains unverified.
