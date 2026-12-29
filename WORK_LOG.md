@@ -4639,3 +4639,5 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Добавлена чистая политика `VideoViewingSessionPolicy` и unit tests на границу 60 секунд, превышение лимита и некорректные monotonic timestamps.
 - Коммиты: Activity lifecycle/replay `8e74dd1`, policy `f12b552`, tests `e75c6a7`, Surface reattach per pass `be44df8`, Kotlin interpolation fix `1c1af73`.
 - Статус проверки: изменения закоммичены в `feature/colab-training-auto-recovery`; CI/Gradle и физический повторный тест на Galaxy Z Fold 7 ещё не выполнены. Сборка #1753 остаётся успешной для прежнего исходника, но не содержит этого исправления. `main` не менялся.
+
+- Одноразовый CI для проверки этого исправления запускается отдельным push-trigger по изменению WORK_LOG; после запуска trigger будет возвращён к manual-only. Это не меняет `main`.
