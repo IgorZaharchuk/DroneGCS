@@ -22,6 +22,7 @@ internal class TrackLifecycleClassifier(
         val effectiveTrackIdsByClass: Map<Int, Set<Long>>,
         val exitedTrackIds: Set<Long>,
         val events: List<Event>,
+        val reassignedTrackIds: Map<Long, Long> = emptyMap(),
     )
 
     private data class TrackState(
@@ -61,6 +62,7 @@ internal class TrackLifecycleClassifier(
         val currentIds = current.keys
         val events = ArrayList<Event>()
         val exited = LinkedHashSet<Long>()
+        val reassignedTrackIds = LinkedHashMap<Long, Long>()
         val grace = LinkedHashMap<Int, MutableSet<Long>>()
 
         current.forEach { (trackId, detection) ->
@@ -81,6 +83,7 @@ internal class TrackLifecycleClassifier(
                     val replacementState = replacement.value
                     tracks.remove(oldId)
                     tracks[trackId] = replacementState
+                    reassignedTrackIds[oldId] = trackId
                     events += Event(
                         "track_id_reassigned", trackId, classId,
                         "previous_id=$oldId;nearby_box_match=true",
@@ -167,7 +170,7 @@ internal class TrackLifecycleClassifier(
             }
         }
         grace.forEach { (classId, ids) -> effective.getOrPut(classId) { LinkedHashSet() }.addAll(ids) }
-        return Update(effective.mapValues { it.value.toSet() }, exited, events)
+        return Update(effective.mapValues { it.value.toSet() }, exited, events, reassignedTrackIds)
     }
 
     @Synchronized
