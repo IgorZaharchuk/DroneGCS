@@ -1,7 +1,7 @@
 # Auto-generated one-click training entry point for DroneGCS YOLO26n Hybrid W8A8 1088.
-LAUNCHER_BUILD_ID='2026-12-29-a10-v9-rclone-resume-preflight'
+LAUNCHER_BUILD_ID='2026-12-29-a10-v10-vds-rsync-recovery'
 print('DRONEGCS_LAUNCHER_BUILD',LAUNCHER_BUILD_ID)
-# Keep in sync with the canonical notebook cells; this script restores prepared Drive stages and starts training.
+# Keep in sync with the canonical A10 notebook; prepared stages stay on the A10 volume.
 
 
 from pathlib import Path
@@ -20,30 +20,53 @@ INDEX_ARCHIVE_DIR=DRIVE_ROOT/'training_cache'
 CHECKPOINT_ARCHIVES=DRIVE_ROOT/'training_checkpoints'
 for p in (DRIVE_ARCHIVES,DRIVE_OUT,INDEX_ARCHIVE_DIR,CHECKPOINT_ARCHIVES): p.mkdir(parents=True,exist_ok=True)
 
-RCLONE_REMOTE='gdrive'
-RCLONE_PATH='DroneGCS/YOLO26n_Hybrid_W8A8_1088'
-def sync_to_drive(path):
-    path=Path(path)
-    if not path.is_file(): return
-    rel=path.relative_to(DRIVE_ROOT).as_posix()
-    target=f'{RCLONE_REMOTE}:{RCLONE_PATH}/{rel}'
-    subprocess.run(['rclone','copyto',str(path),target,'--retries','3','--low-level-retries','5'],check=True)
+# Import the already downloaded recovery archive into the canonical local path.
+# This copies bytes only; it does not deserialize, modify, or restart the checkpoint.
+for recovery_name in ('recovery_latest.zip','recovery_previous.zip'):
+    inspected=ROOT/'recovery_inspection'/recovery_name
+    canonical=CHECKPOINT_ARCHIVES/recovery_name
+    if not canonical.is_file() and inspected.is_file():
+        shutil.copy2(inspected,canonical)
+        print('RECOVERY_ARCHIVE_IMPORTED',inspected,'->',canonical)
 
-if shutil.which('rclone') is None:
-    raise RuntimeError('rclone is required on A10. Install it and configure remote "gdrive" first.')
-remotes=subprocess.run(['rclone','listremotes'],capture_output=True,text=True,check=True).stdout.splitlines()
-if f'{RCLONE_REMOTE}:' not in remotes:
-    raise RuntimeError('rclone remote "gdrive" is not configured. Run: rclone config')
-# Download only the already-prepared datasets, indexes and recovery artifacts; raw source ZIPs are not copied.
-subprocess.run([
-    'rclone','copy',f'{RCLONE_REMOTE}:{RCLONE_PATH}',str(DRIVE_ROOT),
-    '--progress','--transfers','4','--checkers','8',
-    '--include','/training_cache/**','--include','/training_checkpoints/**',
-    '--include','/training_metrics/**','--include','/last.pt','--include','/best.pt',
-    '--include','/best_quality.pt','--include','/quality_gate_state.json',
-    '--exclude','*'
-],check=True)
-print('A10_DRIVE_SYNC_IN_OK',DRIVE_ROOT)
+# Prepared datasets live on the A10 persistent volume. Only recovery artifacts
+# are copied to the Swedish VDS; Google Drive OAuth is not required.
+VDS_BACKUP_HOST='185.153.181.90'
+VDS_BACKUP_USER='zip'
+VDS_BACKUP_PREFIX='YOLO26n_Hybrid_W8A8_1088'
+VDS_BACKUP_KEY=Path.home()/'.ssh'/'dronegcs_backup'
+
+def _vds_remote_name(path):
+    rel=Path(path).relative_to(DRIVE_ROOT).as_posix()
+    return VDS_BACKUP_PREFIX+'__'+rel.replace('/','__')
+
+def sync_to_vds(path):
+    path=Path(path)
+    if not path.is_file():
+        return
+    if shutil.which('rsync') is None:
+        raise RuntimeError('rsync is required for the Swedish VDS recovery backup.')
+    if not VDS_BACKUP_KEY.is_file():
+        raise RuntimeError(f'VDS backup SSH key missing: {VDS_BACKUP_KEY}')
+    remote=f'{VDS_BACKUP_USER}@{VDS_BACKUP_HOST}:/{_vds_remote_name(path)}'
+    ssh_cmd=f'ssh -i {VDS_BACKUP_KEY} -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes'
+    cmd=['rsync','-a','--checksum','--timeout=300','-e',ssh_cmd,str(path),remote]
+    subprocess.run(cmd,check=True)
+
+def verify_vds_backup_channel():
+    if shutil.which('rsync') is None:
+        raise RuntimeError('rsync is required for the Swedish VDS recovery backup.')
+    if not VDS_BACKUP_KEY.is_file():
+        raise RuntimeError(f'VDS backup SSH key missing: {VDS_BACKUP_KEY}')
+    probe=DRIVE_ROOT/'.vds_backup_probe.txt'
+    probe.write_text('DroneGCS A10 to Swedish VDS backup channel\\n')
+    try:
+        sync_to_vds(probe)
+    finally:
+        probe.unlink(missing_ok=True)
+    print('VDS_BACKUP_CHANNEL_PREFLIGHT_OK',VDS_BACKUP_USER+'@'+VDS_BACKUP_HOST)
+
+verify_vds_backup_channel()
 
 SEED=26026
 random.seed(SEED); np.random.seed(SEED)
@@ -63,7 +86,7 @@ NAME2ID={n:i for i,n in enumerate(CLASSES)}
 SOURCES=('visdrone','bdd')
 SOURCE_RATIO={'visdrone':0.50,'bdd':0.50}
 print('A10 free disk GB:',round(shutil.disk_usage(ROOT).free/1024**3,1))
-print('Drive root:',DRIVE_ROOT)
+print('A10 persistent data root:',DRIVE_ROOT)
 
 
 # Strict preflight: this fast-start path uses the prepared Drive stages only.
@@ -76,7 +99,7 @@ required_stages = {
 for filename, (source, split, selection_version) in required_stages.items():
     archive = DRIVE_ROOT/'training_cache'/filename
     if not archive.is_file():
-        raise FileNotFoundError(f'Required prepared stage missing on Google Drive: {archive}')
+        raise FileNotFoundError(f'Required prepared stage missing on the A10 persistent volume: {archive}')
     with zipfile.ZipFile(archive,'r') as z:
         bad = z.testzip()
         if bad:
@@ -1041,7 +1064,7 @@ PROJECT=str(WORK/'runs'); RUN_NAME='yolo26n_hybrid_1088'
 LAST_DRIVE=DRIVE_OUT/'last.pt'; BEST_DRIVE=DRIVE_OUT/'best.pt'
 RECOVERY_ARCHIVE=CHECKPOINT_ARCHIVES/'recovery_latest.zip'
 RECOVERY_PREVIOUS=CHECKPOINT_ARCHIVES/'recovery_previous.zip'
-SAVE_INTERVAL_SECONDS=120; _last_drive_save=0.0; _recovery_seq=0
+SAVE_INTERVAL_SECONDS=120; _last_vds_save=0.0; _recovery_seq=0
 QUALITY_MIN_EPOCH=3
 QUALITY_REQUIRED_STREAK=2
 QUALITY_THRESHOLDS={'map50':0.45,'map5095':0.22,'precision':0.40,'recall':0.40}
@@ -1213,9 +1236,9 @@ def save_compact_training_snapshot(trainer, epoch=None):
     print('DRIVE_METRICS_SNAPSHOT_OK',epoch_num,'csv',COMPACT_RESULTS_PATH.exists(),'history_records',len(history))
 
 def publish_recovery(trainer,force=False):
-    global _last_drive_save,_recovery_seq
+    global _last_vds_save,_recovery_seq
     now=time.monotonic()
-    if not force and now-_last_drive_save<SAVE_INTERVAL_SECONDS: return
+    if not force and now-_last_vds_save<SAVE_INTERVAL_SECONDS: return
     local_weights=Path(trainer.save_dir)/'weights'
     local_last=local_weights/'last.pt'; local_best=local_weights/'best.pt'
     # Mark the checkpoint as the beginning of the interrupted epoch so resume
@@ -1268,14 +1291,14 @@ def publish_recovery(trainer,force=False):
             previous_tmp.unlink(missing_ok=True)
             print('RECOVERY_PREVIOUS_PRESERVED: existing latest was not promoted:',repr(exc))
     os.replace(tmp,RECOVERY_ARCHIVE)
-    _last_drive_save=now
+    _last_vds_save=now
     save_compact_training_snapshot(trainer,epoch_now+1)
-    # Durable Drive mirror: latest + previous checkpoint, best weights and compact metrics.
+    # Durable VDS mirror: latest + previous checkpoint, best weights and compact metrics.
     for durable in (LAST_DRIVE,BEST_DRIVE,RECOVERY_PREVIOUS,RECOVERY_ARCHIVE,
                     EPOCH_METRICS_PATH,COMPACT_RESULTS_PATH,TRAINING_STATE_PATH,
                     QUALITY_STATE_PATH,QUALITY_BEST_PATH):
-        sync_to_drive(durable)
-    print('DRIVE_RECOVERY_OK',meta['epoch_in_progress'],'/',EPOCHS,'archive MB',round(RECOVERY_ARCHIVE.stat().st_size/1024**2,1))
+        sync_to_vds(durable)
+    print('VDS_RECOVERY_OK',meta['epoch_in_progress'],'/',EPOCHS,'archive MB',round(RECOVERY_ARCHIVE.stat().st_size/1024**2,1))
 
 def archive_scan_caches():
     files=sorted(p for p in OUT.rglob('*.cache') if p.is_file())
@@ -1453,9 +1476,18 @@ if MODEL_INIT!='yolo26n.pt':
 checkpoint=find_recovery_checkpoint()
 if checkpoint is None:
     raise RuntimeError('TRAIN BLOCKED: no validated previous checkpoint exists. This A10 migration is resume-only; fresh training is disabled.')
+# Seed the VDS before any smoke test or resumed training. The remote receiver
+# is rrsync -wo restricted; rsync publishes each file by temporary-file rename.
+initial_backup=[RECOVERY_ARCHIVE,RECOVERY_PREVIOUS,LAST_DRIVE,BEST_DRIVE,
+                QUALITY_STATE_PATH,QUALITY_BEST_PATH,EPOCH_METRICS_PATH,
+                COMPACT_RESULTS_PATH,TRAINING_STATE_PATH]
+for durable in initial_backup:
+    sync_to_vds(durable)
+print('VDS_INITIAL_RECOVERY_BACKUP_OK',RECOVERY_ARCHIVE,
+      'bytes',RECOVERY_ARCHIVE.stat().st_size)
 if not USE_CUDA:
     print('RECOVERY_CPU_PREFLIGHT_OK',checkpoint,
-          'Drive archives preserved; optimizer/model contract validated; no training started.')
+          'VDS recovery backups preserved; optimizer/model contract validated; no training started.')
     raise RuntimeError('TRAIN BLOCKED: recovery checkpoint is valid, but training/resume requires Tesla A10 CUDA.')
 
 # First run in preflight mode: run a short isolated training smoke test from the
@@ -1532,7 +1564,7 @@ full_validation_tmp.write_text(json.dumps(full_validation,indent=2))
 os.replace(full_validation_tmp,FULL_VALIDATION_PATH)
 print('FULL_VALIDATION_RESULTS',json.dumps(full_validation,sort_keys=True))
 
-# Publish final model files and a compact, self-contained results bundle to Drive.
+# Publish final model files and a compact, self-contained results bundle to the VDS.
 RUN_DIR=Path(PROJECT)/RUN_NAME
 LOCAL_LAST=RUN_DIR/'weights'/'last.pt'
 if BEST.is_file() and BEST.resolve()!=BEST_DRIVE.resolve(): atomic_copy(BEST,BEST_DRIVE)
@@ -1579,4 +1611,4 @@ for durable in (BEST_DRIVE,LAST_DRIVE,QUALITY_STATE_PATH,EPOCH_METRICS_PATH,
                 METRICS_DIR/'args.yaml',METRICS_DIR/'final_manifest.json',final_bundle,
                 METRICS_DIR/'training_curves.png'):
     sync_to_drive(durable)
-print('FINAL_DRIVE_RESULTS_OK',final_bundle,'best',BEST_DRIVE.exists(),'last',LAST_DRIVE.exists(),'metrics',COMPACT_RESULTS_PATH.exists())
+print('FINAL_VDS_RESULTS_OK',final_bundle,'best',BEST_DRIVE.exists(),'last',LAST_DRIVE.exists(),'metrics',COMPACT_RESULTS_PATH.exists())
