@@ -4758,3 +4758,13 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Из CSV извлекаются epoch, loss-поля, precision, recall и mAP-поля; показываются источник и время изменения файла. Обновление идёт вместе с существующим polling раз в 5 секунд. Пустой/отсутствующий CSV отображается явно, без выдуманных нулевых метрик.
 - Изменён `scripts/training_panel_server.py`, commits `9f85136`, `bb4dc90`, `bf4ec8e`. Start guard сохранён: без `DRONEGCS_PANEL_ALLOW_START=1` запуск обучения заблокирован; installer этот флаг не выставляет.
 - Проверка содержимого GitHub-файла выполнена; Python compile, HTTP/API smoke test после обновления и отображение на внешнем телефоне ещё не выполнены. Обучение не запускалось. `main` не изменялся.
+
+
+## 2026-12-30 — Разделены training и validation metrics в A10-панели
+
+- В dashboard metrics block добавлены отдельные секции TRAINING METRICS и VALIDATION METRICS.
+- Из results.csv в training секцию попадают только train/* loss-поля; epoch остаётся отдельным статусным значением.
+- Validation секция явно показывает N/A с причиной: launcher использует val=False для epoch-by-epoch training. Нулевые validation-поля Ultralytics CSV больше не выдаются за измеренное качество.
+- Если CSV отсутствует, API возвращает пустые training values и отдельный N/A для validation.
+- Изменён scripts/training_panel_server.py, commit 1a428dd1f3392704e42d5d5f0ad66201a0c398f2.
+- Исходник обновлён в feature/colab-training-auto-recovery; Python compile и HTTP/API smoke test после обновления ещё не выполнены. A10 training не запускалось; Start guard остаётся включённым (без DRONEGCS_PANEL_ALLOW_START=1 запуск заблокирован). main не изменялся.
