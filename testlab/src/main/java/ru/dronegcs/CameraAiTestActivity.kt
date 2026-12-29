@@ -1261,37 +1261,20 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             runOnUiThread {
                 frameProcessor = null
                 detectorReady = false
-                if (cadenceComparisonPass < cadenceComparisonConfigs.lastIndex && !isFinishing && !isDestroyed) {
-                    cadenceComparisonPass++
-                    videoPlaybackStarted.set(false)
-                    receivedFrames = 0L
-                    lastCount = 0L
-                    lastCaptureCount = 0L
-                    lastUpdateMs = 0L
-                    captureFrameCount.set(0L)
-                    acquiredFrameCount.set(0L)
-                    rejectedFrameCount.set(0L)
-                    submittedFrameCount.set(0L)
-                    statusView.text = "Pass ${cadenceComparisonPass + 1}/${cadenceComparisonConfigs.size}: " +
-                        "${cadenceComparisonConfigs[cadenceComparisonPass].label}\nReplaying the same video…"
-                    prepareCadenceComparisonPass(uri)
+                if (cadenceComparisonPass < cadenceComparisonConfigs.lastIndex) {
+                    queueCadenceActivityRestart(uri, cadenceComparisonPass + 1, cadenceComparisonSummaries, previewOnly = false)
                 } else {
-                    val report = cadenceComparisonSummaries.joinToString("\n")
-                    val comparisonReport = "Four-pass GMC / cadence comparison · same video\n$report"
+                    val report = cadenceComparisonSummaries.joinToString("\\n")
+                    val comparisonReport = "Four-pass adaptive GMC comparison · same video\\n$report"
                     val reportPrefs = getSharedPreferences("test_lab", Context.MODE_PRIVATE)
                     val previousReport = reportPrefs.getString("last_report", "").orEmpty()
                     reportPrefs.edit().putString(
                         "last_report",
-                        listOf(previousReport, comparisonReport).filter { it.isNotBlank() }.joinToString("\n\n"),
+                        listOf(previousReport, comparisonReport).filter { it.isNotBlank() }.joinToString("\\n\\n"),
                     ).apply()
                     AppFileLogger.log(this, "cadence_comparison_complete",
-                        "source=${uri.lastPathSegment};passes=${cadenceComparisonConfigs.size}\n$report")
-                    statusView.text = "Four-pass comparison completed\n$report"
-                    sourceStatusView.text = "All passes replayed the same selected video, decoder path and model. See cadence_comparison_pass_complete in the exported logs."
-                    cadenceComparisonEnabled = false
-                    videoPlaybackStarted.set(false)
-                    startNextVideoViewingPhase("post_comparison_preview")
-                    restartVideoFilePlayback(uri, "cadence_comparison_complete")
+                        "source=${uri.lastPathSegment};passes=${cadenceComparisonConfigs.size};activity_restart_between_passes=true\\n$report")
+                    queueCadenceActivityRestart(uri, cadenceComparisonPass, cadenceComparisonSummaries, previewOnly = true)
                 }
             }
         }
