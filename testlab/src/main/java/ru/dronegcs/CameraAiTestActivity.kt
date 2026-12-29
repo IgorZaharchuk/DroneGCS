@@ -1015,6 +1015,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         phase: String = "single_test",
     ) {
         videoViewingTimeout?.let(videoViewingHandler::removeCallbacks)
+        videoViewingTimeout = null
         videoViewingPhase = phase
         val now = SystemClock.elapsedRealtime()
         videoViewingStartedAtMs = restoredStartedAtMs.takeIf { it > 0L } ?: now
@@ -1049,8 +1050,11 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         fileSourceActive = false
         videoPlaybackStarted.set(false)
         uvcRestartPending = false
+        videoViewingTimeout?.let(videoViewingHandler::removeCallbacks)
+        videoViewingTimeout = null
         AppFileLogger.log(this, "video_viewing_limit",
-            "stopped=true;reason=$reason;elapsed_ms=${(SystemClock.elapsedRealtime() - videoViewingStartedAtMs).coerceAtLeast(0L)}")
+            "stopped=true;phase=$videoViewingPhase;reason=$reason;" +
+                "elapsed_ms=${(SystemClock.elapsedRealtime() - videoViewingStartedAtMs).coerceAtLeast(0L)}")
         runOnUiThread {
             if (!isFinishing && !isDestroyed) {
                 cameraProvider?.unbindAll()
