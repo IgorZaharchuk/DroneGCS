@@ -4531,3 +4531,8 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Results are appended to the existing Test Lab report and exported session logs; the old report is preserved.
 - Validation is still pending: no Gradle compilation, unit-test execution, CI build, actual four-pass video replay, or physical Fold 7 test has been completed for this change.
 - All changes remain on `feature/colab-training-auto-recovery`; `main` is unchanged and no PR was merged.
+
+## 2026-12-29 — One-shot Android CI build
+
+- Triggered exactly one Android CI run for `feature/colab-training-auto-recovery` using a temporary push trigger scoped only to this WORK_LOG update; the workflow trigger is restored to `workflow_dispatch` immediately afterward.
+- Build validation covers the current four-pass adaptive cadence + GMC 32/128 early-exit comparison source. Results must be read from the Actions run; source changes are not considered compile-verified until it completes.
