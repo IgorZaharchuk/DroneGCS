@@ -4306,3 +4306,10 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Validation: fetched the exact Ultralytics 8.4.90 BaseTrainer.__init__, check_resume, and get_save_dir source. Confirmed check_resume restores checkpoint args, then BaseTrainer.__init__ derives save_dir and creates weights; setting args.save_dir after super().check_resume() redirects this mkdir before it occurs. GitHub re-fetch confirms the patch is present.
 - Not yet verified: Python compile on A10, trainer initialization with the real recovery checkpoint, restoration of optimizer/scaler/EMA, RECOVERY_RESUME_OK, or any training batches. The failed process is confirmed exited; GPU was idle. Do not start paid training until the A10 path-only validation succeeds.
 - main and pull requests remain unchanged; recovery sequence 30 and its VDS backup remain preserved.
+
+
+### CPU-only A10 resume path probe — 2026-12-29
+- Added DRONEGCS_MODE=resume_path_check to the A10 launcher. It selects and validates the real recovery checkpoint, invokes the actual DeviceAwareTrainer.check_resume() against it, and asserts project/name/save_dir resolve to the A10 run directory.
+- The probe exits before VDS initial seeding, CUDA training guard, YOLO model construction, optimizer restoration, or any training. It performs no GPU training and does not modify checkpoint bytes.
+- Launcher commit: 0a559d482c4715b804066287c3ae0ce498b2f125.
+- Pending: A10 py_compile and execution of resume_path_check. This probe is the required gate before another paid training launch.
