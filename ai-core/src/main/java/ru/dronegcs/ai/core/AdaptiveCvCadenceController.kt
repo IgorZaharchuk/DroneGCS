@@ -101,6 +101,7 @@ class AdaptiveCvCadenceController(
         detectorExecuted: Boolean = true,
         yoloCandidateClassIds: Set<Int> = emptySet(),
         exitedTrackIds: Set<Long> = emptySet(),
+        reassignedTrackIds: Map<Long, Long> = emptyMap(),
     ) {
         if (motionMagnitudePx.isFinite() && motionMagnitudePx >= motionBoostThresholdPx) {
             boostUntilNs = maxOf(boostUntilNs, timestampNs + motionBoostHoldNs)
@@ -149,7 +150,9 @@ class AdaptiveCvCadenceController(
         }
 
         val previousTrackIdsByClass = lastTrackIdsByClass.mapValues { (_, ids) ->
-            ids - exitedTrackIds
+            ids.filterNot { it in exitedTrackIds }
+                .map { reassignedTrackIds[it] ?: it }
+                .toSet()
         }.filterValues { it.isNotEmpty() }
         val hasPreviousTracks = previousTrackIdsByClass.isNotEmpty()
         val continuous = hasPreviousTracks &&
