@@ -130,7 +130,7 @@ class AdaptiveCvCadenceController(
             forceDetectorOnNextFrame = when {
                 allPreviousTracksExited -> false
                 previousIds.isNotEmpty() -> forceReacquisitionOnTrackLoss
-                else -> forceReacquisitionOnTrackLoss && !wasAlreadySearching
+                else -> forceReacquisitionOnTrackLoss && !wasAlreadySearching && lastDetectionNs == 0L
             }
             lastTrackingResetReason = when {
                 allPreviousTracksExited -> "all_tracks_exited_fov_scan"
