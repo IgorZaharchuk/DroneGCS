@@ -4740,3 +4740,13 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Статус: исходник обновлён в `feature/colab-training-auto-recovery`. Gradle/unit tests, Android CI и физический прогон на Galaxy Z Fold 7 ещё не выполнены. Не считать AI/HTP/GMC/tracker runtime pass подтверждённым до получения пятого тестового архива. `main` не изменялся.
 
 - Follow-up commit `9533ab4736e165e4a61c1341df6c327dba03ae8f`: после пятого прохода отчёт сохраняется и Activity завершается; preview replay удалён из автоматической последовательности.
+
+
+## 2026-12-30 — Восстановлены скрипты HTTPS-панели A10 в рабочей ветке
+
+- Серверный checkout на A10 был синхронизирован с origin (2127086), но в Git tree ветки отсутствовали scripts/training_panel_server.py и scripts/install_training_panel.sh; sparse-checkout выключен. Это подтвердили git ls-tree на сервере.
+- В feature/colab-training-auto-recovery повторно добавлены HTTPS-панель и installer. Серверный скрипт дополнительно исправляет поиск процессов в /proc (обработка NUL-разделителей командной строки).
+- Безопасность запуска: по умолчанию кнопка Start и API запуска обучения заблокированы; разрешение требует явного DRONEGCS_PANEL_ALLOW_START=1. Installer не задаёт этот флаг. Stop доступен только для остановки существующего процесса.
+- Панель по-прежнему показывает GPU/температуру/VRAM/RAM и журнал; блок training metrics пока placeholder, не реальная визуализация results.csv.
+- На A10 подтверждены checkout feature/colab-training-auto-recovery, HEAD=origin HEAD 2127086, CUDA PyTorch 2.14.1+cu126, torch.cuda.is_available()=True, GPU NVIDIA A10. Panel process и listener :8443 отсутствуют.
+- Файлы пока только добавлены в GitHub; установка и HTTP/TLS/API-проверка на сервере не выполнены. Обучение не запускалось. yolo26n.pt и __pycache__ на сервере не трогали. main не изменялся.
