@@ -82,6 +82,11 @@ internal class TrackLifecycleClassifier(
                     val oldId = replacement.key
                     val replacementState = replacement.value
                     tracks.remove(oldId)
+                    replacementState.box = detection.box
+                    replacementState.timestampNs = timestampNs
+                    replacementState.misses = 0
+                    replacementState.lossReported = false
+                    replacementState.classId = classId
                     tracks[trackId] = replacementState
                     reassignedTrackIds[oldId] = trackId
                     events += Event(
@@ -90,7 +95,13 @@ internal class TrackLifecycleClassifier(
                     )
                 } else {
                     tracks[trackId] = TrackState(classId, detection.box, timestampNs)
-                    events += Event("new_track_acquired", trackId, classId, "confirmed_tracker_id=true")
+                    val recentlyExited = exitedUntilNs.remove(trackId) != null
+                    events += Event(
+                        if (recentlyExited) "new_track_after_exit" else "new_track_acquired",
+                        trackId,
+                        classId,
+                        "confirmed_tracker_id=true",
+                    )
                     boundaryName(detection.box, sourceWidth, sourceHeight)?.let { edge ->
                         events += Event(
                             "object_entered_fov", trackId, classId,
