@@ -4557,3 +4557,10 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Implemented: package bytes verified locally; workflow source updated on `feature/colab-training-auto-recovery`.
 - Tests/CI: not yet run. APK compilation and artifacts: not yet verified. Fold 7: not tested.
 - `main` was not modified.
+
+
+## 2026-12-29 — One-shot Android CI retry after package source repair
+
+- Retrying Android CI once after locally verifying the uploaded W8A8 ZIP and updating the pinned Drive file ID.
+- Temporary push trigger is restricted to this exact branch and `WORK_LOG.md`; it will be removed immediately after the triggering commit.
+- This run validates the current feature-branch source plus the new Drive download. No APK/build success is assumed until Actions reports completion.
