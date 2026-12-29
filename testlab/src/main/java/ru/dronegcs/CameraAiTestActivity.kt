@@ -808,6 +808,22 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     cadenceComparisonResults++
                     if (result.detectorExecuted) cadenceComparisonDetectorRuns++
                     cadenceComparisonTrackObservations += result.detections.size
+                    cadenceComparisonYoloCandidates += result.yoloCandidates.size
+                    val timestampNs = result.frameTimestampNs
+                    result.detections.forEach { detection ->
+                        val id = detection.trackId ?: return@forEach
+                        val existing = cadenceComparisonTracks[id]
+                        if (existing == null) {
+                            cadenceComparisonTracks[id] = TrackLifetime(timestampNs, timestampNs, 1L)
+                        } else {
+                            existing.lastSeenNs = timestampNs
+                            existing.observations++
+                        }
+                    }
+                    val lifecycle = result.diagnostics.orEmpty()
+                    cadenceComparisonExitedEvents += lifecycle.split("exited_fov(").size - 1L
+                    cadenceComparisonLostEvents += lifecycle.split("temporarily_lost(").size - 1L
+                    cadenceComparisonReacquiredEvents += lifecycle.split("track_reacquired(").size - 1L
                     cadenceComparisonInferenceMs += (result.inferenceCompletedNs - result.inferenceStartedNs)
                         .coerceAtLeast(0L) / 1_000_000.0
                     if (result.frameReceivedNs > 0L) {
@@ -1076,22 +1092,33 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         }
         aiFrameSubscription?.close()
         aiFrameSubscription = null
-        val passLabel = if (cadenceComparisonPass == 0) "FIXED_T15_D10" else "ADAPTIVE"
+        val config = cadenceComparisonConfigs[cadenceComparisonPass]
         pipeline.closeAsync {
             val metrics = synchronized(cadenceComparisonMetricsLock) {
                 val elapsedSeconds = playbackElapsedMs / 1000.0
                 val trackerHz = if (elapsedSeconds > 0.0) cadenceComparisonResults / elapsedSeconds else Double.NaN
                 val detectorHz = if (elapsedSeconds > 0.0) cadenceComparisonDetectorRuns / elapsedSeconds else Double.NaN
+                val trackObservations = cadenceComparisonTracks.values.map { it.observations.toDouble() }
+                val trackLifetimesMs = cadenceComparisonTracks.values.map {
+                    (it.lastSeenNs - it.firstSeenNs).coerceAtLeast(0L) / 1_000_000.0
+                }
                 "playback_elapsed_ms=$playbackElapsedMs;tracker_hz=${"%.2f".format(Locale.US, trackerHz)};" +
                     "detector_hz=${"%.2f".format(Locale.US, detectorHz)};" +
                     "ai_results=$cadenceComparisonResults;detector_runs=$cadenceComparisonDetectorRuns;" +
-                    "track_observations=$cadenceComparisonTrackObservations;" +
+                    "yolo_candidates=$cadenceComparisonYoloCandidates;track_observations=$cadenceComparisonTrackObservations;" +
+                    "unique_track_ids=${cadenceComparisonTracks.size};tracks_3plus_observations=${cadenceComparisonTracks.values.count { it.observations >= 3L }};" +
+                    "track_observations_per_id_p50=${cadencePercentile(trackObservations, 0.50)};" +
+                    "track_lifetime_ms_p50=${cadencePercentile(trackLifetimesMs, 0.50)};" +
+                    "track_lifetime_ms_p95=${cadencePercentile(trackLifetimesMs, 0.95)};" +
+                    "exited_fov_events=$cadenceComparisonExitedEvents;temporarily_lost_events=$cadenceComparisonLostEvents;" +
+                    "track_reacquired_events=$cadenceComparisonReacquiredEvents;" +
                     "inference_p50_ms=${cadencePercentile(cadenceComparisonInferenceMs, 0.50)};" +
                     "inference_p95_ms=${cadencePercentile(cadenceComparisonInferenceMs, 0.95)};" +
                     "frame_age_p50_ms=${cadencePercentile(cadenceComparisonFrameAgeMs, 0.50)};" +
                     "frame_age_p95_ms=${cadencePercentile(cadenceComparisonFrameAgeMs, 0.95)}"
             }
-            val summary = "pass=$passLabel;$sourceSummary;$metrics;" +
+            val summary = "pass=${config.label};gmc_lk_workgroup=${config.trackerWorkgroup};" +
+                "gmc_early_exit=${config.earlyExit};$sourceSummary;$metrics;" +
                 "pipeline_processed=${pipeline.processedFrames};pipeline_replaced=${pipeline.replacedFrames};" +
                 "pipeline_failed=${pipeline.failedFrames};pipeline_dropped=${pipeline.droppedFrames}"
             cadenceComparisonSummaries += summary
@@ -1099,9 +1126,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             runOnUiThread {
                 frameProcessor = null
                 detectorReady = false
-                if (cadenceComparisonPass == 0 && !isFinishing && !isDestroyed) {
-                    cadenceComparisonPass = 1
-                    configureCadenceComparisonPass()
+                if (cadenceComparisonPass < cadenceComparisonConfigs.lastIndex && !isFinishing && !isDestroyed) {
+                    cadenceComparisonPass++
                     videoPlaybackStarted.set(false)
                     receivedFrames = 0L
                     lastCount = 0L
@@ -1111,13 +1137,13 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     acquiredFrameCount.set(0L)
                     rejectedFrameCount.set(0L)
                     submittedFrameCount.set(0L)
-                    statusView.text = "Cadence A/B · B: adaptive\nReplaying the same video from the beginning…"
-                    createAiProcessor()
-                    beginVideoPlayback(uri)
+                    statusView.text = "Pass ${cadenceComparisonPass + 1}/${cadenceComparisonConfigs.size}: " +
+                        "${cadenceComparisonConfigs[cadenceComparisonPass].label}\nReplaying the same video…"
+                    prepareCadenceComparisonPass(uri)
                 } else {
                     fileSourceActive = false
                     val report = cadenceComparisonSummaries.joinToString("\n")
-                    val comparisonReport = "Cadence A/B comparison · same video\n$report"
+                    val comparisonReport = "Four-pass GMC / cadence comparison · same video\n$report"
                     val reportPrefs = getSharedPreferences("test_lab", Context.MODE_PRIVATE)
                     val previousReport = reportPrefs.getString("last_report", "").orEmpty()
                     reportPrefs.edit().putString(
@@ -1125,20 +1151,21 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                         listOf(previousReport, comparisonReport).filter { it.isNotBlank() }.joinToString("\n\n"),
                     ).apply()
                     AppFileLogger.log(this, "cadence_comparison_complete",
-                        "source=${uri.lastPathSegment}; passes=2\n$report")
-                    statusView.text = "Cadence A/B completed\n$report"
-                    sourceStatusView.text = "Both passes used the same selected video, decoder path and model. See cadence_comparison_pass_complete in the exported logs."
+                        "source=${uri.lastPathSegment};passes=${cadenceComparisonConfigs.size}\n$report")
+                    statusView.text = "Four-pass comparison completed\n$report"
+                    sourceStatusView.text = "All passes replayed the same selected video, decoder path and model. See cadence_comparison_pass_complete in the exported logs."
                 }
             }
         }
     }
+
 
     /** Start paced YUV decoding independently; AI joins the same router when HTP is ready. */
     private fun beginVideoPlayback(uri: Uri) {
         if (!fileSourceActive || !videoPlaybackStarted.compareAndSet(false, true)) return
         AppFileLogger.log(this, "video_file_common_capture_start",
             "source=${uri.lastPathSegment}; display=VulkanLatestFrameSlot; ai_processor=independent_when_ready;" +
-                "cadence=${if (cadenceComparisonEnabled) if (cadenceComparisonPass == 0) "fixed_T15_D10" else "adaptive" else "adaptive"}")
+                "cadence=${if (cadenceComparisonEnabled) cadenceComparisonConfigs[cadenceComparisonPass].label else "adaptive"}")
         fileSourceExecutor.execute {
             try {
                 VirtualVideoSource(this, uri).use { source ->
