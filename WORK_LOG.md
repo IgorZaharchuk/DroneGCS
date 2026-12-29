@@ -4313,3 +4313,10 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - The probe exits before VDS initial seeding, CUDA training guard, YOLO model construction, optimizer restoration, or any training. It performs no GPU training and does not modify checkpoint bytes.
 - Launcher commit: 0a559d482c4715b804066287c3ae0ce498b2f125.
 - Pending: A10 py_compile and execution of resume_path_check. This probe is the required gate before another paid training launch.
+
+
+## 2026-12-29 — A10 one-batch recovery diagnostic
+- Added `DRONEGCS_MODE=resume_batch_check` on `feature/colab-training-auto-recovery`; it performs a real Ultralytics resume from the selected recovery checkpoint on Tesla A10, validates optimizer state-count restoration plus AMP scaler and EMA availability, and stops immediately after the first training batch.
+- The diagnostic uses a dedicated `resume_diagnostics/sequence_30_batch_check` output directory, one tiny dataset fraction, zero DataLoader workers, `save=False`, and does not register production recovery/epoch callbacks. It hashes the local checkpoint and durable recovery archive before/after to detect mutation.
+- The stop sentinel derives from `BaseException` so it cannot be swallowed by ordinary trainer exception handlers; if the expected first-batch marker is not reached, the diagnostic exits as failure rather than authorizing a normal resume.
+- Validation status: source updated; syntax/runtime verification on the A10 is pending. This is not a full training run and does not establish physical-device validation.
