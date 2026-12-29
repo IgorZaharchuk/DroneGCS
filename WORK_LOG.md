@@ -4392,3 +4392,13 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Added `resume_batch6_check` to the global mode allowlist and updated the error message. Launcher commit: `e28507018f6aef635ab1140daa70f39639d50b25`.
 - User-provided output confirms this attempt did not reach `A10_RESUME_STATE_RESTORE_PASS` or execute a training batch. No evidence of checkpoint/archive mutation was reported; do not mark the diagnostic as passed.
 - Next validation: pull feature branch, rerun `py_compile`, then rerun the same `DRONEGCS_MODE=resume_batch6_check` command. Full training remains blocked pending all three diagnostic pass markers and unchanged SHA256 guards.
+
+
+## 2026-12-29 — Batch-6 diagnostic: verify actual tensor batch size
+
+- User's first corrected `resume_batch6_check` run restored all 366 optimizer states, AMP GradScaler and EMA, completed one optimizer step, and confirmed both recovery hashes unchanged. However, the `fraction=0.0001` dataset subset contained only five images, so the log did not prove that the executed tensor batch had six images.
+- Updated the diagnostic on `feature/colab-training-auto-recovery`: increased the diagnostic fraction to `0.0003` (still a tiny no-save subset) and added a hard assertion against the actual `self.batch['img'].shape[0]` at `on_train_batch_end`. The expected size is six for `resume_batch6_check`; the result marker now reports both actual and expected batch sizes. The ordinary `resume_batch_check` continues to assert its configured batch size.
+- Launcher build marker: `2026-12-29-a10-v13-batch6-fullbatch-check`.
+- Launcher commit: `d1a9aefbdd44d8d74be7be20efb05500d2f776e0`.
+- Validation still required on A10: pull the feature branch, run `py_compile`, then rerun `DRONEGCS_MODE=resume_batch6_check`. A valid pass must show `actual_batch_size: 6` in `A10_RESUME_FIRST_BATCH_OK` and `A10_RESUME_BATCH_CHECK_PASS`, with both recovery hashes unchanged.
+- This remains a one-batch diagnostic only. It does not authorize changing the real recovery profile from batch 3 to batch 6 or starting full training. `main`, PR state, and sequence-30 recovery artifacts remain untouched by this source update.
