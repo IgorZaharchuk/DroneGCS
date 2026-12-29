@@ -160,6 +160,24 @@ class AdaptiveCvCadenceControllerTest {
     }
 
     @Test
+    fun trackerAndDetectorIntervalsRampSmoothlyBetweenSearchAndStableRates() {
+        val cadence = AdaptiveCvCadenceController()
+        cadence.onTrackingResult(1_000_000_000L, mapOf(0 to setOf(11L)))
+
+        assertTrue(cadence.shouldSubmitFrame(1_000_000_000L))
+        assertTrue(cadence.shouldSubmitFrame(1_500_000_000L))
+        val midpoint = cadence.diagnosticsSnapshot(1_500_000_000L)
+        assertTrue(midpoint.contains("tracker_interval_ms=58.33"))
+        assertTrue(midpoint.contains("detector_interval_ms=150.00"))
+        assertTrue(midpoint.contains("cadence_ramp=0.500"))
+
+        assertTrue(cadence.shouldRunDetector(1_000_000_000L))
+        assertTrue(cadence.shouldRunDetector(1_500_000_000L))
+        assertFalse(cadence.shouldRunDetector(1_665_000_000L))
+        assertTrue(cadence.shouldRunDetector(1_667_000_000L))
+    }
+
+    @Test
     fun nonMonotonicSourceTimestampResetsSamplingEpoch() {
         val cadence = AdaptiveCvCadenceController()
         assertTrue(cadence.shouldSubmitFrame(2_000_000_000L))
