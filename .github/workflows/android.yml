@@ -77,7 +77,7 @@ jobs:
       - name: Bundle pinned VisDrone W8A8 package into every Test Lab APK
         shell: bash
         env:
-          DRIVE_FILE_ID: "11-9abvvnYKMKRZGSj_QZ5B5mmk_zMhAY"
+          DRIVE_FILE_ID: "1blq7hMtBhGHhsVLsnLWAoiD_03j9_3ch"
           EXPECTED_MODEL_SHA256: "f3912dd2c5e4b4bae23d449a7e48c0e4ecec2dfe73ed387e362d3e7fb28bba9d"
         run: |
           set -euo pipefail
