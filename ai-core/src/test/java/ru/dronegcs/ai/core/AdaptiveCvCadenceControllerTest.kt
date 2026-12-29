@@ -265,4 +265,4 @@ class AdaptiveCvCadenceControllerTest {
         assertTrue(diagnostics.contains("tracker_target_hz=15.00"))
         assertTrue(diagnostics.contains("detector_target_hz=10.00"))
     }
-
+}
