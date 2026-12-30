@@ -471,6 +471,7 @@ class VisDroneDetector(
         }
         adpf.includeCurrentInferenceThread()
         val inferenceStartedNs = SystemClock.elapsedRealtimeNanos()
+        val inferenceCpuStartedNs = Debug.threadCpuTimeNanos()
         val output = detectionOutput
         var htpWallMs = 0.0
         var htpReport = prepared.prepareReport
@@ -600,6 +601,13 @@ class VisDroneDetector(
         }
         val completedNs = SystemClock.elapsedRealtimeNanos()
         val completedUptimeNs = SystemClock.uptimeNanos()
+        val inferenceCpuEndedNs = Debug.threadCpuTimeNanos()
+        val inferenceCpuNs = if (inferenceCpuStartedNs > 0L && inferenceCpuEndedNs >= inferenceCpuStartedNs) {
+            inferenceCpuEndedNs - inferenceCpuStartedNs
+        } else 0L
+        // Actual per-thread CPU execution from distinct GMC, YOLO-preprocess, tracker,
+        // and inference-caller workers. Never estimate CPU as wall duration minus GPU time.
+        val measuredCpuNs = prepared.gmcCpuNs + prepared.yoloCpuNs + trackedTask.cpuNs + inferenceCpuNs
         val gpuTimingForFrame = VulkanYuvPreprocessor.gpuWorkDurationForFrame(
             prepared.frameSequenceNumber,
             requireYolo = prepared.slotToken != null,
@@ -607,6 +615,7 @@ class VisDroneDetector(
         val adpfReport = adpf.reportFrame(
             prepared.preprocessStartedUptimeNs,
             completedUptimeNs,
+            measuredCpuNs,
             gpuTimingForFrame,
         )
         val resultMappingWallMs = (completedNs-resultMappingStartedNs)/1_000_000.0
@@ -632,6 +641,7 @@ class VisDroneDetector(
             append(";trackerVisibility=RUST_ESTABLISHED_ONLY")
             append(";gmcNativeReturnedPairs=${prepared.gmcValidCount};gmcOutputValidFlags=$gmcOutputValidFlags;gmcFinitePairs=$gmcFinitePairs;gmcNonZeroPairs=$gmcNonZeroPairs;gmcOutputSlots=128;gmcMotionMeanPx=%.2f".format(gmcMotionMagnitudePx))
             append(";gpuParallelFrameSequence=${prepared.frameSequenceNumber};gmcYoloDispatch=concurrent-workers;gmcGpuStages=${prepared.gmcTiming}")
+            append(";cpuThreadNs=$measuredCpuNs;cpuThreadCoverage=GMC+YOLO_PREPROCESS+TRACKER+INFERENCE_CALLER")
             append(";adpf=$adpfReport")
             append(";vulkanSyncValidation=${VulkanYuvPreprocessor.validationReport()}")
             append(";decodeStagesMs=%.2f".format((decoded?.scoreScanMs ?: 0.0)+(decoded?.boxMapMs ?: 0.0)+(decoded?.nmsMs ?: 0.0)))
