@@ -360,7 +360,7 @@ class TestLabActivity : Activity() {
         val stage = stages[index]
         AlertDialog.Builder(this)
             .setTitle(stage.title)
-            .setMessage(stage.setup + "\\n\\nПодготовьте режим, дождитесь стабильного потока и нажмите «Снять 20 с». Если режим недоступен, нажмите «Пропустить».")
+            .setMessage(stage.setup + "\n\nПодготовьте режим, дождитесь стабильного потока и нажмите «Снять 20 с». Если режим недоступен, нажмите «Пропустить».")
             .setPositiveButton("Снять 20 с") { _, _ ->
                 statusView.text = "GPU experiment ${index + 1}/${stages.size}: ${stage.id}"
                 appendLog("INFO", "GPU_EXPERIMENT_STAGE_BEGIN | id=${stage.id};operatorConfirmed=true")
