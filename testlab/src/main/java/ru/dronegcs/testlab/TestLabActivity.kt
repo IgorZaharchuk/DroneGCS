@@ -241,6 +241,23 @@ class TestLabActivity : Activity() {
      * Two-phase, read-only KGSL capture: 10 s idle baseline, then an operator-confirmed
      * 30 s CV+Present window. It never changes GPU clocks, queue routing or sysfs state.
      */
+    private fun currentThermalStatus(): Int {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return -1
+        val power = getSystemService(Context.POWER_SERVICE) as PowerManager
+        return power.currentThermalStatus
+    }
+
+    private fun thermalName(status: Int) = when (status) {
+        0 -> "NONE"
+        1 -> "LIGHT"
+        2 -> "MODERATE"
+        3 -> "SEVERE"
+        4 -> "CRITICAL"
+        5 -> "EMERGENCY"
+        6 -> "SHUTDOWN"
+        else -> status.toString()
+    }
+
     private fun appendLog(level: String, message: String) {
         val stamp = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
         synchronized(logBuffer) {
@@ -330,9 +347,8 @@ class TestLabActivity : Activity() {
             appendLine("thermal=${thermalName(currentThermalStatus())}")
             appendLine("gpuSchedulingProbe:")
             appendLine(prefs.getString("last_gpu_scheduling_probe", "not-run").orEmpty())
-            appendLine("gpuLoadTest:")
-            appendLine(prefs.getString("last_gpu_load_test", "not-run").orEmpty())
-            appendLine("gpuExperimentMatrix:")
+            appendLine("gpuQueueIsolationTrace:")
+            appendLine(prefs.getString("last_gpu_queue_isolation_trace", "not-run").orEmpty())
             appendLine("deviceTelemetry:")
             appendLine(deviceTelemetry.render(rootTelemetrySnapshot))
             appendLine("timestamp=${Date()}")
