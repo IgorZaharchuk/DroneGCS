@@ -2103,6 +2103,20 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
             0,0,nullptr,1,&flowReady,0,nullptr);
     }
 
+    // The compact stage owns this counter. Make its final shader/transfer write
+    // visible to the host independently of whether LK ran on this frame.
+    VkBufferMemoryBarrier candidateCountHostRead{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+    candidateCountHostRead.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+    candidateCountHostRead.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+    candidateCountHostRead.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+    candidateCountHostRead.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+    candidateCountHostRead.buffer=r->gmcCandidateCount.handle;
+    candidateCountHostRead.offset=0;
+    candidateCountHostRead.size=sizeof(uint32_t);
+    vkCmdPipelineBarrier(r->gmcCommand,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,1,&candidateCountHostRead,0,nullptr);
+
     if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,8);
     VkBufferMemoryBarrier hostRead{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
     hostRead.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT; hostRead.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
@@ -2131,6 +2145,12 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
         r->lastGmcFenceWaitMs=std::chrono::duration<double,std::milli>(gmcFenceWaitEnded-gmcFenceWaitStarted).count();
     }
     hostFenceSignaled=std::chrono::steady_clock::now();
+    if(!invalidate(r,r->gmcCandidateCount,&r->gmcError))return false;
+    const uint32_t rawCandidateCount=*static_cast<const uint32_t*>(r->gmcCandidateCount.mapped);
+    // The select shader materializes exactly 128 slots and pads the remainder
+    // with NaNs. Keep LK's fixed slot stride/ABI; report the actual finite prefix.
+    const int finiteSelectedPoints=rawCandidateCount<=32768u
+        ?static_cast<int>(std::min(rawCandidateCount,128u)):0;
     if(r->gmcTimestampPool){
         uint64_t timestamps[9]{};
         vr=vkGetQueryPoolResults(r->device,r->gmcTimestampPool,0,9,sizeof(timestamps),timestamps,sizeof(uint64_t),VK_QUERY_RESULT_64_BIT);
@@ -2164,6 +2184,8 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
                    << ";lkSkipReason=" << (runLk ? "none" : lkSkipReason)
                    << ";previousPointCount=" << (previousSlot >= 0 ? r->gmcPointCounts[previousSlot] : 0)
                    << ";currentSelectedPoints=" << (selectedCount ? *selectedCount : 0)
+                   << ";candidateCount=" << rawCandidateCount
+                   << ";finiteSelectedPoints=" << finiteSelectedPoints
                    << ";dispatches=half:1,cornerResponse:1,compact:1,sort:" << sortDispatchCount
                    << ",select:1,pyramid:" << pyramidDispatchCount
                    << ",scharr:" << scharrDispatchCount << ",lk:" << lkDispatchCount
