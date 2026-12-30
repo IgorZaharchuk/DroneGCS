@@ -5417,3 +5417,21 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - P1/P3/P4: source audit only; no code change.
 - P5: confirmed defect, implementation deferred pending exact composed-transform handling.
 - `main` untouched; no PR or merge created.
+
+
+## 2026-12-31 — Experimental Vulkan queue-role swap: GMC qf1, YOLO qf0
+
+### Implemented
+- Swapped queue roles on `feature/adaptive-tracking-lk-quarantine`: GMC uses qf1/queue0 (the dedicated compute-only family); YOLO preprocessing uses qf0/queue0; Present uses qf0/queue1.
+- Device creation now requests one queue from the GMC family (qf1) and two queues from qf0. Initialization fails closed unless qf0 exposes at least two GRAPHICS+COMPUTE queues and qf1 exposes a COMPUTE-only queue. No queue-family or backend fallback was added.
+- Moved the existing GMC Global Priority request/query to qf1. The diagnostic is now `gmc_global_priority`; the priority applies to the GMC family only. YOLO and Present remain on qf0 at normal queue-family priority.
+- Reused the existing queue handles, command pools, per-queue submit mutexes, and concurrent buffer sharing: GMC resources belong to qf1; prepared YOLO resources belong to qf0; Present command pool belongs to the selected qf0 presentation queue.
+- Separated Present timestamp valid-bit handling from GMC timestamps. Present now reads the valid-bit count of its selected presentation family rather than incorrectly reusing GMC's qf1 timestamp width.
+- Updated Test Lab queue-topology trace labels and the static Vulkan queue contract checker for the new role assignment.
+- No changes to GMC/YOLO algorithms, Rust tracker, detector cadence, ADPF policy, UVC copy path, or qf2 transfer usage.
+
+### Verification
+- Implemented: native queue routing commit `c03abc2a408da7a9d2d70b32ba2366f4e3c61f89`, diagnostics `14a8d5a9eed64c0478b2f5540fe557d98a3eca66`, qf1 pinning `c648c03341c4f332d86b24315d298e2482ece068`, Test Lab labels `f46c90d2f5d00cfa41c0caed450b3697c0306af0`, static checker `47752670fb02fefb6278c17dad0d176034bff306`.
+- CI-passed: not yet run for this queue-role swap.
+- Physical-device-verified: not yet verified on Galaxy Z Fold 7. Must confirm SWAPCHAIN_READY reports GMC family 1/index 0, YOLO family 0/index 0, Present family 0/index 1, plus live qf1 global-priority result and stable presentation.
+- `main` untouched; no PR or merge created.
