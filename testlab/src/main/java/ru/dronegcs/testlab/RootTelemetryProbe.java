@@ -160,6 +160,23 @@ public final class RootTelemetryProbe {
         return out;
     }
 
+    /** One read-only sample for staged GPU load tests; no sysfs writes are performed. */
+    public String gpuLoadSample() {
+        JSONObject out = new JSONObject();
+        try {
+            out.put("elapsedRealtimeNs", System.nanoTime());
+            out.put("gpuclk", read("/sys/class/kgsl/kgsl-3d0/gpuclk", 128));
+            out.put("gpuBusyPercentage", read("/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage", 128));
+            out.put("gpuClockStats", read("/sys/class/kgsl/kgsl-3d0/gpu_clock_stats", 4096));
+            out.put("pagefaultStat", read("/proc/" + Process.myPid() + "/stat", 2048));
+            out.put("readOnly", true);
+        } catch (Throwable error) {
+            try { out.put("sampleError", error.getClass().getSimpleName() + ":" + error.getMessage()); }
+            catch (Throwable ignored) {}
+        }
+        return out.toString();
+    }
+
     private static boolean containsAny(String value, String[] tokens) {
         for (String token : tokens) if (value.contains(token)) return true;
         return false;
