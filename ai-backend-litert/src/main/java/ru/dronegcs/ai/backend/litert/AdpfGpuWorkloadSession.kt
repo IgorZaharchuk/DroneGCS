@@ -85,6 +85,7 @@ internal class AdpfGpuWorkloadSession(context: Context) : AutoCloseable {
         frameStartElapsedNs: Long,
         frameEndElapsedNs: Long,
         gpuTiming: String,
+        workerCpuNs: Long,
     ): String = synchronized(lock) {
         val active = session ?: return status
         if (Build.VERSION.SDK_INT < 35) return status
@@ -97,10 +98,14 @@ internal class AdpfGpuWorkloadSession(context: Context) : AutoCloseable {
         if (measuredGpuNs <= 0L) return "SKIPPED_GPU_TIMESTAMP_UNAVAILABLE"
 
         val cpuNowNs = runCatching { Debug.threadCpuTimeNanos() }.getOrDefault(0L)
-        val measuredCpuNs = if (inferenceCallerCpuStartNs > 0L && cpuNowNs >= inferenceCallerCpuStartNs) {
-            (cpuNowNs - inferenceCallerCpuStartNs).coerceAtMost(totalNs)
+        val inferenceCpuNs = if (inferenceCallerCpuStartNs > 0L && cpuNowNs >= inferenceCallerCpuStartNs) {
+            cpuNowNs - inferenceCallerCpuStartNs
         } else 0L
         inferenceCallerCpuStartNs = 0L
+        // Worker CPU is measured on the exact GMC, YOLO-preprocess and tracker
+        // executor threads. Sum is capped to the work-period wall duration because
+        // WorkDuration CPU duration must remain bounded by the reported period.
+        val measuredCpuNs = (inferenceCpuNs + workerCpuNs.coerceAtLeast(0L)).coerceAtMost(totalNs)
 
         return try {
             val nowUptimeNs = SystemClock.uptimeNanos()
@@ -114,8 +119,8 @@ internal class AdpfGpuWorkloadSession(context: Context) : AutoCloseable {
             "REPORTED;profile=EXPERIMENTAL_5MS;targetNs=$TARGET_WORK_DURATION_NS;" +
                 "preferredUpdateRateNs=$preferredUpdateRateNs;totalNs=$totalNs;" +
                 "gpuNs=$measuredGpuNs;gpuCoverage=GMC+YOLO_VULKAN_ONLY;presentGpu=NOT_INCLUDED;" +
-                "cpuNs=$measuredCpuNs;cpuCoverage=INFERENCE_CALLER_ONLY;workerCpu=NOT_INCLUDED;" +
-                "captureCopyCpu=NOT_INCLUDED;workerTids=${threadIds.joinToString(",")};inferenceTid=$inferenceThreadId"
+                "cpuNs=$measuredCpuNs;cpuCoverage=INFERENCE_CALLER+GMC+YOLO_PREPROCESS+TRACKER_WORKERS;" +
+                "captureCopyCpu=NOT_INCLUDED;workerCpuNs=$workerCpuNs;workerTids=${threadIds.joinToString(",")};inferenceTid=$inferenceThreadId"
         } catch (error: Throwable) {
             status = "REPORT_FAILED:${error.javaClass.simpleName}"
             status
