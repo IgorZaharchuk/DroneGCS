@@ -665,7 +665,7 @@ class VisDroneDetector(
             append(";").append(candidateQuarantine.diagnostics())
             append(";gmcNativeReturnedPairs=${prepared.gmcValidCount};gmcOutputValidFlags=$gmcOutputValidFlags;gmcFinitePairs=$gmcFinitePairs;gmcNonZeroPairs=$gmcNonZeroPairs;gmcOutputSlots=128;gmcMotionMeanPx=%.2f".format(gmcMotionMagnitudePx))
             append(";gpuParallelFrameSequence=${prepared.frameSequenceNumber};gmcYoloDispatch=concurrent-workers;gmcGpuStages=${prepared.gmcTiming}")
-            append(";adpfWorkerCpuNs=$adpfWorkerCpuNs;adpf=$adpfReport")
+            append(";adpf=$adpfReport")
             append(";vulkanSyncValidation=${VulkanYuvPreprocessor.validationReport()}")
             append(";decodeStagesMs=%.2f".format((decoded?.scoreScanMs ?: 0.0)+(decoded?.boxMapMs ?: 0.0)+(decoded?.nmsMs ?: 0.0)))
         }
