@@ -63,6 +63,11 @@ public final class RootTelemetryProbe {
             for (String path : fixed) paths.add(path);
             addChildren(paths, "/sys/devices/system/cpu/cpufreq", "policy", 16);
             addChildren(paths, "/sys/class/devfreq", null, 64);
+            // Enumerate one level of Qualcomm KGSL sysfs/debugfs nodes to discover
+            // vendor-specific scheduler/LPAC diagnostics without assuming node names.
+            addChildren(paths, "/sys/class/kgsl/kgsl-3d0", null, 128);
+            addChildren(paths, "/sys/kernel/debug/kgsl", null, 128);
+            addChildren(paths, "/sys/kernel/debug/kgsl/kgsl-3d0", null, 128);
             addChildren(paths, "/sys/class/thermal", "thermal_zone", 64);
             addChildren(paths, "/sys/class/dma_heap", null, 32);
             addChildren(paths, "/dev", "fastrpc", 32);
