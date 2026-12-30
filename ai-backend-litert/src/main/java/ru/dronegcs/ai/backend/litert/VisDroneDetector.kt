@@ -104,6 +104,7 @@ class VisDroneDetector(
             initialized = true
             onInitializationStage("$report; ADPF=$adpfStatus; targetNs=${AdpfGpuWorkloadSession.TARGET_WORK_DURATION_NS}")
         } catch (error: Throwable) {
+            adpf.close()
             gmcExecutor.shutdown()
             yoloPreprocessExecutor.shutdown()
             cpuPostprocessExecutor.shutdown()
