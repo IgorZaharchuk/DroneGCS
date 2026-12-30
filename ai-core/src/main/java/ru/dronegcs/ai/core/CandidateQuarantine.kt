@@ -58,7 +58,7 @@ class CandidateQuarantine(
             val flow = localFlow(candidate.detection.box, sourceWidth, sourceHeight, gmcFlowRows)
             candidate.lkSupport = flow.support
             candidate.lkCoherence = flow.coherence
-            if (flow.first >= 2 && flow.second >= 0.55f) {
+            if (flow.support >= 2 && flow.coherence >= 0.55f) {
                 val dx = flow.dxPx * 2f / sourceWidth
                 val dy = flow.dyPx * 2f / sourceHeight
                 candidate.detection = candidate.detection.copy(
