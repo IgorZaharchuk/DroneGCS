@@ -1,3 +1,9 @@
+package ru.dronegcs.ai.core
+
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+
 /**
  * Measures existing GMC/LK rows inside confirmed track boxes for cadence
  * decisions. It does not participate in new-object admission.
