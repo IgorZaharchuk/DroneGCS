@@ -13,7 +13,14 @@ required = {
     "family 0 must support compute": "(q[0].queueFlags&VK_QUEUE_COMPUTE_BIT)==0",
     "GMC receives queue 0": "vkGetDeviceQueue(r->device,r->queueFamily,0,&r->queue);",
     "YOLO receives queue 1": "vkGetDeviceQueue(r->device,r->queueFamily,1,&r->preprocessQueue);",
-    "YOLO submits only to queue 1": "vkQueueSubmit(r->preprocessQueue,1,&submit,fence);",
+    "legacy YOLO compatibility path uses qf0 queue 1": "vkGetDeviceQueue(r->device,r->queueFamily,1,&r->preprocessQueue);",
+    "prepared YOLO submits on the dedicated compute-only family": "vkQueueSubmit(yoloSubmitQueue,1,&submit,fence);",
+    "qf1 is required and selected fail-closed": "refusing qf0 fallback",
+    "prepared YOLO command pools belong to qf1": "slotPoolInfo.queueFamilyIndex=r->isolatedPreprocessQueueFamily;",
+    "prepared buffers are concurrent across qf0 and qf1": "bi.sharingMode=VK_SHARING_MODE_CONCURRENT;",
+    "qf1 queue has its own host submit mutex": "std::mutex isolatedPreprocessQueueSubmitMutex;",
+    "actual last YOLO family is recorded": "lastYoloQueueFamily=",
+    "queue-family route is reported": "preparedYoloQueueFamily=",
     "GMC submits only to queue 0": "vkQueueSubmit(r->queue,1,&submit,r->gmcFence);",
     "GMC has a dedicated queue submit mutex": "std::mutex gmcQueueSubmitMutex;",
     "YOLO has a dedicated queue submit mutex": "std::mutex preprocessQueueSubmitMutex;",
@@ -64,7 +71,10 @@ test_lab_required = {
     "experiment A2 checks repeatability": "A2_BASELINE_REPEAT",
     "GPU experiment stages capture twenty seconds": "collectGpuLoadSamples(stage.id, 20)",
     "global priority is deferred until dedicated Vulkan instrumentation": "E_GLOBAL_PRIORITY_HIGH",
-    "compute family 1 is deferred pending ownership synchronization": "F_COMPUTE_FAMILY_1",
+    "compute family 1 route is active in the isolation experiment": "ACTIVE_EXPERIMENTAL_ROUTE",
+    "qf1 live execution trace button is present": "GPU queue isolation · qf0 GMC / qf1 YOLO",
+    "qf1 trace action is wired": "runGpuQueueIsolationTrace()",
+    "qf1 trace is persisted": "last_gpu_queue_isolation_trace",
     "forced DVFS writes are explicitly disabled": "G_DVFS_FORCE_CLOCK",
     "idle baseline is sampled for ten seconds": "collectGpuLoadSamples(\"IDLE\", 10)",
     "active CV plus Present phase requires operator confirmation": "operatorConfirmed=true",
@@ -91,6 +101,7 @@ missing.extend(
 missing.extend(label for label, token in test_lab_required.items() if token not in test_lab)
 forbidden = {
     "preprocess queue must never alias GMC queue": "r->preprocessQueue=r->queue",
+    "prepared YOLO must not silently fall back to qf0": "slot?r->preprocessQueue:r->queue",
     "no conditional shared-queue submit": "slot?r->preprocessQueue:r->queue",
     "no queue-index fallback in diagnostics": 'yoloQueueIndex=" << (r->queueCount>1?1:0)',
     "no shared-queue separation status": 'gmcYoloSeparateVkQueues=" << (r->queueCount>1?"yes":"no")',
@@ -106,5 +117,5 @@ if missing or present:
         print(f"FAIL: forbidden fallback: {label}", file=sys.stderr)
     raise SystemExit(1)
 
-print("PASS: family 0 queue 0=GMC; family 0 queue 1=YOLO; no shared compute-queue fallback")
+print("PASS: GMC=qf0/queue0; legacy preprocess=qf0/queue1; prepared YOLO=dedicated compute-only family/queue0")
 print("PASS: family 0 queue 2 is preferred for presentation when available")
