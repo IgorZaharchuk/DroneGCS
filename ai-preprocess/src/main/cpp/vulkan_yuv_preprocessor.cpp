@@ -3875,7 +3875,6 @@ JNIEnv* env,jobject,jlong frameSequenceNumber,jboolean requireYolo) {
     Runtime* r=nullptr;
     { std::lock_guard<std::mutex> runtimeLock(gMutex); r=gRuntime; }
     if(!r)return env->NewStringUTF("GPU_TIMING_UNAVAILABLE:RUNTIME_NOT_CREATED");
-    std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
     std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
     if(!r->crossQueueTimestampsEnabled)
         return env->NewStringUTF("GPU_TIMING_UNAVAILABLE:CROSS_QUEUE_CLOCK_NOT_CALIBRATED");
