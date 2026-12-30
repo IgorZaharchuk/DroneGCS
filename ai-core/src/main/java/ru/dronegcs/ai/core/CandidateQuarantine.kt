@@ -45,6 +45,7 @@ class CandidateQuarantine(
         detectorExecuted: Boolean,
         detections: List<Detection>,
         gmcFlowRows: FloatArray,
+        confirmedTracks: List<Detection> = emptyList(),
     ): List<Detection> {
         require(timestampNs >= 0L && sourceWidth > 0 && sourceHeight > 0)
         require(gmcFlowRows.size % 5 == 0 && gmcFlowRows.size <= 2000)
@@ -76,9 +77,16 @@ class CandidateQuarantine(
             .toList()
 
         val matched = HashSet<Candidate>()
-        val confirmed = ArrayList<Detection>()
+        val admitted = ArrayList<Detection>()
         for (detection in valid) {
             val family = detection.canonicalClassId ?: detection.classId
+            val belongsToConfirmedTrack = confirmedTracks.any { known ->
+                (known.canonicalClassId ?: known.classId) == family && iou(known.box, detection.box) >= 0.18f
+            }
+            if (belongsToConfirmedTrack) {
+                admitted += detection
+                continue
+            }
             val match = pending.asSequence()
                 .filter { it !in matched && (it.detection.canonicalClassId ?: it.detection.classId) == family }
                 .map { it to iou(it.detection.box, detection.box) }
@@ -131,7 +139,7 @@ class CandidateQuarantine(
                 match.stableAssociation >= 0.35f &&
                 (lkEvidence >= 0.12f || (match.observations >= 3 && match.confidenceEvidence >= 0.72f))
             if (robustRepeat && score >= 0.48f) {
-                confirmed += detection
+                admitted += detection
                 pending.remove(match)
                 confirmedCount++
             }
@@ -141,7 +149,7 @@ class CandidateQuarantine(
         // it remains hidden while LK supports its predicted location. Expiry is
         // evidence/quality based, with a generous age bound only to bound stale state.
         expire(timestampNs)
-        return confirmed
+        return admitted
     }
 
     private fun expire(timestampNs: Long) {
