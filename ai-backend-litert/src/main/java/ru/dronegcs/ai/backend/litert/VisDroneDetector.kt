@@ -1,6 +1,8 @@
 package ru.dronegcs.ai.backend.litert
 
 import android.os.SystemClock
+import android.os.Process
+import android.content.Context
 import org.json.JSONObject
 import ru.dronegcs.ai.core.Detection
 import ru.dronegcs.ai.core.DelegatingPreparedAiFrame
@@ -35,9 +37,11 @@ import java.util.concurrent.atomic.AtomicBoolean
 class VisDroneDetector(
     private val modelPath: String,
     private val nativeLibraryDir: String,
+    context: Context,
     private val onInitializationStage: (String) -> Unit = {},
 ) : PipelinedDetector {
     @Volatile private var closed = false
+    private val adpf = AdpfGpuWorkloadSession(context.applicationContext)
     @Volatile private var initialized = false
     private var tracker: UltralyticsTrackerSession? = null
     private var detectionCoordinatesNormalized = false
@@ -91,8 +95,14 @@ class VisDroneDetector(
         }
         try {
             tracker = UltralyticsTrackerSession(confidenceThreshold = 0.25f)
+            val adpfWorkerTids = intArrayOf(
+                gmcExecutor.submit<Int> { Process.myTid() }.get(),
+                yoloPreprocessExecutor.submit<Int> { Process.myTid() }.get(),
+                cpuPostprocessExecutor.submit<Int> { Process.myTid() }.get(),
+            )
+            val adpfStatus = adpf.initialize(adpfWorkerTids)
             initialized = true
-            onInitializationStage(report)
+            onInitializationStage("$report; ADPF=$adpfStatus; targetNs=${AdpfGpuWorkloadSession.TARGET_WORK_DURATION_NS}")
         } catch (error: Throwable) {
             gmcExecutor.shutdown()
             yoloPreprocessExecutor.shutdown()
@@ -427,6 +437,7 @@ class VisDroneDetector(
         check(prepared.frameSequenceNumber == frame.frameSequenceNumber) {
             "Prepared-frame wrapper sequence ${frame.frameSequenceNumber} does not match payload sequence ${prepared.frameSequenceNumber}"
         }
+        adpf.includeCurrentInferenceThread()
         val inferenceStartedNs = SystemClock.elapsedRealtimeNanos()
         val output = detectionOutput
         var htpWallMs = 0.0
@@ -546,6 +557,7 @@ class VisDroneDetector(
                 canonicalClassId=hit.canonicalClassId,sourceClassHistory=hit.sourceClassHistory)
         }
         val completedNs = SystemClock.elapsedRealtimeNanos()
+        val adpfReport = adpf.reportFrame(prepared.preprocessStartedNs, completedNs, prepared.gmcTiming)
         val resultMappingWallMs = (completedNs-resultMappingStartedNs)/1_000_000.0
         val preprocessWallMs = (prepared.preprocessCompletedNs-prepared.preprocessStartedNs)/1_000_000.0
         val pipelineWallMs = (completedNs-prepared.preprocessStartedNs)/1_000_000.0
@@ -568,6 +580,7 @@ class VisDroneDetector(
             append(";p3Channels=${VisDroneYolo26Profile.P3_CHANNELS};p3Descriptors=${p3Descriptors.size}")
             append(";gmcNativeReturnedPairs=${prepared.gmcValidCount};gmcOutputValidFlags=$gmcOutputValidFlags;gmcFinitePairs=$gmcFinitePairs;gmcNonZeroPairs=$gmcNonZeroPairs;gmcOutputSlots=128;gmcMotionMeanPx=%.2f".format(gmcMotionMagnitudePx))
             append(";gpuParallelFrameSequence=${prepared.frameSequenceNumber};gmcYoloDispatch=concurrent-workers;gmcGpuStages=${prepared.gmcTiming}")
+            append(";adpf=$adpfReport")
             append(";vulkanSyncValidation=${VulkanYuvPreprocessor.validationReport()}")
             append(";decodeStagesMs=%.2f".format((decoded?.scoreScanMs ?: 0.0)+(decoded?.boxMapMs ?: 0.0)+(decoded?.nmsMs ?: 0.0)))
         }
@@ -619,6 +632,7 @@ class VisDroneDetector(
         check(yoloPreprocessExecutor.awaitTermination(30, TimeUnit.SECONDS)) {
             "YOLO Vulkan worker did not stop before native shutdown"
         }
+        adpf.close()
         VulkanYuvPreprocessor.resetGmcHistory()
         VulkanYuvPreprocessor.shutdown()
     }
