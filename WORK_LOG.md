@@ -5017,3 +5017,19 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 
 - CI `52748087573`: после успешных static/source checks перешёл через SDK setup и на последнем poll выполнял `Set up Gradle`; build APK/native compile пока не завершён. Job logs endpoint вернул BlobNotFound, поэтому точный внутренний прогресс шага недоступен. Не заявлять compile success.
 - Даже при успешном build это докажет только корректность реализации Vulkan queue-family маршрута. Отдельный физический Adreno engine/partition может быть подтверждён только замерами на Fold 7 и vendor-specific доказательством; qf1 сама по себе не гарантирует аппаратную изоляцию.
+
+
+## 2026-12-30 — Удаление qf0 preprocessing route и жёсткое разделение GPU задач
+
+### Реализация
+- Удалён legacy/compatibility маршрут YOLO preprocessing через qf0/queue1: поле очереди, mutex, выбор очереди, диагностические идентификаторы и conditional submit.
+- Все вызовы YOLO preprocessing (включая прямой dispatch без prepared slot) направлены только в отдельную COMPUTE-only queue family / queue 0. Command pool прямого и slot preprocessing создаются для этой же family.
+- GMC остаётся только на qf0/queue0. qf0/queue1 зарезервирована исключительно для presentation; она не используется compute/preprocessing.
+- Если отдельная COMPUTE-only family недоступна, Vulkan runtime завершается с явной ошибкой; возврата на qf0 нет.
+- Обновлён статический контрактный checker: он требует отдельный YOLO route и запрещает любые ссылки на прежнюю qf0 preprocessing queue.
+
+### Проверка
+- Implemented: изменения исходника и checker опубликованы в этой ветке.
+- Static checker, Kotlin/native build, Android CI и runtime на Fold 7: пока не запускались/не подтверждены.
+- Физическая независимость Adreno engines не заявляется: Vulkan queue-family separation подтверждает логическую маршрутизацию, но не гарантирует отдельные физические GPU partitions.
+- `main` и активное обучение не затронуты.
