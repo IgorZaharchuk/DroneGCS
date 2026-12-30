@@ -5290,3 +5290,19 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - **Additional hardening:** GMC history reset now clears the bounded GPU interval history, preventing a reused source sequence from matching a stale record. ADPF diagnostics expose the exact frame sequence and explicitly mark Present GPU time as excluded because it is not correlated to that frame.
 
 - **CI feedback:** Android CI #1786 (`52806447435`) reached Kotlin compilation and failed on one stale diagnostics reference to the removed `adpfWorkerCpuNs` variable. The reference was removed in `90de0849`. CI #1788 (`52806974697`) was queued for the corrected branch snapshot; no CI pass is claimed yet.
+
+
+## 2026-12-30 — Candidate quarantine: remove hard 500 ms gap reset
+
+### Implemented
+- Removed the 500 ms maximum-observation-gap parameter and expiry path from `CandidateQuarantine`.
+- A candidate's debounce window now survives arbitrarily long intervals without detector observations; the next matching observation is evaluated against its original first-seen timestamp.
+- Pending candidates remain hidden and are still bounded by the existing capacity/evidence-ranked overflow policy. A single transient observation is not admitted merely because time passes; another matching detector observation is still required.
+- Diagnostics now explicitly report `candidate_debounce_gap_reset=DISABLED`.
+- Updated unit tests: a long detector gap no longer resets the debounce window; a one-observation candidate remains hidden and pending rather than being expired by a 500 ms timer.
+
+### Verification
+- Implemented: commits `efeebba1` and `e0ed27e7` on `feature/adaptive-tracking-lk-quarantine`.
+- CI: not yet run for this change.
+- Physical-device verification: not performed.
+- `main` untouched; no merge or PR created.
