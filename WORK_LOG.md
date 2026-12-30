@@ -4925,3 +4925,22 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Диагностика включена в native trace и `SWAPCHAIN_READY` report. Добавлены статические проверки контракта в `scripts/check_vulkan_queue_contract.py`.
 - Текущий выбор очередей и production routing не менялись: это диагностический этап, до получения реальных возможностей Fold 7 нельзя безопасно назначить Present во вторую аппаратную группу.
 - Статус: source changes committed in GitHub; Android native compile, checker execution, CI, runtime log collection и Fold 7 verification pending. Не запускались сборки и физические тесты. `main` не изменялся; A10 training не затрагивалось.
+
+
+## 2026-12-30 — Ручная GPU scheduling / LPAC диагностика в Test Lab
+
+### Сделано
+- Добавлен JNI-вызов `nativeGpuSchedulingProbe()`: по запросу перечисляет Vulkan physical devices, device name/type/vendor/device ID, API/driver versions, все device extensions и свойства каждой queue family.
+- Если production Vulkan runtime уже активен, probe использует его физическое устройство и текущую Surface (если подключена), не создавая второй Vulkan device. Если runtime отсутствует, создаёт временный Vulkan instance только для перечисления GPU capabilities; видеопоток, swapchain и HTP не запускаются.
+- Убран автоматический сбор GPU scheduling probe при инициализации Vulkan и из постоянного GMC trace / SWAPCHAIN_READY. Сбор выполняется только по кнопке.
+- В окне Test Lab добавлена кнопка «Снять GPU scheduling / LPAC probe». Результат попадает в журнал Test Lab, отчёт, диагностический ZIP и, если включён AppFileLogger, в Download/DroneGCS.
+- В отчёт явно включены ограничения: публичный Vulkan API не раскрывает управление LPAC и не предоставляет назначение на физический GPU slice. Это диагностический статус, а не утверждение, что LPAC выключен.
+- Статический checker расширен проверкой ручного JNI-вызова, отсутствия автоматического запуска и присутствия кнопки в Test Lab.
+
+### Статус проверки
+- Implemented: изменения в `ai-preprocess/src/main/cpp/vulkan_yuv_preprocessor.cpp`, `ai-preprocess/src/main/java/ru/dronegcs/ai/preprocess/VulkanYuvPreprocessor.kt`, `testlab/src/main/java/ru/dronegcs/testlab/TestLabActivity.kt` и `scripts/check_vulkan_queue_contract.py`.
+- Source commits: `40ca37bdaff1b8b12d79842d712089496339040f`, `392f1593f3e9f52db139026e175b85b6b78a1647`, `19399df87d2787f5121f1a8484676c0f2b6e72f8`; checker и этот журнал фиксируются отдельными коммитами.
+- Static checker: добавлены проверки, запуск ещё не выполнен.
+- Native/Android build, CI и Fold 7 runtime: не проверены.
+- LPAC KGSL kernel-driver interface: не подтверждён этим Vulkan probe; требуется отдельное чтение доступных драйверных интерфейсов на устройстве или сопоставление с точной версией Samsung KGSL.
+- `main` и активное обучение не затронуты.
