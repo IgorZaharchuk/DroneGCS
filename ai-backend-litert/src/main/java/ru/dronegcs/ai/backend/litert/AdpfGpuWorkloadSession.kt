@@ -94,6 +94,10 @@ internal class AdpfGpuWorkloadSession(context: Context) : AutoCloseable {
 
         val gmcNs = parseGpuDurationNs(gpuTiming, "gmcGpuIntervalMs")
         val yoloNs = parseGpuDurationNs(gpuTiming, "yoloGpuIntervalMs")
+        // Present is timestamped on its own queue, but the latest completed
+        // present may belong to a different source frame. Keep it as telemetry;
+        // do not mix it into this frame's ADPF WorkDuration GPU accounting.
+        val presentGpuNs = parseGpuDurationNs(gpuTiming, "presentGpuIntervalMs")
         val measuredGpuNs = (gmcNs + yoloNs).coerceAtMost(totalNs)
         if (measuredGpuNs <= 0L) return "SKIPPED_GPU_TIMESTAMP_UNAVAILABLE"
 
@@ -118,7 +122,7 @@ internal class AdpfGpuWorkloadSession(context: Context) : AutoCloseable {
             active.reportActualWorkDuration(work)
             "REPORTED;profile=EXPERIMENTAL_5MS;targetNs=$TARGET_WORK_DURATION_NS;" +
                 "preferredUpdateRateNs=$preferredUpdateRateNs;totalNs=$totalNs;" +
-                "gpuNs=$measuredGpuNs;gpuCoverage=GMC+YOLO_VULKAN_ONLY;presentGpu=NOT_INCLUDED;" +
+                "gpuNs=$measuredGpuNs;gpuCoverage=GMC+YOLO_VULKAN_ONLY;presentGpuNs=$presentGpuNs;presentGpu=TELEMETRY_ONLY_FRAME_NOT_CORRELATED;" +
                 "cpuNs=$measuredCpuNs;cpuCoverage=INFERENCE_CALLER+GMC+YOLO_PREPROCESS+TRACKER_WORKERS;" +
                 "captureCopyCpu=NOT_INCLUDED;workerCpuNs=$workerCpuNs;workerTids=${threadIds.joinToString(",")};inferenceTid=$inferenceThreadId"
         } catch (error: Throwable) {
