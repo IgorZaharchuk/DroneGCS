@@ -1182,10 +1182,10 @@ bool init(Runtime* r) {
             }
             if(!hasSurfacePresentGraphics) continue;
         }
-        // DroneGCS requires two independent compute queues from queue family 0:
-        // index 0 is GMC and index 1 is YOLO preprocessing. A third queue is
-        // reserved for presentation when family 0 exposes it. Never select a
-        // different family or collapse the two compute stages onto one queue.
+        // Family 0 queue 0 owns GMC; family 0 queue 1 remains the compatibility
+        // preprocessing route. Prepared YOLO is separately assigned to a
+        // compute-only family below; no qf0 fallback is allowed for that path.
+        // A third qf0 queue is reserved for presentation when available.
         if(qc==0 || q[0].queueCount<2 ||
            (q[0].queueFlags&VK_QUEUE_COMPUTE_BIT)==0) continue;
         r->physical=d;
@@ -3989,7 +3989,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
     std::ostringstream trace;
     trace.setf(std::ios::fixed); trace.precision(3);
     trace << r->lastGmcGpuTimings
-          // Two compute queues: GMC (0) and YOLO preprocessing (1); presentation is separate.
+          // GMC uses qf0/queue0; prepared YOLO uses a separate compute-only family; presentation is separate.
           << ";computeQueueCount=2"
           << ";computeQueueFamily=" << r->queueFamily
           << ";family0AvailableQueueCount=" << r->queueFamilyAvailableCount
