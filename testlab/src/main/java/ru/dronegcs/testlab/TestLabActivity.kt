@@ -4,6 +4,7 @@ import ru.dronegcs.AppFileLogger
 import ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -34,6 +35,7 @@ class TestLabActivity : Activity() {
     private lateinit var statusView: TextView
     private lateinit var telemetryView: TextView
     private lateinit var gpuProbeButton: Button
+    private lateinit var gpuLoadTestButton: Button
     private lateinit var deviceTelemetry: DeviceTelemetry
     private lateinit var rootTelemetry: RootCoreTelemetry
     @Volatile private var rootTelemetryStatus = "RootCore: проверка доступа…"
@@ -121,6 +123,13 @@ class TestLabActivity : Activity() {
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ))
 
+        gpuLoadTestButton = button("GPU test: idle → CV + Present") {
+            runStagedGpuLoadTest()
+        }
+        content.addView(gpuLoadTestButton, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+
         content.addView(button("A/B: T15/D10 против адаптивного · выбрать видео") {
             val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
@@ -202,6 +211,88 @@ class TestLabActivity : Activity() {
                 }
             }
         }
+    }
+
+    /**
+     * Two-phase, read-only KGSL capture: 10 s idle baseline, then an operator-confirmed
+     * 30 s CV+Present window. It never changes GPU clocks, queue routing or sysfs state.
+     */
+    private fun runStagedGpuLoadTest() {
+        if (!gpuLoadTestButton.isEnabled) return
+        gpuLoadTestButton.isEnabled = false
+        statusView.text = "GPU test: idle baseline 10 s…"
+        appendLog("INFO", "GPU staged test started; phase=IDLE; duration=10s; interval=1s; readOnly=true")
+        gpuProbeExecutor.execute {
+            val idleSamples = collectGpuLoadSamples("IDLE", 10)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) {
+                    gpuLoadTestButton.isEnabled = true
+                    return@runOnUiThread
+                }
+                statusView.text = "Idle baseline собран. Подготовьте CV + Present."
+                AlertDialog.Builder(this)
+                    .setTitle("Следующий этап: CV + Present")
+                    .setMessage("Запустите видеоисточник и CV так, чтобы Present был включён. Когда поток стабилен, нажмите «Снять 30 с». Сбор будет read-only.")
+                    .setPositiveButton("Снять 30 с") { _, _ ->
+                        statusView.text = "GPU test: CV + Present 30 s…"
+                        appendLog("INFO", "GPU staged test phase=CV_PRESENT; duration=30s; operatorConfirmed=true")
+                        gpuProbeExecutor.execute {
+                            val activeSamples = collectGpuLoadSamples("CV_PRESENT", 30)
+                            val report = JSONObject().apply {
+                                put("schema", 1)
+                                put("test", "KGSL_IDLE_VS_CV_PRESENT")
+                                put("device", Build.MODEL)
+                                put("sampleIntervalMs", 1000)
+                                put("idleDurationSeconds", 10)
+                                put("activeDurationSeconds", 30)
+                                put("writeProbe", "NOT_PERFORMED_READ_ONLY")
+                                put("idleSamples", idleSamples)
+                                put("cvPresentSamples", activeSamples)
+                            }.toString(2)
+                            prefs.edit().putString("last_gpu_load_test", report).apply()
+                            appendLog("INFO", "GPU_STAGED_TEST_REPORT | $report")
+                            AppFileLogger.log(this, "gpu_staged_load_test",
+                                "idleSamples=${idleSamples.length()};activeSamples=${activeSamples.length()};readOnly=true", "INFO")
+                            runOnUiThread {
+                                gpuLoadTestButton.isEnabled = true
+                                statusView.text = "GPU staged test завершён: 10 с idle + 30 с CV/Present; отчёт сохранён"
+                            }
+                        }
+                    }
+                    .setNegativeButton("Отмена") { _, _ ->
+                        val report = JSONObject().apply {
+                            put("schema", 1)
+                            put("test", "KGSL_IDLE_BASELINE_ONLY")
+                            put("writeProbe", "NOT_PERFORMED_READ_ONLY")
+                            put("idleSamples", idleSamples)
+                        }.toString(2)
+                        prefs.edit().putString("last_gpu_load_test", report).apply()
+                        appendLog("INFO", "GPU staged test stopped after idle baseline; no active phase")
+                        gpuLoadTestButton.isEnabled = true
+                        statusView.text = "Сохранён только idle baseline"
+                    }
+                    .setOnCancelListener {
+                        gpuLoadTestButton.isEnabled = true
+                    }
+                    .show()
+            }
+        }
+    }
+
+    private fun collectGpuLoadSamples(phase: String, seconds: Int): JSONArray {
+        val samples = JSONArray()
+        repeat(seconds) { index ->
+            val raw = rootTelemetry.gpuLoadSample()
+            val sample = runCatching { JSONObject(raw) }.getOrElse {
+                JSONObject().put("sampleError", raw)
+            }
+            sample.put("phase", phase)
+            sample.put("sampleIndex", index)
+            sample.put("timestampEpochMs", System.currentTimeMillis())
+            samples.put(sample)
+            if (index + 1 < seconds) Thread.sleep(1000L)
+        }
+        return samples
     }
 
     private fun currentThermalStatus(): Int {
