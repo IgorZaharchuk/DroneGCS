@@ -5249,3 +5249,7 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 
 ### LK sampling allocation reduction
 - Replaced per-point temporary list creation with direct finite-checked float reads in candidate-local LK sampling. This keeps the bounded serial CPU scan lightweight when the pending pool is full.
+
+
+### Confirmed-track epoch reset
+- `VisDroneDetector` now clears both pending quarantine evidence and the confirmed-track bypass cache on non-monotonic source PTS or a prepared-frame tracker reset. This prevents a stale prior-epoch box from bypassing quarantine.
