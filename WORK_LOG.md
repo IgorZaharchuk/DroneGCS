@@ -5199,3 +5199,9 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 ### Overlay / target-selection audit
 - Found and removed a Test Lab overlay fallback that drew raw `yoloCandidates` whenever the confirmed tracker list was empty.
 - Overlay now receives only `result.detections` (Rust-confirmed tracks). Raw candidates remain available only for diagnostics/archive traces; they cannot flash on screen or enter tap-to-follow through the overlay.
+
+
+### CI checkpoint update
+- Android CI #1777 completed its unit-test step and full Production + Test Lab release APK build successfully, including native compile-flag inspection and tracker/HTP packaging checks. It validated the quarantine-only snapshot, not the later cadence/overlay changes.
+- Android CI #1778 was cancelled before validation.
+- Android CI #1779 is queued for the latest quarantine + adaptive cadence + overlay changes. Workflow trigger has been restored to manual-only; no persistent push trigger remains.
