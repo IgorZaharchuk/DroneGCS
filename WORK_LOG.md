@@ -16,9 +16,10 @@
 - Удалён queue-0 fallback из video-present и clear-present submit paths. При отсутствии отдельной очереди возвращается явный FAIL.
 - Обычные submit/present операции продолжают использовать mutex конкретной очереди через `queueSubmitMutexFor`. `QueueSubmitLocks` оставлен для операций ожидания/замены/уничтожения presentation resources, где выполняется `vkDeviceWaitIdle`.
 - В GMC timing trace добавлены фактические `presentationQueueFamily` и `presentationQueueIndex`; добавлен комментарий, фиксирующий семантику `computeQueueCount=2`.
+- Проверка dedicated queue выполняется до `vkAcquireNextImageKHR` в video-present и clear-present путях: fail-closed не оставляет уже acquired swapchain image в незавершённом состоянии.
 
 ### Статус проверки
-- Implemented: source commit `68aaaee32a70969c2e2d107b59ee9fded557dd13` в ветке `feature/colab-training-auto-recovery`.
+- Implemented: source commits `68aaaee32a70969c2e2d107b59ee9fded557dd13` и `b6c357ad0f329d0b4c454236c1d435b7f9df110e` в ветке `feature/colab-training-auto-recovery`.
 - CI passed: **не проверено**. Workflow Android настроен на ручной запуск; сборка не запускалась.
 - Server verified: GitHub source update подтверждён; компиляция/тесты на сервере не выполнялись.
 - Physical-device verified: **не проверено**. Нужен Fold 7 runtime прогон с подтверждением `presentationQueueIndex=2` (либо отдельной graphics family), отсутствия fallback, GMC/YOLO intervals, queue wait, GPU MHz и present-CB timing.
