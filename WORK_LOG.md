@@ -5258,3 +5258,25 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 ### Latest validation queue
 - Android CI #1784 is queued against the latest source, including reset on non-monotonic PTS, clearing the confirmed-track bypass cache, the additional quarantine reset tests, and low-allocation LK sampling.
 - #1782 has passed AI core / preprocessing / YOLO unit tests; its APK build remains in progress. #1784 will be the validation run for the latest branch snapshot.
+
+
+## 2026-12-30 — Correct detection debounce: LK removed from admission
+
+### Evidence and correction
+- Test Lab archive from build #1784 (gitCommit=3eb0a09193f263702491772ea05b57989cf29cf6) is a runtime log archive, not evidence that the latest source changes passed CI.
+- In that archive, YOLO executed and returned candidate boxes (for example 48 on the first logged CV result), while the quarantine counters showed pending candidates and zero visible detections. This localizes the observed regression after YOLO decode, in candidate admission/tracker input.
+- User clarified the intended architecture: **LK is only for adaptive cadence of confirmed tracks. It must not decide whether a new object is detected or admitted.** Detection debounce is a time-based anti-flicker guard.
+
+### Implemented on feature/adaptive-tracking-lk-quarantine
+- Replaced LK-dependent candidate confirmation with time-based debounce using repeated detector observations, canonical class family and box IoU only.
+- New candidates remain hidden until at least two detector observations span the minimum presence duration (default 120 ms). A gap longer than 500 ms expires the pending candidate; skipped detector frames do not create or confirm candidates.
+- Removed GMC/LK rows, LK support and LK coherence from the candidate-admission API and decision.
+- Moved existing GMC/LK box-local quality measurement into the separate ExistingLkFlowQuality helper. It is consumed only when constructing already-confirmed track detections for adaptive cadence.
+- Kept the bounded candidate pool, evidence-ranked overflow handling, confirmed-track bypass, scenario reset and non-monotonic timestamp epoch reset.
+- Updated detector integration and debounce unit tests, including stationary detections with no LK evidence and short-lived flicker rejection.
+
+### Status
+- **Implemented:** commits f2eb2cd4, 1fa875d4, 9ff16ee3, c72472c4, 35b274bf, 8a1b0412 on this feature branch.
+- **CI passed:** not yet run for these commits. The #1784 archive is runtime evidence from its own APK, not a CI result for this fix.
+- **Physical-device verified:** not yet verified after this correction.
+- main remains untouched; no PR or merge created.
