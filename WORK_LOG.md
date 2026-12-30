@@ -5347,3 +5347,12 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Implemented: source changes committed on `feature/adaptive-tracking-lk-quarantine`; `main` untouched; no PR or merge created.
 - CI passed: pending for this change.
 - Physical-device verified: not performed.
+
+
+### Follow-up validation notes — 2026-12-30
+- Added the package declaration and Kotlin math imports to the extracted `ExistingLkFlowQuality.kt` helper in commit `08c5e1ee`.
+- Android CI run #1789 (`52809167164`) passed, but it validates the earlier three-observation quarantine snapshot, not this removal.
+- Run `52811743940` was triggered against the first removal snapshot before the helper package fix; it is not the final validation target.
+- Run `52811852403` was triggered against corrected source commit `d24a02382be43d457bbad788816e8901b499f42b`; it is pending/queued at the time of this log update.
+- The temporary branch-scoped push trigger was removed immediately; `.github/workflows/android.yml` is restored to `workflow_dispatch` only.
+- Static source review confirms no remaining `CandidateQuarantine` source or test paths, raw YOLO candidates feed Rust, and Test Lab overlay reads only `InferenceResult.detections`. No physical-device test has been performed.
