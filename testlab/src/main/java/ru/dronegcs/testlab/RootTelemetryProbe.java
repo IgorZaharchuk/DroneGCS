@@ -167,6 +167,7 @@ public final class RootTelemetryProbe {
             out.put("elapsedRealtimeNs", System.nanoTime());
             out.put("gpuclk", read("/sys/class/kgsl/kgsl-3d0/gpuclk", 128));
             out.put("gpuBusyPercentage", read("/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage", 128));
+            out.put("gpubusy", read("/sys/class/kgsl/kgsl-3d0/gpubusy", 128));
             out.put("gpuClockStats", read("/sys/class/kgsl/kgsl-3d0/gpu_clock_stats", 4096));
             out.put("pagefaultStat", read("/proc/" + Process.myPid() + "/stat", 2048));
             out.put("readOnly", true);
