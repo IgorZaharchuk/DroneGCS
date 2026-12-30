@@ -5280,3 +5280,10 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - **CI passed:** not yet run for these commits. The #1784 archive is runtime evidence from its own APK, not a CI result for this fix.
 - **Physical-device verified:** not yet verified after this correction.
 - main remains untouched; no PR or merge created.
+
+## ADPF per-frame timing correction — 30 Dec 2026
+
+- **Implemented:** native Vulkan GPU interval records now carry the source `frameSequenceNumber` for GMC and prepared YOLO dispatches. A per-frame query returns the GMC/YOLO GPU interval union only when calibrated cross-queue timestamps and compatible timestamp domains are available; overlap is subtracted using the existing wrap-aware interval intersection helper. Missing or incompatible measurements return an explicit unavailable reason.
+- **Implemented:** GMC JNI now accepts and forwards the source frame sequence. Kotlin `PreparedFrame` captures a separate `SystemClock.uptimeNanos()` start timestamp for the ADPF work period; ADPF uses an uptime-based end timestamp as well.
+- **Implemented:** ADPF no longer parses the global rolling GPU timing string, sums unrelated latest intervals, or reports `Debug.threadCpuTimeNanos()` as CPU duration. Until per-frame CPU wall-work spans are instrumented, CPU duration is explicitly zero and diagnostics say `cpuCoverage=NOT_YET_MEASURED`. Frames without exact GPU correlation are skipped rather than reported with guessed timings.
+- **Not yet verified:** Android/native compilation and CI for these changes. No physical-device verification has been performed. The 5 ms target remains experimental and is not accepted as a product target.
