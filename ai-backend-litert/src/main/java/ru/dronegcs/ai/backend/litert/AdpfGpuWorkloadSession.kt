@@ -2,19 +2,23 @@ package ru.dronegcs.ai.backend.litert
 
 import android.content.Context
 import android.os.Build
+import android.os.Debug
 import android.os.PerformanceHintManager
 import android.os.Process
 import android.os.SystemClock
 import android.os.WorkDuration
 
 /**
- * ADPF workload session for the Vulkan CV stages.
- * Reports measured GPU execution time from calibrated Vulkan timestamps.
- * CPU time is explicitly reported as unmeasured (zero).
+ * Experimental ADPF workload session for the measured CV path.
+ *
+ * GPU duration covers only GMC + YOLO Vulkan timestamps. Present is not part
+ * of this session yet and is explicitly reported as excluded.
+ * CPU duration covers only the detectPrepared caller thread; worker-thread
+ * CPU and capture/copy CPU are not inferred from wall time.
  */
 internal class AdpfGpuWorkloadSession(context: Context) : AutoCloseable {
     companion object {
-        const val TARGET_WORK_DURATION_NS = 13_333_333L // 60 Hz with 20% headroom
+        const val TARGET_WORK_DURATION_NS = 5_000_000L // aggressive mechanism test; not product target
     }
 
     private val lock = Any()
@@ -24,6 +28,13 @@ internal class AdpfGpuWorkloadSession(context: Context) : AutoCloseable {
     private var session: PerformanceHintManager.Session? = null
     private val threadIds = linkedSetOf<Int>()
     private var inferenceThreadAdded = false
+    private var inferenceThreadId = 0
+    private var inferenceCallerCpuStartNs = 0L
+    private val preferredUpdateRateNs: Long
+        get() = if (Build.VERSION.SDK_INT >= 31) {
+            runCatching { manager?.getPreferredUpdateRateNanos() ?: 0L }.getOrDefault(0L)
+        } else 0L
+
     @Volatile private var status = when {
         Build.VERSION.SDK_INT < 35 -> "UNSUPPORTED_API"
         manager == null -> "UNAVAILABLE_MANAGER"
@@ -41,18 +52,32 @@ internal class AdpfGpuWorkloadSession(context: Context) : AutoCloseable {
         session = runCatching {
             manager.createHintSession(threadIds.toIntArray(), TARGET_WORK_DURATION_NS)
         }.getOrNull()
-        status = if (session != null) "ACTIVE_GPU_WORK_DURATION" else "UNAVAILABLE_SESSION"
+        status = if (session != null) "ACTIVE_EXPERIMENTAL_5MS" else "UNAVAILABLE_SESSION"
         status
     }
 
+    /**
+     * Called at the beginning of each detectPrepared invocation.
+     * CPU time is sampled from this exact caller thread, never derived as
+     * wall duration minus GPU duration.
+     */
     fun includeCurrentInferenceThread(): String = synchronized(lock) {
-        if (session == null || inferenceThreadAdded || Build.VERSION.SDK_INT < 34) return status
+        val active = session ?: return status
+        if (Build.VERSION.SDK_INT < 34) return status
         val tid = Process.myTid()
         if (tid <= 0) return status
-        threadIds.add(tid)
-        runCatching { session?.setThreads(threadIds.toIntArray()) }
-            .onSuccess { inferenceThreadAdded = true }
-            .onFailure { status = "THREAD_REGISTRATION_FAILED:${it.javaClass.simpleName}" }
+        if (!inferenceThreadAdded) {
+            threadIds.add(tid)
+            runCatching { active.setThreads(threadIds.toIntArray()) }
+                .onSuccess {
+                    inferenceThreadAdded = true
+                    inferenceThreadId = tid
+                }
+                .onFailure { status = "THREAD_REGISTRATION_FAILED:${it.javaClass.simpleName}" }
+        }
+        if (inferenceThreadId == tid) {
+            inferenceCallerCpuStartNs = runCatching { Debug.threadCpuTimeNanos() }.getOrDefault(0L)
+        }
         status
     }
 
@@ -71,16 +96,26 @@ internal class AdpfGpuWorkloadSession(context: Context) : AutoCloseable {
         val measuredGpuNs = (gmcNs + yoloNs).coerceAtMost(totalNs)
         if (measuredGpuNs <= 0L) return "SKIPPED_GPU_TIMESTAMP_UNAVAILABLE"
 
+        val cpuNowNs = runCatching { Debug.threadCpuTimeNanos() }.getOrDefault(0L)
+        val measuredCpuNs = if (inferenceCallerCpuStartNs > 0L && cpuNowNs >= inferenceCallerCpuStartNs) {
+            (cpuNowNs - inferenceCallerCpuStartNs).coerceAtMost(totalNs)
+        } else 0L
+        inferenceCallerCpuStartNs = 0L
+
         return try {
             val nowUptimeNs = SystemClock.uptimeNanos()
             val work = WorkDuration().apply {
                 setWorkPeriodStartTimestampNanos((nowUptimeNs - totalNs).coerceAtLeast(1L))
                 setActualTotalDurationNanos(totalNs)
-                setActualCpuDurationNanos(0L)
+                setActualCpuDurationNanos(measuredCpuNs)
                 setActualGpuDurationNanos(measuredGpuNs)
             }
             active.reportActualWorkDuration(work)
-            "REPORTED;targetNs=$TARGET_WORK_DURATION_NS;totalNs=$totalNs;gpuNs=$measuredGpuNs;cpuNs=unmeasured"
+            "REPORTED;profile=EXPERIMENTAL_5MS;targetNs=$TARGET_WORK_DURATION_NS;" +
+                "preferredUpdateRateNs=$preferredUpdateRateNs;totalNs=$totalNs;" +
+                "gpuNs=$measuredGpuNs;gpuCoverage=GMC+YOLO_VULKAN_ONLY;presentGpu=NOT_INCLUDED;" +
+                "cpuNs=$measuredCpuNs;cpuCoverage=INFERENCE_CALLER_ONLY;workerCpu=NOT_INCLUDED;" +
+                "captureCopyCpu=NOT_INCLUDED;workerTids=${threadIds.joinToString(",")};inferenceTid=$inferenceThreadId"
         } catch (error: Throwable) {
             status = "REPORT_FAILED:${error.javaClass.simpleName}"
             status
