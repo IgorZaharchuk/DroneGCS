@@ -5393,3 +5393,8 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - CI-passed: not yet run for this change.
 - Physical-device-verified: not performed; the accepted priority and any GPU-frequency response must be read from a live Fold 7 run.
 - `main` untouched; no PR or merge created.
+
+
+### CI trigger outcome
+- Temporarily enabled a push trigger scoped only to `feature/adaptive-tracking-lk-quarantine` in commit `92cd10e3a893e59c3778bdb6a4061796284ee383`, then restored `workflow_dispatch`-only in commit `d59a08af5829e9de63e0e26ff92bfa54c319a16f`.
+- The GitHub API-created commit did not produce a push workflow run (no run associated with the marker commit and no combined status checks). The workflow trigger is restored; CI remains unverified. No build success is claimed.
