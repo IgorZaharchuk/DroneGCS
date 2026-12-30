@@ -3757,6 +3757,10 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeResetGmcHistory(JNIEn
     r->gmcPointCounts[1]=0;
     r->gmcLevelCounts[0]=0;
     r->gmcLevelCounts[1]=0;
+    {
+        std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
+        r->gpuIntervalHistory.clear();
+    }
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
