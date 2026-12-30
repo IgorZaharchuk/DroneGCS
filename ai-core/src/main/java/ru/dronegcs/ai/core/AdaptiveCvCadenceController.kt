@@ -299,15 +299,17 @@ class AdaptiveCvCadenceController(
         val trackerTargetHz = if (trackerInterval == 0L) "source_rate" else
             "%.2f".format(java.util.Locale.US, 1_000_000_000.0 / trackerInterval)
         val detectorTargetHz = "%.2f".format(java.util.Locale.US, 1_000_000_000.0 / detectorInterval)
-        return "cadence_mode=adaptive;tracker_target_hz=$trackerTargetHz;detector_target_hz=$detectorTargetHz;" +
-            "tracker_interval_ms=${if (trackerInterval == 0L) 0.0 else trackerInterval / 1_000_000.0};" +
-            "detector_interval_ms=%.2f;stable=$stableTracking;cadence_ramp=%.3f;confirmed_track_urgent=$confirmedTrackUrgency;" +
-            "confirmed_track_speed_norm_s=%.4f;confirmed_track_lk_support=$lastTrackLkSupport;" +
-            "confirmed_track_lk_coherence=%.3f;forced_next_detector=$forceDetectorOnNextFrame;" +
-            "detector_urgent_remaining_ms=%.1f;detector_runs=$detectorRunCount;detector_skips=$detectorSkipCount;" +
-            "detector_forced=$forcedDetectorCount;detector_last_decision=$lastDetectorDecision;" +
-            "tracking_reset_reason=$lastTrackingResetReason;continuity_miss_streak=$continuityMissStreak;" +
-            "untracked_yolo_candidate_classes=$lastUntrackedYoloCandidateClassCount".format(
+        return (
+            "cadence_mode=adaptive;tracker_target_hz=$trackerTargetHz;detector_target_hz=$detectorTargetHz;" +
+                "tracker_interval_ms=${if (trackerInterval == 0L) 0.0 else trackerInterval / 1_000_000.0};" +
+                "detector_interval_ms=%.2f;stable=$stableTracking;cadence_ramp=%.3f;confirmed_track_urgent=$confirmedTrackUrgency;" +
+                "confirmed_track_speed_norm_s=%.4f;confirmed_track_lk_support=$lastTrackLkSupport;" +
+                "confirmed_track_lk_coherence=%.3f;forced_next_detector=$forceDetectorOnNextFrame;" +
+                "detector_urgent_remaining_ms=%.1f;detector_runs=$detectorRunCount;detector_skips=$detectorSkipCount;" +
+                "detector_forced=$forcedDetectorCount;detector_last_decision=$lastDetectorDecision;" +
+                "tracking_reset_reason=$lastTrackingResetReason;continuity_miss_streak=$continuityMissStreak;" +
+                "untracked_yolo_candidate_classes=$lastUntrackedYoloCandidateClassCount"
+            ).format(
                 java.util.Locale.US,
                 detectorInterval / 1_000_000.0,
                 progress,
