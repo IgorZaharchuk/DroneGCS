@@ -1169,7 +1169,7 @@ bool init(Runtime* r) {
             for(uint32_t i=0;i<qc;i++) {
                 if(!q[i].queueCount || !(q[i].queueFlags&VK_QUEUE_GRAPHICS_BIT)) continue;
                 VkBool32 supported=VK_FALSE;
-                if(vkGetPhysicalDeviceSurfaceSupportKHR(d,i,r->presentationSurface,&supported)==VK_SUCCESS && supported) {
+                if(i==0 && vkGetPhysicalDeviceSurfaceSupportKHR(d,i,r->presentationSurface,&supported)==VK_SUCCESS && supported) {
                     hasSurfacePresentGraphics=true;
                     break;
                 }
