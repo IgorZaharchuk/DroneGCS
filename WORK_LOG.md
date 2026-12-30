@@ -4858,3 +4858,14 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Сервис управляет только `scripts/training_dashboard.py`; training launcher/PID 10909 не включён в unit и не затрагивается.
 - Коммит unit-файла: aba0cda3d641a1e03b4106b9833c79f7cc8d45ad в `feature/colab-training-auto-recovery`; `main` не изменялся.
 - Статус: unit добавлен в GitHub; установка и `systemd-analyze verify`, запуск сервиса, HTTPS/API и browser verification на A10 — pending. CI не запускался. Обучение PID 10909 не останавливалось и не перезапускалось.
+
+
+## 2026-12-30 — Проверен systemd и HTTPS A10 training dashboard
+
+- На A10 подтверждено: `dronegcs-training-dashboard.service` имеет состояние `enabled` и `active`.
+- Порт TCP 8443 слушает процесс PID 12629, запущенный точной командой `/usr/bin/python3 -u /home/ubuntu/DroneGCS/scripts/training_dashboard.py ...` из systemd unit.
+- Локальный HTTPS smoke test без Basic Auth вернул HTTP 401 — ожидаемый ответ, подтверждающий доступность HTTPS endpoint и требование авторизации.
+- Training PID 10909 отдельно проверен через `ps`: процесс остаётся активным (STAT Rsl); dashboard migration его не останавливала и не перезапускала.
+- Server verified: systemd enabled/active, listener и HTTPS 401 подтверждены пользователем на A10.
+- Browser/UI authenticated verification и reboot persistence test: не выполнялись. CI: не запускался. Physical-device verification: не относится к этому dashboard этапу.
+- Изменения документируются в `feature/colab-training-auto-recovery`; `main` не изменялся.
