@@ -17,7 +17,7 @@ import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 
 /**
- * Five-second Test Lab device telemetry sampler.
+ * One-second Test Lab device telemetry sampler.
  *
  * Android APIs provide process/RAM/thermal status. RootCore is used only for
  * the bundled read-only RootTelemetryReader, which has no caller-controlled
@@ -25,7 +25,7 @@ import java.util.concurrent.TimeUnit
  */
 object DeviceTelemetryManager {
     private const val TAG = "DeviceTelemetry"
-    private const val SAMPLE_INTERVAL_SECONDS = 5L
+    private const val SAMPLE_INTERVAL_SECONDS = 1L
     private const val ROOT_RETRY_INTERVAL_MS = 30_000L
 
     private val lock = Any()
@@ -114,6 +114,8 @@ object DeviceTelemetryManager {
 
             val parts = mutableListOf(
                 "interval_s=$SAMPLE_INTERVAL_SECONDS",
+                "sample_elapsed_realtime_ms=$now",
+                "sample_uptime_ms=${SystemClock.uptimeMillis()}",
                 cpuText,
                 "app_cpu_pct_device=${fmt(appCpuPct)}",
                 "app_pss_kb=${processMemory.totalPss}",
