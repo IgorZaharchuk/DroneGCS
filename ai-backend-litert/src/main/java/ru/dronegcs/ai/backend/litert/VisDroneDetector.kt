@@ -50,6 +50,7 @@ class VisDroneDetector(
     private val decoder = VisDroneYolo26Profile.createDecoder()
     private val candidateQuarantine = CandidateQuarantine()
     @Volatile private var lastConfirmedTrackDetections: List<Detection> = emptyList()
+    private var lastQuarantineFrameTimestampNs = Long.MIN_VALUE
     private val trackerLock = Any()
     // GMC keeps its temporal state on one ordered worker. YOLO Vulkan preparation
     // uses a different worker so both independent command buffers can be submitted
@@ -465,10 +466,14 @@ class VisDroneDetector(
         check(prepared.frameSequenceNumber == frame.frameSequenceNumber) {
             "Prepared-frame wrapper sequence ${frame.frameSequenceNumber} does not match payload sequence ${prepared.frameSequenceNumber}"
         }
-        if (prepared.resetTrackerBeforeUpdate) {
+        if (prepared.resetTrackerBeforeUpdate ||
+            (lastQuarantineFrameTimestampNs != Long.MIN_VALUE &&
+                prepared.frameTimestampNs <= lastQuarantineFrameTimestampNs)
+        ) {
             candidateQuarantine.reset()
             lastConfirmedTrackDetections = emptyList()
         }
+        lastQuarantineFrameTimestampNs = prepared.frameTimestampNs
         adpf.includeCurrentInferenceThread()
         val inferenceStartedNs = SystemClock.elapsedRealtimeNanos()
         val output = detectionOutput
@@ -678,6 +683,7 @@ class VisDroneDetector(
         synchronized(trackerLock) { requireNotNull(tracker).reset() }
         candidateQuarantine.reset()
         lastConfirmedTrackDetections = emptyList()
+        lastQuarantineFrameTimestampNs = Long.MIN_VALUE
         VulkanYuvPreprocessor.resetGmcHistory()
     }
 
