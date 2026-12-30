@@ -5166,3 +5166,14 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Fix commit: `224ed7e1f18dc1cd2a9122589f5372f58daf2ed4`.
 - Validation run #1776 (`52787904986`) was queued from marker commit `66508c037850cf9b912e4c69fbfe291bae89b71f`; awaiting result at log update time.
 - Workflow was restored to `workflow_dispatch` only in `62183b326b852a459dc93ae60a6a333a38ecb0a6`.
+
+
+## 2026-12-30 — Adaptive candidate quarantine: implementation slice 1
+
+- Branch: `feature/adaptive-tracking-lk-quarantine`; based on ADPF branch; `main` untouched.
+- Implemented `CandidateQuarantine` in `ai-core`: bounded serial candidate state, confidence/association evidence, candidate-local support from the already existing GMC/LK flow rows (five-float records, half-resolution source coordinates), adaptive evidence-based confirmation, bounded stale-state expiry, evidence-ranked capacity handling, and diagnostics.
+- Wired quarantine before Rust tracker births in `VisDroneDetector`. First observations and pending candidates are not passed to the tracker or returned as visible detections. Existing confirmed-track detections are allowed through; recovery candidates remain on the existing recovery association input and are not used to create births.
+- P3 descriptors are filtered to the admitted detection indices so tracker feature rows remain aligned.
+- Added deterministic unit tests for hidden first observation, LK-supported confirmation, repeated-evidence confirmation when LK support is absent, LK advancement on non-detector frames, pass-through of existing confirmed tracks, and bounded evidence-ranked overflow.
+- Important limitation: existing LK is scene-wide sparse flow, not an object-specific optical-flow tracker. The quarantine samples points already inside each candidate ROI; small/low-texture objects can have no local LK points and therefore require stronger repeated detector evidence. No second LK module was added.
+- Status: implementation committed; targeted tests and Android CI not yet run; no physical-device verification. Adaptive confirmed-track cadence redesign remains a separate next slice; the current cadence controller still contains legacy fixed-rate reference parameters and global GMC-motion boosting and must not be treated as final.
