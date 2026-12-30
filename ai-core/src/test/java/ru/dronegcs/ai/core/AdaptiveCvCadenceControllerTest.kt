@@ -109,6 +109,18 @@ class AdaptiveCvCadenceControllerTest {
     }
 
     @Test
+    fun confirmedTrackObservationGapAcceleratesTrackingAndDetector() {
+        val cadence = AdaptiveCvCadenceController()
+        val ids = mapOf(2 to setOf(11L))
+        cadence.onTrackingResult(1_000_000_000L, ids, listOf(track()))
+        assertTrue(cadence.shouldRunDetector(1_000_000_000L))
+        cadence.onTrackingResult(1_100_000_000L, ids, emptyList(), detectorExecuted = false)
+        assertTrue(cadence.shouldSubmitFrame(1_100_000_000L))
+        assertTrue(cadence.shouldSubmitFrame(1_133_333_333L))
+        assertTrue(cadence.shouldRunDetector(1_150_000_000L))
+    }
+
+    @Test
     fun lossOfAllConfirmedTracksReturnsToSearchAndReacquires() {
         val cadence = AdaptiveCvCadenceController()
         val ids = mapOf(2 to setOf(11L))
