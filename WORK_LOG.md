@@ -4826,3 +4826,10 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - For older quality-state files that predate adaptive stopping, seed the smoothing history from the recorded per-source mAP50-95 metrics and reset the no-improvement counter rather than interpreting the legacy quality-gate streak as plateau history.
 - The 80-epoch value remains a hard upper bound; adaptive plateau stopping remains active from epoch 20 with a 12-epoch patience and 0.0015 minimum smoothed mAP50-95 improvement.
 - Committed on `feature/colab-training-auto-recovery`; not merged to `main`. CI and live training validation are pending. No training was started by this change.
+
+## 2026-12-30 — Постоянный пароль HTTPS-панели A10
+
+- Installer `install_training_dashboard.sh` теперь использует фиксированный путь `/home/ubuntu/.config/dronegcs-training-dashboard/password`, независимо от того, запущен он от `ubuntu` или через `sudo`; это исключает создание второго пароля в `/root/.config/...` при запуске с другим `HOME`.
+- Пароль создаётся только если файл отсутствует или пуст. При обычном restart/install существующий пароль сохраняется.
+- Убрана печать самого пароля в вывод установщика; вместо него показывается путь к файлу.
+- Изменён файл `install_training_dashboard.sh` в `feature/colab-training-auto-recovery`. CI, `bash -n`, повторный запуск installer и проверка входа на A10 ещё не выполнены. Текущий пароль на сервере не менялся этим коммитом; `main` не изменялся.
