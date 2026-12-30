@@ -161,9 +161,12 @@ class AdaptiveCvCadenceController(
                 ) / dt
                 if (speed.isFinite()) maxSpeed = maxOf(maxSpeed, speed)
             }
-            if (detection.lkSupport < minimumTrackLkSupport ||
+            val lkDegraded = detection.lkSupport < minimumTrackLkSupport ||
                 detection.lkCoherence < minimumTrackLkCoherence
-            ) qualityUrgent = true
+            if (lkDegraded) {
+                qualityUrgent = true
+                detectorUrgent = true
+            }
             if (detection.confidence < uncertainConfidenceThreshold) detectorUrgent = true
             support = minOf(support, detection.lkSupport)
             coherence = minOf(coherence, detection.lkCoherence)
