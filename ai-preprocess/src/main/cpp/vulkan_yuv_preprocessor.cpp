@@ -2235,7 +2235,9 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     }
     env->SetFloatArrayRegion(flowOutput,0,env->GetArrayLength(flowOutput)>=3600?3600:2000,flowValues.data());
     if(env->ExceptionCheck())return false;
-    r->gmcPointCounts[slot]=128;
+    // Only the compacted finite prefix is dispatched by LK on the next frame.
+    // The Rust output ABI remains fixed at 128 * 5 floats; unused records stay zero.
+    r->gmcPointCounts[slot]=finiteSelectedPoints;
     r->gmcLevelCounts[slot]=levels;
     for(int level=0;level<levels;level++){
         r->gmcPyramidWidths[slot][level]=widths[level];
