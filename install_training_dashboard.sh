@@ -3,13 +3,34 @@ set -Eeuo pipefail
 REPO="/home/ubuntu/DroneGCS"; WORK="/home/ubuntu/dronegcs-work"; APP="$REPO/scripts/training_dashboard.py"
 CONF="$HOME/.config/dronegcs-training-dashboard"; PASS="$CONF/password"; CERT="$CONF/server.crt"; KEY="$CONF/server.key"; IPFILE="$CONF/public_ip"
 PID="$WORK/run/training-dashboard.pid"; LOG="$WORK/logs/training-dashboard.log"
-HOST=0.0.0.0; PORT="${DRONEGCS_DASHBOARD_PORT:-8765}"; action="${1:-install}"
+HOST=0.0.0.0; PORT="${DRONEGCS_DASHBOARD_PORT:-8443}"; action="${1:-install}"
 mkdir -p "$WORK/run" "$WORK/logs" "$CONF"; chmod 700 "$CONF"
+stop_legacy_panel(){
+ local p cmd i
+ for proc in /proc/[0-9]*; do
+  p="${proc##*/}"
+  [[ "$p" == "$" ]] && continue
+  [[ -r "$proc/cmdline" ]] || continue
+  cmd="$(tr '\\0' ' ' < "$proc/cmdline" 2>/dev/null || true)"
+  if [[ "$cmd" == *"scripts/training_panel_server.py"* ]]; then
+   echo "Stopping legacy training panel PID $p"
+   kill -TERM "$p" 2>/dev/null || true
+   for i in {1..10}; do
+    [[ -d "/proc/$p" ]] || break
+    sleep 1
+   done
+   if [[ -d "/proc/$p" ]]; then
+    echo "Legacy panel PID $p did not stop; refusing to start a second server."
+    return 1
+   fi
+  fi
+ done
+}
 is_dashboard_pid(){ local p="$1"; [[ "$p" =~ ^[0-9]+$ && -r "/proc/$p/cmdline" ]] || return 1; tr '\0' ' ' < "/proc/$p/cmdline" | grep -Fq "$APP"; }
 case "$action" in
  install|start)
   command -v python3 >/dev/null; command -v openssl >/dev/null; command -v grep >/dev/null
-  test -f "$APP" || { echo "Missing $APP; run git pull first."; exit 1; }
+  test -f "$APP" || { echo "Missing $APP; run git pull first."; exit 1; }\n  stop_legacy_panel
   if [[ ! -s "$PASS" ]]; then python3 -c 'import secrets; print(secrets.token_urlsafe(28))' > "$PASS"; chmod 600 "$PASS"; fi
   if [[ ! -s "$CERT" || ! -s "$KEY" || ! -s "$IPFILE" ]]; then
    read -r -p "Публичный IP сервера обучения (для SAN сертификата): " PUBLIC_IP
