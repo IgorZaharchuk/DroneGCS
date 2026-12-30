@@ -1,5 +1,5 @@
 # Auto-generated one-click training entry point for DroneGCS YOLO26n Hybrid W8A8 1088.
-LAUNCHER_BUILD_ID='2026-12-29-a10-v19-adaptive-80'
+LAUNCHER_BUILD_ID='2026-12-30-a10-v20-epoch-progress'
 print('DRONEGCS_LAUNCHER_BUILD',LAUNCHER_BUILD_ID)
 # Keep in sync with the canonical A10 notebook; prepared stages stay on the A10 volume.
 
