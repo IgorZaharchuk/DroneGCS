@@ -5228,3 +5228,8 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 ### CI run #1781
 - #1781 failed at the same two stale `fixedTrackerIntervalNs` / `fixedDetectorIntervalNs` references in Test Lab; this run was triggered before the A/B configuration removal commit.
 - Android CI #1782 is now running against the snapshot that removes those references and all fixed T/D passes. The workflow trigger is restored to manual-only.
+
+
+### Scenario reset correctness
+- Added `CandidateQuarantine.reset()` and wired it into `VisDroneDetector.resetTrackingState()`, clearing pending candidates and prior confirmed-track boxes when Test Lab switches independent video scenarios.
+- Added a unit test proving a pending candidate cannot carry evidence across a scenario reset.
