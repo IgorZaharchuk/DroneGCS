@@ -102,18 +102,14 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private var cadencePreviewOnly = false
     private data class CadenceComparisonConfig(
         val label: String,
-        val trackerHz: Int?,
-        val detectorHz: Int?,
         val gmcWorkgroup: Int,
         val gmcEarlyExit: Boolean,
         val presentEnabled: Boolean = true,
     )
     private val cadenceComparisonConfigs = listOf(
-        CadenceComparisonConfig("ADAPTIVE_WG128_E0", null, null, 128, false),
-        CadenceComparisonConfig("FIXED_T15_D10_WG128_E0", 15, 10, 128, false),
-        CadenceComparisonConfig("FIXED_T20_D10_WG128_E0", 20, 10, 128, false),
-        CadenceComparisonConfig("ADAPTIVE_WG32_E1", null, null, 32, true),
-        CadenceComparisonConfig("ADAPTIVE_WG128_E0_PRESENT_OFF", null, null, 128, false, presentEnabled = false),
+        CadenceComparisonConfig("ADAPTIVE_WG128_E0", 128, false),
+        CadenceComparisonConfig("ADAPTIVE_WG32_E1", 32, true),
+        CadenceComparisonConfig("ADAPTIVE_WG128_E0_PRESENT_OFF", 128, false, presentEnabled = false),
     )
     private var cadenceComparisonPass = 0
     private val cadenceComparisonSummaries = mutableListOf<String>()
@@ -1163,12 +1159,12 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         cameraModeDiagnostics = "Video file source · MediaCodec YUV_420_888"
         camera2SensorDiagnostics = "Camera2 sensor metadata: not applicable to file source"
         if (cadenceComparisonEnabled) {
-            statusView.text = "Five-pass cadence/GMC/Present comparison\nPreparing pass ${cadenceComparisonPass + 1}/${cadenceComparisonConfigs.size}…"
+            statusView.text = "Three-pass adaptive cadence/GMC/Present comparison\nPreparing pass ${cadenceComparisonPass + 1}/${cadenceComparisonConfigs.size}…"
             if (cadenceComparisonPass == 0 && cadenceComparisonSummaries.isEmpty()) {
                 AppFileLogger.log(this, "cadence_comparison_start",
                     "source=${uri.lastPathSegment};passes=${cadenceComparisonConfigs.size};same_uri_replayed_from_start=true;" +
-                        "plan=ADAPTIVE_WG128_E0,FIXED_T15_D10_WG128_E0,FIXED_T20_D10_WG128_E0,ADAPTIVE_WG32_E1,ADAPTIVE_WG128_E0_PRESENT_OFF;" +
-                        "present_enabled_for_passes_1_to_4=true;present_enabled_for_pass_5=false;activity_restart_between_passes=true")
+                        "plan=ADAPTIVE_WG128_E0,ADAPTIVE_WG32_E1,ADAPTIVE_WG128_E0_PRESENT_OFF;" +
+                        "present_enabled_for_passes_1_to_2=true;present_enabled_for_pass_3=false;activity_restart_between_passes=true")
             }
             prepareCadenceComparisonPass(uri)
         } else if (cadencePreviewOnly) {
@@ -1190,8 +1186,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         val config = cadenceComparisonConfigs.getOrNull(cadenceComparisonPass) ?: return
         filePlaybackStopRequested.set(false)
         cameraExecutor.execute {
-            // Passes 1–3 isolate cadence; pass 4 changes GMC only; pass 5 restores
-            // pass-1 settings and disables the display/Present consumer entirely.
+            // Pass 1 is the adaptive baseline; pass 2 changes GMC only; pass 3
+            // restores baseline GMC settings and disables the Present consumer.
             val workgroupReady = VulkanYuvPreprocessor.setGmcLkWorkgroupSize(config.gmcWorkgroup)
             val earlyExitReady = VulkanYuvPreprocessor.setGmcLkEarlyExit(config.gmcEarlyExit)
             val surfaceReport = if (config.presentEnabled) {
@@ -1208,8 +1204,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 "pass=${cadenceComparisonPass + 1};label=${config.label};" +
                     "lk_workgroup=${config.gmcWorkgroup};early_exit=${config.gmcEarlyExit};workgroup_set=$workgroupReady;" +
                     "early_exit_set=$earlyExitReady;present_enabled=${config.presentEnabled};surface_restore=$surfaceReport;gmc_status=$gmcStatus;" +
-                    "cadence_mode=${if (config.trackerHz == null) "adaptive" else "fixed"};" +
-                    "tracker_target_hz=${config.trackerHz ?: "adaptive"};detector_target_hz=${config.detectorHz ?: "adaptive"};",
+                    "cadence_mode=adaptive;",
                 if (configured) "INFO" else "ERROR",
             )
             runOnUiThread {
@@ -1230,17 +1225,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     }
 
     private fun configureCadenceComparisonPass(config: CadenceComparisonConfig) {
-        // Adaptive run plus two fixed-rate references. A fractional frame-time
-        // accumulator preserves 20 Hz on a 30 fps source instead of quantizing it to 15 Hz.
-        cvCadence = if (config.trackerHz == null || config.detectorHz == null) {
-            AdaptiveCvCadenceController()
-        } else {
-            AdaptiveCvCadenceController(
-                forceReacquisitionOnTrackLoss = false,
-                fixedTrackerIntervalNs = 1_000_000_000L / config.trackerHz,
-                fixedDetectorIntervalNs = 1_000_000_000L / config.detectorHz,
-            )
-        }
+        // Every pass uses the same adaptive-only tracking and detector controller.
+        cvCadence = AdaptiveCvCadenceController()
         synchronized(cadenceComparisonMetricsLock) {
             cadenceComparisonResults = 0L
             cadenceComparisonDetectorRuns = 0L
@@ -1290,7 +1276,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     (it.lastSeenNs - it.firstSeenNs).coerceAtLeast(0L) / 1_000_000.0
                 }
                 "playback_elapsed_ms=$playbackElapsedMs;" +
-                    "tracker_target_hz=${config.trackerHz ?: "adaptive"};detector_target_hz=${config.detectorHz ?: "adaptive"};" +
+                    "cadence_mode=adaptive;" +
                     "tracker_hz=${"%.2f".format(Locale.US, trackerHz)};" +
                     "detector_hz=${"%.2f".format(Locale.US, detectorHz)};" +
                     "tracker_interval_p50_ms=${cadencePercentile(cadenceComparisonTrackerIntervalsMs, 0.50)};" +
@@ -1324,7 +1310,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     queueCadenceActivityRestart(uri, cadenceComparisonPass + 1, cadenceComparisonSummaries, previewOnly = false)
                 } else {
                     val report = cadenceComparisonSummaries.joinToString("\n")
-                    val comparisonReport = "Five-pass cadence/GMC/Present comparison · pass 5 disables Present only\n$report"
+                    val comparisonReport = "Three-pass adaptive cadence/GMC/Present comparison · pass 3 disables Present only\n$report"
                     val reportPrefs = getSharedPreferences("test_lab", Context.MODE_PRIVATE)
                     val previousReport = reportPrefs.getString("last_report", "").orEmpty()
                     reportPrefs.edit().putString(
@@ -1335,7 +1321,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                         "source=${uri.lastPathSegment};passes=${cadenceComparisonConfigs.size};activity_restart_between_passes=true;final_preview=false\\n$report")
                     fileSourceActive = false
                     filePlaybackStopRequested.set(true)
-                    statusView.text = "Five passes complete. Results saved. Present-off pass included."
+                    statusView.text = "Three adaptive passes complete. Results saved. Present-off pass included."
                     finish()
                 }
             }
