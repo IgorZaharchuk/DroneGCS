@@ -5189,3 +5189,8 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - `SharedAiPipeline` now passes confirmed detections to cadence; global GMC camera motion no longer drives tracking or detector cadence.
 - Added controller tests for source-rate urgency, stable adaptive cadence, low-confidence detector acceleration, candidate-count isolation, and reacquisition after track loss.
 - Status: code committed; CI run #1777 was started against the earlier quarantine-only snapshot and is still in progress at the time of this log update. The latest cadence commits are not yet CI-validated. No physical-device verification.
+
+
+### CI checkpoint — Android CI #1777
+- The AI core / preprocessing / YOLO unit-test step completed successfully on the earlier quarantine-only snapshot.
+- The full Production + Test Lab APK build for #1777 is still running; this run predates the confirmed-track cadence rewrite and therefore does not validate the current branch head.
