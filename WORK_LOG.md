@@ -5057,3 +5057,20 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Android CI run 52753651714 (run 1770) passed the Vulkan queue contract checker and subsequent UVC/GMC/CameraX/static dataset-audit checks; at this update it was still running during Android SDK package caching, so native compilation, unit tests and APK build were not yet confirmed.
 - The first run 52753593501 (run 1769) failed at the queue checker because it used the earlier checker revision; it is superseded by run 1770 and is not evidence of a compiler failure.
 - Final diagnostic-only source/checker refinements were pushed after run 1770. Run 52753816101 (run 1771) was queued against the latest source; result pending. Workflow trigger was restored to manual-only immediately after each temporary push-triggered run.
+
+
+## 2026-12-30 — ADPF accounting correction (experimental 5 ms profile)
+
+### Implemented
+- ADPF now uses an explicitly labelled experimental 5,000,000 ns target for the first mechanism test. This is not the product target; the 13.33 ms product profile remains a later step after the 5 ms behavior is measured.
+- Captures PerformanceHintManager.getPreferredUpdateRateNanos() and includes it in each successful report.
+- Measures CPU time with Debug.threadCpuTimeNanos() on the actual detectPrepared caller thread. It does not estimate CPU as wall time minus GPU time.
+- Each report states its measurement boundary: CPU is inference-caller-only; worker CPU and capture/copy CPU are not included.
+- GPU duration is explicitly labelled GMC + YOLO Vulkan only. Present GPU timestamps are not available in this detector-side report and are not represented as measured.
+- Reports registered worker TIDs and inference caller TID for auditability.
+
+### Verification status
+- Implemented: AdpfGpuWorkloadSession.kt updated on feature/adpf-gpu-workload-hints.
+- Android/Kotlin compile, unit tests, Android CI and physical Fold 7 measurement: not run / not verified in this change.
+- The 5 ms target is an experimental ADPF deadline request, not a guaranteed GPU frequency or performance mode.
+- main, the GPU queue isolation branch and active A10 training were not modified.
