@@ -1360,7 +1360,7 @@ bool init(Runtime* r) {
         slotFenceInfo.flags=VK_FENCE_CREATE_SIGNALED_BIT;
         vr=vkCreateFence(r->device,&slotFenceInfo,nullptr,&slot.fence);
         if(vr!=VK_SUCCESS){r->error=vkError("vkCreateFence(preprocess slot)",vr);return false;}
-        if(r->computeTimestampValidBits>0) {
+        if(r->isolatedPreprocessTimestampValidBits>0) {
             VkQueryPoolCreateInfo queryInfo{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
             queryInfo.queryType=VK_QUERY_TYPE_TIMESTAMP;
             queryInfo.queryCount=2;
@@ -3987,7 +3987,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
           << ";computeQueueCount=2"
           << ";computeQueueFamily=" << r->queueFamily
           << ";family0AvailableQueueCount=" << r->queueFamilyAvailableCount
-          << ";gmcQueueIndex=0;yoloQueueIndex=1"
+          << ";gmcQueueIndex=0;legacyYoloQueueIndex=1"
           << ";presentationQueueFamily=" << r->presentationQueueFamily
           << ";presentationQueueIndex=" << r->presentationQueueIndex
           << ";gmcYoloSeparateVkQueues=yes"
