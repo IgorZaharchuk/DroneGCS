@@ -5074,3 +5074,5 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Android/Kotlin compile, unit tests, Android CI and physical Fold 7 measurement: not run / not verified in this change.
 - The 5 ms target is an experimental ADPF deadline request, not a guaranteed GPU frequency or performance mode.
 - main, the GPU queue isolation branch and active A10 training were not modified.
+
+- Android CI validation requested for this ADPF revision; a temporary push trigger was scoped to this feature branch and the ADPF source/WORK_LOG paths, then restored to manual-only immediately after triggering.
