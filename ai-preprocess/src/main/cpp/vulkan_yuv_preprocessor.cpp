@@ -126,7 +126,10 @@ struct Runtime {
     VkPhysicalDeviceMemoryProperties memory{};
     VkDevice device=VK_NULL_HANDLE;
     VkQueue queue=VK_NULL_HANDLE; // queue 0: serialized temporal GMC compute context
-    VkQueue preprocessQueue=VK_NULL_HANDLE; // mandatory family 0 queue 1: independent YOLO tensor preprocessing
+    VkQueue preprocessQueue=VK_NULL_HANDLE; // family 0 queue 1: legacy/compatibility preprocessing
+    VkQueue isolatedPreprocessQueue=VK_NULL_HANDLE; // experiment: prepared YOLO slots on dedicated compute-only family
+    uint32_t isolatedPreprocessQueueFamily=UINT32_MAX;
+    uint32_t isolatedPreprocessTimestampValidBits=0;
     VkQueue presentationQueue=VK_NULL_HANDLE;
     uint32_t presentationQueueFamily=UINT32_MAX;
     uint32_t presentationQueueIndex=UINT32_MAX;
@@ -144,6 +147,7 @@ struct Runtime {
     // the selected VkQueue handle is actually the same.
     std::mutex gmcQueueSubmitMutex;
     std::mutex preprocessQueueSubmitMutex;
+    std::mutex isolatedPreprocessQueueSubmitMutex;
     std::mutex presentationQueueSubmitMutex;
     VkSurfaceKHR presentationSurface=VK_NULL_HANDLE;
     VkSwapchainKHR presentationSwapchain=VK_NULL_HANDLE;
@@ -352,21 +356,25 @@ std::mutex gHtpMutex;
 std::mutex& queueSubmitMutexFor(Runtime* r,VkQueue queue) {
     if(queue==r->queue) return r->gmcQueueSubmitMutex;
     if(queue==r->preprocessQueue) return r->preprocessQueueSubmitMutex;
+    if(queue==r->isolatedPreprocessQueue) return r->isolatedPreprocessQueueSubmitMutex;
     return r->presentationQueueSubmitMutex;
 }
 
 struct QueueSubmitLocks {
     std::unique_lock<std::mutex> gmc;
     std::unique_lock<std::mutex> preprocess;
+    std::unique_lock<std::mutex> isolatedPreprocess;
     std::unique_lock<std::mutex> presentation;
     explicit QueueSubmitLocks(Runtime* r)
         : gmc(r->gmcQueueSubmitMutex,std::defer_lock),
           preprocess(r->preprocessQueueSubmitMutex,std::defer_lock),
+          isolatedPreprocess(r->isolatedPreprocessQueueSubmitMutex,std::defer_lock),
           presentation(r->presentationQueueSubmitMutex,std::defer_lock) {
-        std::lock(gmc,preprocess,presentation);
+        std::lock(gmc,preprocess,isolatedPreprocess,presentation);
     }
     void unlock() {
         presentation.unlock();
+        isolatedPreprocess.unlock();
         preprocess.unlock();
         gmc.unlock();
     }
@@ -989,7 +997,15 @@ bool recreatePresentationSurface(Runtime* r) {
 bool createBuffer(Runtime* r,Buffer* b,VkDeviceSize size,VkBufferUsageFlags extraUsage=0,std::string* errorOut=nullptr) {
     std::string& error=errorOut?*errorOut:r->error;
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    bi.size=size; bi.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|extraUsage; bi.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
+    bi.size=size; bi.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|extraUsage;
+    const uint32_t sharingFamilies[2]={r->queueFamily,r->isolatedPreprocessQueueFamily};
+    if(r->isolatedPreprocessQueue && r->isolatedPreprocessQueueFamily!=UINT32_MAX) {
+        bi.sharingMode=VK_SHARING_MODE_CONCURRENT;
+        bi.queueFamilyIndexCount=2;
+        bi.pQueueFamilyIndices=sharingFamilies;
+    } else {
+        bi.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
+    }
     VkResult vr=vkCreateBuffer(r->device,&bi,nullptr,&b->handle);
     if(vr!=VK_SUCCESS){error=vkError("vkCreateBuffer",vr);return false;}
     VkMemoryRequirements req{}; vkGetBufferMemoryRequirements(r->device,b->handle,&req);
@@ -1192,6 +1208,22 @@ bool init(Runtime* r) {
     std::vector<VkQueueFamilyProperties> familyProperties(familyCount);
     vkGetPhysicalDeviceQueueFamilyProperties(r->physical,&familyCount,familyProperties.data());
     if(r->queueFamily<familyProperties.size())r->computeTimestampValidBits=familyProperties[r->queueFamily].timestampValidBits;
+    // Experimental isolation route: require a second COMPUTE-only family. The
+    // prepared YOLO path will use this family; no qf0 fallback is permitted.
+    r->isolatedPreprocessQueueFamily=UINT32_MAX;
+    for(uint32_t i=0;i<familyCount;i++) {
+        if(i!=r->queueFamily && familyProperties[i].queueCount>0 &&
+           (familyProperties[i].queueFlags&VK_QUEUE_COMPUTE_BIT) &&
+           !(familyProperties[i].queueFlags&VK_QUEUE_GRAPHICS_BIT)) {
+            r->isolatedPreprocessQueueFamily=i;
+            r->isolatedPreprocessTimestampValidBits=familyProperties[i].timestampValidBits;
+            break;
+        }
+    }
+    if(r->isolatedPreprocessQueueFamily==UINT32_MAX) {
+        r->error="GPU queue isolation experiment unsupported: no separate COMPUTE-only queue family; refusing qf0 fallback";
+        return false;
+    }
     std::vector<uint32_t> requestedFamilies{r->queueFamily};
     std::vector<uint32_t> requestedCounts{r->queueCount};
     for(uint32_t i=0;i<familyCount;i++) {
@@ -1200,6 +1232,10 @@ bool init(Runtime* r) {
             requestedFamilies.push_back(i);
             requestedCounts.push_back(1);
         }
+    }
+    if(std::find(requestedFamilies.begin(),requestedFamilies.end(),r->isolatedPreprocessQueueFamily)==requestedFamilies.end()) {
+        requestedFamilies.push_back(r->isolatedPreprocessQueueFamily);
+        requestedCounts.push_back(1u);
     }
     std::vector<std::vector<float>> prioritiesByFamily;
     prioritiesByFamily.reserve(requestedFamilies.size());
@@ -1236,8 +1272,11 @@ bool init(Runtime* r) {
     if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDevice",vr);return false;}
     vkGetDeviceQueue(r->device,r->queueFamily,0,&r->queue);
     vkGetDeviceQueue(r->device,r->queueFamily,1,&r->preprocessQueue);
-    if(!r->queue || !r->preprocessQueue || r->queue==r->preprocessQueue) {
-        r->error="Vulkan queue-family contract failed: family 0 did not create two distinct compute queue handles";
+    vkGetDeviceQueue(r->device,r->isolatedPreprocessQueueFamily,0,&r->isolatedPreprocessQueue);
+    if(!r->queue || !r->preprocessQueue || !r->isolatedPreprocessQueue ||
+       r->queue==r->preprocessQueue || r->queue==r->isolatedPreprocessQueue ||
+       r->preprocessQueue==r->isolatedPreprocessQueue) {
+        r->error="GPU queue isolation experiment failed: qf0 GMC, qf0 compatibility preprocessing and dedicated compute-family YOLO queues must all be distinct";
         return false;
     }
     // Presentation must use a queue distinct from both compute queues.
@@ -1308,7 +1347,7 @@ bool init(Runtime* r) {
         slot.descriptorSet=allocatedSets[i+1];
         VkCommandPoolCreateInfo slotPoolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
         slotPoolInfo.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-        slotPoolInfo.queueFamilyIndex=r->queueFamily;
+        slotPoolInfo.queueFamilyIndex=r->isolatedPreprocessQueueFamily;
         vr=vkCreateCommandPool(r->device,&slotPoolInfo,nullptr,&slot.commandPool);
         if(vr!=VK_SUCCESS){r->error=vkError("vkCreateCommandPool(preprocess slot)",vr);return false;}
         VkCommandBufferAllocateInfo slotCommandInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
@@ -2142,10 +2181,11 @@ bool dispatchResources(Runtime* r,Buffer& input,Buffer& output,VkDescriptorSet d
         slot->state=PreprocessSlotState::IN_FLIGHT;
     }
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO}; submit.commandBufferCount=1; submit.pCommandBuffers=&command;
+    VkQueue yoloSubmitQueue=(slot && r->isolatedPreprocessQueue)?r->isolatedPreprocessQueue:r->preprocessQueue;
     const auto yoloQueueLockWaitStart=std::chrono::steady_clock::now();
-    std::unique_lock<std::mutex> yoloQueueLock(queueSubmitMutexFor(r,r->preprocessQueue));
+    std::unique_lock<std::mutex> yoloQueueLock(queueSubmitMutexFor(r,yoloSubmitQueue));
     const auto yoloQueueLockAcquired=std::chrono::steady_clock::now();
-    vr=vkQueueSubmit(r->preprocessQueue,1,&submit,fence);
+    vr=vkQueueSubmit(yoloSubmitQueue,1,&submit,fence);
     const auto yoloSubmitReturned=std::chrono::steady_clock::now();
     yoloQueueLock.unlock();
     if(vr!=VK_SUCCESS){
@@ -2177,7 +2217,8 @@ bool dispatchResources(Runtime* r,Buffer& input,Buffer& output,VkDescriptorSet d
                 r->lastYoloGpuEndTick=timestamps[1];
                 r->lastYoloGpuTimestampsValid=true;
             }
-            recordGpuInterval(r,false,timestamps[0],timestamps[1],r->computeTimestampValidBits,
+            recordGpuInterval(r,false,timestamps[0],timestamps[1],
+                (slot && r->isolatedPreprocessQueue)?r->isolatedPreprocessTimestampValidBits:r->computeTimestampValidBits,
                 r->computeTimestampPeriodNs,yoloQueueLockAcquired,yoloSubmitReturned,
                 yoloFenceWaitStarted,yoloFenceWaitEnded);
         }
@@ -3950,6 +3991,10 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
           << ";presentationQueueFamily=" << r->presentationQueueFamily
           << ";presentationQueueIndex=" << r->presentationQueueIndex
           << ";gmcYoloSeparateVkQueues=yes"
+          << ";preparedYoloQueueFamily=" << r->isolatedPreprocessQueueFamily
+          << ";preparedYoloQueueIndex=0"
+          << ";preparedYoloBufferSharing=CONCURRENT(qf0,qf" << r->isolatedPreprocessQueueFamily << ")"
+          << ";queueFamilyIsolationExperiment=ACTIVE_PREPARED_YOLO_ON_DEDICATED_COMPUTE_FAMILY"
           << ";gmcGpuIntervalMs=" << gmcMs
           << ";yoloGpuIntervalMs=" << yoloMs
           << ";gmcGpuHistoryEvents=" << gmcEvents.size()
