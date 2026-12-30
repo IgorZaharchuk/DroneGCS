@@ -37,6 +37,7 @@ class TestLabActivity : Activity() {
     private lateinit var gpuProbeButton: Button
     private lateinit var gpuLoadTestButton: Button
     private lateinit var gpuMatrixButton: Button
+    private lateinit var gpuQueueIsolationButton: Button
     private lateinit var deviceTelemetry: DeviceTelemetry
     private lateinit var rootTelemetry: RootCoreTelemetry
     @Volatile private var rootTelemetryStatus = "RootCore: проверка доступа…"
@@ -124,6 +125,13 @@ class TestLabActivity : Activity() {
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ))
 
+        gpuQueueIsolationButton = button("GPU queue isolation · qf0 GMC / qf1 YOLO") {
+            runGpuQueueIsolationTrace()
+        }
+        content.addView(gpuQueueIsolationButton, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+
         gpuLoadTestButton = button("GPU test: idle → CV + Present") {
             runStagedGpuLoadTest()
         }
@@ -187,6 +195,30 @@ class TestLabActivity : Activity() {
             isFillViewport = true
             addView(content)
         })
+    }
+
+    /** Capture the actual last GMC/YOLO GPU intervals while live CV + HTP are running. */
+    private fun runGpuQueueIsolationTrace() {
+        if (!gpuQueueIsolationButton.isEnabled) return
+        gpuQueueIsolationButton.isEnabled = false
+        statusView.text = "Снимаю GMC/qf0 и YOLO/qf1 execution trace…"
+        gpuProbeExecutor.execute {
+            val report = runCatching {
+                "GPU_QUEUE_ISOLATION_TRACE | requiresLiveCvHtp=true\\n" +
+                    "GMC_STATUS | " + VulkanYuvPreprocessor.gmcStatus() + "\\n" +
+                    "GPU_TIMING | " + VulkanYuvPreprocessor.gmcTimingInfo()
+            }.getOrElse { "GPU_QUEUE_ISOLATION_TRACE_ERROR | ${it.javaClass.simpleName}: ${it.message}" }
+            prefs.edit().putString("last_gpu_queue_isolation_trace", report).apply()
+            appendLog(if (report.startsWith("GPU_QUEUE_ISOLATION_TRACE |")) "INFO" else "WARN", report)
+            AppFileLogger.log(this, "gpu_queue_isolation_trace", report.take(4000),
+                if (report.startsWith("GPU_QUEUE_ISOLATION_TRACE |")) "INFO" else "WARN")
+            runOnUiThread {
+                gpuQueueIsolationButton.isEnabled = true
+                statusView.text = if (report.startsWith("GPU_QUEUE_ISOLATION_TRACE |"))
+                    "Queue isolation trace сохранён; проверьте lastYoloQueueFamily и overlap"
+                else "Queue isolation trace failed; см. журнал"
+            }
+        }
     }
 
     private fun runGpuSchedulingProbe() {
