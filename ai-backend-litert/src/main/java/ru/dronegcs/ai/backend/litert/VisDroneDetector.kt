@@ -6,7 +6,6 @@ import android.os.Process
 import android.content.Context
 import org.json.JSONObject
 import ru.dronegcs.ai.core.Detection
-import ru.dronegcs.ai.core.CandidateQuarantine
 import ru.dronegcs.ai.core.ExistingLkFlowQuality
 import ru.dronegcs.ai.core.DelegatingPreparedAiFrame
 import ru.dronegcs.ai.core.PipelinedDetector
@@ -49,9 +48,6 @@ class VisDroneDetector(
     private var tracker: UltralyticsTrackerSession? = null
     private var detectionCoordinatesNormalized = false
     private val decoder = VisDroneYolo26Profile.createDecoder()
-    private val candidateQuarantine = CandidateQuarantine()
-    @Volatile private var lastConfirmedTrackDetections: List<Detection> = emptyList()
-    private var lastQuarantineFrameTimestampNs = Long.MIN_VALUE
     private val trackerLock = Any()
     // GMC keeps its temporal state on one ordered worker. YOLO Vulkan preparation
     // uses a different worker so both independent command buffers can be submitted
@@ -473,14 +469,6 @@ class VisDroneDetector(
         check(prepared.frameSequenceNumber == frame.frameSequenceNumber) {
             "Prepared-frame wrapper sequence ${frame.frameSequenceNumber} does not match payload sequence ${prepared.frameSequenceNumber}"
         }
-        if (prepared.resetTrackerBeforeUpdate ||
-            (lastQuarantineFrameTimestampNs != Long.MIN_VALUE &&
-                prepared.frameTimestampNs <= lastQuarantineFrameTimestampNs)
-        ) {
-            candidateQuarantine.reset()
-            lastConfirmedTrackDetections = emptyList()
-        }
-        lastQuarantineFrameTimestampNs = prepared.frameTimestampNs
         adpf.includeCurrentInferenceThread()
         val inferenceStartedNs = SystemClock.elapsedRealtimeNanos()
         val output = detectionOutput
@@ -564,30 +552,10 @@ class VisDroneDetector(
             it.copy(box = prepared.crop.toSource(it.box,prepared.sourceRotationDegrees))
         }
         val yoloCandidates = rawTrackerCandidates + recoveryCandidates
-        val admittedCandidates = candidateQuarantine.update(
-            timestampNs = prepared.frameTimestampNs,
-            detectorExecuted = detectorExecuted,
-            detections = rawTrackerCandidates,
-            confirmedTracks = lastConfirmedTrackDetections,
-        )
-        val admittedSet = admittedCandidates.toSet()
-        val admittedIndices = rawTrackerCandidates.indices.filter { rawTrackerCandidates[it] in admittedSet }
-        val trackerCandidates = admittedIndices.map { rawTrackerCandidates[it] }
-        val filteredP3Descriptors = if (p3Descriptors.isEmpty()) {
-            p3Descriptors
-        } else {
-            FloatArray(admittedIndices.size * VisDroneYolo26Profile.DESCRIPTOR_VALUES_PER_DETECTION).also { target ->
-                admittedIndices.forEachIndexed { targetIndex, sourceIndex ->
-                    System.arraycopy(
-                        p3Descriptors,
-                        sourceIndex * VisDroneYolo26Profile.DESCRIPTOR_VALUES_PER_DETECTION,
-                        target,
-                        targetIndex * VisDroneYolo26Profile.DESCRIPTOR_VALUES_PER_DETECTION,
-                        VisDroneYolo26Profile.DESCRIPTOR_VALUES_PER_DETECTION,
-                    )
-                }
-            }
-        }
+        // Every YOLO detection reaches Rust. Rust owns tentative/established
+        // lifecycle and emits only reportable (confirmed) identities as Hits.
+        // P3 descriptors stay index-aligned with the unfiltered detection list.
+        val trackerCandidates = rawTrackerCandidates
         val trackerStartedNs = SystemClock.elapsedRealtimeNanos()
         val trackedTask: TrackedTaskResult = cpuPostprocessExecutor.submit(Callable {
             val cpuStartedNs = Debug.threadCpuTimeNanos()
@@ -600,7 +568,7 @@ class VisDroneDetector(
                     frameHeight = prepared.sourceHeight,
                     detections = trackerCandidates,
                     recoveryCandidates = recoveryCandidates,
-                    p3Descriptors = filteredP3Descriptors,
+                    p3Descriptors = p3Descriptors,
                     gmcFlowRows = gmcFlow,
                     classGroupIds = VisDroneLabels.canonicalGroupIds,
                 )
@@ -630,7 +598,6 @@ class VisDroneDetector(
                 canonicalClassId=hit.canonicalClassId,sourceClassHistory=hit.sourceClassHistory,
                 lkSupport=lk.support,lkCoherence=lk.coherence)
         }
-        lastConfirmedTrackDetections = detections
         val completedNs = SystemClock.elapsedRealtimeNanos()
         val completedUptimeNs = SystemClock.uptimeNanos()
         val gpuTimingForFrame = VulkanYuvPreprocessor.gpuWorkDurationForFrame(
@@ -661,8 +628,8 @@ class VisDroneDetector(
             append(htpReport).append(";decode=$decodeReport;p3=$p3Report")
             append(";detectorRequested=${prepared.detectorRequested};detectorExecuted=$detectorExecuted;decoderCandidates=${decoded?.candidatesScanned ?: 0}")
             append(";aboveFloor=${decoded?.candidatesAboveThreshold ?: 0};trackerCandidates=${decoded?.trackerCandidates?.size ?: 0};recoveryCandidates=${decoded?.recoveryCandidates?.size ?: 0}")
-            append(";p3Channels=${VisDroneYolo26Profile.P3_CHANNELS};p3Descriptors=${filteredP3Descriptors.size}")
-            append(";").append(candidateQuarantine.diagnostics())
+            append(";p3Channels=${VisDroneYolo26Profile.P3_CHANNELS};p3Descriptors=${p3Descriptors.size}")
+            append(";trackerVisibility=RUST_ESTABLISHED_ONLY")
             append(";gmcNativeReturnedPairs=${prepared.gmcValidCount};gmcOutputValidFlags=$gmcOutputValidFlags;gmcFinitePairs=$gmcFinitePairs;gmcNonZeroPairs=$gmcNonZeroPairs;gmcOutputSlots=128;gmcMotionMeanPx=%.2f".format(gmcMotionMagnitudePx))
             append(";gpuParallelFrameSequence=${prepared.frameSequenceNumber};gmcYoloDispatch=concurrent-workers;gmcGpuStages=${prepared.gmcTiming}")
             append(";adpf=$adpfReport")
@@ -693,9 +660,6 @@ class VisDroneDetector(
     fun resetTrackingState() {
         check(initialized && !closed) { "VisDrone detector is not initialized" }
         synchronized(trackerLock) { requireNotNull(tracker).reset() }
-        candidateQuarantine.reset()
-        lastConfirmedTrackDetections = emptyList()
-        lastQuarantineFrameTimestampNs = Long.MIN_VALUE
         VulkanYuvPreprocessor.resetGmcHistory()
     }
 

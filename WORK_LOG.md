@@ -5330,3 +5330,20 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - CI: not yet run for this change.
 - Physical-device verification: not performed.
 - `main` untouched; no merge or PR created.
+
+
+## 2026-12-30 — Remove duplicate candidate quarantine; Rust owns confirmation
+
+### Implemented on `feature/adaptive-tracking-lk-quarantine`
+- Removed `CandidateQuarantine` from the VisDrone detection path. No Kotlin-side candidate admission gate remains.
+- Every decoded YOLO tracker candidate now reaches the Rust tracker, including the first observation. P3 descriptors remain aligned with the complete unfiltered candidate list.
+- Rust is the single owner of tentative/established track lifecycle. Kotlin builds `InferenceResult.detections` only from native `Hit` rows; the Rust tracker emits a hit for a new identity only when its internal `credible/ready/pending` checks allow it, and its prediction/recovery paths are restricted to previously reported established identities.
+- Overlay and target-selection consumers receive `InferenceResult.detections`, not raw `yoloCandidates`; raw YOLO candidates remain diagnostics only.
+- Preserved `ExistingLkFlowQuality` as a separate helper. It measures the already-computed GMC/LK rows inside returned track boxes and is used only for confirmed-track cadence; it does not participate in detection admission.
+- Deleted `CandidateQuarantine.kt` and its obsolete three-observation unit tests. Moved `ExistingLkFlowQuality` into its own source file. No compatibility or fallback route was added.
+- Tracker diagnostics now state `trackerVisibility=RUST_ESTABLISHED_ONLY`.
+
+### Verification
+- Implemented: source changes committed on `feature/adaptive-tracking-lk-quarantine`; `main` untouched; no PR or merge created.
+- CI passed: pending for this change.
+- Physical-device verified: not performed.
