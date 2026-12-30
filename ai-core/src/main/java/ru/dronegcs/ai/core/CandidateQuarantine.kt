@@ -16,6 +16,8 @@ class CandidateQuarantine(
     private val minimumIndependentObservations: Int = 2,
     private val minimumConfidence: Float = 0.20f,
 ) {
+    data class FlowQuality(val support: Int, val coherence: Float, val dxPx: Float, val dyPx: Float)
+
     private data class Candidate(
         var detection: Detection,
         var observations: Int,
@@ -54,11 +56,11 @@ class CandidateQuarantine(
         // flow computation or per-candidate work queue is created here.
         pending.forEach { candidate ->
             val flow = localFlow(candidate.detection.box, sourceWidth, sourceHeight, gmcFlowRows)
-            candidate.lkSupport = flow.first
-            candidate.lkCoherence = flow.second
+            candidate.lkSupport = flow.support
+            candidate.lkCoherence = flow.coherence
             if (flow.first >= 2 && flow.second >= 0.55f) {
-                val dx = flow.third * 2f / sourceWidth
-                val dy = flow.fourth * 2f / sourceHeight
+                val dx = flow.dxPx * 2f / sourceWidth
+                val dy = flow.dyPx * 2f / sourceHeight
                 candidate.detection = candidate.detection.copy(
                     box = translate(candidate.detection.box, dx, dy),
                 )
@@ -165,12 +167,15 @@ class CandidateQuarantine(
         }
     }
 
+    fun flowQuality(box: NormalizedBox, width: Int, height: Int, rows: FloatArray): FlowQuality =
+        localFlow(box, width, height, rows)
+
     private fun localFlow(
         box: NormalizedBox,
         width: Int,
         height: Int,
         rows: FloatArray,
-    ): Quad {
+    ): FlowQuality {
         val left = box.left * width * 0.5f
         val right = box.right * width * 0.5f
         val top = box.top * height * 0.5f
@@ -189,15 +194,13 @@ class CandidateQuarantine(
                 dy += values[3] - values[1]
             }
         }
-        if (dx.isEmpty()) return Quad(0, 0f, 0f, 0f)
+        if (dx.isEmpty()) return FlowQuality(0, 0f, 0f, 0f)
         val medianX = median(dx)
         val medianY = median(dy)
         val deviations = dx.indices.map { abs(dx[it] - medianX) + abs(dy[it] - medianY) }
         val coherence = (1f - median(deviations) / 8f).coerceIn(0f, 1f)
-        return Quad(dx.size, coherence, medianX, medianY)
+        return FlowQuality(dx.size, coherence, medianX, medianY)
     }
-
-    private data class Quad(val first: Int, val second: Float, val third: Float, val fourth: Float)
 
     private fun median(values: List<Float>): Float {
         val sorted = values.sorted()
