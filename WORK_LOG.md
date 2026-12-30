@@ -4786,3 +4786,11 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Сохранены HTTPS, Basic Auth и существующие сертификат/пароль. Installer откажется стартовать сервис, если порт занят старым ручным процессом, чтобы не завершать неизвестный процесс автоматически.
 - Проверки на сервере: **ожидаются** после pull и установки сервиса. До этого момента нельзя считать systemd service установленным или Start button включённой.
 - Обучение не запускалось; `main` не изменялся.
+
+
+## 2026-12-30 — Restore adaptive stopping state compatibly
+
+- Fixed A10 launcher recovery of adaptive early-stop state: prefer the canonical nested `adaptive_stopping` object, with backward-compatible fallback to legacy top-level aliases.
+- For older quality-state files that predate adaptive stopping, seed the smoothing history from the recorded per-source mAP50-95 metrics and reset the no-improvement counter rather than interpreting the legacy quality-gate streak as plateau history.
+- The 80-epoch value remains a hard upper bound; adaptive plateau stopping remains active from epoch 20 with a 12-epoch patience and 0.0015 minimum smoothed mAP50-95 improvement.
+- Committed on `feature/colab-training-auto-recovery`; not merged to `main`. CI and live training validation are pending. No training was started by this change.
