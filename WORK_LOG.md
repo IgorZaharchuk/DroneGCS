@@ -4944,3 +4944,11 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Native/Android build, CI и Fold 7 runtime: не проверены.
 - LPAC KGSL kernel-driver interface: не подтверждён этим Vulkan probe; требуется отдельное чтение доступных драйверных интерфейсов на устройстве или сопоставление с точной версией Samsung KGSL.
 - `main` и активное обучение не затронуты.
+
+### Дополнение — чтение KGSL интерфейсов по кнопке
+- Кнопка теперь дополнительно вызывает существующий RootCore read-only audit() через сериализованный RootCore executor.
+- Расширен инвентарь одним уровнем содержимого /sys/class/kgsl/kgsl-3d0, /sys/kernel/debug/kgsl и /sys/kernel/debug/kgsl/kgsl-3d0. Это позволяет обнаружить доступные на конкретной прошивке vendor-specific файлы/узлы, не предполагая заранее их имена.
+- Проверка строго read-only: фиксируется доступность/читаемость и короткие образцы файлов; никаких записей в sysfs/debugfs и тестов записи не выполняется.
+- Результат Vulkan + KGSL объединяется в сохранённый GPU probe, попадает в отчёт/ZIP и в live log (если включён).
+- Дополнительные source commits: RootCore audit 3d94ea9af70187de80e30b823bda6ebb9da69e58, Test Lab wiring 4fd0723fd02c4d135b890c89642d3aeb19a55078; checker commit 64479e0dba6e001a5fc44fc49c06916adb024ba4.
+- Сборка, checker execution, CI и физический запуск по-прежнему не проверены.
