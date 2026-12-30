@@ -12,8 +12,8 @@ import android.os.WorkDuration
  *
  * GPU duration covers only GMC + YOLO Vulkan timestamps. Present is not part
  * of this session yet and is explicitly reported as excluded.
- * CPU duration covers the detectPrepared caller plus explicitly measured
- * GMC, YOLO-preprocess and tracker executor work. Capture/copy CPU is excluded.
+ * CPU duration is temporarily zero until per-frame CPU wall-work spans can be
+ * measured without counting GPU/HTP waits as CPU work.
  */
 internal class AdpfGpuWorkloadSession(context: Context) : AutoCloseable {
     companion object {
@@ -121,13 +121,6 @@ internal class AdpfGpuWorkloadSession(context: Context) : AutoCloseable {
     }
 
     fun status(): String = status
-
-    private fun parseGpuDurationNs(trace: String, key: String): Long {
-        val value = Regex("(?:^|;)$key=([0-9]+(?:\\.[0-9]+)?)")
-            .find(trace)?.groupValues?.getOrNull(1)?.toDoubleOrNull() ?: return 0L
-        if (!value.isFinite() || value <= 0.0) return 0L
-        return (value * 1_000_000.0).toLong().coerceAtLeast(0L)
-    }
 
     override fun close() {
         synchronized(lock) {
