@@ -2,9 +2,6 @@ name: Android CI
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - feature/adaptive-tracking-lk-quarantine
 permissions:
   contents: read
 
