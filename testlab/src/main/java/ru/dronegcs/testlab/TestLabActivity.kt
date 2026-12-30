@@ -114,7 +114,7 @@ class TestLabActivity : Activity() {
             setPadding(0, dp(12), 0, dp(3))
         }
         content.addView(gpuProbeHeader)
-        gpuProbeButton = button("Снять GPU scheduling / LPAC probe") {
+        gpuProbeButton = button("Снять GPU / KGSL / LPAC probe") {
             runGpuSchedulingProbe()
         }
         content.addView(gpuProbeButton, LinearLayout.LayoutParams(
@@ -178,18 +178,27 @@ class TestLabActivity : Activity() {
         statusView.text = "Сбор GPU/Vulkan capabilities…"
         appendLog("INFO", "GPU scheduling probe requested from Test Lab")
         gpuProbeExecutor.execute {
-            val report = runCatching { VulkanYuvPreprocessor.gpuSchedulingProbe() }
-                .getOrElse { "GPU_SCHEDULING_PROBE_ERROR | ${it.javaClass.simpleName}: ${it.message}" }
+            val report = runCatching {
+                val vulkan = VulkanYuvPreprocessor.gpuSchedulingProbe()
+                val kgsl = rootTelemetry.gpuDriverAudit()
+                vulkan + "\nKGSL_DRIVER_AUDIT | " + kgsl
+            }.getOrElse { "GPU_SCHEDULING_PROBE_ERROR | ${it.javaClass.simpleName}: ${it.message}" }
             prefs.edit().putString("last_gpu_scheduling_probe", report).apply()
             val successful = report.startsWith("GPU_SCHEDULING_PROBE |")
+            val kgslAvailable = report.contains("entries")
             appendLog(if (successful) "INFO" else "WARN", report)
-            AppFileLogger.log(this, "gpu_scheduling_probe", report, if (successful) "INFO" else "WARN")
+            AppFileLogger.log(
+                this, "gpu_scheduling_probe",
+                "vulkan=" + report.lineSequence().firstOrNull().orEmpty().take(1800) +
+                    ";kgslAuditAvailable=" + kgslAvailable + ";reportBytes=" + report.length,
+                if (successful) "INFO" else "WARN",
+            )
             runOnUiThread {
                 gpuProbeButton.isEnabled = true
-                statusView.text = if (successful) {
-                    "GPU probe сохранён в журнал и отчёт Test Lab"
-                } else {
-                    "GPU probe не выполнен: см. журнал"
+                statusView.text = when {
+                    successful && kgslAvailable -> "Vulkan + read-only KGSL audit сохранены в журнал и отчёт"
+                    successful -> "Vulkan probe готов; RootCore/KGSL audit недоступен — см. журнал"
+                    else -> "GPU probe не выполнен: см. журнал"
                 }
             }
         }
