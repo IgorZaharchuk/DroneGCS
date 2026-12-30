@@ -2,7 +2,6 @@ package ru.dronegcs.ai.backend.litert
 
 import android.content.Context
 import android.os.Build
-import android.os.Debug
 import android.os.PerformanceHintManager
 import android.os.Process
 import android.os.SystemClock
@@ -29,7 +28,8 @@ internal class AdpfGpuWorkloadSession(context: Context) : AutoCloseable {
     private val threadIds = linkedSetOf<Int>()
     private var inferenceThreadAdded = false
     private var inferenceThreadId = 0
-    private var inferenceCallerCpuStartNs = 0L
+    private var reportCount = 0L
+    private var skippedCount = 0L
     private val preferredUpdateRateNs: Long
         get() = if (Build.VERSION.SDK_INT >= 31) {
             runCatching { manager?.getPreferredUpdateRateNanos() ?: 0L }.getOrDefault(0L)
@@ -58,9 +58,9 @@ internal class AdpfGpuWorkloadSession(context: Context) : AutoCloseable {
     }
 
     /**
-     * Called at the beginning of each detectPrepared invocation.
-     * CPU time is sampled from this exact caller thread, never derived as
-     * wall duration minus GPU duration.
+     * Registers the inference caller with the hint session. CPU duration is
+     * intentionally not reported until per-frame CPU wall-work spans can be
+     * correlated; GPU wait time is never mislabelled as CPU work.
      */
     fun includeCurrentInferenceThread(): String = synchronized(lock) {
         val active = session ?: return status
@@ -76,56 +76,44 @@ internal class AdpfGpuWorkloadSession(context: Context) : AutoCloseable {
                 }
                 .onFailure { status = "THREAD_REGISTRATION_FAILED:${it.javaClass.simpleName}" }
         }
-        if (inferenceThreadId == tid) {
-            inferenceCallerCpuStartNs = runCatching { Debug.threadCpuTimeNanos() }.getOrDefault(0L)
-        }
         status
     }
 
     fun reportFrame(
-        frameStartElapsedNs: Long,
-        frameEndElapsedNs: Long,
-        gpuTiming: String,
-        workerCpuNs: Long,
+        frameStartUptimeNs: Long,
+        frameEndUptimeNs: Long,
+        gpuTimingForFrame: String,
     ): String = synchronized(lock) {
         val active = session ?: return status
         if (Build.VERSION.SDK_INT < 35) return status
-        val totalNs = (frameEndElapsedNs - frameStartElapsedNs).coerceAtLeast(0L)
-        if (totalNs <= 0L) return "SKIPPED_INVALID_FRAME_DURATION"
-
-        val gmcNs = parseGpuDurationNs(gpuTiming, "gmcGpuIntervalMs")
-        val yoloNs = parseGpuDurationNs(gpuTiming, "yoloGpuIntervalMs")
-        // Present is timestamped on its own queue, but the latest completed
-        // present may belong to a different source frame. Keep it as telemetry;
-        // do not mix it into this frame's ADPF WorkDuration GPU accounting.
-        val presentGpuNs = parseGpuDurationNs(gpuTiming, "presentGpuIntervalMs")
-        val measuredGpuNs = (gmcNs + yoloNs).coerceAtMost(totalNs)
-        if (measuredGpuNs <= 0L) return "SKIPPED_GPU_TIMESTAMP_UNAVAILABLE"
-
-        val cpuNowNs = runCatching { Debug.threadCpuTimeNanos() }.getOrDefault(0L)
-        val inferenceCpuNs = if (inferenceCallerCpuStartNs > 0L && cpuNowNs >= inferenceCallerCpuStartNs) {
-            cpuNowNs - inferenceCallerCpuStartNs
-        } else 0L
-        inferenceCallerCpuStartNs = 0L
-        // Worker CPU is measured on the exact GMC, YOLO-preprocess and tracker
-        // executor threads. Sum is capped to the work-period wall duration because
-        // WorkDuration CPU duration must remain bounded by the reported period.
-        val measuredCpuNs = (inferenceCpuNs + workerCpuNs.coerceAtLeast(0L)).coerceAtMost(totalNs)
-
+        val totalNs = frameEndUptimeNs - frameStartUptimeNs
+        if (frameStartUptimeNs <= 0L || totalNs <= 0L) {
+            skippedCount++
+            return "SKIPPED_INVALID_UPTIME_PERIOD"
+        }
+        val gpuNs = Regex("(?:^|;)gpuNs=([0-9]+)")
+            .find(gpuTimingForFrame)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+        if (!gpuTimingForFrame.startsWith("GPU_TIMING_FRAME;") || gpuNs <= 0L) {
+            skippedCount++
+            return "SKIPPED_UNCORRELATED_GPU_TIMING;reason=$gpuTimingForFrame"
+        }
+        if (gpuNs > totalNs) {
+            skippedCount++
+            return "SKIPPED_GPU_EXCEEDS_WORK_PERIOD;gpuNs=$gpuNs;totalNs=$totalNs"
+        }
         return try {
-            val nowUptimeNs = SystemClock.uptimeNanos()
             val work = WorkDuration().apply {
-                setWorkPeriodStartTimestampNanos((nowUptimeNs - totalNs).coerceAtLeast(1L))
+                setWorkPeriodStartTimestampNanos(frameStartUptimeNs)
                 setActualTotalDurationNanos(totalNs)
-                setActualCpuDurationNanos(measuredCpuNs)
-                setActualGpuDurationNanos(measuredGpuNs)
+                setActualCpuDurationNanos(0L)
+                setActualGpuDurationNanos(gpuNs)
             }
             active.reportActualWorkDuration(work)
+            reportCount++
             "REPORTED;profile=EXPERIMENTAL_5MS;targetNs=$TARGET_WORK_DURATION_NS;" +
-                "preferredUpdateRateNs=$preferredUpdateRateNs;totalNs=$totalNs;" +
-                "gpuNs=$measuredGpuNs;gpuCoverage=GMC+YOLO_VULKAN_ONLY;presentGpuNs=$presentGpuNs;presentGpu=TELEMETRY_ONLY_FRAME_NOT_CORRELATED;" +
-                "cpuNs=$measuredCpuNs;cpuCoverage=INFERENCE_CALLER+GMC+YOLO_PREPROCESS+TRACKER_WORKERS;" +
-                "captureCopyCpu=NOT_INCLUDED;workerCpuNs=$workerCpuNs;workerTids=${threadIds.joinToString(",")};inferenceTid=$inferenceThreadId"
+                "preferredUpdateRateNs=$preferredUpdateRateNs;totalNs=$totalNs;cpuNs=0;cpuCoverage=NOT_YET_MEASURED;" +
+                "gpuNs=$gpuNs;gpuCoverage=GMC+YOLO_PER_FRAME_UNION;gpuTimingCorrelation=EXACT_FRAME_SEQUENCE;" +
+                "reports=$reportCount;skipped=$skippedCount;workerTids=${threadIds.joinToString(",")};inferenceTid=$inferenceThreadId"
         } catch (error: Throwable) {
             status = "REPORT_FAILED:${error.javaClass.simpleName}"
             status
