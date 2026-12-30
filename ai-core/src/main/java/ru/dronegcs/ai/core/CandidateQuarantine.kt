@@ -188,13 +188,14 @@ class CandidateQuarantine(
         for (i in 0 until rows.size / 5) {
             val base = i * 5
             if (!rows[base + 4].isFinite() || rows[base + 4] <= 0.5f) continue
-            val values = (0..3).map { rows[base + it] }
-            if (values.any { !it.isFinite() }) continue
-            val x = values[0]
-            val y = values[1]
+            val x = rows[base]
+            val y = rows[base + 1]
+            val currentX = rows[base + 2]
+            val currentY = rows[base + 3]
+            if (!x.isFinite() || !y.isFinite() || !currentX.isFinite() || !currentY.isFinite()) continue
             if (x >= left && x <= right && y >= top && y <= bottom) {
-                dx += values[2] - values[0]
-                dy += values[3] - values[1]
+                dx += currentX - x
+                dy += currentY - y
             }
         }
         if (dx.isEmpty()) return FlowQuality(0, 0f, 0f, 0f)
