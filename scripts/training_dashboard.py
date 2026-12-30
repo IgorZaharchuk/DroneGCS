@@ -11,10 +11,10 @@ REPO=Path("/home/ubuntu/DroneGCS")
 LAUNCHER=REPO/"yolo26n-hybrid-colab/DroneGCS_YOLO26n_Hybrid_W8A8_1088_A10.py"
 ACTIVATE=ROOT/"activate.sh"
 RUN=ROOT/"run"; LOGS=ROOT/"logs"
-PID=RUN/"training-panel-training.pid"; LOG=LOGS/"training-panel-training.log"
+PID=RUN/"training-panel-training.pid"; LOG=LOGS/"training-panel-training.log"; PROGRESS=RUN/"training-progress.json"
 HTML=r"""<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>DroneGCS A10</title>
-<style>body{margin:0;background:#0b1220;color:#e8eef8;font:15px system-ui}main{max-width:1000px;margin:auto;padding:18px}.card{background:#131e30;border:1px solid #26364d;border-radius:12px;padding:14px;margin:12px 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px}button{padding:12px 18px;margin:4px;border:0;border-radius:8px;font-weight:650;background:#2868a8;color:white}button.stop{background:#a53b43}button:disabled{opacity:.45}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:420px;overflow:auto;background:#080e18;padding:12px;border-radius:8px}.muted{color:#9aabc2}.value{font-size:22px;font-weight:700}</style></head><body><main><h2>DroneGCS · A10 Training</h2><p class="muted">Управление обучением · обновление каждые 5 секунд</p>
-<section class="card"><button id="start" onclick="act('start')">Старт / продолжить</button><button class="stop" id="stop" onclick="act('stop')">Стоп</button><span id="msg" class="muted"></span><p class="muted">Стоп отправляет SIGINT и ждёт штатного завершения. Принудительное убийство процесса не выполняется.</p></section>
+<style>body{margin:0;background:#0b1220;color:#e8eef8;font:15px system-ui}main{max-width:1000px;margin:auto;padding:18px}.card{background:#131e30;border:1px solid #26364d;border-radius:12px;padding:14px;margin:12px 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px}button{padding:12px 18px;margin:4px;border:0;border-radius:8px;font-weight:650;background:#2868a8;color:white}button.stop{background:#a53b43}button:disabled{opacity:.45}pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:420px;overflow:auto;background:#080e18;padding:12px;border-radius:8px}.progress-head{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:10px}.progress-track{height:14px;background:#080e18;border:1px solid #30445e;border-radius:999px;overflow:hidden}.progress-fill{height:100%;width:0%;background:linear-gradient(90deg,#2386d1,#46c78b);transition:width .25s ease}.progress-foot{display:flex;justify-content:space-between;gap:12px;margin-top:8px}.muted{color:#9aabc2}.value{font-size:22px;font-weight:700}</style></head><body><main><h2>DroneGCS · A10 Training</h2><p class="muted">Управление обучением · обновление каждые 5 секунд</p>
+<section class="card"><div class="progress-head"><strong id="epochLabel">Эпоха —</strong><span id="epochDetail" class="muted">Ожидание данных обучения</span></div><div class="progress-track" role="progressbar" aria-label="Прогресс текущей эпохи" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="epochTrack"><div class="progress-fill" id="epochFill"></div></div><div class="progress-foot"><span id="epochBatch" class="muted">Batch — / —</span><strong id="epochPercent">0%</strong></div></section>\n<section class="card"><button id="start" onclick="act('start')">Старт / продолжить</button><button class="stop" id="stop" onclick="act('stop')">Стоп</button><span id="msg" class="muted"></span><p class="muted">Стоп отправляет SIGINT и ждёт штатного завершения. Принудительное убийство процесса не выполняется.</p></section>
 <div class="grid" id="cards"></div><section class="card"><h3>Состояние</h3><pre id="state">Загрузка…</pre></section><section class="card"><h3>Последний лог</h3><pre id="log"></pre></section></main>
 <script>
 async function act(a){if(!confirm(a==='start'?'Запустить/продолжить обучение с recovery checkpoint?':'Остановить обучение?'))return;let b=document.getElementById(a);b.disabled=true;try{let r=await fetch('/api/'+a,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});let d=await r.json();document.getElementById('msg').textContent=d.message||d.error||r.status;await refresh()}catch(e){document.getElementById('msg').textContent=String(e)}finally{b.disabled=false}}
@@ -31,8 +31,25 @@ def process():
  except OSError:return {"running":False,"pid":pid}
 def tail():
  try:
-  with LOG.open("rb") as f:f.seek(0,2);f.seek(max(0,f.tell()-90000));return f.read().decode("utf-8","replace")[-12000:]
+  with LOG.open("rb") as f:
+   f.seek(0,2);f.seek(max(0,f.tell()-90000));raw=f.read().decode("utf-8","replace")
+  raw=re.sub(r"\\x1b\\[[0-?]*[ -/]*[@-~]", "", raw)
+  lines=[]
+  for chunk in raw.split("\\n"):
+   # tqdm/terminal progress updates overwrite the current line with CR.
+   # Keep the final state of that line rather than replaying stale copies.
+   line=chunk.split("\\r")[-1].strip()
+   if line and (not lines or lines[-1]!=line):lines.append(line)
+  return "\\n".join(lines)[-12000:]
  except OSError:return ""
+def read_progress():
+ try:
+  data=json.loads(PROGRESS.read_text())
+  for key in ("epoch","total_epochs","batch","batches"):
+   data[key]=int(data[key])
+  data["percent"]=max(0.0,min(100.0,float(data["percent"])))
+  return data
+ except (OSError,ValueError,KeyError,TypeError):return {}
 def stats():
  g={"name":None,"util":None,"temp":None,"mem":None}
  try:
@@ -60,7 +77,7 @@ class H(BaseHTTPRequestHandler):
    b=HTML.encode();self.send_response(200);self.send_header("Content-Type","text/html; charset=utf-8");self.send_header("Content-Length",str(len(b)));self.end_headers();self.wfile.write(b);return
   if path!="/api/status":self.send_error(404);return
   g,s=stats();log=tail();m=re.findall(r"(?:Epoch\s+|epoch\s*[=:]\s*)(\d+)",log)
-  self.reply({"process":process(),"epoch":m[-1] if m else None,"gpu":g,"system":s,"log":log})
+  self.reply({"process":process(),"epoch":m[-1] if m else None,"progress":read_progress(),"gpu":g,"system":s,"log":log})
  def do_POST(self):
   if not self.auth():return
   # Same-origin check prevents cross-site browser requests using cached Basic credentials.
