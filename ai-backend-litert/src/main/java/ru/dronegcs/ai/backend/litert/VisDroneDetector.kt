@@ -612,8 +612,10 @@ class VisDroneDetector(
                     (hit.bottom / prepared.sourceHeight).coerceIn(0f,1f),
                 )
             }.getOrNull() ?: return@mapNotNull null
+            val lk = candidateQuarantine.flowQuality(box, prepared.sourceWidth, prepared.sourceHeight, gmcFlow)
             Detection(classId=sourceClassId,label=label,confidence=hit.confidence,box=box,trackId=hit.trackId,
-                canonicalClassId=hit.canonicalClassId,sourceClassHistory=hit.sourceClassHistory)
+                canonicalClassId=hit.canonicalClassId,sourceClassHistory=hit.sourceClassHistory,
+                lkSupport=lk.support,lkCoherence=lk.coherence)
         }
         lastConfirmedTrackDetections = detections
         val completedNs = SystemClock.elapsedRealtimeNanos()
