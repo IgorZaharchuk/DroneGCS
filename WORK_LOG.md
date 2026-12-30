@@ -5216,3 +5216,10 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Confirmed-track observation gaps within lifecycle grace now accelerate both tracking and detector schedules; the new unit test covers that case.
 - The latest validation marker is Android CI #1781; it includes the observation-gap test and LK-driven detector urgency. The workflow YAML is verified back to `workflow_dispatch` only.
 - #1777 passed full build for the earlier quarantine-only snapshot. #1779 is validating the adaptive cadence/overlay snapshot; #1781 is queued for the latest source. No physical-device verification has been performed.
+
+
+### CI failure and corrective cleanup
+- Android CI #1779 reached Kotlin compilation and failed because `CameraAiTestActivity` still instantiated the removed fixed-rate controller parameters.
+- Source audit showed those parameters belonged to two explicit `FIXED_T15_D10` / `FIXED_T20_D10` comparison passes, not to the new controller itself.
+- Removed both fixed cadence passes and all fixed-rate target fields from the Test Lab comparison. Retained a three-pass adaptive-only comparison for GMC workgroup/early-exit and Present on/off. The adaptive controller is now the only cadence mode in Test Lab.
+- #1781 predates this cleanup and is not expected to validate it; a new CI run is required. No physical-device verification.
