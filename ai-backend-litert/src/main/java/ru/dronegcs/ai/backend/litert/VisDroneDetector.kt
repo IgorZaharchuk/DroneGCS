@@ -7,6 +7,7 @@ import android.content.Context
 import org.json.JSONObject
 import ru.dronegcs.ai.core.Detection
 import ru.dronegcs.ai.core.CandidateQuarantine
+import ru.dronegcs.ai.core.ExistingLkFlowQuality
 import ru.dronegcs.ai.core.DelegatingPreparedAiFrame
 import ru.dronegcs.ai.core.PipelinedDetector
 import ru.dronegcs.ai.core.PreparedAiFrame
