@@ -1,3 +1,21 @@
+## Этап 2026-12-30 — ADPF GPU workload reporting (P1)
+
+### Реализовано в ветке `feature/adpf-gpu-workload-hints`
+- Новая ветка создана от `feature/gpu-queue-isolation-experiments`; `main` не затронут.
+- Добавлен `AdpfGpuWorkloadSession` в `:ai-backend-litert`. Используется публичный Android API `PerformanceHintManager` и API 35 `WorkDuration` / `reportActualWorkDuration(WorkDuration)`.
+- Целевой бюджет ADPF: **13,333,333 ns** (60 Hz с 20% резервом относительно 16,67 ms frame budget). Это performance target, а не установка фиксированной частоты.
+- Сессия включает долгоживущие GMC Vulkan, YOLO Vulkan и Rust postprocess worker TID; inference worker добавляется через `Session.setThreads()` при первом prepared inference.
+- GPU duration берётся только из реальных Vulkan timestamp-полей `gmcGpuIntervalMs` и `yoloGpuIntervalMs`. CPU duration передаётся как 0 (не измерялась), а не выдумывается из wall time. Полный цикл измеряется от `preprocessStartedNs` до завершения результата.
+- Если ADPF session или валидные GPU timestamps недоступны, записывается явный статус; root/sysfs фиксация частоты, dummy workload и fallback-маршруты не добавляются.
+- Test Lab передаёт application context в VisDrone backend. ADPF статус и отчёт на каждый CV frame попадают в `cv_frame_result` diagnostics.
+- В публичном Android Java API нет `MODE_GPU_LOAD_UP`; реализация не использует несуществующий метод.
+
+### Статус проверки
+- Implemented: commits `079277a`, `2888b00`, `2f5b804`, `500dca4` в `feature/adpf-gpu-workload-hints`.
+- CI passed: **не проверено**; сборка Android ещё не запускалась.
+- Physical-device verified: **не проверено**. Нужен Fold 7 прогон с ADPF status, GPU clock, GMC/YOLO GPU intervals, pipeline wall/frame age, температурой и током.
+- Ограничение: WorkDuration GPU reporting зависит от реализации ADPF/HAL прошивки; наличие Android API само по себе не доказывает, что Samsung HAL изменит GPU DVFS. Проверять только по фактической частоте и длительности GPU.
+
 # DroneGCS — журнал работ
 
 > Единая точка фиксации состояния проекта: что сделано, что проверено, что осталось и откуда продолжать. Обновлять этот файл после каждого существенного этапа, коммита, результата CI и проверки на устройстве.
