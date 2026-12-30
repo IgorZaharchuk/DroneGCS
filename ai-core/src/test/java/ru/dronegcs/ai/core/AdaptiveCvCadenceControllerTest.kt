@@ -49,8 +49,10 @@ class AdaptiveCvCadenceControllerTest {
     fun confirmedTrackWithPoorLkQualityAdvancesOnEverySourceFrame() {
         val cadence = AdaptiveCvCadenceController()
         val ids = mapOf(2 to setOf(11L))
+        assertTrue(cadence.shouldRunDetector(1_000_000_000L))
         cadence.onTrackingResult(1_000_000_000L, ids, listOf(track(lkSupport = 0, lkCoherence = 0f)))
         assertTrue(cadence.shouldSubmitFrame(1_000_000_000L))
+        assertTrue(cadence.shouldRunDetector(1_050_000_000L))
         assertTrue(cadence.shouldSubmitFrame(1_033_333_333L))
         assertTrue(cadence.shouldSubmitFrame(1_066_666_666L))
         assertTrue(cadence.diagnosticsSnapshot(1_066_666_666L).contains("tracker_target_hz=source_rate"))
