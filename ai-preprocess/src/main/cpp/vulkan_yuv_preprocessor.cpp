@@ -1261,8 +1261,8 @@ bool init(Runtime* r) {
             }
             if(!hasSurfacePresentGraphics) continue;
         }
-        // Family 0 queue 0 is exclusively owned by GMC. YOLO preprocessing
-        // must use a separate compute-only family; qf0/queue1 is presentation-only.
+        // qf0/queue0 is YOLO and qf0/queue1 is Present. GMC must use a
+        // separate compute-only family; the queue roles are intentionally fixed.
         if(qc==0 || q[0].queueCount<2 ||
            (q[0].queueFlags&VK_QUEUE_COMPUTE_BIT)==0 ||
            (q[0].queueFlags&VK_QUEUE_GRAPHICS_BIT)==0) continue;
@@ -1380,7 +1380,7 @@ bool init(Runtime* r) {
     if(vr!=VK_SUCCESS) {
         r->gmcGlobalPriority="FAILED";
         r->error=vr==VK_ERROR_NOT_PERMITTED_EXT
-            ? "Vulkan driver rejected elevated and default qf0 global priority"
+            ? "Vulkan driver rejected elevated and default GMC-family global priority"
             : vkError("vkCreateDevice(global priority "+gmcGlobalPriorityLabel+")",vr);
         return false;
     }
@@ -1405,7 +1405,7 @@ bool init(Runtime* r) {
     if(familyProperties[r->isolatedPreprocessQueueFamily].queueCount>=2 &&
        (familyProperties[r->isolatedPreprocessQueueFamily].queueFlags&VK_QUEUE_GRAPHICS_BIT))
         addPresentationCandidate(r->isolatedPreprocessQueueFamily,1u);
-    // No queue 0/1 fallback: GMC and YOLO queues must never become presentation queues.
+    // No queue fallback: Present is fixed to qf0/queue1 and cannot alias GMC or YOLO.
     r->presentationQueue=VK_NULL_HANDLE;
     r->presentationQueueFamily=UINT32_MAX;
     r->presentationQueueIndex=UINT32_MAX;
@@ -4159,9 +4159,8 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
     std::ostringstream trace;
     trace.setf(std::ios::fixed); trace.precision(3);
     trace << r->lastGmcGpuTimings
-          // GMC uses qf0/queue0; prepared YOLO uses a separate compute-only family; presentation is separate.
-          << ";computeQueueCount=2"
-          << ";computeQueueFamily=" << r->queueFamily
+          // GMC uses the dedicated compute-only family; YOLO uses qf0/queue0; Present uses qf0/queue1.
+          << ";gmcQueueFamily=" << r->queueFamily
           << ";gmcFamilyAvailableQueueCount=" << r->queueFamilyAvailableCount
           << ";gmcQueueIndex=0;yoloQueueIndex=0"
           << ";presentationQueueFamily=" << r->presentationQueueFamily
