@@ -401,6 +401,8 @@ class TestLabActivity : Activity() {
             appendLine("thermal=${thermalName(currentThermalStatus())}")
             appendLine("gpuSchedulingProbe:")
             appendLine(prefs.getString("last_gpu_scheduling_probe", "not-run").orEmpty())
+            appendLine("gpuLoadTest:")
+            appendLine(prefs.getString("last_gpu_load_test", "not-run").orEmpty())
             appendLine("deviceTelemetry:")
             appendLine(deviceTelemetry.render(rootTelemetrySnapshot))
             appendLine("timestamp=${Date()}")
