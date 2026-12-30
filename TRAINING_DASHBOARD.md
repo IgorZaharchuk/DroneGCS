@@ -6,9 +6,9 @@ cd /home/ubuntu/DroneGCS
 git pull --ff-only origin feature/colab-training-auto-recovery
 bash install_training_dashboard.sh
 ```
-The installer asks for the server public IP, creates a self-signed TLS certificate with that IP in subjectAltName, generates a random dashboard password, and starts HTTPS on TCP 8765. Credentials and private key stay under `~/.config/dronegcs-training-dashboard` with restricted permissions. Login: `trainer`.
+The installer asks for the server public IP, creates a self-signed TLS certificate with that IP in subjectAltName, generates a random dashboard password, and starts HTTPS on TCP 8443. Credentials and private key stay under `~/.config/dronegcs-training-dashboard` with restricted permissions. Login: `trainer`.
 
-Open `https://PUBLIC_IP:8765`. The browser will warn because the certificate is self-signed. Verify its fingerprint out-of-band before trusting it. The installer does not alter UFW or provider firewall rules; allow TCP 8765 only from a trusted source IP if possible.
+Open `https://PUBLIC_IP:8443`. The browser will warn because the certificate is self-signed. Verify its fingerprint out-of-band before trusting it. The installer does not alter UFW or provider firewall rules; allow TCP 8443 only from a trusted source IP if possible.
 
 Controls:
 - **Start / continue** launches the fixed A10 launcher in `DRONEGCS_MODE=resume`, only if the matching launcher is not already running. Installation itself never starts training.
@@ -26,7 +26,7 @@ The dashboard displays the current epoch's batch progress at the top. The launch
 
 The log viewer normalizes terminal carriage-return progress updates and ANSI escapes, then suppresses adjacent duplicate lines. This keeps the latest state of a rewritten progress line instead of displaying stale copies.
 
-After pulling this change on A10, restart the dashboard process so the updated page and API are loaded:
+The installer now uses TCP 8443 by default (override only with `DRONEGCS_DASHBOARD_PORT`). It attempts to stop a running legacy `scripts/training_panel_server.py` process before starting the new dashboard. The legacy implementation is retired; only `scripts/training_dashboard.py` serves the UI and API.\n\nAfter pulling this change on A10, restart the dashboard process so the updated page and API are loaded:
 
 ```bash
 cd /home/ubuntu/DroneGCS
