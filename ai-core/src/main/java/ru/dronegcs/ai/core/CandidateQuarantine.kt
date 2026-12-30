@@ -5,25 +5,23 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Time-based debounce for newly detected objects.
+ * Observation-count quarantine for newly detected objects.
  *
- * This gate uses only repeated detector observations, class family and box
- * overlap. GMC/LK data is deliberately not accepted here: LK is reserved for
- * cadence control of already-confirmed tracks.
+ * A candidate is admitted only after the configured number of matching YOLO
+ * observations with compatible class family and box overlap. Elapsed time and
+ * GMC/LK data do not contribute to confirmation; LK is reserved for cadence
+ * control of already-confirmed tracks.
  *
  * Pending candidates are never returned to the tracker or overlay.
  */
 class CandidateQuarantine(
     private val capacity: Int = 128,
-    private val minimumIndependentObservations: Int = 2,
-    private val minimumStableDurationNs: Long = 120_000_000L,
+    private val minimumIndependentObservations: Int = 3,
     private val minimumConfidence: Float = 0.20f,
 ) {
     private data class Candidate(
         var detection: Detection,
-        val firstSeenNs: Long,
         var observations: Int,
-        var lastSeenNs: Long,
     )
 
     private val pending = ArrayList<Candidate>()
@@ -35,7 +33,6 @@ class CandidateQuarantine(
     init {
         require(capacity > 0)
         require(minimumIndependentObservations >= 2)
-        require(minimumStableDurationNs >= 0L)
         require(minimumConfidence in 0f..1f)
     }
 
@@ -93,22 +90,16 @@ class CandidateQuarantine(
                 }
                 pending += Candidate(
                     detection = detection,
-                    firstSeenNs = timestampNs,
                     observations = 1,
-                    lastSeenNs = timestampNs,
                 )
                 continue
             }
 
             matched += match
             match.observations++
-            match.lastSeenNs = timestampNs
             match.detection = detection
 
-            val stableDurationNs = timestampNs - match.firstSeenNs
-            if (match.observations >= minimumIndependentObservations &&
-                stableDurationNs >= minimumStableDurationNs
-            ) {
+            if (match.observations >= minimumIndependentObservations) {
                 admitted += detection
                 pending.remove(match)
                 confirmedCount++
@@ -149,8 +140,8 @@ class CandidateQuarantine(
     fun diagnostics(): String =
         "candidate_quarantine_pending=${pending.size};candidate_quarantine_confirmed=$confirmedCount;" +
             "candidate_quarantine_rejected=$rejectedCount;candidate_quarantine_overflow=$overflowCount;" +
-            "candidate_debounce_min_presence_ms=${minimumStableDurationNs / 1_000_000.0};" +
-            "candidate_debounce_gap_reset=DISABLED"
+            "candidate_quarantine_required_observations=$minimumIndependentObservations;" +
+            "candidate_quarantine_confirmation=YOLO_OBSERVATION_COUNT"
 }
 
 /**
