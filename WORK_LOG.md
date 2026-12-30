@@ -4898,3 +4898,12 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Source commit: a0ad37f4316741d4da3b9799d7a74649b416b5ec в feature/colab-training-auto-recovery.
 - Статус: implemented in GitHub. Pull на A10, Python compile, restart только dronegcs-training-dashboard.service и authenticated browser/UI verification — pending. CI не запускался.
 - Обучение PID 10909 не останавливалось и не перезапускалось. Пароль панели не менялся. main не изменялся.
+
+
+## 2026-12-30 — Новые строки лога A10 dashboard сверху
+
+- API tail сохраняет последние до 500 строк / 30 KB, но теперь возвращает их в обратном хронологическом порядке: самые свежие события отображаются первыми (сверху).
+- Автопрокрутка обновлена под новый порядок: если пользователь находится у верхней границы, после polling остаётся сверху; при чтении более старых строк позиция прокрутки сохраняется.
+- Source commit: b782aaa44a9f1ecb03d250b20b8a5ede84d08970 в `feature/colab-training-auto-recovery`.
+- Статус: implemented in GitHub. Pull на A10, Python compile, restart только `dronegcs-training-dashboard.service` и browser/UI verification — pending. CI не запускался.
+- Training PID 10909 не останавливался и не перезапускался. `main` не изменялся.
