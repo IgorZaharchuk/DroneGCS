@@ -17,7 +17,6 @@ class CandidateQuarantine(
     private val capacity: Int = 128,
     private val minimumIndependentObservations: Int = 2,
     private val minimumStableDurationNs: Long = 120_000_000L,
-    private val maximumObservationGapNs: Long = 500_000_000L,
     private val minimumConfidence: Float = 0.20f,
 ) {
     private data class Candidate(
@@ -37,7 +36,6 @@ class CandidateQuarantine(
         require(capacity > 0)
         require(minimumIndependentObservations >= 2)
         require(minimumStableDurationNs >= 0L)
-        require(maximumObservationGapNs >= minimumStableDurationNs)
         require(minimumConfidence in 0f..1f)
     }
 
@@ -51,8 +49,6 @@ class CandidateQuarantine(
         require(timestampNs >= 0L)
         if (lastTimestampNs != Long.MIN_VALUE && timestampNs <= lastTimestampNs) reset()
         lastTimestampNs = timestampNs
-        expire(timestampNs)
-
         if (!detectorExecuted) return emptyList()
 
         val valid = detections.asSequence()
@@ -119,20 +115,9 @@ class CandidateQuarantine(
             }
         }
 
-        expire(timestampNs)
         return admitted
     }
 
-    private fun expire(timestampNs: Long) {
-        val iterator = pending.iterator()
-        while (iterator.hasNext()) {
-            val candidate = iterator.next()
-            if (timestampNs - candidate.lastSeenNs > maximumObservationGapNs) {
-                iterator.remove()
-                rejectedCount++
-            }
-        }
-    }
 
     private fun evidence(detection: Detection): Float =
         detection.confidence *
@@ -165,7 +150,7 @@ class CandidateQuarantine(
         "candidate_quarantine_pending=${pending.size};candidate_quarantine_confirmed=$confirmedCount;" +
             "candidate_quarantine_rejected=$rejectedCount;candidate_quarantine_overflow=$overflowCount;" +
             "candidate_debounce_min_presence_ms=${minimumStableDurationNs / 1_000_000.0};" +
-            "candidate_debounce_max_gap_ms=${maximumObservationGapNs / 1_000_000.0}"
+            "candidate_debounce_gap_reset=DISABLED"
 }
 
 /**
