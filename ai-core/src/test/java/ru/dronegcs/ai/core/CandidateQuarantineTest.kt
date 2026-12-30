@@ -90,6 +90,17 @@ class CandidateQuarantineTest {
     }
 
     @Test
+    fun resetDiscardsPendingCandidatesBetweenScenarios() {
+        val gate = CandidateQuarantine()
+        gate.update(1_000_000_000L, 640, 480, true, listOf(detection()), FloatArray(0))
+        gate.reset()
+        assertTrue(gate.diagnostics().contains("candidate_quarantine_pending=0"))
+        assertTrue(gate.update(
+            1_100_000_000L, 640, 480, true, listOf(detection()), coherentFlow(),
+        ).isEmpty())
+    }
+
+    @Test
     fun candidateOverflowRemainsBoundedAndRanksByEvidenceNotInputOrder() {
         val gate = CandidateQuarantine(capacity = 2)
         val weak = detection(0.25f).copy(box = NormalizedBox(0.01f, 0.01f, 0.03f, 0.03f))
