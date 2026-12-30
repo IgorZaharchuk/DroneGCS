@@ -1190,25 +1190,24 @@ bool init(Runtime* r) {
         r->error="Vulkan queue-family contract failed: family 0 did not create two distinct compute queue handles";
         return false;
     }
-    // Prefer a third queue from family 0 for presentation. If it is unavailable,
-    // prefer another graphics/present family; only then may presentation share
-    // queue 0. GMC and YOLO never share a queue under any circumstance.
+    // Presentation must use a queue distinct from both compute queues.
+    // Surface support is a property of the queue family and applies to its queue indices.
     r->presentationQueueCandidates.clear();
     auto addPresentationCandidate=[&](uint32_t family,uint32_t index) {
         VkQueue candidateQueue=VK_NULL_HANDLE;
         vkGetDeviceQueue(r->device,family,index,&candidateQueue);
-        if(candidateQueue) r->presentationQueueCandidates.push_back({family,index,candidateQueue});
+        if(candidateQueue && candidateQueue!=r->queue && candidateQueue!=r->preprocessQueue)
+            r->presentationQueueCandidates.push_back({family,index,candidateQueue});
     };
     if(r->queueCount>=3 &&
        (familyProperties[r->queueFamily].queueFlags&VK_QUEUE_GRAPHICS_BIT))
         addPresentationCandidate(r->queueFamily,2u);
     for(size_t i=1;i<requestedFamilies.size();i++)
         addPresentationCandidate(requestedFamilies[i],0u);
-    if(familyProperties[r->queueFamily].queueFlags&VK_QUEUE_GRAPHICS_BIT)
-        addPresentationCandidate(r->queueFamily,0u);
-    r->presentationQueue=r->queue;
-    r->presentationQueueFamily=r->queueFamily;
-    r->presentationQueueIndex=0;
+    // No queue 0/1 fallback: GMC and YOLO queues must never become presentation queues.
+    r->presentationQueue=VK_NULL_HANDLE;
+    r->presentationQueueFamily=UINT32_MAX;
+    r->presentationQueueIndex=UINT32_MAX;
     VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pi.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT; pi.queueFamilyIndex=r->queueFamily;
     vr=vkCreateCommandPool(r->device,&pi,nullptr,&r->commandPool);
@@ -3893,10 +3892,13 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
     std::ostringstream trace;
     trace.setf(std::ios::fixed); trace.precision(3);
     trace << r->lastGmcGpuTimings
+          // Two compute queues: GMC (0) and YOLO preprocessing (1); presentation is separate.
           << ";computeQueueCount=2"
           << ";computeQueueFamily=" << r->queueFamily
           << ";family0AvailableQueueCount=" << r->queueFamilyAvailableCount
           << ";gmcQueueIndex=0;yoloQueueIndex=1"
+          << ";presentationQueueFamily=" << r->presentationQueueFamily
+          << ";presentationQueueIndex=" << r->presentationQueueIndex
           << ";gmcYoloSeparateVkQueues=yes"
           << ";gmcGpuIntervalMs=" << gmcMs
           << ";yoloGpuIntervalMs=" << yoloMs
@@ -4316,7 +4318,9 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
     submit.pWaitDstStageMask=&waitStage; submit.commandBufferCount=1;
     submit.pCommandBuffers=&frame.command; submit.signalSemaphoreCount=1;
     submit.pSignalSemaphores=&frame.renderFinished;
-    VkQueue presentQueue=r->presentationQueue?r->presentationQueue:r->queue;
+    VkQueue presentQueue=r->presentationQueue;
+    if(!presentQueue || presentQueue==r->queue || presentQueue==r->preprocessQueue)
+        return "FAIL | Dedicated Vulkan presentation queue is unavailable";
     vr=vkResetFences(r->device,1,&r->presentationFence);
     if(vr!=VK_SUCCESS) {
         const std::string report="FAIL | "+vkError("vkResetFences(video)",vr);
@@ -4518,7 +4522,9 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePresentClearFrame(JNI
     submit.pCommandBuffers=&frame.command;
     submit.signalSemaphoreCount=1;
     submit.pSignalSemaphores=&frame.renderFinished;
-    VkQueue presentQueue=r->presentationQueue?r->presentationQueue:r->queue;
+    VkQueue presentQueue=r->presentationQueue;
+    if(!presentQueue || presentQueue==r->queue || presentQueue==r->preprocessQueue)
+        return env->NewStringUTF("FAIL | Dedicated Vulkan presentation queue is unavailable");
     vr=vkResetFences(r->device,1,&r->presentationFence);
     if(vr!=VK_SUCCESS) {
         const std::string report="FAIL | "+vkError("vkResetFences(presentation)",vr);
