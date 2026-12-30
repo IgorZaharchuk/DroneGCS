@@ -193,6 +193,7 @@ class VisDroneDetector(
         override val sourceRotationDegrees: Int,
         override val preprocessStartedNs: Long,
         override val preprocessCompletedNs: Long,
+        val preprocessStartedUptimeNs: Long,
         val crop: SourcePixelCrop,
         val gmcFlowRows: FloatArray,
         val gmcValidCount: Int,
@@ -226,6 +227,7 @@ class VisDroneDetector(
     override fun preprocess(frame: VideoFrame, runNeuralInference: Boolean): PreparedAiFrame {
         check(initialized && !closed) { "VisDrone detector is not initialized" }
         val preprocessStartedNs = SystemClock.elapsedRealtimeNanos()
+        val preprocessStartedUptimeNs = SystemClock.uptimeNanos()
         val crop = SourcePixelCrop.bottomCenteredSquare(
             sourceWidth = frame.width,
             sourceHeight = frame.height,
@@ -268,6 +270,7 @@ class VisDroneDetector(
                 sourceRotationDegrees = frame.rotationDegrees,
                 preprocessStartedNs = preprocessStartedNs,
                 preprocessCompletedNs = SystemClock.elapsedRealtimeNanos(),
+                preprocessStartedUptimeNs = preprocessStartedUptimeNs,
                 crop = crop,
                 gmcFlowRows = gmcFlow,
                 gmcValidCount = 0,
@@ -299,6 +302,7 @@ class VisDroneDetector(
             sourceRotationDegrees = frame.rotationDegrees,
             preprocessStartedNs = preprocessStartedNs,
             preprocessCompletedNs = preprocessCompletedNs,
+            preprocessStartedUptimeNs = preprocessStartedUptimeNs,
             crop = crop,
             gmcFlowRows = gmcFlow,
             gmcValidCount = parallel.gmc.validCount,
@@ -628,8 +632,16 @@ class VisDroneDetector(
         }
         lastConfirmedTrackDetections = detections
         val completedNs = SystemClock.elapsedRealtimeNanos()
-        val adpfWorkerCpuNs = prepared.gmcCpuNs + prepared.yoloCpuNs + trackedTask.cpuNs
-        val adpfReport = adpf.reportFrame(prepared.preprocessStartedNs, completedNs, prepared.gmcTiming, adpfWorkerCpuNs)
+        val completedUptimeNs = SystemClock.uptimeNanos()
+        val gpuTimingForFrame = VulkanYuvPreprocessor.gpuWorkDurationForFrame(
+            prepared.frameSequenceNumber,
+            requireYolo = prepared.slotToken != null,
+        )
+        val adpfReport = adpf.reportFrame(
+            prepared.preprocessStartedUptimeNs,
+            completedUptimeNs,
+            gpuTimingForFrame,
+        )
         val resultMappingWallMs = (completedNs-resultMappingStartedNs)/1_000_000.0
         val preprocessWallMs = (prepared.preprocessCompletedNs-prepared.preprocessStartedNs)/1_000_000.0
         val pipelineWallMs = (completedNs-prepared.preprocessStartedNs)/1_000_000.0
