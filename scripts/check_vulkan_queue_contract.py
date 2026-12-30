@@ -41,6 +41,7 @@ required = {
     "queue lock and fence timings are reported": "yoloFenceWaitMs",
     "GMC and YOLO queue handles are distinct": "r->queue==r->isolatedPreprocessQueue",
     "presentation owns qf0 queue 1": "addPresentationCandidate(r->queueFamily,1u)",
+    "presentation support is verified on qf0 only": "i==0 && vkGetPhysicalDeviceSurfaceSupportKHR",
     "available queue count is diagnosed": "family0AvailableQueueCount",
     "swapchain uses identity preTransform": "ci.preTransform=VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;",
     "shader rotation uses source rotation only": "const int composedDisplayRotationDegrees=rotationDegrees;",
