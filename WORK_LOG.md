@@ -5306,3 +5306,27 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - CI: not yet run for this change.
 - Physical-device verification: not performed.
 - `main` untouched; no merge or PR created.
+
+
+## 2026-12-30 — Candidate quarantine: switch from elapsed time to detection count
+
+### Implemented
+- Removed the 120 ms minimum-presence requirement and all candidate first-seen/last-seen debounce timing state.
+- New candidates now require **three matching YOLO observations** by default. Matching still requires the same canonical class family and IoU >= 0.10; one candidate can be matched at most once per detector execution.
+- A long gap between YOLO executions does not erase prior matching observations. Time is still used only to detect non-monotonic source timestamps / a new source epoch, not to confirm a candidate.
+- First and second observations remain hidden and are not passed to Rust Tracker or overlay. The third matching observation is admitted.
+- Existing confirmed-track detections continue to bypass new-object quarantine. LK remains excluded from candidate admission and is reserved for confirmed-track cadence.
+- Diagnostics now report `candidate_quarantine_required_observations=3` and `candidate_quarantine_confirmation=YOLO_OBSERVATION_COUNT`.
+
+### Tests updated
+- Three matching detections are required regardless of elapsed time.
+- Stationary candidates confirm without LK evidence.
+- A single transient detection remains hidden.
+- A long detector gap preserves the prior observation but does not reduce the three-observation requirement.
+- Skipped detector frames do not count as observations.
+
+### Verification
+- Implemented: commits `2cdb2bb5` (logic) and `86382f4d` (tests) on `feature/adaptive-tracking-lk-quarantine`.
+- CI: not yet run for this change.
+- Physical-device verification: not performed.
+- `main` untouched; no merge or PR created.
