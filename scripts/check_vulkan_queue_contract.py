@@ -60,11 +60,14 @@ test_lab_required = {
     "active CV plus Present phase requires operator confirmation": "operatorConfirmed=true",
     "active CV plus Present phase is sampled for thirty seconds": "collectGpuLoadSamples(\"CV_PRESENT\", 30)",
     "GPU samples are read-only": "NOT_PERFORMED_READ_ONLY",
-    "KGSL clock statistics are sampled": "gpu_clock_stats",
     "Vulkan and KGSL outputs are combined": "KGSL_DRIVER_AUDIT |",
 }
 root_core = Path("testlab/src/main/java/ru/dronegcs/testlab/RootCoreTelemetry.kt").read_text(encoding="utf-8")
 root_probe = Path("testlab/src/main/java/ru/dronegcs/testlab/RootTelemetryProbe.java").read_text(encoding="utf-8")
+missing.extend(label for label, token in {
+    "KGSL clock statistics are sampled": "gpu_clock_stats",
+    "GPU busy is sampled": "gpu_busy_percentage",
+}.items() if token not in root_probe)
 missing.extend(
     label for label, token in {
         "RootCore audit invokes the read-only audit method": 'activeProbe.invoke("audit"',
