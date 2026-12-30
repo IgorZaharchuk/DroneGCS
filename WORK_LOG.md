@@ -4869,3 +4869,12 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Server verified: systemd enabled/active, listener и HTTPS 401 подтверждены пользователем на A10.
 - Browser/UI authenticated verification и reboot persistence test: не выполнялись. CI: не запускался. Physical-device verification: не относится к этому dashboard этапу.
 - Изменения документируются в `feature/colab-training-auto-recovery`; `main` не изменялся.
+
+
+## 2026-12-30 — Исправлено поле Epoch в A10 dashboard
+
+- Исправлена плитка `Epoch`: теперь приоритетно используется `progress.epoch`, а верхнеуровневое `epoch` остаётся резервным источником.
+- Причина: API публикует эпоху из progress sidecar в `progress.epoch`, но плитка читала только верхнеуровневое `epoch`, которое может быть пустым, когда лог не содержит отдельного совпадения regex.
+- Source commit: 44bd8a64f085b5421b882869a4146dde6b15c327 в `feature/colab-training-auto-recovery`.
+- Требуются pull на A10, Python compile, restart только dashboard systemd service и authenticated API/browser verification. CI не запускался.
+- Training PID 10909 не останавливать и не перезапускать. `main` не изменялся.
