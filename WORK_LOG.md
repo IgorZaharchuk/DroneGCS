@@ -4978,3 +4978,15 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Цель — сопоставить idle и CV+Present и получить clock-stat deltas из сырых первых/последних samples. Это диагностический сбор, не автоматический A/B Present OFF/ON и не тест global priority.
 - Источник: commits 70bfd5ad1f211c9a9368d3e7feb3e5a2e098692e, dce66b5dcf36a7f16b7d9165b1ec1c0907ef1079, 7d918ab26ae2cf0aff4c19eaa3863ff14dadc718, cab95d3922d22a10a30169f3bbfdd09edda5fde0 в feature/present-gpu-partition-probe.
 - Статус: source changes committed; Android CI run 52745586446 (head 9aaa903340e9a42f774c76290b5e7edb36b32ed6) запущен, на последней проверке выполнялся checkout. Kotlin/Java compile, native build, unit tests, APK и Fold 7 runtime пока не подтверждены. Временный push trigger восстановлен в manual-only commit 49fc9ad22f024e53d1579b564cdb0d7ac4818ce2. main не изменялся. Обучение A10 не затрагивалось.
+
+
+## 2026-12-30 — Конкретная GPU experiment matrix
+
+- Добавлена отдельная кнопка Test Lab «GPU experiment matrix · 5 stages».
+- A: Present ON, штатная конфигурация; B: Present ON с 30 fps; C: Present ON с уменьшенным примерно вдвое разрешением; D: Present OFF как контроль полного отключения presentation branch; A2: повтор исходной конфигурации для оценки thermal/DVFS drift.
+- Каждый этап требует подтверждения оператора и собирает 20 секунд KGSL samples с интервалом 1 с. Оператор может пропустить этап, если соответствующая настройка недоступна. Источник/сцена и адаптивный GMC должны оставаться неизменными.
+- Отчёт содержит raw KGSL samples, хвост Test Lab app log, thermal status, факт пропуска и идентификатор изменяемого параметра; включён в основной Test Lab report и AppFileLogger.
+- KGSL probe дополнен чтением обоих интерфейсов busy (`gpu_busy_percentage` и `gpubusy`) и `gpu_clock_stats`. Все операции read-only.
+- Global priority HIGH, queue family 1 и forced DVFS выделены как отложенные эксперименты: первый требует отдельного Vulkan queue-create/query instrumentation; второй — корректной проверки ownership/synchronization; третий не автоматизируется и не выполняет sysfs writes.
+- Изменения: 7440e930ce2748f5aca40c8d192e94c67fb5b90d, 71fdc9bdce4e1d8a5b8580e483cb1bdf1fb1e571, 7e9c300436aca90c68eccf3a6664d3d39c8f5baf, 0e643ad628a542ddcc6dc023da331f6ba13e696e.
+- CI предыдущего набора завершился fail на статическом checker из-за проверки `gpu_clock_stats` в неверном файле; checker исправлен. Новая сборка и runtime на Fold 7 ожидают проверки. `main` и A10 training не затрагивались.
