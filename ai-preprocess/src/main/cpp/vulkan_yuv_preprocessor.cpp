@@ -167,6 +167,9 @@ struct Runtime {
     VkCommandPool presentationCommandPool=VK_NULL_HANDLE;
     VkSemaphore presentationImageAvailable=VK_NULL_HANDLE;
     VkFence presentationFence=VK_NULL_HANDLE;
+    VkQueryPool presentationTimestampPool=VK_NULL_HANDLE;
+    bool presentationTimestampPending=false;
+    double lastPresentationGpuIntervalMs=-1.0;
     std::vector<PresentationImageResources> presentationFrames;
     uint32_t queueFamily=0;
     uint32_t queueCount=2;
@@ -552,6 +555,12 @@ void destroyPresentationFrameResources(Runtime* r) {
         vkDestroyFence(r->device,r->presentationFence,nullptr);
         r->presentationFence=VK_NULL_HANDLE;
     }
+    if(r->presentationTimestampPool) {
+        vkDestroyQueryPool(r->device,r->presentationTimestampPool,nullptr);
+        r->presentationTimestampPool=VK_NULL_HANDLE;
+    }
+    r->presentationTimestampPending=false;
+    r->lastPresentationGpuIntervalMs=-1.0;
     if(r->presentationRenderPass) {
         vkDestroyRenderPass(r->device,r->presentationRenderPass,nullptr);
         r->presentationRenderPass=VK_NULL_HANDLE;
@@ -705,6 +714,15 @@ bool createPresentationFrameResources(Runtime* r) {
     vr=vkCreateFence(r->device,&fenceInfo,nullptr,&r->presentationFence);
     if(vr!=VK_SUCCESS) {
         r->error=vkError("vkCreateFence(presentation)",vr);
+        destroyPresentationFrameResources(r);
+        return false;
+    }
+    VkQueryPoolCreateInfo presentQueryInfo{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+    presentQueryInfo.queryType=VK_QUERY_TYPE_TIMESTAMP;
+    presentQueryInfo.queryCount=2;
+    vr=vkCreateQueryPool(r->device,&presentQueryInfo,nullptr,&r->presentationTimestampPool);
+    if(vr!=VK_SUCCESS) {
+        r->error=vkError("vkCreateQueryPool(presentation timestamps)",vr);
         destroyPresentationFrameResources(r);
         return false;
     }
@@ -3856,6 +3874,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
     std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
     uint64_t gmcStart=0,gmcEnd=0,yoloStart=0,yoloEnd=0;
     bool gmcTimestampsValid=false,yoloTimestampsValid=false;
+    double presentGpuMs=-1.0;
     std::vector<GpuIntervalRecord> intervalHistory;
     uint32_t yoloTimestampValidBits=0,lastYoloQueueFamily=UINT32_MAX;
     {
@@ -3864,6 +3883,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
         yoloStart=r->lastYoloGpuStartTick; yoloEnd=r->lastYoloGpuEndTick;
         gmcTimestampsValid=r->lastGmcGpuTimestampsValid;
         yoloTimestampsValid=r->lastYoloGpuTimestampsValid;
+        presentGpuMs=r->lastPresentationGpuIntervalMs;
         yoloTimestampValidBits=r->lastYoloTimestampValidBits;
         lastYoloQueueFamily=r->lastYoloQueueFamily;
         r->lastGmcGpuStartTick=0; r->lastGmcGpuEndTick=0;
@@ -3992,6 +4012,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
           << ";queueFamilyIsolation=ACTIVE_GMC_QF0_YOLO_DEDICATED_COMPUTE_FAMILY"
           << ";gmcGpuIntervalMs=" << gmcMs
           << ";yoloGpuIntervalMs=" << yoloMs
+          << ";presentGpuIntervalMs=" << (presentGpuMs>=0.0?std::to_string(presentGpuMs):"unavailable")
           << ";gmcGpuHistoryEvents=" << gmcEvents.size()
           << ";yoloGpuHistoryEvents=" << yoloEvents.size()
           << ";gmcYoloGpuComparedPairs=" << comparedPairs
@@ -4341,6 +4362,21 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
         const std::string report="FAIL | "+vkError("vkWaitForFences(video)",vr);
         invalidatePresentationSwapchain(r); return report;
     }
+    if(r->presentationTimestampPending && r->presentationTimestampPool && r->gmcTimestampValidBits>0) {
+        uint64_t presentTicks[2]{};
+        const VkResult queryResult=vkGetQueryPoolResults(r->device,r->presentationTimestampPool,0,2,
+            sizeof(presentTicks),presentTicks,sizeof(uint64_t),VK_QUERY_RESULT_64_BIT);
+        if(queryResult==VK_SUCCESS) {
+            uint64_t delta=presentTicks[1]-presentTicks[0];
+            if(r->gmcTimestampValidBits<64) delta&=((uint64_t(1)<<r->gmcTimestampValidBits)-1u);
+            VkPhysicalDeviceProperties presentProperties{};
+            vkGetPhysicalDeviceProperties(r->physical,&presentProperties);
+            r->lastPresentationGpuIntervalMs=double(delta)*presentProperties.limits.timestampPeriod/1.0e6;
+        } else {
+            r->lastPresentationGpuIntervalMs=-1.0;
+        }
+        r->presentationTimestampPending=false;
+    }
     const VkBuffer previousBuffer=r->presentationSource.handle;
     if(!ensureBuffer(r,&r->presentationSource,static_cast<VkDeviceSize>(totalBytes),0))
         return "FAIL | "+r->error;
@@ -4404,6 +4440,10 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
         const std::string report="FAIL | "+vkError("begin video command buffer",vr);
         invalidatePresentationSwapchain(r); return report;
     }
+    if(r->presentationTimestampPool) {
+        vkCmdResetQueryPool(frame.command,r->presentationTimestampPool,0,2);
+        vkCmdWriteTimestamp(frame.command,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,r->presentationTimestampPool,0);
+    }
     VkBufferMemoryBarrier sourceReady{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
     sourceReady.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT;
     sourceReady.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
@@ -4464,6 +4504,8 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
     vkCmdSetScissor(frame.command,0,1,&scissor);
     vkCmdDraw(frame.command,3,1,0,0);
     vkCmdEndRenderPass(frame.command);
+    if(r->presentationTimestampPool)
+        vkCmdWriteTimestamp(frame.command,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,r->presentationTimestampPool,1);
     vr=vkEndCommandBuffer(frame.command);
     if(vr!=VK_SUCCESS) {
         const std::string report="FAIL | "+vkError("vkEndCommandBuffer(video)",vr);
@@ -4489,6 +4531,7 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
         const std::string report="FAIL | "+vkError("vkQueueSubmit(video)",vr);
         invalidatePresentationSwapchain(r); return report;
     }
+    r->presentationTimestampPending=(r->presentationTimestampPool!=VK_NULL_HANDLE);
     VkPresentInfoKHR presentInfo{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     presentInfo.waitSemaphoreCount=1; presentInfo.pWaitSemaphores=&frame.renderFinished;
     presentInfo.swapchainCount=1; presentInfo.pSwapchains=&r->presentationSwapchain;
