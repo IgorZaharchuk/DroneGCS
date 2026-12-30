@@ -5398,3 +5398,22 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 ### CI trigger outcome
 - Temporarily enabled a push trigger scoped only to `feature/adaptive-tracking-lk-quarantine` in commit `92cd10e3a893e59c3778bdb6a4061796284ee383`, then restored `workflow_dispatch`-only in commit `d59a08af5829e9de63e0e26ff92bfa54c319a16f`.
 - The GitHub API-created commit did not produce a push workflow run (no run associated with the marker commit and no combined status checks). The workflow trigger is restored; CI remains unverified. No build success is claimed.
+
+
+## 2026-12-30 — Branch-aware review of Quinn P1–P6
+
+### Audit findings against the actual working branch
+- P1: rejected as a direct transplant. `main` still has the old `motionMagnitudePx >= 8px` block that forces YOLO on every motion result. This branch replaced it with confirmed-track speed/confidence/LK-quality urgency and independent tracker/detector schedules. Reintroducing the old motion signal and 1-second hold would regress the current policy. Existing forced reacquisition remains tied to initial search, track loss, continuity loss, and timestamp reset; no cadence/filter policy change was made in this audit.
+- P2: retained as an experiment, but its scope is qf0-family priority, not GMC-only priority. Vulkan queue global priority is attached to the queue-family create info; on this device topology qf0 includes GMC queue0 and Present queue1. The proposed three `VkDeviceQueueCreateInfo` entries all naming the same family are not transplanted. Current implementation uses one queue-create info per requested family and reports `qf0_global_priority`. A successful device creation proves only that the driver accepted the requested family priority; it does not prove a GPU clock increase or GMC-only scheduling boost.
+- P3: already implemented on this branch. Presentation queue starts null, only qf0/index1 is considered as the dedicated Present queue on the current graphics family, GMC and isolated YOLO queues are excluded, Present returns an explicit failure if no dedicated queue is available, and normal submits use per-queue locks. Quinn's suggested exclusion of qf0 indices 0 and 1 would also remove the currently allocated Present candidate. No P3 source change made.
+- P4: no new pre-tracker filter added. Rust already separates high-score track birth from low-score recovery: new tracks require `reportable(d)` and the birth policy based on `seed=max(low_thresh,new_thresh)`; NMS-dropped recovery boxes are considered only when existing tracks are present and are used to update/re-associate those tracks, not to create births. The proposed 6x12 px minimum and cross-class IoU suppression could erase small distant drone detections; the existing Rust lifecycle remains authoritative. Tracker/filter admission remains frozen per user direction.
+- P5: confirmed current behavior: overlay returns without drawing when native presentation geometry is null. A synthesized CENTER_CROP geometry is not yet safe to apply because the native geometry includes the Surface currentTransform; the fallback must preserve the composed rotation/transform, not just source rotation. No guessed geometry was introduced. Keep this as an open issue until the fallback transform can be derived and tested.
+- P6: target remains experimental 5 ms. The YUV/YOLO preprocessing executor is already registered in the ADPF session, and its measured thread CPU time includes the native preparation/copy work; GMC and tracker workers are also registered. Replaced the previous zero CPU duration with the sum of actual per-thread CPU measurements from GMC, YOLO preprocessing, tracker, and inference caller. Did not use `wallNs - gpuNs`. This is cumulative thread CPU time, not a GPU-frequency guarantee.
+
+### Verification
+- Implemented: measured CPU reporting in `AdpfGpuWorkloadSession.kt` and `VisDroneDetector.kt`; source commits `410433fb6fd95eae9e87d9c8ae44bf140fbb90da` and `47120ab50bcbbe3e6a11d300fdff776c84eeab1e`.
+- CI-passed: not yet run for the P2/P6 source changes.
+- Physical-device-verified: not performed. Need confirm the live `qf0_global_priority` value and compare GPU frequency/busy with identical Present/GMC/YOLO workload.
+- P1/P3/P4: source audit only; no code change.
+- P5: confirmed defect, implementation deferred pending exact composed-transform handling.
+- `main` untouched; no PR or merge created.
