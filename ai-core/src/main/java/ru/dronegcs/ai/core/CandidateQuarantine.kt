@@ -29,6 +29,7 @@ class CandidateQuarantine(
     )
 
     private val pending = ArrayList<Candidate>()
+    private var lastTimestampNs = Long.MIN_VALUE
     private var confirmedCount = 0L
     private var rejectedCount = 0L
     private var overflowCount = 0L
@@ -51,6 +52,8 @@ class CandidateQuarantine(
     ): List<Detection> {
         require(timestampNs >= 0L && sourceWidth > 0 && sourceHeight > 0)
         require(gmcFlowRows.size % 5 == 0 && gmcFlowRows.size <= 2000)
+        if (lastTimestampNs != Long.MIN_VALUE && timestampNs <= lastTimestampNs) reset()
+        lastTimestampNs = timestampNs
 
         // Existing LK observations update candidate-local motion estimates. No new
         // flow computation or per-candidate work queue is created here.
@@ -184,7 +187,7 @@ class CandidateQuarantine(
         val dy = ArrayList<Float>()
         for (i in 0 until rows.size / 5) {
             val base = i * 5
-            if (rows[base + 4] <= 0.5f) continue
+            if (!rows[base + 4].isFinite() || rows[base + 4] <= 0.5f) continue
             val values = (0..3).map { rows[base + it] }
             if (values.any { !it.isFinite() }) continue
             val x = values[0]
@@ -239,6 +242,7 @@ class CandidateQuarantine(
         confirmedCount = 0L
         rejectedCount = 0L
         overflowCount = 0L
+        lastTimestampNs = Long.MIN_VALUE
     }
 
     @Synchronized
