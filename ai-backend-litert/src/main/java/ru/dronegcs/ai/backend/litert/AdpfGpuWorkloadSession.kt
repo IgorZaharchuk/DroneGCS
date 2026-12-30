@@ -13,8 +13,8 @@ import android.os.WorkDuration
  *
  * GPU duration covers only GMC + YOLO Vulkan timestamps. Present is not part
  * of this session yet and is explicitly reported as excluded.
- * CPU duration covers only the detectPrepared caller thread; worker-thread
- * CPU and capture/copy CPU are not inferred from wall time.
+ * CPU duration covers the detectPrepared caller plus explicitly measured
+ * GMC, YOLO-preprocess and tracker executor work. Capture/copy CPU is excluded.
  */
 internal class AdpfGpuWorkloadSession(context: Context) : AutoCloseable {
     companion object {
@@ -49,8 +49,9 @@ internal class AdpfGpuWorkloadSession(context: Context) : AutoCloseable {
             status = "FAIL_NO_WORKER_THREADS"
             return status
         }
+        val hintManager = manager ?: return status
         session = runCatching {
-            manager.createHintSession(threadIds.toIntArray(), TARGET_WORK_DURATION_NS)
+            hintManager.createHintSession(threadIds.toIntArray(), TARGET_WORK_DURATION_NS)
         }.getOrNull()
         status = if (session != null) "ACTIVE_EXPERIMENTAL_5MS" else "UNAVAILABLE_SESSION"
         status
