@@ -212,7 +212,6 @@ struct Runtime {
     double computeTimestampPeriodNs=0.0;
     bool crossQueueTimestampsEnabled=false;
     std::string crossQueueTimestampExtension="unavailable";
-    std::string gpuSchedulingProbe="not-probed";
     std::mutex gpuTraceMutex;
     double lastGmcQueueLockWaitMs=0.0,lastGmcSubmitCallMs=0.0,lastGmcFenceWaitMs=0.0;
     double lastYoloQueueLockWaitMs=0.0,lastYoloSubmitCallMs=0.0,lastYoloFenceWaitMs=0.0;
@@ -443,7 +442,9 @@ std::string buildGpuSchedulingProbe(VkPhysicalDevice physical,
     const bool qcomQueuePerf=hasDeviceExtension(physical,"VK_QCOM_queue_perf_hint");
     const bool qcomTile=hasDeviceExtension(physical,"VK_QCOM_tile_shading");
     std::ostringstream out;
-    out << "vendor=0x" << std::hex << properties.vendorID
+    out << "deviceName=" << properties.deviceName
+        << ";deviceType=" << properties.deviceType
+        << ";vendor=0x" << std::hex << properties.vendorID
         << ";device=0x" << properties.deviceID << std::dec
         << ";driverVersion=" << properties.driverVersion
         << ";apiVersion=" << properties.apiVersion
@@ -452,7 +453,19 @@ std::string buildGpuSchedulingProbe(VkPhysicalDevice physical,
         << ";VK_ARM_shader_core_builtins=" << (armShaderCore?"yes":"no")
         << ";VK_QCOM_queue_perf_hint=" << (qcomQueuePerf?"yes":"no")
         << ";VK_QCOM_tile_shading=" << (qcomTile?"yes":"no")
+        << ";lpacControl=not-exposed-by-vulkan-api"
         << ";physicalPartitionAssignment=not-exposed-by-core-vulkan";
+    uint32_t extensionCount=0;
+    if(vkEnumerateDeviceExtensionProperties(physical,nullptr,&extensionCount,nullptr)==VK_SUCCESS && extensionCount>0) {
+        std::vector<VkExtensionProperties> extensions(extensionCount);
+        if(vkEnumerateDeviceExtensionProperties(physical,nullptr,&extensionCount,extensions.data())==VK_SUCCESS) {
+            out << ";deviceExtensions=";
+            for(uint32_t i=0;i<extensionCount;i++) {
+                if(i) out << ",";
+                out << extensions[i].extensionName;
+            }
+        }
+    }
     for(uint32_t i=0;i<families.size();++i) {
         const auto& family=families[i];
         VkBool32 present=VK_FALSE;
@@ -1178,7 +1191,6 @@ bool init(Runtime* r) {
     vkGetPhysicalDeviceQueueFamilyProperties(r->physical,&familyCount,nullptr);
     std::vector<VkQueueFamilyProperties> familyProperties(familyCount);
     vkGetPhysicalDeviceQueueFamilyProperties(r->physical,&familyCount,familyProperties.data());
-    r->gpuSchedulingProbe=buildGpuSchedulingProbe(r->physical,familyProperties,r->presentationSurface);
     if(r->queueFamily<familyProperties.size())r->computeTimestampValidBits=familyProperties[r->queueFamily].timestampValidBits;
     std::vector<uint32_t> requestedFamilies{r->queueFamily};
     std::vector<uint32_t> requestedCounts{r->queueCount};
@@ -3931,7 +3943,6 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
     trace.setf(std::ios::fixed); trace.precision(3);
     trace << r->lastGmcGpuTimings
           // Two compute queues: GMC (0) and YOLO preprocessing (1); presentation is separate.
-          << ";gpuSchedulingProbe=" << r->gpuSchedulingProbe
           << ";computeQueueCount=2"
           << ";computeQueueFamily=" << r->queueFamily
           << ";family0AvailableQueueCount=" << r->queueFamilyAvailableCount
@@ -4014,6 +4025,70 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeValidationReport(JNIE
 }
 
 extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGpuSchedulingProbe(JNIEnv* env,jobject) {
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* active=nullptr;
+    {
+        std::lock_guard<std::mutex> lock(gMutex);
+        active=gRuntime;
+    }
+    if(active && active->physical) {
+        uint32_t familyCount=0;
+        vkGetPhysicalDeviceQueueFamilyProperties(active->physical,&familyCount,nullptr);
+        std::vector<VkQueueFamilyProperties> families(familyCount);
+        if(familyCount) vkGetPhysicalDeviceQueueFamilyProperties(active->physical,&familyCount,families.data());
+        const std::string report="GPU_SCHEDULING_PROBE | source=active_runtime;surface="+
+            std::string(active->presentationSurface?"attached":"not_attached")+";"+
+            buildGpuSchedulingProbe(active->physical,families,active->presentationSurface)+
+            ";lpacRuntimeStatus=not_exposed_by_public_android_vulkan_api";
+        return env->NewStringUTF(report.c_str());
+    }
+
+    VkApplicationInfo appInfo{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    appInfo.pApplicationName="DroneGCS Test Lab GPU probe";
+    appInfo.applicationVersion=1;
+    appInfo.pEngineName="DroneGCS";
+    appInfo.engineVersion=1;
+    appInfo.apiVersion=VK_API_VERSION_1_1;
+    VkInstanceCreateInfo instanceInfo{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    instanceInfo.pApplicationInfo=&appInfo;
+    VkInstance instance=VK_NULL_HANDLE;
+    VkResult result=vkCreateInstance(&instanceInfo,nullptr,&instance);
+    if(result!=VK_SUCCESS) {
+        const std::string report="GPU_SCHEDULING_PROBE_UNAVAILABLE | vkCreateInstance="+std::to_string(result);
+        return env->NewStringUTF(report.c_str());
+    }
+    uint32_t deviceCount=0;
+    result=vkEnumeratePhysicalDevices(instance,&deviceCount,nullptr);
+    if(result!=VK_SUCCESS || deviceCount==0) {
+        vkDestroyInstance(instance,nullptr);
+        const std::string report="GPU_SCHEDULING_PROBE_UNAVAILABLE | vkEnumeratePhysicalDevices="+
+            std::to_string(result)+";deviceCount="+std::to_string(deviceCount);
+        return env->NewStringUTF(report.c_str());
+    }
+    std::vector<VkPhysicalDevice> devices(deviceCount);
+    result=vkEnumeratePhysicalDevices(instance,&deviceCount,devices.data());
+    if(result!=VK_SUCCESS) {
+        vkDestroyInstance(instance,nullptr);
+        const std::string report="GPU_SCHEDULING_PROBE_UNAVAILABLE | physical-device enumeration failed="+std::to_string(result);
+        return env->NewStringUTF(report.c_str());
+    }
+    std::ostringstream report;
+    report << "GPU_SCHEDULING_PROBE | source=temporary_instance;surface=not_attached;physicalDevices=" << deviceCount;
+    for(uint32_t i=0;i<deviceCount;i++) {
+        uint32_t familyCount=0;
+        vkGetPhysicalDeviceQueueFamilyProperties(devices[i],&familyCount,nullptr);
+        std::vector<VkQueueFamilyProperties> families(familyCount);
+        if(familyCount) vkGetPhysicalDeviceQueueFamilyProperties(devices[i],&familyCount,families.data());
+        report << ";gpu" << i << "{" << buildGpuSchedulingProbe(devices[i],families,VK_NULL_HANDLE) << "}";
+    }
+    report << ";lpacRuntimeStatus=not_exposed_by_public_android_vulkan_api";
+    vkDestroyInstance(instance,nullptr);
+    const std::string output=report.str();
+    return env->NewStringUTF(output.c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInfo(JNIEnv* env,jobject) {
     std::lock_guard<std::mutex> lock(gMutex);Runtime* r=runtime();
     std::string s;
@@ -4079,7 +4154,6 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAttachPresentationSur
             " | family0RequestedQueueCount="+std::to_string(r->queueCount)+
             " | gmcQueueIndex=0 | yoloQueueIndex=1 | presentationQueueFamily="+std::to_string(r->presentationQueueFamily)+
             " | presentationQueueIndex="+std::to_string(r->presentationQueueIndex)+
-            " | gpuSchedulingProbe="+r->gpuSchedulingProbe+
             " | surfaceAwarePhysicalSelection="+(r->physicalDeviceSelectedWithSurface?"yes":"no")+
             " | sameProductionVkDevice=yes | surfaceReused=yes | framePresentation=video-draw-path-ready";
         return env->NewStringUTF(report.c_str());
