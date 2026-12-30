@@ -9,6 +9,11 @@
 - Capture/UVC copy CPU также пока не включён: он выполняется до `VideoFrame.receivedAtNs`/preprocess work period и требует отдельной инструментализации capture source, чтобы правильно привязать CPU sample к frame.
 
 ### Проверка и статус
+
+### CI trigger attempt
+- Temporary push trigger was enabled only for commit `d8ef271c5484a76b4aebeebd02971b0e49b824c2`, then immediately removed in commit `69eec03d1fdff22513045aaac55e976e09524af4`.
+- GitHub Actions run #1774 (`52785507430`) was created but completed `failure` with `total_count=0` jobs. No build job ran, so this is **not** a Kotlin/C++ compiler result and provides no compile validation.
+- Verified current workflow YAML is restored to `workflow_dispatch` only. No persistent push trigger remains.
 - Implemented: commits `4a46b58`, `56e2412`, `e93b6d7`, `7647370`, `f7c988c`, `f0ed12f` в `feature/adpf-gpu-workload-hints`.
 - Static source review: Kotlin worker samples и native query-pool lifecycle добавлены; **компиляция ещё не подтверждена**.
 - CI passed: **не проверено**. Android workflow остаётся manual-only; workflow_dispatch через доступный GitHub action connector недоступен.
