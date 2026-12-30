@@ -392,6 +392,7 @@ class VisDroneDetector(
                 rowStride = plane.rowStride,
                 width = frame.width,
                 height = frame.height,
+                frameSequenceNumber = frame.sequenceNumber,
                 flowOutput = flowOutput,
             )
         }
@@ -404,6 +405,7 @@ class VisDroneDetector(
                 rowStride = y.rowStride,
                 width = frame.width,
                 height = frame.height,
+                frameSequenceNumber = frame.sequenceNumber,
                 flowOutput = flowOutput,
             )
         }
