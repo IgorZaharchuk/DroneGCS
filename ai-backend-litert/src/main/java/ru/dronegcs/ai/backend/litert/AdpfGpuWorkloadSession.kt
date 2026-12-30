@@ -82,12 +82,13 @@ internal class AdpfGpuWorkloadSession(context: Context) : AutoCloseable {
     fun reportFrame(
         frameStartUptimeNs: Long,
         frameEndUptimeNs: Long,
+        measuredCpuNs: Long,
         gpuTimingForFrame: String,
     ): String = synchronized(lock) {
         val active = session ?: return status
         if (Build.VERSION.SDK_INT < 35) return status
         val totalNs = frameEndUptimeNs - frameStartUptimeNs
-        if (frameStartUptimeNs <= 0L || totalNs <= 0L) {
+        if (frameStartUptimeNs <= 0L || totalNs <= 0L || measuredCpuNs < 0L) {
             skippedCount++
             return "SKIPPED_INVALID_UPTIME_PERIOD"
         }
@@ -107,13 +108,13 @@ internal class AdpfGpuWorkloadSession(context: Context) : AutoCloseable {
             val work = WorkDuration().apply {
                 setWorkPeriodStartTimestampNanos(frameStartUptimeNs)
                 setActualTotalDurationNanos(totalNs)
-                setActualCpuDurationNanos(0L)
+                setActualCpuDurationNanos(measuredCpuNs)
                 setActualGpuDurationNanos(gpuNs)
             }
             active.reportActualWorkDuration(work)
             reportCount++
             "REPORTED;profile=EXPERIMENTAL_5MS;targetNs=$TARGET_WORK_DURATION_NS;" +
-                "preferredUpdateRateNs=$preferredUpdateRateNs;totalNs=$totalNs;cpuNs=0;cpuCoverage=NOT_YET_MEASURED;" +
+                "preferredUpdateRateNs=$preferredUpdateRateNs;totalNs=$totalNs;cpuNs=$measuredCpuNs;cpuCoverage=MEASURED_THREAD_CPU_SUM;" +
                 "gpuNs=$gpuNs;gpuCoverage=GMC+YOLO_PER_FRAME_UNION;gpuTimingCorrelation=EXACT_FRAME_SEQUENCE;sequence=$frameSequence;" +
                 "presentGpu=EXCLUDED_NOT_FRAME_CORRELATED;reports=$reportCount;skipped=$skippedCount;workerTids=${threadIds.joinToString(",")};inferenceTid=$inferenceThreadId"
         } catch (error: Throwable) {
