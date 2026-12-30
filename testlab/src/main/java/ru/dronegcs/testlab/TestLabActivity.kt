@@ -123,7 +123,7 @@ class TestLabActivity : Activity() {
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ))
 
-        gpuQueueIsolationButton = button("GPU queue isolation · qf0 GMC / qf1 YOLO") {
+        gpuQueueIsolationButton = button("GPU queue topology · qf1 GMC / qf0 YOLO") {
             runGpuQueueIsolationTrace()
         }
         content.addView(gpuQueueIsolationButton, LinearLayout.LayoutParams(
@@ -185,10 +185,10 @@ class TestLabActivity : Activity() {
     private fun runGpuQueueIsolationTrace() {
         if (!gpuQueueIsolationButton.isEnabled) return
         gpuQueueIsolationButton.isEnabled = false
-        statusView.text = "Снимаю GMC/qf0 и YOLO/qf1 execution trace…"
+        statusView.text = "Снимаю GMC/qf1 и YOLO/qf0 execution trace…"
         gpuProbeExecutor.execute {
             val report = runCatching {
-                "GPU_QUEUE_ISOLATION_TRACE | requiresLiveCvHtp=true;preparedYoloRoute=ACTIVE_EXPERIMENTAL_ROUTE\n" +
+                "GPU_QUEUE_ISOLATION_TRACE | requiresLiveCvHtp=true;gmcRoute=qf1/queue0;yoloRoute=qf0/queue0;presentRoute=qf0/queue1\n" +
                     "GMC_STATUS | " + VulkanYuvPreprocessor.gmcStatus() + "\n" +
                     "GPU_TIMING | " + VulkanYuvPreprocessor.gmcTimingInfo()
             }.getOrElse { "GPU_QUEUE_ISOLATION_TRACE_ERROR | ${it.javaClass.simpleName}: ${it.message}" }
@@ -199,7 +199,7 @@ class TestLabActivity : Activity() {
             runOnUiThread {
                 gpuQueueIsolationButton.isEnabled = true
                 statusView.text = if (report.startsWith("GPU_QUEUE_ISOLATION_TRACE |"))
-                    "Queue isolation trace сохранён; проверьте lastYoloQueueFamily и overlap"
+                    "Queue topology trace сохранён; проверьте gmcQueueFamily, lastYoloQueueFamily и overlap"
                 else "Queue isolation trace failed; см. журнал"
             }
         }
