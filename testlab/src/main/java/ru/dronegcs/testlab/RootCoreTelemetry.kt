@@ -127,6 +127,25 @@ internal class RootCoreTelemetry(context: Context) : AutoCloseable {
         }
     }
 
+    /** One read-only KGSL sample, serialized with all other RootCore calls. */
+    fun gpuLoadSample(): String {
+        val future = executor.submit<String> {
+            if (closed) return@submit "ROOTCORE_GPU_SAMPLE_UNAVAILABLE | telemetry closed"
+            if (session == null || probe == null || probe?.isClosed == true) {
+                var connectStatus = "RootCore: соединение не установлено"
+                val connected = connect { status, _ -> connectStatus = status }
+                if (!connected) return@submit "ROOTCORE_GPU_SAMPLE_UNAVAILABLE | $connectStatus"
+            }
+            val activeProbe = probe ?: return@submit "ROOTCORE_GPU_SAMPLE_UNAVAILABLE | probe unavailable"
+            activeProbe.invoke("gpuLoadSample", String::class.java, RootCoreArguments.empty())
+        }
+        return try {
+            future.get(5L, TimeUnit.SECONDS)
+        } catch (error: Throwable) {
+            "ROOTCORE_GPU_SAMPLE_ERROR | ${error.javaClass.simpleName}: ${error.message}"
+        }
+    }
+
     private fun invalidateSession() {
         val oldProbe = probe
         val oldSession = session
