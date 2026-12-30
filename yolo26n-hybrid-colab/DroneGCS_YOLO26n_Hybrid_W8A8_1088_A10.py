@@ -1094,10 +1094,37 @@ if QUALITY_STATE_PATH.exists():
         _qs=json.loads(QUALITY_STATE_PATH.read_text())
         _quality_streak=int(_qs.get('consecutive_passes',0))
         _quality_best_score=float(_qs.get('best_mean_map5095',_qs.get('best_score',-1.0)))
-        _adaptive_bad_epochs=int(_qs.get('adaptive_bad_epochs',0))
-        _adaptive_recent_scores=[float(x) for x in _qs.get('adaptive_recent_scores',[])][-ADAPTIVE_SMOOTHING_WINDOW:]
-        _adaptive_best_smooth=float(_qs.get('adaptive_best_smooth',_quality_best_score))
-        print('Restored quality/adaptive-stop state:',_qs)
+        # Adaptive-stop state is written both in the nested canonical object and
+        # as legacy top-level aliases. Prefer the nested object, then fall back
+        # to aliases. Older quality-state files predate adaptive stopping; seed
+        # their history from the recorded per-source metrics instead of silently
+        # treating the legacy quality streak as adaptive plateau history.
+        _adaptive_saved=_qs.get('adaptive_stopping') or {}
+        _adaptive_bad_epochs=int(_adaptive_saved.get('epochs_without_improvement',
+            _qs.get('adaptive_bad_epochs',0)))
+        _adaptive_recent_raw=_adaptive_saved.get('recent_scores',
+            _qs.get('adaptive_recent_scores',[]))
+        _adaptive_recent_scores=[float(x) for x in _adaptive_recent_raw
+            if isinstance(x,(int,float)) and math.isfinite(float(x))][-ADAPTIVE_SMOOTHING_WINDOW:]
+        _adaptive_best_smooth=float(_adaptive_saved.get('best_smoothed_score',
+            _qs.get('adaptive_best_smooth',_quality_best_score)))
+        if not _adaptive_recent_scores:
+            source_metrics=_qs.get('source_metrics') or {}
+            source_scores=[float(v['map5095']) for v in source_metrics.values()
+                if isinstance(v,dict) and isinstance(v.get('map5095'),(int,float))
+                and math.isfinite(float(v['map5095']))]
+            if source_scores:
+                _adaptive_recent_scores=[sum(source_scores)/len(source_scores)]
+                _adaptive_best_smooth=max(_adaptive_best_smooth,_adaptive_recent_scores[-1])
+                _adaptive_bad_epochs=0
+        print('Restored quality/adaptive-stop state:',{
+            'quality_streak':_quality_streak,
+            'best_mean_map5095':_quality_best_score,
+            'adaptive_bad_epochs':_adaptive_bad_epochs,
+            'adaptive_recent_scores':_adaptive_recent_scores,
+            'adaptive_best_smooth':_adaptive_best_smooth,
+            'adaptive_state_format':'nested' if _adaptive_saved else ('legacy_migrated' if _adaptive_recent_scores else 'legacy_empty')
+        })
     except Exception as exc: print('Ignoring invalid quality-gate state:',repr(exc))
 _epoch_started_at=None
 
