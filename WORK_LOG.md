@@ -5100,3 +5100,5 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Android CI validation requested for this ADPF revision; a temporary push trigger was scoped to this feature branch and the ADPF source/WORK_LOG paths, then restored to manual-only immediately after triggering.
 
 - CI trigger caveat: no workflow run was returned for the scoped push-trigger commit when queried. Therefore Android CI must be treated as not started/not verified; the workflow YAML is confirmed restored to workflow_dispatch-only.
+
+- CI validation trigger marker for ADPF worker/present accounting.
