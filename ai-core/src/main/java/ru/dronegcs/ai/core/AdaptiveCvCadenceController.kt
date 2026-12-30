@@ -146,7 +146,7 @@ class AdaptiveCvCadenceController(
         }.toMap()
         var maxSpeed = 0f
         var qualityUrgent = activeTracks.isNotEmpty() && samples.isEmpty()
-        var detectorUrgent = false
+        var detectorUrgent = activeTracks.isNotEmpty() && samples.isEmpty()
         var support = Int.MAX_VALUE
         var coherence = 1f
         samples.forEach { (id, pair) ->
