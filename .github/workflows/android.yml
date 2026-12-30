@@ -2,11 +2,6 @@ name: Android CI
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - feature/adpf-gpu-workload-hints
-    paths:
-      - WORK_LOG.md
 permissions:
   contents: read
 
