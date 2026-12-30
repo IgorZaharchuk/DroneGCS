@@ -55,7 +55,8 @@ def tail():
   for line in re.split(r"[\r\n]+",raw):
    line=line.strip()
    if line and (not lines or lines[-1]!=line):lines.append(line)
-  # Newest log entries first so the latest training activity is immediately visible.\n  return "\n".join(lines[-500:][::-1])[:30000]
+  # Newest log entries first so the latest training activity is immediately visible.
+  return "\n".join(lines[-500:][::-1])[:30000]
  except OSError:return ""
 def read_progress():
  try:
@@ -91,7 +92,7 @@ class H(BaseHTTPRequestHandler):
   if path=="/":
    b=HTML.encode();self.send_response(200);self.send_header("Content-Type","text/html; charset=utf-8");self.send_header("Content-Length",str(len(b)));self.end_headers();self.wfile.write(b);return
   if path!="/api/status":self.send_error(404);return
-  g,s=stats();log=tail();m=re.findall(r"(?:Epoch\s+|epoch\s*[=:]\s*)(\d+)",log)
+  g,s=stats();log=tail() or "";m=re.findall(r"(?:Epoch\s+|epoch\s*[=:]\s*)(\d+)",log)
   progress=read_progress()
   # Recover live epoch/batch from Ultralytics tqdm output if the atomic JSON
   # progress sidecar is absent or temporarily unreadable.
