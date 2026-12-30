@@ -2,9 +2,6 @@ name: Android CI
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - feature/adpf-gpu-workload-hints
 permissions:
   contents: read
 
@@ -14,7 +11,6 @@ concurrency:
 
 jobs:
   build:
-    if: startsWith(github.event.head_commit.message, 'ci: temporary ADPF validation')
     name: Build Production and Test Lab release APKs
     runs-on: ubuntu-latest
     steps:
