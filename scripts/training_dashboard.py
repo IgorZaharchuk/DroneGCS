@@ -86,7 +86,7 @@ class H(BaseHTTPRequestHandler):
   if urlparse(self.path).path=="/api/start":
    if process()["running"]:self.reply({"message":"Обучение уже запущено","process":process()});return
    if not LAUNCHER.is_file() or not ACTIVATE.is_file():self.reply({"error":"Не найдены launcher или activate.sh"},500);return
-   RUN.mkdir(parents=True,exist_ok=True);LOGS.mkdir(parents=True,exist_ok=True)
+   RUN.mkdir(parents=True,exist_ok=True);LOGS.mkdir(parents=True,exist_ok=True);PROGRESS.unlink(missing_ok=True)
    cmd=["bash","-lc",f"set -Eeuo pipefail; cd {REPO}; source {ACTIVATE}; cd {REPO}; export DRONEGCS_MODE=resume; exec python -u {LAUNCHER}"]
    with LOG.open("ab") as out:
     p=subprocess.Popen(cmd,stdin=subprocess.DEVNULL,stdout=out,stderr=subprocess.STDOUT,start_new_session=True,cwd=str(REPO),close_fds=True)
