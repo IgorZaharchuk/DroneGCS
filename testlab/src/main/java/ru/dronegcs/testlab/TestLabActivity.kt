@@ -445,12 +445,16 @@ class TestLabActivity : Activity() {
             put("writeProbe", "NOT_PERFORMED_READ_ONLY")
             put("gmcCadencePolicy", "adaptive_unchanged")
             put("stages", results)
+            put("queueFamilyIsolationExperiment", JSONObject()
+                .put("id", "F_COMPUTE_FAMILY_1")
+                .put("status", "ACTIVE_EXPERIMENTAL_ROUTE")
+                .put("gmc", "qf0/queue0")
+                .put("preparedYolo", "dedicated compute-only family/queue0")
+                .put("bufferSharing", "CONCURRENT between qf0 and dedicated compute family")
+                .put("fallback", "DISABLED_FAIL_CLOSED"))
             put("deferredExperiments", JSONArray().put(
                 JSONObject().put("id", "E_GLOBAL_PRIORITY_HIGH")
                     .put("status", "requires dedicated Vulkan queue-create/query instrumentation build")
-            ).put(
-                JSONObject().put("id", "F_COMPUTE_FAMILY_1")
-                    .put("status", "requires dedicated queue-family ownership/synchronization spike; not enabled in this test")
             ).put(
                 JSONObject().put("id", "G_DVFS_FORCE_CLOCK")
                     .put("status", "not automated; no sysfs writes; separate explicit root safety experiment required")
