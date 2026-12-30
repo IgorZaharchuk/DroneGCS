@@ -21,6 +21,7 @@ required = {
     "qf1 queue has its own host submit mutex": "std::mutex isolatedPreprocessQueueSubmitMutex;",
     "actual last YOLO family is recorded": "lastYoloQueueFamily=",
     "queue-family route is reported": "yoloQueueFamily=",
+    "live swapchain report names the dedicated YOLO family": "yoloQueueFamily=\\\"+std::to_string(r->isolatedPreprocessQueueFamily)",
     "GMC submits only to queue 0": "vkQueueSubmit(r->queue,1,&submit,r->gmcFence);",
     "GMC has a dedicated queue submit mutex": "std::mutex gmcQueueSubmitMutex;",
     "YOLO has a dedicated queue submit mutex": "std::mutex isolatedPreprocessQueueSubmitMutex;",
@@ -91,6 +92,7 @@ forbidden = {
     "no queue-index fallback in diagnostics": 'yoloQueueIndex=" << (r->queueCount>1?1:0)',
     "no shared-queue separation status": 'gmcYoloSeparateVkQueues=" << (r->queueCount>1?"yes":"no")',
     "no qf0 preprocessing queue remains": "preprocessQueue",
+    "no stale qf0 YOLO queue index in diagnostics": "yoloQueueIndex=1",
     "no global queue submit mutex remains": "r->queueSubmitMutex",
     "GPU probe is not run automatically during Vulkan initialization": "r->gpuSchedulingProbe=buildGpuSchedulingProbe",
 }
