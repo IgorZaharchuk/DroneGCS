@@ -4939,7 +4939,7 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 
 ### Статус проверки
 - Implemented: изменения в `ai-preprocess/src/main/cpp/vulkan_yuv_preprocessor.cpp`, `ai-preprocess/src/main/java/ru/dronegcs/ai/preprocess/VulkanYuvPreprocessor.kt`, `testlab/src/main/java/ru/dronegcs/testlab/TestLabActivity.kt` и `scripts/check_vulkan_queue_contract.py`.
-- Source commits: `40ca37bdaff1b8b12d79842d712089496339040f`, `392f1593f3e9f52db139026e175b85b6b78a1647`, `19399df87d2787f5121f1a8484676c0f2b6e72f8`; checker и этот журнал фиксируются отдельными коммитами.
+- Source commits: `40ca37bdaff1b8b12d79842d712089496339040f`, `392f1593f3e9f52db139026e175b85b6b78a1647`, `19399df87d2787f5121f1a8484676c0f2b6e72f8`; checker commit: `004bae6f0eb951a049515d12ea1643c05a663179`.
 - Static checker: добавлены проверки, запуск ещё не выполнен.
 - Native/Android build, CI и Fold 7 runtime: не проверены.
 - LPAC KGSL kernel-driver interface: не подтверждён этим Vulkan probe; требуется отдельное чтение доступных драйверных интерфейсов на устройстве или сопоставление с точной версией Samsung KGSL.
