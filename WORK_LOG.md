@@ -2,6 +2,37 @@
 
 > Единая точка фиксации состояния проекта: что сделано, что проверено, что осталось и откуда продолжать. Обновлять этот файл после каждого существенного этапа, коммита, результата CI и проверки на устройстве.
 
+## Этап 2026-12-30 — Vulkan dedicated presentation queue (P0)
+
+### Аудит и уточнение логов
+- В `vulkan_yuv_preprocessor.cpp` поле `computeQueueCount=2` формируется литералом и означает две compute-очереди: GMC index 0 и YOLO preprocessing index 1. Оно **не** сообщает общее число очередей, созданных для VkDevice.
+- Для family 0 число доступных очередей отдельно выводится как `family0AvailableQueueCount`, а число запрошенных — как `family0RequestedQueueCount`. При наличии минимум трёх очередей исходник запрашивает три.
+- До правки очередь index 2 уже была первым кандидатом present, но оставался опасный fallback: GMC queue 0 предварительно назначалась как `presentationQueue`, а оба submit-пути подменяли отсутствующую presentation queue на GMC queue.
+- `presentationQueueFamily` и `presentationQueueIndex` уже выводились в событии `SWAPCHAIN_READY`; теперь они дополнительно включены в GMC timing trace.
+
+### Сделано в исходниках
+- Удалено предварительное назначение GMC queue как presentation queue; начальное состояние — `VK_NULL_HANDLE` / `UINT32_MAX`.
+- Сохранён приоритет family 0 / queue index 2, если эта очередь создана и family поддерживает GRAPHICS. Очереди GMC 0 и YOLO 1 исключены из списка кандидатов; отдельная graphics family остаётся допустимым вариантом.
+- Удалён queue-0 fallback из video-present и clear-present submit paths. При отсутствии отдельной очереди возвращается явный FAIL.
+- Обычные submit/present операции продолжают использовать mutex конкретной очереди через `queueSubmitMutexFor`. `QueueSubmitLocks` оставлен для операций ожидания/замены/уничтожения presentation resources, где выполняется `vkDeviceWaitIdle`.
+- В GMC timing trace добавлены фактические `presentationQueueFamily` и `presentationQueueIndex`; добавлен комментарий, фиксирующий семантику `computeQueueCount=2`.
+
+### Статус проверки
+- Implemented: source commit `68aaaee32a70969c2e2d107b59ee9fded557dd13` в ветке `feature/colab-training-auto-recovery`.
+- CI passed: **не проверено**. Workflow Android настроен на ручной запуск; сборка не запускалась.
+- Server verified: GitHub source update подтверждён; компиляция/тесты на сервере не выполнялись.
+- Physical-device verified: **не проверено**. Нужен Fold 7 runtime прогон с подтверждением `presentationQueueIndex=2` (либо отдельной graphics family), отсутствия fallback, GMC/YOLO intervals, queue wait, GPU MHz и present-CB timing.
+- A/B present ON/OFF уже выполнен ранее по сообщению пользователя; повторять его для доказательства самого факта регрессии не требуется. Новый контроль должен сравнить present ON на отдельной очереди с историческим ON и OFF на сопоставимых сборках.
+- Прогноз GMC 3–6 ms и queue_wait <15 ms остаётся гипотезой, не критерием подтверждённого результата.
+
+### Следующие этапы
+- [ ] P1: overlay geometry fallback при потере swapchain; проверить rotation/crop/scale и добавить `geometry_source`.
+- [ ] P2: tracker noise — запрет spawn из low-score recovery, min-box, cross-class NMS, геометрический tie-break и ограниченный recovery pool с диагностикой.
+- [ ] P3: измерить CPU time/migration/frequency copy-thread; только затем менять приоритет. GPU deinterleave — отдельная задача с проверкой реального buffer import/lifetime/synchronization.
+- [ ] P4: адаптивный cadence после P2; не вводить фиксированные режимы T/D.
+- [ ] P5: исследовать AHB sampled-image только после P0 runtime measurement и проверки реального backing storage USB source.
+- [ ] Для каждого этапа отдельно фиксировать source, CI, server и physical-device status; не заявлять ускорение без измерения.
+
 ## Текущее состояние
 
 - Дата последнего обновления: 2026-12-26.
