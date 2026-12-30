@@ -20,7 +20,7 @@ required = {
     "prepared buffers are concurrent across qf0 and qf1": "bi.sharingMode=VK_SHARING_MODE_CONCURRENT;",
     "qf1 queue has its own host submit mutex": "std::mutex isolatedPreprocessQueueSubmitMutex;",
     "actual last YOLO family is recorded": "lastYoloQueueFamily=",
-    "queue-family route is reported": "preparedYoloQueueFamily=",
+    "queue-family route is reported": "yoloQueueFamily=",
     "GMC submits only to queue 0": "vkQueueSubmit(r->queue,1,&submit,r->gmcFence);",
     "GMC has a dedicated queue submit mutex": "std::mutex gmcQueueSubmitMutex;",
     "YOLO has a dedicated queue submit mutex": "std::mutex isolatedPreprocessQueueSubmitMutex;",
