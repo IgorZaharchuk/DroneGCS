@@ -3875,6 +3875,8 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkEarlyExit(JNI
 extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGpuWorkDurationForFrame(
 JNIEnv* env,jobject,jlong frameSequenceNumber,jboolean requireYolo) {
+    if(frameSequenceNumber<0)
+        return env->NewStringUTF("GPU_TIMING_UNAVAILABLE:INVALID_FRAME_SEQUENCE");
     std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
     Runtime* r=nullptr;
     { std::lock_guard<std::mutex> runtimeLock(gMutex); r=gRuntime; }
