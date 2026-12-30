@@ -93,7 +93,9 @@ internal class AdpfGpuWorkloadSession(context: Context) : AutoCloseable {
         }
         val gpuNs = Regex("(?:^|;)gpuNs=([0-9]+)")
             .find(gpuTimingForFrame)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
-        if (!gpuTimingForFrame.startsWith("GPU_TIMING_FRAME;") || gpuNs <= 0L) {
+        val frameSequence = Regex("(?:^|;)sequence=([0-9]+)")
+            .find(gpuTimingForFrame)?.groupValues?.getOrNull(1) ?: "unknown"
+        if (!gpuTimingForFrame.startsWith("GPU_TIMING_FRAME;") || gpuNs <= 0L || frameSequence == "unknown") {
             skippedCount++
             return "SKIPPED_UNCORRELATED_GPU_TIMING;reason=$gpuTimingForFrame"
         }
@@ -112,8 +114,8 @@ internal class AdpfGpuWorkloadSession(context: Context) : AutoCloseable {
             reportCount++
             "REPORTED;profile=EXPERIMENTAL_5MS;targetNs=$TARGET_WORK_DURATION_NS;" +
                 "preferredUpdateRateNs=$preferredUpdateRateNs;totalNs=$totalNs;cpuNs=0;cpuCoverage=NOT_YET_MEASURED;" +
-                "gpuNs=$gpuNs;gpuCoverage=GMC+YOLO_PER_FRAME_UNION;gpuTimingCorrelation=EXACT_FRAME_SEQUENCE;" +
-                "reports=$reportCount;skipped=$skippedCount;workerTids=${threadIds.joinToString(",")};inferenceTid=$inferenceThreadId"
+                "gpuNs=$gpuNs;gpuCoverage=GMC+YOLO_PER_FRAME_UNION;gpuTimingCorrelation=EXACT_FRAME_SEQUENCE;sequence=$frameSequence;" +
+                "presentGpu=EXCLUDED_NOT_FRAME_CORRELATED;reports=$reportCount;skipped=$skippedCount;workerTids=${threadIds.joinToString(",")};inferenceTid=$inferenceThreadId"
         } catch (error: Throwable) {
             status = "REPORT_FAILED:${error.javaClass.simpleName}"
             status
