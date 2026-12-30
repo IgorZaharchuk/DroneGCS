@@ -9,7 +9,7 @@ stop_legacy_panel(){
  local p cmd i
  for proc in /proc/[0-9]*; do
   p="${proc##*/}"
-  [[ "$p" == "$" ]] && continue
+  [[ "$p" == "$$" ]] && continue
   [[ -r "$proc/cmdline" ]] || continue
   cmd="$(tr '\0' ' ' < "$proc/cmdline" 2>/dev/null || true)"
   if [[ "$cmd" == *"scripts/training_panel_server.py"* ]]; then
