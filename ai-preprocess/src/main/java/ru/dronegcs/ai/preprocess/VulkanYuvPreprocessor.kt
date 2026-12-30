@@ -10,6 +10,13 @@ import java.nio.ByteBuffer
  */
 object VulkanYuvPreprocessor {
     fun deviceInfo(): String = if (NativeYuvPreprocessor.available) nativeInfo() else "Native preprocessing library unavailable"
+
+    /** Runs only when requested from Test Lab; does not initialize video capture or HTP. */
+    fun gpuSchedulingProbe(): String =
+        if (NativeYuvPreprocessor.available) nativeGpuSchedulingProbe()
+        else "GPU_SCHEDULING_PROBE_UNAVAILABLE | Native Vulkan library unavailable"
+
+    private external fun nativeGpuSchedulingProbe(): String
     /** Must be called by Test Lab before the first Vulkan runtime/Surface is created. */
     fun requestSynchronizationValidation(): String = if (NativeYuvPreprocessor.available) nativeRequestSynchronizationValidation() else "UNAVAILABLE | Native preprocessing library unavailable"
 
