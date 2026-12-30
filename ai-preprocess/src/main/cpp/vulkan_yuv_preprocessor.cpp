@@ -107,6 +107,7 @@ struct Runtime;
 void destroyPresentationFrameResources(Runtime* r);
 struct GpuIntervalRecord {
     uint64_t dispatchId=0;
+    int64_t frameSequenceNumber=-1;
     uint64_t startTick=0,endTick=0;
     uint32_t validBits=0;
     double timestampPeriodNs=0.0;
@@ -323,8 +324,8 @@ int64_t steadyClockNs(std::chrono::steady_clock::time_point value) {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(value.time_since_epoch()).count();
 }
 
-void recordGpuInterval(Runtime* r,bool gmc,uint64_t startTick,uint64_t endTick,
-    uint32_t validBits,double timestampPeriodNs,
+void recordGpuInterval(Runtime* r,bool gmc,int64_t frameSequenceNumber,
+    uint64_t startTick,uint64_t endTick,uint32_t validBits,double timestampPeriodNs,
     std::chrono::steady_clock::time_point submitStart,
     std::chrono::steady_clock::time_point submitEnd,
     std::chrono::steady_clock::time_point fenceWaitStart,
@@ -334,6 +335,7 @@ void recordGpuInterval(Runtime* r,bool gmc,uint64_t startTick,uint64_t endTick,
     std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
     GpuIntervalRecord record;
     record.dispatchId=r->nextGpuIntervalDispatchId++;
+    record.frameSequenceNumber=frameSequenceNumber;
     record.startTick=startTick;
     record.endTick=endTick;
     record.validBits=validBits;
@@ -1608,7 +1610,8 @@ static_assert(sizeof(GmcHalfParams)==28 && sizeof(GmcCornerParams)==16 && sizeof
     "GMC push constant layout mismatch");
 
 bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
-    int width,int height,int rowStride,int pixelStride,JNIEnv* env,int* selectedCount,jfloatArray flowOutput) {
+    int width,int height,int rowStride,int pixelStride,int64_t frameSequenceNumber,
+    JNIEnv* env,int* selectedCount,jfloatArray flowOutput) {
     r->gmcError.clear();
     { std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex); r->lastGmcGpuStartTick=0; r->lastGmcGpuEndTick=0; r->lastGmcGpuTimestampsValid=false; }
     const auto hostStart=std::chrono::steady_clock::now();
@@ -2038,7 +2041,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
                 r->lastGmcGpuEndTick=timestamps[8];
                 r->lastGmcGpuTimestampsValid=true;
             }
-            recordGpuInterval(r,true,timestamps[0],timestamps[8],r->gmcTimestampValidBits,
+            recordGpuInterval(r,true,frameSequenceNumber,timestamps[0],timestamps[8],r->gmcTimestampValidBits,
                 r->gmcTimestampPeriodNs,gmcQueueLockAcquired,gmcSubmitReturned,
                 gmcFenceWaitStarted,gmcFenceWaitEnded);
             auto elapsedMs=[&](uint32_t a,uint32_t b){
@@ -2226,7 +2229,7 @@ bool dispatchResources(Runtime* r,Buffer& input,Buffer& output,VkDescriptorSet d
                 r->lastYoloGpuEndTick=timestamps[1];
                 r->lastYoloGpuTimestampsValid=true;
             }
-            recordGpuInterval(r,false,timestamps[0],timestamps[1],
+            recordGpuInterval(r,false,slot?slot->sequenceNumber:-1,timestamps[0],timestamps[1],
                 r->isolatedPreprocessTimestampValidBits,
                 r->computeTimestampPeriodNs,yoloQueueLockAcquired,yoloSubmitReturned,
                 yoloFenceWaitStarted,yoloFenceWaitEnded);
@@ -3687,7 +3690,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeReleaseUvcYuyvFrame(
 extern "C" JNIEXPORT jint JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeProcessGmcFrameDirect(
 JNIEnv* env,jobject,jobject input,jint offset,jint limit,jint rowStride,jint width,jint height,
-jfloatArray flow) {
+jlong frameSequenceNumber,jfloatArray flow) {
     if(!input||!flow||width<6||height<6||rowStride<width||offset<0||limit<offset||
        env->GetArrayLength(flow)<2000)return -1;
     auto* source=static_cast<const uint8_t*>(env->GetDirectBufferAddress(input));
@@ -3704,7 +3707,7 @@ jfloatArray flow) {
     std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
     int selectedCount=0;
     if(!runGmcCornerPipeline(r,source+offset,static_cast<size_t>(limit-offset),
-        width,height,rowStride,1,env,&selectedCount,flow)) {
+        width,height,rowStride,1,static_cast<int64_t>(frameSequenceNumber),env,&selectedCount,flow)) {
         r->gmcPreviousSlot=-1; r->gmcPointCounts[0]=r->gmcPointCounts[1]=0;
         r->gmcLevelCounts[0]=r->gmcLevelCounts[1]=0;
         r->lastGmcGpuTimings="gpuTimestamp=failed";
@@ -3716,7 +3719,7 @@ jfloatArray flow) {
 extern "C" JNIEXPORT jint JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeProcessGmcFrameYuyvDirect(
 JNIEnv* env,jobject,jobject input,jint offset,jint limit,jint rowStride,jint width,jint height,
-jfloatArray flow) {
+jlong frameSequenceNumber,jfloatArray flow) {
     if(!input||!flow||width<6||height<6||(width&1)||width>INT32_MAX/2||
        rowStride<width*2||offset<0||limit<offset||env->GetArrayLength(flow)<2000)return -1;
     auto* source=static_cast<const uint8_t*>(env->GetDirectBufferAddress(input));
@@ -3733,7 +3736,7 @@ jfloatArray flow) {
     std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
     int selectedCount=0;
     if(!runGmcCornerPipeline(r,source+offset,static_cast<size_t>(limit-offset),
-        width,height,rowStride,2,env,&selectedCount,flow)) {
+        width,height,rowStride,2,static_cast<int64_t>(frameSequenceNumber),env,&selectedCount,flow)) {
         r->gmcPreviousSlot=-1; r->gmcPointCounts[0]=r->gmcPointCounts[1]=0;
         r->gmcLevelCounts[0]=r->gmcLevelCounts[1]=0;
         r->lastGmcGpuTimings="gpuTimestamp=failed";
@@ -3863,6 +3866,57 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkEarlyExit(JNI
     r->gmcPointCounts[0]=r->gmcPointCounts[1]=0;
     r->gmcLevelCounts[0]=r->gmcLevelCounts[1]=0;
     return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGpuWorkDurationForFrame(
+JNIEnv* env,jobject,jlong frameSequenceNumber,jboolean requireYolo) {
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;
+    { std::lock_guard<std::mutex> runtimeLock(gMutex); r=gRuntime; }
+    if(!r)return env->NewStringUTF("GPU_TIMING_UNAVAILABLE:RUNTIME_NOT_CREATED");
+    std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
+    std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
+    if(!r->crossQueueTimestampsEnabled)
+        return env->NewStringUTF("GPU_TIMING_UNAVAILABLE:CROSS_QUEUE_CLOCK_NOT_CALIBRATED");
+    const GpuIntervalRecord* gmc=nullptr;
+    const GpuIntervalRecord* yolo=nullptr;
+    for(const auto& event:r->gpuIntervalHistory) {
+        if(event.frameSequenceNumber!=static_cast<int64_t>(frameSequenceNumber)) continue;
+        auto*& selected=event.gmc?gmc:yolo;
+        if(!selected || event.dispatchId>selected->dispatchId) selected=&event;
+    }
+    if(!gmc)return env->NewStringUTF("GPU_TIMING_UNAVAILABLE:GMC_INTERVAL_MISSING");
+    if(requireYolo && !yolo)return env->NewStringUTF("GPU_TIMING_UNAVAILABLE:YOLO_INTERVAL_MISSING");
+    auto durationNs=[](const GpuIntervalRecord* event)->double {
+        if(!event || event->validBits==0 || event->timestampPeriodNs<=0.0)return 0.0;
+        const uint64_t mask=event->validBits==64?UINT64_MAX:((uint64_t(1)<<event->validBits)-1u);
+        return double((event->endTick-event->startTick)&mask)*event->timestampPeriodNs;
+    };
+    const double gmcNs=durationNs(gmc);
+    const double yoloNs=durationNs(yolo);
+    if(gmcNs<=0.0 || (requireYolo && yoloNs<=0.0))
+        return env->NewStringUTF("GPU_TIMING_UNAVAILABLE:INVALID_INTERVAL");
+    double overlapNs=0.0;
+    if(yolo) {
+        if(gmc->validBits!=yolo->validBits ||
+           std::abs(gmc->timestampPeriodNs-yolo->timestampPeriodNs)>1.0e-6)
+            return env->NewStringUTF("GPU_TIMING_UNAVAILABLE:INCOMPATIBLE_TIMESTAMP_DOMAINS");
+        uint64_t overlapTicks=0;
+        if(!timestampIntervalsOverlapTicks(gmc->startTick,gmc->endTick,
+            yolo->startTick,yolo->endTick,gmc->validBits,&overlapTicks))
+            return env->NewStringUTF("GPU_TIMING_UNAVAILABLE:INTERVAL_UNION_FAILED");
+        overlapNs=double(overlapTicks)*gmc->timestampPeriodNs;
+    }
+    const double unionNs=gmcNs+yoloNs-overlapNs;
+    if(!std::isfinite(unionNs) || unionNs<=0.0)
+        return env->NewStringUTF("GPU_TIMING_UNAVAILABLE:INVALID_UNION");
+    std::ostringstream out;
+    out.setf(std::ios::fixed); out.precision(0);
+    out<<"GPU_TIMING_FRAME;sequence="<<frameSequenceNumber
+       <<";gpuNs="<<unionNs<<";gmcNs="<<gmcNs<<";yoloNs="<<yoloNs
+       <<";overlapNs="<<overlapNs<<";correlation=EXACT_FRAME_SEQUENCE";
+    return env->NewStringUTF(out.str().c_str());
 }
 
 extern "C" JNIEXPORT jstring JNICALL
