@@ -5205,3 +5205,8 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Android CI #1777 completed its unit-test step and full Production + Test Lab release APK build successfully, including native compile-flag inspection and tracker/HTP packaging checks. It validated the quarantine-only snapshot, not the later cadence/overlay changes.
 - Android CI #1778 was cancelled before validation.
 - Android CI #1779 is queued for the latest quarantine + adaptive cadence + overlay changes. Workflow trigger has been restored to manual-only; no persistent push trigger remains.
+
+
+### Confirmed-track quality coupling
+- Poor/absent local LK support on a confirmed track now raises tracking to source-frame cadence and independently shortens the detector interval for a bounded reacquisition window. High track speed raises tracking cadence but does not by itself force YOLO.
+- Added a test assertion that LK degradation accelerates detector cadence independently of the tracking update path.
