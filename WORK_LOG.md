@@ -4959,3 +4959,10 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Изменение теста: aa997b1b3fd74231c0ad59a3d7d95cc6fd68546.
 - Повторный Android CI run: 52735907697, head 019424422bd25c041a6383f855edcf2257d6573a. На момент записи queued; trigger push удалён отдельным коммитом 00619892c82f4ea3fbbcfd54e17144e522ab26b7.
 - Результат повторного CI, APK build и device verification ожидаются.
+
+
+### Исправление Kotlin-компиляции RootCore GPU audit
+- Повторный CI run `52735907697` завершился failure на `:testlab:compileDebugKotlin`, а не на unit-тестах. Ошибки: unresolved references `rootTelemetryStatus` (строки 117 и 120) и `rootTelemetrySnapshot` (строка 118) в `RootCoreTelemetry.kt`.
+- Причина: GPU audit использовал имена состояния, которые не были объявлены в классе. Исправлено локальным `connectStatus` внутри задачи executor; callback `connect()` обновляет статус, snapshot здесь не нужен. Поведение подключения и read-only audit не менялись.
+- Fix commit: `0339609402d9255858e38fdd611609a2f15a2619` на `feature/present-gpu-partition-probe`.
+- Повторная CI проверка после исправления ожидается; APK и Fold 7 runtime пока не подтверждены.
