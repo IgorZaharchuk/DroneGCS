@@ -47,15 +47,15 @@ def process():
 def tail():
  try:
   with LOG.open("rb") as f:
-   f.seek(0,2);f.seek(max(0,f.tell()-90000));raw=f.read().decode("utf-8","replace")
+   f.seek(0,2);f.seek(max(0,f.tell()-180000));raw=f.read().decode("utf-8","replace")
   raw=re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", raw)
+  # tqdm writes progress updates with carriage returns, not newline bytes.
+  # Treat both CR and LF as line boundaries so the dashboard retains history.
   lines=[]
-  for chunk in raw.split("\n"):
-   # tqdm/terminal progress updates overwrite the current line with CR.
-   # Keep the final state of that line rather than replaying stale copies.
-   line=chunk.split("\r")[-1].strip()
+  for line in re.split(r"[\r\n]+",raw):
+   line=line.strip()
    if line and (not lines or lines[-1]!=line):lines.append(line)
-  return "\n".join(lines)[-12000:]
+  return "\n".join(lines[-500:])[-30000:]
  except OSError:return ""
 def read_progress():
  try:
@@ -92,7 +92,16 @@ class H(BaseHTTPRequestHandler):
    b=HTML.encode();self.send_response(200);self.send_header("Content-Type","text/html; charset=utf-8");self.send_header("Content-Length",str(len(b)));self.end_headers();self.wfile.write(b);return
   if path!="/api/status":self.send_error(404);return
   g,s=stats();log=tail();m=re.findall(r"(?:Epoch\s+|epoch\s*[=:]\s*)(\d+)",log)
-  self.reply({"process":process(),"epoch":m[-1] if m else None,"progress":read_progress(),"gpu":g,"system":s,"log":log})
+  progress=read_progress()
+  # Recover live epoch/batch from Ultralytics tqdm output if the atomic JSON
+  # progress sidecar is absent or temporarily unreadable.
+  if not progress:
+   matches=re.findall(r"(\d+)\s*/\s*(\d+).*?(\d+)\s*/\s*(\d+)",log)
+   if matches:
+    epoch,total_epochs,batch,batches=map(int,matches[-1])
+    progress={"epoch":epoch,"total_epochs":total_epochs,"batch":batch,"batches":batches,
+              "percent":round(100.0*batch/batches,1) if batches else 0.0}
+  self.reply({"process":process(),"epoch":m[-1] if m else None,"progress":progress,"gpu":g,"system":s,"log":log})
  def do_POST(self):
   if not self.auth():return
   # Same-origin check prevents cross-site browser requests using cached Basic credentials.
