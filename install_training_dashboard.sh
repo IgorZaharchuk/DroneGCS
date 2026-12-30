@@ -41,6 +41,17 @@ case "$action" in
    chmod 600 "$KEY"; chmod 644 "$CERT"
   fi
   PUBLIC_IP="$(cat "$IPFILE")"
+  if [[ -s "$PID" ]] && is_dashboard_pid "$(cat "$PID")"; then
+   old_pid="$(cat "$PID")"
+   old_cmd="$(tr '\0' ' ' < "/proc/$old_pid/cmdline" 2>/dev/null || true)"
+   if [[ "$old_cmd" != *"--port $PORT"* ]]; then
+    echo "Restarting dashboard PID $old_pid on configured port $PORT"
+    kill "$old_pid" 2>/dev/null || true
+    for i in {1..10}; do [[ -d "/proc/$old_pid" ]] || break; sleep 1; done
+    if [[ -d "/proc/$old_pid" ]]; then echo "Old dashboard did not stop; refusing to start another instance."; exit 1; fi
+    rm -f "$PID"
+   fi
+  fi
   if [[ -s "$PID" ]] && is_dashboard_pid "$(cat "$PID")"; then echo "Dashboard already running, PID $(cat "$PID")"
   else
    rm -f "$PID"; nohup python3 -u "$APP" --host "$HOST" --port "$PORT" --password-file "$PASS" --cert "$CERT" --key "$KEY" >> "$LOG" 2>&1 </dev/null &
