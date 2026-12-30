@@ -5376,3 +5376,20 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 ### CI validation for 1 Hz telemetry
 - Android CI run #1790 (run ID 52820268887) was triggered by a temporary branch-scoped push trigger against commit da527b26f48d8f42d6da73d5ab9189175b7069b6, which contains the telemetry change. The trigger was immediately removed in commit 6c182fe73753ff52851a039e440f854294711db2; workflow_dispatch-only configuration was re-verified.
 - At this log update, CI run #1790 is in progress; no CI pass is claimed yet.
+
+
+## 2026-12-30 — Vulkan global priority experiment (Quinn P2)
+
+### Implemented
+- Added a mandatory capability query for `VK_EXT_global_priority` + `VK_EXT_global_priority_query` on the selected GMC queue family, using `vkGetPhysicalDeviceQueueFamilyProperties2`.
+- Requests the highest advertised qf0 priority in order REALTIME, HIGH, MEDIUM. If REALTIME is explicitly rejected with `VK_ERROR_NOT_PERMITTED_EXT`, retries HIGH only when the query advertised HIGH; if an elevated priority is rejected, retries the Vulkan default MEDIUM with no priority pNext. Other device-creation errors fail initialization.
+- Records the accepted family priority as `qf0_global_priority` in SWAPCHAIN_READY diagnostics. This is intentionally named qf0, not GMC-only: Vulkan global priority is attached to the queue-family create info, so it applies to both qf0/queue0 (GMC) and qf0/queue1 (Present) on this topology.
+- No backend, queue-family, or processing-path fallback was introduced. If the required query extensions or queue-family query are unavailable, initialization fails explicitly.
+- P3 review: the working branch already has no preassigned presentation queue, no GMC/YOLO queue fallback, and uses per-queue submit locks for normal Present submit/present. Its qf0/queue1 is the dedicated Present queue; excluding qf0 indices 0 and 1 as proposed in the main-branch patch would remove the only known presentation candidate on the Fold 7 topology. No P3 source change was made.
+- P1/P4 were not transplanted: the working branch cadence controller and Rust tracker path differ materially from the main snapshot Quinn audited; the current branch has no `motionMagnitudePx` motion-boost block, and recent user direction is to keep tracker/filter admission frozen. P5/P6 require locating and reviewing their current branch call sites; the proposed `wallNs - gpuNs` CPU estimate is not accepted because concurrent GPU/CPU work and waits make it non-equivalent to measured CPU execution.
+
+### Verification
+- Implemented: commits `de96f43d1bd23b7e275fbf5143e62bd4d1ff7883`, `99ef617d7127e38d91bb29b1a4e0e104342cb125`, `1d6d9e4ac681ab6c2e9ed62e1551c8005bf31778` on `feature/adaptive-tracking-lk-quarantine`.
+- CI-passed: not yet run for this change.
+- Physical-device-verified: not performed; the accepted priority and any GPU-frequency response must be read from a live Fold 7 run.
+- `main` untouched; no PR or merge created.
