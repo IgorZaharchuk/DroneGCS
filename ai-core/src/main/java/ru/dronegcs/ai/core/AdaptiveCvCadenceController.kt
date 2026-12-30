@@ -1,9 +1,12 @@
 package ru.dronegcs.ai.core
 
+import kotlin.math.sqrt
+
 /**
- * Separates camera cadence from CV cadence. After a continuous track is acquired,
- * tracker and detector intervals ramp independently and linearly from search to
- * stable cadence. Camera capture/presentation remains outside this controller.
+ * Independent adaptive schedules for confirmed-track updates and YOLO reacquisition.
+ * New/unconfirmed detector candidates are diagnostics only and never affect either
+ * schedule. Track urgency is derived exclusively from confirmed track motion,
+ * confidence and measurements from the existing GMC/LK rows.
  */
 class AdaptiveCvCadenceController(
     private val searchTrackerIntervalNs: Long = 50_000_000L,
@@ -11,30 +14,26 @@ class AdaptiveCvCadenceController(
     private val searchDetectorIntervalNs: Long = 100_000_000L,
     private val stableDetectorIntervalNs: Long = 200_000_000L,
     private val stableRampDurationNs: Long = 2_000_000_000L,
-    private val motionBoostThresholdPx: Float = 8f,
-    private val motionBoostHoldNs: Long = 1_000_000_000L,
-    /** Disabled only by the isolated fixed-rate A/B reference run. */
+    private val highTrackSpeedNormalizedPerSecond: Float = 0.15f,
+    private val uncertainConfidenceThreshold: Float = 0.50f,
+    private val minimumTrackLkSupport: Int = 2,
+    private val minimumTrackLkCoherence: Float = 0.30f,
+    private val detectorUrgencyHoldNs: Long = 250_000_000L,
     private val forceReacquisitionOnTrackLoss: Boolean = true,
-    /** Number of consecutive result updates allowed to miss a prior class/ID set. */
     private val continuityMissGraceResults: Int = 1,
-    /** Optional fixed-rate reference cadence. When set, timestamp credit is accumulated
-     * across source frames so fractional frame ratios (e.g. 20 Hz on a 30 fps source)
-     * are represented without quantizing every 50 ms target to every second frame.
-     */
-    private val fixedTrackerIntervalNs: Long? = null,
-    private val fixedDetectorIntervalNs: Long? = null,
 ) {
+    private data class TrackSample(val x: Float, val y: Float, val timestampNs: Long)
+
     private var lastSubmittedNs = Long.MIN_VALUE
     private var lastTrackerInputNs = Long.MIN_VALUE
-    private var trackerCreditNs = 0L
     private var lastDetectorInputNs = Long.MIN_VALUE
-    private var detectorCreditNs = 0L
-    private val fixedRateMode = fixedTrackerIntervalNs != null && fixedDetectorIntervalNs != null
     private var lastDetectionNs = Long.MIN_VALUE
     private var stableSinceNs = 0L
     private var lastTrackIdsByClass: Map<Int, Set<Long>> = emptyMap()
+    private val previousTrackSamples = HashMap<Long, TrackSample>()
     @Volatile private var stableTracking = false
-    private var boostUntilNs = 0L
+    @Volatile private var confirmedTrackUrgency = false
+    private var detectorUrgentUntilNs = 0L
     private var forceDetectorOnNextFrame = true
     private var detectorRunCount = 0L
     private var detectorSkipCount = 0L
@@ -44,44 +43,30 @@ class AdaptiveCvCadenceController(
     private var continuityMissStreak = 0
     private var noTrackSearchMode = false
     private var lastUntrackedYoloCandidateClassCount = 0
+    private var lastTrackSpeed = 0f
+    private var lastTrackLkSupport = 0
+    private var lastTrackLkCoherence = 0f
 
     init {
         require(searchTrackerIntervalNs > 0L && stableTrackerIntervalNs >= searchTrackerIntervalNs)
         require(searchDetectorIntervalNs > 0L && stableDetectorIntervalNs >= searchDetectorIntervalNs)
-        require(stableRampDurationNs > 0L && motionBoostThresholdPx > 0f && motionBoostHoldNs > 0L)
-        require(continuityMissGraceResults >= 0)
-        require((fixedTrackerIntervalNs == null) == (fixedDetectorIntervalNs == null)) {
-            "Fixed tracker and detector intervals must be supplied together"
-        }
-        require(fixedTrackerIntervalNs == null || fixedTrackerIntervalNs > 0L)
-        require(fixedDetectorIntervalNs == null || fixedDetectorIntervalNs > 0L)
+        require(stableRampDurationNs > 0L && highTrackSpeedNormalizedPerSecond > 0f)
+        require(uncertainConfidenceThreshold in 0f..1f)
+        require(minimumTrackLkSupport >= 0 && minimumTrackLkCoherence in 0f..1f)
+        require(detectorUrgencyHoldNs > 0L && continuityMissGraceResults >= 0)
     }
 
     @Synchronized
     fun shouldSubmitFrame(timestampNs: Long): Boolean {
         if (timestampNs < 0L) return false
         if (lastTrackerInputNs != Long.MIN_VALUE && timestampNs <= lastTrackerInputNs) resetLocked()
-        val previousInputNs = lastTrackerInputNs
         lastTrackerInputNs = timestampNs
-        if (fixedRateMode) {
-            val interval = fixedTrackerIntervalNs!!
-            if (previousInputNs == Long.MIN_VALUE) {
-                lastSubmittedNs = timestampNs
-                return true
-            }
-            val accumulated = trackerCreditNs + (timestampNs - previousInputNs)
-            if (accumulated < interval) {
-                trackerCreditNs = accumulated
-                return false
-            }
-            trackerCreditNs = accumulated % interval
+        if (confirmedTrackUrgency) {
             lastSubmittedNs = timestampNs
             return true
         }
         val interval = interpolatedInterval(
-            searchTrackerIntervalNs,
-            stableTrackerIntervalNs,
-            cadenceProgress(timestampNs),
+            searchTrackerIntervalNs, stableTrackerIntervalNs, cadenceProgress(timestampNs),
         )
         if (lastSubmittedNs != Long.MIN_VALUE && timestampNs - lastSubmittedNs < interval) return false
         lastSubmittedNs = timestampNs
@@ -97,58 +82,44 @@ class AdaptiveCvCadenceController(
         }
         if (lastDetectorInputNs != Long.MIN_VALUE && timestampNs <= lastDetectorInputNs) {
             lastDetectorInputNs = Long.MIN_VALUE
-            detectorCreditNs = 0L
             lastDetectionNs = Long.MIN_VALUE
             forceDetectorOnNextFrame = true
             lastDetectorDecision = "timestamp_reset"
         }
-        val previousInputNs = lastDetectorInputNs
         lastDetectorInputNs = timestampNs
         if (forceDetectorOnNextFrame) {
             forceDetectorOnNextFrame = false
             lastDetectionNs = timestampNs
-            detectorCreditNs = 0L
             detectorRunCount++
             forcedDetectorCount++
             lastDetectorDecision = "forced_reacquisition"
             return true
         }
-        if (fixedRateMode) {
-            val interval = fixedDetectorIntervalNs!!
-            val deltaNs = if (previousInputNs == Long.MIN_VALUE) 0L else timestampNs - previousInputNs
-            val accumulated = detectorCreditNs + deltaNs
-            if (accumulated < interval) {
-                detectorCreditNs = accumulated
-                detectorSkipCount++
-                lastDetectorDecision = "fixed_interval_skip"
-                return false
-            }
-            detectorCreditNs = accumulated % interval
-            lastDetectionNs = timestampNs
-            detectorRunCount++
-            lastDetectorDecision = "fixed_interval_elapsed"
-            return true
-        }
-        if (lastDetectionNs != Long.MIN_VALUE && timestampNs <= lastDetectionNs) {
-            lastDetectionNs = Long.MIN_VALUE
-            lastDetectorDecision = "timestamp_reset"
-        }
-        val progress = cadenceProgress(timestampNs)
-        val interval = interpolatedInterval(
-            searchDetectorIntervalNs,
-            stableDetectorIntervalNs,
-            progress,
+        val baseInterval = interpolatedInterval(
+            searchDetectorIntervalNs, stableDetectorIntervalNs, cadenceProgress(timestampNs),
         )
+        val interval = if (timestampNs < detectorUrgentUntilNs) {
+            minOf(baseInterval, searchDetectorIntervalNs / 2L)
+        } else baseInterval
         if (lastDetectionNs != Long.MIN_VALUE && timestampNs - lastDetectionNs < interval) {
             detectorSkipCount++
-            lastDetectorDecision = if (progress >= 1f) "stable_interval_skip"
-                else if (progress > 0f) "ramp_interval_skip" else "search_interval_skip"
+            lastDetectorDecision = when {
+                timestampNs < detectorUrgentUntilNs -> "track_quality_interval_skip"
+                cadenceProgress(timestampNs) >= 1f -> "stable_interval_skip"
+                cadenceProgress(timestampNs) > 0f -> "ramp_interval_skip"
+                else -> "search_interval_skip"
+            }
             return false
         }
         lastDetectionNs = timestampNs
         detectorRunCount++
-        lastDetectorDecision = if (progress >= 1f) "stable_interval_elapsed"
-            else if (progress > 0f) "ramp_interval_elapsed" else "search_interval_elapsed"
+        lastDetectorDecision = if (timestampNs < detectorUrgentUntilNs) {
+            "track_quality_interval_elapsed"
+        } else if (cadenceProgress(timestampNs) >= 1f) {
+            "stable_interval_elapsed"
+        } else if (cadenceProgress(timestampNs) > 0f) {
+            "ramp_interval_elapsed"
+        } else "search_interval_elapsed"
         return true
     }
 
@@ -156,26 +127,67 @@ class AdaptiveCvCadenceController(
     fun onTrackingResult(
         timestampNs: Long,
         trackIdsByClass: Map<Int, Set<Long>>,
-        motionMagnitudePx: Float = 0f,
+        trackDetections: List<Detection> = emptyList(),
         detectorExecuted: Boolean = true,
         yoloCandidateClassIds: Set<Int> = emptySet(),
         exitedTrackIds: Set<Long> = emptySet(),
         reassignedTrackIds: Map<Long, Long> = emptyMap(),
     ) {
-        if (motionMagnitudePx.isFinite() && motionMagnitudePx >= motionBoostThresholdPx) {
-            boostUntilNs = maxOf(boostUntilNs, timestampNs + motionBoostHoldNs)
-            stableSinceNs = 0L
-            stableTracking = false
-            continuityMissStreak = 0
-            forceDetectorOnNextFrame = forceReacquisitionOnTrackLoss
-            lastTrackingResetReason = "gmc_motion_boost"
-        }
         val activeTracks = trackIdsByClass.filterValues { it.isNotEmpty() }
-        // Unmatched YOLO candidates are diagnostic only: a raw candidate is not
-        // proof that an existing tracked object was lost.
         lastUntrackedYoloCandidateClassCount = if (detectorExecuted) {
             yoloCandidateClassIds.count { it !in activeTracks }
         } else 0
+
+        val samples = trackDetections.mapNotNull { detection ->
+            val id = detection.trackId ?: return@mapNotNull null
+            val x = (detection.box.left + detection.box.right) * 0.5f
+            val y = (detection.box.top + detection.box.bottom) * 0.5f
+            id to (detection to TrackSample(x, y, timestampNs))
+        }.toMap()
+        var maxSpeed = 0f
+        var qualityUrgent = false
+        var detectorUrgent = false
+        var support = Int.MAX_VALUE
+        var coherence = 1f
+        samples.forEach { (id, pair) ->
+            val detection = pair.first
+            val sample = pair.second
+            val previous = previousTrackSamples[id]
+            if (previous != null && timestampNs > previous.timestampNs) {
+                val dt = (timestampNs - previous.timestampNs) / 1_000_000_000f
+                val speed = sqrt(
+                    (sample.x - previous.x) * (sample.x - previous.x) +
+                        (sample.y - previous.y) * (sample.y - previous.y),
+                ) / dt
+                if (speed.isFinite()) maxSpeed = maxOf(maxSpeed, speed)
+            }
+            if (detection.lkSupport < minimumTrackLkSupport ||
+                detection.lkCoherence < minimumTrackLkCoherence
+            ) qualityUrgent = true
+            if (detection.confidence < uncertainConfidenceThreshold) detectorUrgent = true
+            support = minOf(support, detection.lkSupport)
+            coherence = minOf(coherence, detection.lkCoherence)
+        }
+        previousTrackSamples.clear()
+        previousTrackSamples.putAll(samples.mapValues { it.value.second })
+        lastTrackSpeed = maxSpeed
+        lastTrackLkSupport = if (support == Int.MAX_VALUE) 0 else support
+        lastTrackLkCoherence = if (samples.isEmpty()) 0f else coherence
+        confirmedTrackUrgency = activeTracks.isNotEmpty() && (
+            maxSpeed >= highTrackSpeedNormalizedPerSecond || qualityUrgent || detectorUrgent
+        )
+        if (confirmedTrackUrgency) {
+            lastTrackingResetReason = when {
+                maxSpeed >= highTrackSpeedNormalizedPerSecond -> "confirmed_track_motion"
+                detectorUrgent -> "confirmed_track_confidence"
+                else -> "confirmed_track_lk_quality"
+            }
+            stableSinceNs = 0L
+            stableTracking = false
+        }
+        if (detectorUrgent) detectorUrgentUntilNs = maxOf(
+            detectorUrgentUntilNs, timestampNs + detectorUrgencyHoldNs,
+        )
 
         if (activeTracks.isEmpty()) {
             val wasAlreadySearching = noTrackSearchMode
@@ -185,6 +197,8 @@ class AdaptiveCvCadenceController(
             stableSinceNs = 0L
             lastTrackIdsByClass = emptyMap()
             stableTracking = false
+            confirmedTrackUrgency = false
+            previousTrackSamples.clear()
             continuityMissStreak = 0
             noTrackSearchMode = true
             forceDetectorOnNextFrame = when {
@@ -200,13 +214,6 @@ class AdaptiveCvCadenceController(
             return
         }
         noTrackSearchMode = false
-        if (timestampNs < boostUntilNs) {
-            stableSinceNs = 0L
-            stableTracking = false
-            continuityMissStreak = 0
-            lastTrackIdsByClass = activeTracks
-            return
-        }
 
         val previousTrackIdsByClass = lastTrackIdsByClass.mapValues { (_, ids) ->
             ids.filterNot { it in exitedTrackIds }
@@ -214,11 +221,10 @@ class AdaptiveCvCadenceController(
                 .toSet()
         }.filterValues { it.isNotEmpty() }
         val hasPreviousTracks = previousTrackIdsByClass.isNotEmpty()
-        val continuous = hasPreviousTracks &&
-            previousTrackIdsByClass.all { (classId, previousIds) ->
-                val currentIds = activeTracks[classId].orEmpty()
-                currentIds.isNotEmpty() && previousIds.intersect(currentIds).isNotEmpty()
-            }
+        val continuous = hasPreviousTracks && previousTrackIdsByClass.all { (classId, previousIds) ->
+            val currentIds = activeTracks[classId].orEmpty()
+            currentIds.isNotEmpty() && previousIds.intersect(currentIds).isNotEmpty()
+        }
         if (hasPreviousTracks && !continuous) {
             continuityMissStreak++
             if (continuityMissStreak <= continuityMissGraceResults) {
@@ -248,7 +254,7 @@ class AdaptiveCvCadenceController(
     fun reset() = resetLocked()
 
     private fun cadenceProgress(timestampNs: Long): Float {
-        if (stableSinceNs == 0L || timestampNs < boostUntilNs) return 0f
+        if (stableSinceNs == 0L) return 0f
         return ((timestampNs - stableSinceNs).toDouble() / stableRampDurationNs)
             .coerceIn(0.0, 1.0).toFloat()
     }
@@ -259,14 +265,14 @@ class AdaptiveCvCadenceController(
     private fun resetLocked() {
         lastSubmittedNs = Long.MIN_VALUE
         lastTrackerInputNs = Long.MIN_VALUE
-        trackerCreditNs = 0L
         lastDetectorInputNs = Long.MIN_VALUE
-        detectorCreditNs = 0L
         lastDetectionNs = Long.MIN_VALUE
         stableSinceNs = 0L
         stableTracking = false
+        confirmedTrackUrgency = false
         lastTrackIdsByClass = emptyMap()
-        boostUntilNs = 0L
+        previousTrackSamples.clear()
+        detectorUrgentUntilNs = 0L
         forceDetectorOnNextFrame = true
         detectorRunCount = 0L
         detectorSkipCount = 0L
@@ -276,24 +282,39 @@ class AdaptiveCvCadenceController(
         continuityMissStreak = 0
         noTrackSearchMode = false
         lastUntrackedYoloCandidateClassCount = 0
+        lastTrackSpeed = 0f
+        lastTrackLkSupport = 0
+        lastTrackLkCoherence = 0f
     }
 
     @Synchronized
     fun diagnosticsSnapshot(timestampNs: Long): String {
         val progress = cadenceProgress(timestampNs)
-        val trackerInterval = fixedTrackerIntervalNs
-            ?: interpolatedInterval(searchTrackerIntervalNs, stableTrackerIntervalNs, progress)
-        val detectorInterval = fixedDetectorIntervalNs
-            ?: interpolatedInterval(searchDetectorIntervalNs, stableDetectorIntervalNs, progress)
-        val trackerTargetHz = if (fixedRateMode) 1_000_000_000.0 / trackerInterval else Double.NaN
-        val detectorTargetHz = if (fixedRateMode) 1_000_000_000.0 / detectorInterval else Double.NaN
-        return "cadence_mode=${if (fixedRateMode) "fixed" else "adaptive"};tracker_target_hz=${"%.2f".format(java.util.Locale.US, trackerTargetHz)};detector_target_hz=${"%.2f".format(java.util.Locale.US, detectorTargetHz)};tracker_interval_ms=%.2f;detector_interval_ms=%.2f;stable=$stableTracking;cadence_ramp=%.3f;forced_next_detector=$forceDetectorOnNextFrame;boost_remaining_ms=%.1f;detector_runs=$detectorRunCount;detector_skips=$detectorSkipCount;detector_forced=$forcedDetectorCount;detector_last_decision=$lastDetectorDecision;tracking_reset_reason=$lastTrackingResetReason;continuity_miss_streak=$continuityMissStreak;untracked_yolo_candidate_classes=$lastUntrackedYoloCandidateClassCount".format(
-            java.util.Locale.US,
-            trackerInterval / 1_000_000.0,
-            detectorInterval / 1_000_000.0,
-            progress,
-            (boostUntilNs - timestampNs).coerceAtLeast(0L) / 1_000_000.0,
+        val trackerInterval = if (confirmedTrackUrgency) 0L else interpolatedInterval(
+            searchTrackerIntervalNs, stableTrackerIntervalNs, progress,
         )
+        val detectorInterval = interpolatedInterval(
+            searchDetectorIntervalNs, stableDetectorIntervalNs, progress,
+        )
+        val trackerTargetHz = if (trackerInterval == 0L) "source_rate" else
+            "%.2f".format(java.util.Locale.US, 1_000_000_000.0 / trackerInterval)
+        val detectorTargetHz = "%.2f".format(java.util.Locale.US, 1_000_000_000.0 / detectorInterval)
+        return "cadence_mode=adaptive;tracker_target_hz=$trackerTargetHz;detector_target_hz=$detectorTargetHz;" +
+            "tracker_interval_ms=${if (trackerInterval == 0L) 0.0 else trackerInterval / 1_000_000.0};" +
+            "detector_interval_ms=%.2f;stable=$stableTracking;cadence_ramp=%.3f;confirmed_track_urgent=$confirmedTrackUrgency;" +
+            "confirmed_track_speed_norm_s=%.4f;confirmed_track_lk_support=$lastTrackLkSupport;" +
+            "confirmed_track_lk_coherence=%.3f;forced_next_detector=$forceDetectorOnNextFrame;" +
+            "detector_urgent_remaining_ms=%.1f;detector_runs=$detectorRunCount;detector_skips=$detectorSkipCount;" +
+            "detector_forced=$forcedDetectorCount;detector_last_decision=$lastDetectorDecision;" +
+            "tracking_reset_reason=$lastTrackingResetReason;continuity_miss_streak=$continuityMissStreak;" +
+            "untracked_yolo_candidate_classes=$lastUntrackedYoloCandidateClassCount".format(
+                java.util.Locale.US,
+                detectorInterval / 1_000_000.0,
+                progress,
+                lastTrackSpeed,
+                lastTrackLkCoherence,
+                (detectorUrgentUntilNs - timestampNs).coerceAtLeast(0L) / 1_000_000.0,
+            )
     }
 
     fun isStableTracking(): Boolean = stableTracking
