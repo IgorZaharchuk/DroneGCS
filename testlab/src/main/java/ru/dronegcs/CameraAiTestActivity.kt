@@ -837,6 +837,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             detector = VisDroneDetector(
                 modelPath = modelFile.absolutePath,
                 nativeLibraryDir = applicationInfo.nativeLibraryDir,
+                context = applicationContext,
             ) { stage ->
                 detectorInitializationStage = stage
                 if (stage.startsWith("PASS |")) {
