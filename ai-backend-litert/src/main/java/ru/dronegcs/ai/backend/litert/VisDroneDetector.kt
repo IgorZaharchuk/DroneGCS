@@ -6,6 +6,7 @@ import android.os.Process
 import android.content.Context
 import org.json.JSONObject
 import ru.dronegcs.ai.core.Detection
+import ru.dronegcs.ai.core.CandidateQuarantine
 import ru.dronegcs.ai.core.DelegatingPreparedAiFrame
 import ru.dronegcs.ai.core.PipelinedDetector
 import ru.dronegcs.ai.core.PreparedAiFrame
@@ -47,6 +48,8 @@ class VisDroneDetector(
     private var tracker: UltralyticsTrackerSession? = null
     private var detectionCoordinatesNormalized = false
     private val decoder = VisDroneYolo26Profile.createDecoder()
+    private val candidateQuarantine = CandidateQuarantine()
+    @Volatile private var lastConfirmedTrackDetections: List<Detection> = emptyList()
     private val trackerLock = Any()
     // GMC keeps its temporal state on one ordered worker. YOLO Vulkan preparation
     // uses a different worker so both independent command buffers can be submitted
@@ -538,13 +541,40 @@ class VisDroneDetector(
         }
         val p3WallMs = (SystemClock.elapsedRealtimeNanos() - p3StartedNs) / 1_000_000.0
         val detectorCandidates = if (decodedCandidates.isEmpty() || p3Report.startsWith("PASS | ")) decodedCandidates else emptyList()
-        val trackerCandidates = detectorCandidates.map {
+        val rawTrackerCandidates = detectorCandidates.map {
             it.copy(box = prepared.crop.toSource(it.box,prepared.sourceRotationDegrees))
         }
         val recoveryCandidates = decoded?.recoveryCandidates.orEmpty().map {
             it.copy(box = prepared.crop.toSource(it.box,prepared.sourceRotationDegrees))
         }
-        val yoloCandidates = trackerCandidates + recoveryCandidates
+        val yoloCandidates = rawTrackerCandidates + recoveryCandidates
+        val admittedCandidates = candidateQuarantine.update(
+            timestampNs = prepared.frameTimestampNs,
+            sourceWidth = prepared.sourceWidth,
+            sourceHeight = prepared.sourceHeight,
+            detectorExecuted = detectorExecuted,
+            detections = rawTrackerCandidates,
+            gmcFlowRows = gmcFlow,
+            confirmedTracks = lastConfirmedTrackDetections,
+        )
+        val admittedSet = admittedCandidates.toSet()
+        val admittedIndices = rawTrackerCandidates.indices.filter { rawTrackerCandidates[it] in admittedSet }
+        val trackerCandidates = admittedIndices.map { rawTrackerCandidates[it] }
+        val filteredP3Descriptors = if (p3Descriptors.isEmpty()) {
+            p3Descriptors
+        } else {
+            FloatArray(admittedIndices.size * VisDroneYolo26Profile.DESCRIPTOR_VALUES_PER_DETECTION).also { target ->
+                admittedIndices.forEachIndexed { targetIndex, sourceIndex ->
+                    System.arraycopy(
+                        p3Descriptors,
+                        sourceIndex * VisDroneYolo26Profile.DESCRIPTOR_VALUES_PER_DETECTION,
+                        target,
+                        targetIndex * VisDroneYolo26Profile.DESCRIPTOR_VALUES_PER_DETECTION,
+                        VisDroneYolo26Profile.DESCRIPTOR_VALUES_PER_DETECTION,
+                    )
+                }
+            }
+        }
         val trackerStartedNs = SystemClock.elapsedRealtimeNanos()
         val trackedTask: TrackedTaskResult = cpuPostprocessExecutor.submit(Callable {
             val cpuStartedNs = Debug.threadCpuTimeNanos()
@@ -557,7 +587,7 @@ class VisDroneDetector(
                     frameHeight = prepared.sourceHeight,
                     detections = trackerCandidates,
                     recoveryCandidates = recoveryCandidates,
-                    p3Descriptors = p3Descriptors,
+                    p3Descriptors = filteredP3Descriptors,
                     gmcFlowRows = gmcFlow,
                     classGroupIds = VisDroneLabels.canonicalGroupIds,
                 )
@@ -585,6 +615,7 @@ class VisDroneDetector(
             Detection(classId=sourceClassId,label=label,confidence=hit.confidence,box=box,trackId=hit.trackId,
                 canonicalClassId=hit.canonicalClassId,sourceClassHistory=hit.sourceClassHistory)
         }
+        lastConfirmedTrackDetections = detections
         val completedNs = SystemClock.elapsedRealtimeNanos()
         val adpfWorkerCpuNs = prepared.gmcCpuNs + prepared.yoloCpuNs + trackedTask.cpuNs
         val adpfReport = adpf.reportFrame(prepared.preprocessStartedNs, completedNs, prepared.gmcTiming, adpfWorkerCpuNs)
@@ -607,7 +638,8 @@ class VisDroneDetector(
             append(htpReport).append(";decode=$decodeReport;p3=$p3Report")
             append(";detectorRequested=${prepared.detectorRequested};detectorExecuted=$detectorExecuted;decoderCandidates=${decoded?.candidatesScanned ?: 0}")
             append(";aboveFloor=${decoded?.candidatesAboveThreshold ?: 0};trackerCandidates=${decoded?.trackerCandidates?.size ?: 0};recoveryCandidates=${decoded?.recoveryCandidates?.size ?: 0}")
-            append(";p3Channels=${VisDroneYolo26Profile.P3_CHANNELS};p3Descriptors=${p3Descriptors.size}")
+            append(";p3Channels=${VisDroneYolo26Profile.P3_CHANNELS};p3Descriptors=${filteredP3Descriptors.size}")
+            append(";").append(candidateQuarantine.diagnostics())
             append(";gmcNativeReturnedPairs=${prepared.gmcValidCount};gmcOutputValidFlags=$gmcOutputValidFlags;gmcFinitePairs=$gmcFinitePairs;gmcNonZeroPairs=$gmcNonZeroPairs;gmcOutputSlots=128;gmcMotionMeanPx=%.2f".format(gmcMotionMagnitudePx))
             append(";gpuParallelFrameSequence=${prepared.frameSequenceNumber};gmcYoloDispatch=concurrent-workers;gmcGpuStages=${prepared.gmcTiming}")
             append(";adpfWorkerCpuNs=$adpfWorkerCpuNs;adpf=$adpfReport")
