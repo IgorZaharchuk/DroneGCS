@@ -25,7 +25,6 @@ class CandidateQuarantine(
         val firstSeenNs: Long,
         var observations: Int,
         var lastSeenNs: Long,
-        var confidenceEvidence: Float,
     )
 
     private val pending = ArrayList<Candidate>()
@@ -101,35 +100,13 @@ class CandidateQuarantine(
                     firstSeenNs = timestampNs,
                     observations = 1,
                     lastSeenNs = timestampNs,
-                    confidenceEvidence = detection.confidence,
                 )
                 continue
             }
 
             matched += match
-            val gapNs = timestampNs - match.lastSeenNs
-            if (gapNs > maximumObservationGapNs) {
-                // A long disappearance breaks the debounce continuity. Start a
-                // fresh hidden candidate rather than confirming stale evidence.
-                match.detection = detection
-                match.observations = 1
-                match.lastSeenNs = timestampNs
-                match.confidenceEvidence = detection.confidence
-                pending.remove(match)
-                pending += Candidate(
-                    detection = detection,
-                    firstSeenNs = timestampNs,
-                    observations = 1,
-                    lastSeenNs = timestampNs,
-                    confidenceEvidence = detection.confidence,
-                )
-                continue
-            }
-
             match.observations++
             match.lastSeenNs = timestampNs
-            match.confidenceEvidence =
-                (match.confidenceEvidence * 0.55f + detection.confidence * 0.45f).coerceIn(0f, 1f)
             match.detection = detection
 
             val stableDurationNs = timestampNs - match.firstSeenNs
