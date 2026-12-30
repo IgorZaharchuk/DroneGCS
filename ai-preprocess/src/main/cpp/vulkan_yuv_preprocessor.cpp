@@ -221,6 +221,7 @@ struct Runtime {
     double lastYoloQueueLockWaitMs=0.0,lastYoloSubmitCallMs=0.0,lastYoloFenceWaitMs=0.0;
     uint64_t lastGmcGpuStartTick=0,lastGmcGpuEndTick=0;
     uint64_t lastYoloGpuStartTick=0,lastYoloGpuEndTick=0;
+    uint32_t lastYoloTimestampValidBits=0,lastYoloQueueFamily=UINT32_MAX;
     bool lastGmcGpuTimestampsValid=false,lastYoloGpuTimestampsValid=false;
     uint64_t nextGpuIntervalDispatchId=1;
     std::vector<GpuIntervalRecord> gpuIntervalHistory;
@@ -2215,6 +2216,8 @@ bool dispatchResources(Runtime* r,Buffer& input,Buffer& output,VkDescriptorSet d
                 std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
                 r->lastYoloGpuStartTick=timestamps[0];
                 r->lastYoloGpuEndTick=timestamps[1];
+                r->lastYoloTimestampValidBits=(slot && r->isolatedPreprocessQueue)?r->isolatedPreprocessTimestampValidBits:r->computeTimestampValidBits;
+                r->lastYoloQueueFamily=(slot && r->isolatedPreprocessQueue)?r->isolatedPreprocessQueueFamily:r->queueFamily;
                 r->lastYoloGpuTimestampsValid=true;
             }
             recordGpuInterval(r,false,timestamps[0],timestamps[1],
@@ -3866,12 +3869,15 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
     uint64_t gmcStart=0,gmcEnd=0,yoloStart=0,yoloEnd=0;
     bool gmcTimestampsValid=false,yoloTimestampsValid=false;
     std::vector<GpuIntervalRecord> intervalHistory;
+    uint32_t yoloTimestampValidBits=0,lastYoloQueueFamily=UINT32_MAX;
     {
         std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
         gmcStart=r->lastGmcGpuStartTick; gmcEnd=r->lastGmcGpuEndTick;
         yoloStart=r->lastYoloGpuStartTick; yoloEnd=r->lastYoloGpuEndTick;
         gmcTimestampsValid=r->lastGmcGpuTimestampsValid;
         yoloTimestampsValid=r->lastYoloGpuTimestampsValid;
+        yoloTimestampValidBits=r->lastYoloTimestampValidBits;
+        lastYoloQueueFamily=r->lastYoloQueueFamily;
         r->lastGmcGpuStartTick=0; r->lastGmcGpuEndTick=0;
         r->lastYoloGpuStartTick=0; r->lastYoloGpuEndTick=0;
         r->lastGmcGpuTimestampsValid=false; r->lastYoloGpuTimestampsValid=false;
@@ -3885,9 +3891,9 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
         if(r->gmcTimestampValidBits<64)delta&=((uint64_t(1)<<r->gmcTimestampValidBits)-1u);
         gmcMs=double(delta)*r->gmcTimestampPeriodNs/1.0e6;
     }
-    if(yoloTimestampsValid && r->computeTimestampPeriodNs>0.0) {
+    if(yoloTimestampsValid && r->computeTimestampPeriodNs>0.0 && yoloTimestampValidBits>0) {
         uint64_t delta=yoloEnd-yoloStart;
-        if(r->computeTimestampValidBits<64)delta&=((uint64_t(1)<<r->computeTimestampValidBits)-1u);
+        if(yoloTimestampValidBits<64)delta&=((uint64_t(1)<<yoloTimestampValidBits)-1u);
         yoloMs=double(delta)*r->computeTimestampPeriodNs/1.0e6;
     }
     {
@@ -3992,6 +3998,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
           << ";presentationQueueIndex=" << r->presentationQueueIndex
           << ";gmcYoloSeparateVkQueues=yes"
           << ";preparedYoloQueueFamily=" << r->isolatedPreprocessQueueFamily
+          << ";lastYoloQueueFamily=" << lastYoloQueueFamily
           << ";preparedYoloQueueIndex=0"
           << ";preparedYoloBufferSharing=CONCURRENT(qf0,qf" << r->isolatedPreprocessQueueFamily << ")"
           << ";queueFamilyIsolationExperiment=ACTIVE_PREPARED_YOLO_ON_DEDICATED_COMPUTE_FAMILY"
