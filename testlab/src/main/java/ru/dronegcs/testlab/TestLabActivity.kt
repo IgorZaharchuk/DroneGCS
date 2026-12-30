@@ -189,7 +189,7 @@ class TestLabActivity : Activity() {
         gpuProbeExecutor.execute {
             val report = runCatching {
                 "GPU_QUEUE_ISOLATION_TRACE | requiresLiveCvHtp=true\n" +
-                    "GMC_STATUS | " + VulkanYuvPreprocessor.gmcStatus() + "\\n" +
+                    "GMC_STATUS | " + VulkanYuvPreprocessor.gmcStatus() + "\n" +
                     "GPU_TIMING | " + VulkanYuvPreprocessor.gmcTimingInfo()
             }.getOrElse { "GPU_QUEUE_ISOLATION_TRACE_ERROR | ${it.javaClass.simpleName}: ${it.message}" }
             prefs.edit().putString("last_gpu_queue_isolation_trace", report).apply()
