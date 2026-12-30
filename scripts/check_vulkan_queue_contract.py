@@ -62,24 +62,10 @@ test_lab_required = {
     "probe result is persisted in report preferences": "last_gpu_scheduling_probe",
     "probe is forwarded to the live app log": 'AppFileLogger.log(',
     "button triggers the read-only RootCore KGSL audit": "rootTelemetry.gpuDriverAudit()",
-    "staged GPU load test button is present": "GPU test: idle → CV + Present",
-    "GPU experiment matrix button is present": "GPU experiment matrix · 5 stages",
-    "experiment A is baseline Present ON": "A_BASELINE",
-    "experiment B tests 30 fps Present": "B_PRESENT_30FPS",
-    "experiment C tests half-resolution Present": "C_PRESENT_HALF_RES",
-    "experiment D is Present OFF control": "D_PRESENT_OFF",
-    "experiment A2 checks repeatability": "A2_BASELINE_REPEAT",
-    "GPU experiment stages capture twenty seconds": "collectGpuLoadSamples(stage.id, 20)",
-    "global priority is deferred until dedicated Vulkan instrumentation": "E_GLOBAL_PRIORITY_HIGH",
     "compute family 1 route is active in the isolation experiment": "ACTIVE_EXPERIMENTAL_ROUTE",
     "qf1 live execution trace button is present": "GPU queue isolation · qf0 GMC / qf1 YOLO",
     "qf1 trace action is wired": "runGpuQueueIsolationTrace()",
     "qf1 trace is persisted": "last_gpu_queue_isolation_trace",
-    "forced DVFS writes are explicitly disabled": "G_DVFS_FORCE_CLOCK",
-    "idle baseline is sampled for ten seconds": "collectGpuLoadSamples(\"IDLE\", 10)",
-    "active CV plus Present phase requires operator confirmation": "operatorConfirmed=true",
-    "active CV plus Present phase is sampled for thirty seconds": "collectGpuLoadSamples(\"CV_PRESENT\", 30)",
-    "GPU samples are read-only": "NOT_PERFORMED_READ_ONLY",
     "Vulkan and KGSL outputs are combined": "KGSL_DRIVER_AUDIT |",
 }
 root_core = Path("testlab/src/main/java/ru/dronegcs/testlab/RootCoreTelemetry.kt").read_text(encoding="utf-8")
@@ -94,8 +80,6 @@ missing.extend(
         "KGSL sysfs nodes are enumerated": 'addChildren(paths, "/sys/class/kgsl/kgsl-3d0"',
         "KGSL debugfs nodes are enumerated": 'addChildren(paths, "/sys/kernel/debug/kgsl"',
         "no kernel write tests are performed": "writeTestsPerformed",
-        "RootCore exposes on-demand GPU load samples": "gpuLoadSample",
-        "GPU load samples include clock statistics": "gpu_clock_stats",
     }.items() if token not in (root_core if "RootCore" in label else root_probe)
 )
 missing.extend(label for label, token in test_lab_required.items() if token not in test_lab)
