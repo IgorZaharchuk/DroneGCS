@@ -5356,3 +5356,19 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Run `52811852403` was triggered against corrected source commit `d24a02382be43d457bbad788816e8901b499f42b`; it is pending/queued at the time of this log update.
 - The temporary branch-scoped push trigger was removed immediately; `.github/workflows/android.yml` is restored to `workflow_dispatch` only.
 - Static source review confirms no remaining `CandidateQuarantine` source or test paths, raw YOLO candidates feed Rust, and Test Lab overlay reads only `InferenceResult.detections`. No physical-device test has been performed.
+
+
+## 2026-12-30 — Test Lab GPU telemetry sampling at 1 Hz
+
+### Implemented
+- Reused the existing RootCore read-only RootTelemetryReader; no second root execution path or caller-controlled sysfs path was introduced.
+- Changed the Test Lab DeviceTelemetryManager sampling interval from 5 seconds to 1 second. Existing KGSL gpuclk/gpubusy, devfreq frequency/utilization, CPU frequency, and thermal-zone reads are now sampled on that cadence while file logging is enabled.
+- Added monotonic elapsedRealtime and uptime millisecond timestamps to each device_telemetry record so samples can be aligned with ADPF/frame timing without relying only on wall-clock log timestamps.
+- Root telemetry remains in the :testlab module; no Production source or runtime dependency was changed. RootCore access remains read-only and the existing 30-second connection retry policy is unchanged.
+- Sampling uses the existing single-thread scheduleWithFixedDelay worker; if a sample itself takes longer than one second, the actual cadence will be slower rather than overlapping root reads.
+
+### Verification
+- Implemented: commit 02c97c21b78793122ac9851be09a515bc443801b on feature/adaptive-tracking-lk-quarantine.
+- CI-passed: not yet run for this change.
+- Physical-device-verified: not yet verified; actual Fold 7 sysfs readability and observed 1 Hz cadence still require a live Test Lab archive.
+- main untouched; no PR or merge created.
