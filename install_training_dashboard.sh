@@ -11,7 +11,7 @@ stop_legacy_panel(){
   p="${proc##*/}"
   [[ "$p" == "$" ]] && continue
   [[ -r "$proc/cmdline" ]] || continue
-  cmd="$(tr '\\0' ' ' < "$proc/cmdline" 2>/dev/null || true)"
+  cmd="$(tr '\0' ' ' < "$proc/cmdline" 2>/dev/null || true)"
   if [[ "$cmd" == *"scripts/training_panel_server.py"* ]]; then
    echo "Stopping legacy training panel PID $p"
    kill -TERM "$p" 2>/dev/null || true
@@ -30,7 +30,8 @@ is_dashboard_pid(){ local p="$1"; [[ "$p" =~ ^[0-9]+$ && -r "/proc/$p/cmdline" ]
 case "$action" in
  install|start)
   command -v python3 >/dev/null; command -v openssl >/dev/null; command -v grep >/dev/null
-  test -f "$APP" || { echo "Missing $APP; run git pull first."; exit 1; }\n  stop_legacy_panel
+  test -f "$APP" || { echo "Missing $APP; run git pull first."; exit 1; }
+  stop_legacy_panel
   if [[ ! -s "$PASS" ]]; then python3 -c 'import secrets; print(secrets.token_urlsafe(28))' > "$PASS"; chmod 600 "$PASS"; fi
   if [[ ! -s "$CERT" || ! -s "$KEY" || ! -s "$IPFILE" ]]; then
    read -r -p "Публичный IP сервера обучения (для SAN сертификата): " PUBLIC_IP
