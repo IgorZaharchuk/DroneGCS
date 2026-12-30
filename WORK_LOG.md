@@ -4952,3 +4952,10 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Результат Vulkan + KGSL объединяется в сохранённый GPU probe, попадает в отчёт/ZIP и в live log (если включён).
 - Дополнительные source commits: RootCore audit 3d94ea9af70187de80e30b823bda6ebb9da69e58, Test Lab wiring 4fd0723fd02c4d135b890c89642d3aeb19a55078; checker commit 64479e0dba6e001a5fc44fc49c06916adb024ba4.
 - Сборка, checker execution, CI и физический запуск по-прежнему не проверены.
+
+### Исправление нестабильного unit-теста overlap
+- Причина первой CI-ошибки: LatestFrameProcessorTest.measuresPreprocessOverlapWithPreviousInference проверял очень короткое пересечение стадий, полагаясь на планирование потоков; тест мог завершить inference до регистрации preprocess interval.
+- Тест синхронизирован latch-барьерами: второй preprocess удерживается активным, пока завершается первая inference; только после фиксации её результата preprocess отпускается. Это проверяет реальное пересечение интервалов без изменения production-кода и без ослабления assertion.
+- Изменение теста: aa997b1b3fd74231c0ad59a3d7d95cc6fd68546.
+- Повторный Android CI run: 52735907697, head 019424422bd25c041a6383f855edcf2257d6573a. На момент записи queued; trigger push удалён отдельным коммитом 00619892c82f4ea3fbbcfd54e17144e522ab26b7.
+- Результат повторного CI, APK build и device verification ожидаются.
