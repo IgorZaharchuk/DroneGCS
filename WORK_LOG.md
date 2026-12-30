@@ -1,3 +1,31 @@
+## 2026-12-30 — Adaptive tracking / LK quarantine: source audit
+
+### CI baseline
+- Android CI run #1776 (`52787904986`) completed successfully on the ADPF branch. Job `Build Production and Test Lab release APKs` concluded `success`; unit tests, Production/Test Lab Release APK builds, native compile checks, and APK uploads all completed. This confirms the validated source at the run's head commit; it does not constitute Fold 7 runtime verification.
+
+### New work branch
+- Created `feature/adaptive-tracking-lk-quarantine` from `feature/adpf-gpu-workload-hints` at commit `b72b484a448124495e4aeb0350f18c937ff4346f`.
+- `main` is untouched; no PR or merge created.
+
+### Findings that constrain implementation
+- The existing GMC path already runs one GPU Lucas–Kanade stage over up to 128 globally selected corner points. Native output rows are `prevX,prevY,currentX,currentY,valid`; coordinates are converted to the nominal half-resolution source coordinate system before returning to Kotlin.
+- The existing output buffer passed by `VisDroneDetector` is 400×5 floats, while the actual LK dispatch is capped at 128 selected points. No second LK module or per-candidate LK dispatch is necessary or allowed.
+- Current LK export does not expose a per-point forward/backward error. Candidate evidence must use fields actually exported (validity, point displacement/coherence and spatial support) plus repeated YOLO observations/class history; do not claim FB-error filtering unless the native contract is explicitly extended and measured.
+- Existing `AdaptiveCvCadenceController` defaults to 50 ms tracker interval in search and 66.67 ms when stable (nominally 20→15 Hz), and still contains an optional fixed-rate A/B mode. That is not the desired final adaptive-only policy.
+- Existing cadence boost is triggered by aggregate GMC motion magnitude, while raw unmatched YOLO candidate classes are diagnostic-only. The next design must ensure candidate count/quality never drives tracking cadence; cadence inputs should be confirmed-track state and LK evidence associated with those tracks, not raw detector clutter.
+- `SharedAiPipeline.shouldAcceptFrame()` gates the complete CV frame path, so raising tracker/GMC cadence to source-frame rate means accepting every source frame during confirmed-track urgency. Detector scheduling remains a separate decision.
+- Current Rust tracker can create internal track IDs from raw YOLO candidates and has its own visibility/reporting logic. Quarantine must be applied before unconfirmed candidates are admitted as births to the confirmed tracker/overlay path; hiding only the final UI rectangle would still let clutter consume tracker work and influence lifecycle.
+- Candidate quarantine should be a bounded, serial state machine on the existing inference/postprocess path. It must not create per-candidate executors, jobs, or additional LK work. First-seen candidates remain completely absent from overlay and target selection until confirmed.
+
+### Status
+- Implemented: branch created; source audit completed. No runtime behavior changed in this audit.
+- CI passed: #1776 passed for its validated source head; this new branch has not yet been built.
+- Physical-device verified: not verified.
+- Next implementation slice: add a bounded candidate-quarantine component with deterministic unit tests, consuming existing GMC LK rows and repeated detector observations; wire it before Rust tracker births. Then revise adaptive cadence to use confirmed-track motion/LK quality only, permit per-source-frame processing under urgency, and remove fixed-rate reference mode from the active product controller. Update diagnostics and WORK_LOG with exact implemented/CI/device status.
+- Preserve fail-closed target architecture and dedicated GMC/YOLO/Present queue routing. Do not introduce compatibility or fallback paths.
+
+---
+
 ## Следующий этап — адаптивный cadence и LK-based quarantine для новых детекций (2026-12-30)
 
 ### Архитектурные требования пользователя — зафиксировано, реализация не заявляется
