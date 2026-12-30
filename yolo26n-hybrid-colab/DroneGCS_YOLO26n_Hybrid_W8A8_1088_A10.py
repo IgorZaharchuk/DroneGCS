@@ -1580,9 +1580,32 @@ def archive_scan_caches():
     os.replace(tmp,archive)
     print('DATASET_SCAN_CACHES_ARCHIVED',len(files))
 
+def write_training_progress(trainer, batch_index=None):
+    """Publish lightweight current-epoch progress for the HTTPS dashboard."""
+    try:
+        total_batches=max(1,len(trainer.train_loader))
+        if batch_index is None:
+            batch_index=int(getattr(trainer,'_dronegcs_progress_batch',0))
+        batch_index=max(0,min(int(batch_index),total_batches))
+        epoch=int(trainer.epoch)+1
+        total_epochs=int(getattr(trainer.args,'epochs',EPOCHS))
+        record={'epoch':epoch,'total_epochs':total_epochs,
+                'batch':batch_index,'batches':total_batches,
+                'percent':round(100.0*batch_index/total_batches,1),
+                'updated_utc':datetime.now(timezone.utc).isoformat()}
+        RUN.mkdir(parents=True,exist_ok=True)
+        tmp=PROGRESS_PATH.with_suffix('.json.tmp')
+        tmp.write_text(json.dumps(record,separators=(',',':')))
+        os.replace(tmp,PROGRESS_PATH)
+    except Exception as exc:
+        # Dashboard telemetry must never interrupt a training batch.
+        print('TRAINING_PROGRESS_PUBLISH_WARNING',repr(exc),flush=True)
+
 def on_train_epoch_start(trainer):
     global _epoch_started_at
     _epoch_started_at=time.monotonic()
+    trainer._dronegcs_progress_batch=0
+    write_training_progress(trainer,0)
     if USE_CUDA: torch.cuda.reset_peak_memory_stats()
 
 def on_train_epoch_end(trainer):
@@ -1603,6 +1626,15 @@ def on_train_epoch_end(trainer):
           'peak_reserved_GB',round(reserved,2) if isinstance(reserved,(int,float)) else reserved)
 
 def on_batch_end(trainer):
+    count=int(getattr(trainer,'_dronegcs_progress_batch',0))+1
+    trainer._dronegcs_progress_batch=count
+    try:
+        total=max(1,len(trainer.train_loader))
+    except Exception:
+        total=1
+    stride=max(1,total//100)
+    if count==1 or count%stride==0 or count>=total:
+        write_training_progress(trainer,count)
     archive_scan_caches()
     publish_recovery(trainer)
 
