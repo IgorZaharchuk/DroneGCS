@@ -4850,3 +4850,11 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Добавлен fallback для epoch/total_epochs/batch/batches из Ultralytics tqdm output, если sidecar `training-progress.json` отсутствует или временно недоступен. При наличии sidecar он остаётся приоритетным источником.
 - Commit исходника: `a7b07d7f3e831a7416c8e7cf694c1613f23afb05` в `feature/colab-training-auto-recovery`.
 - Статус: implemented in GitHub; pull, Python compile, dashboard restart и browser/API verification на A10 ожидаются. CI не запускался. Обучение PID 10909 не перезапускать и не останавливать. `main` не изменялся.
+
+
+## 2026-12-30 — systemd service для A10 training dashboard
+
+- Добавлен unit-файл `deploy/systemd/dronegcs-training-dashboard.service`: запуск от пользователя `ubuntu`, рабочая директория репозитория, HTTPS на 8443, существующие password/cert/key paths, автоматический restart при аварийном завершении.
+- Сервис управляет только `scripts/training_dashboard.py`; training launcher/PID 10909 не включён в unit и не затрагивается.
+- Коммит unit-файла: aba0cda3d641a1e03b4106b9833c79f7cc8d45ad в `feature/colab-training-auto-recovery`; `main` не изменялся.
+- Статус: unit добавлен в GitHub; установка и `systemd-analyze verify`, запуск сервиса, HTTPS/API и browser verification на A10 — pending. CI не запускался. Обучение PID 10909 не останавливалось и не перезапускалось.
