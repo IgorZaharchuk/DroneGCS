@@ -4366,14 +4366,17 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
         uint64_t presentTicks[2]{};
         const VkResult queryResult=vkGetQueryPoolResults(r->device,r->presentationTimestampPool,0,2,
             sizeof(presentTicks),presentTicks,sizeof(uint64_t),VK_QUERY_RESULT_64_BIT);
+        double measuredPresentMs=-1.0;
         if(queryResult==VK_SUCCESS) {
             uint64_t delta=presentTicks[1]-presentTicks[0];
             if(r->gmcTimestampValidBits<64) delta&=((uint64_t(1)<<r->gmcTimestampValidBits)-1u);
             VkPhysicalDeviceProperties presentProperties{};
             vkGetPhysicalDeviceProperties(r->physical,&presentProperties);
-            r->lastPresentationGpuIntervalMs=double(delta)*presentProperties.limits.timestampPeriod/1.0e6;
-        } else {
-            r->lastPresentationGpuIntervalMs=-1.0;
+            measuredPresentMs=double(delta)*presentProperties.limits.timestampPeriod/1.0e6;
+        }
+        {
+            std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
+            r->lastPresentationGpuIntervalMs=measuredPresentMs;
         }
         r->presentationTimestampPending=false;
     }
@@ -4440,10 +4443,8 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
         const std::string report="FAIL | "+vkError("begin video command buffer",vr);
         invalidatePresentationSwapchain(r); return report;
     }
-    if(r->presentationTimestampPool) {
+    if(r->presentationTimestampPool)
         vkCmdResetQueryPool(frame.command,r->presentationTimestampPool,0,2);
-        vkCmdWriteTimestamp(frame.command,VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,r->presentationTimestampPool,0);
-    }
     VkBufferMemoryBarrier sourceReady{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
     sourceReady.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT;
     sourceReady.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
@@ -4461,6 +4462,8 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
     renderInfo.renderPass=r->presentationRenderPass; renderInfo.framebuffer=frame.framebuffer;
     renderInfo.renderArea.offset={0,0}; renderInfo.renderArea.extent=r->presentationExtent;
     renderInfo.clearValueCount=1; renderInfo.pClearValues=&clear;
+    if(r->presentationTimestampPool)
+        vkCmdWriteTimestamp(frame.command,VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,r->presentationTimestampPool,0);
     vkCmdBeginRenderPass(frame.command,&renderInfo,VK_SUBPASS_CONTENTS_INLINE);
     vkCmdBindPipeline(frame.command,VK_PIPELINE_BIND_POINT_GRAPHICS,r->presentationPipeline);
     vkCmdBindDescriptorSets(frame.command,VK_PIPELINE_BIND_POINT_GRAPHICS,r->presentationPipelineLayout,
