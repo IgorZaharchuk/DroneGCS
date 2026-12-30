@@ -5456,3 +5456,11 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Physical-device-verified: not yet verified on Galaxy Z Fold 7. Validate candidateCount, finiteSelectedPoints, lkPoints, and gmcFinitePairs on the same clip under qf0 and qf1.
 - The temporary push trigger was restored immediately; the workflow is manual-only again.
 - main untouched; no PR or merge created.
+
+### Follow-up — Enable convergence-based LK early exit
+- Confirmed the LK shader already implements convergence exits, but the native production default was disabled (earlyExitMode=0); the Kotlin/native setter also existed.
+- Enabled the existing convergence-based early exit by default (gmcLkEarlyExit=1). No new LK algorithm or fallback path was introduced.
+- The shader exits when the update magnitude is below EPS or when consecutive updates satisfy the existing oscillation/convergence test. This may reduce average iterations, but tracking accuracy and latency impact still require the same-clip A/B check.
+- Implemented: 58f56a74e04f91b6c45adea9da44992affdf55bb.
+- CI-passed: pending; the earlier Android CI #1795 was queued before this follow-up commit and does not validate it.
+- Physical-device-verified: not yet verified.
