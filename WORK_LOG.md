@@ -5194,3 +5194,8 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 ### CI checkpoint — Android CI #1777
 - The AI core / preprocessing / YOLO unit-test step completed successfully on the earlier quarantine-only snapshot.
 - The full Production + Test Lab APK build for #1777 is still running; this run predates the confirmed-track cadence rewrite and therefore does not validate the current branch head.
+
+
+### Overlay / target-selection audit
+- Found and removed a Test Lab overlay fallback that drew raw `yoloCandidates` whenever the confirmed tracker list was empty.
+- Overlay now receives only `result.detections` (Rust-confirmed tracks). Raw candidates remain available only for diagnostics/archive traces; they cannot flash on screen or enter tap-to-follow through the overlay.
