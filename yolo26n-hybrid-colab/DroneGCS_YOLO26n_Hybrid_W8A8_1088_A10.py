@@ -13,6 +13,8 @@ from PIL import Image
 from tqdm.auto import tqdm
 import numpy as np
 ROOT=Path('/home/ubuntu/dronegcs-work')
+RUN=ROOT/'run'
+PROGRESS_PATH=RUN/'training-progress.json'
 DRIVE_ROOT=ROOT/'drive'/'DroneGCS'/'YOLO26n_Hybrid_W8A8_1088'
 DRIVE_ARCHIVES=DRIVE_ROOT/'archives'
 DRIVE_OUT=DRIVE_ROOT
