@@ -2207,6 +2207,8 @@ bool dispatchResources(Runtime* r,Buffer& input,Buffer& output,VkDescriptorSet d
         r->lastYoloQueueLockWaitMs=std::chrono::duration<double,std::milli>(yoloQueueLockAcquired-yoloQueueLockWaitStart).count();
         r->lastYoloSubmitCallMs=std::chrono::duration<double,std::milli>(yoloSubmitReturned-yoloQueueLockAcquired).count();
         r->lastYoloFenceWaitMs=std::chrono::duration<double,std::milli>(yoloFenceWaitEnded-yoloFenceWaitStarted).count();
+        r->lastYoloTimestampValidBits=(slot && r->isolatedPreprocessQueue)?r->isolatedPreprocessTimestampValidBits:r->computeTimestampValidBits;
+        r->lastYoloQueueFamily=(slot && r->isolatedPreprocessQueue)?r->isolatedPreprocessQueueFamily:r->queueFamily;
     }
     if(slot && slot->timestampPool) {
         uint64_t timestamps[2]{};
@@ -2216,8 +2218,6 @@ bool dispatchResources(Runtime* r,Buffer& input,Buffer& output,VkDescriptorSet d
                 std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
                 r->lastYoloGpuStartTick=timestamps[0];
                 r->lastYoloGpuEndTick=timestamps[1];
-                r->lastYoloTimestampValidBits=(slot && r->isolatedPreprocessQueue)?r->isolatedPreprocessTimestampValidBits:r->computeTimestampValidBits;
-                r->lastYoloQueueFamily=(slot && r->isolatedPreprocessQueue)?r->isolatedPreprocessQueueFamily:r->queueFamily;
                 r->lastYoloGpuTimestampsValid=true;
             }
             recordGpuInterval(r,false,timestamps[0],timestamps[1],
