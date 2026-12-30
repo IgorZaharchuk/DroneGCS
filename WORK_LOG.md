@@ -5033,3 +5033,9 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Static checker, Kotlin/native build, Android CI и runtime на Fold 7: пока не запускались/не подтверждены.
 - Физическая независимость Adreno engines не заявляется: Vulkan queue-family separation подтверждает логическую маршрутизацию, но не гарантирует отдельные физические GPU partitions.
 - `main` и активное обучение не затронуты.
+
+
+### CI status update — GPU queue isolation
+- Android CI run 52753651714 (run 1770) passed the Vulkan queue contract checker and subsequent UVC/GMC/CameraX/static dataset-audit checks; at this update it was still running during Android SDK package caching, so native compilation, unit tests and APK build were not yet confirmed.
+- The first run 52753593501 (run 1769) failed at the queue checker because it used the earlier checker revision; it is superseded by run 1770 and is not evidence of a compiler failure.
+- Final diagnostic-only source/checker refinements were pushed after run 1770. Run 52753816101 (run 1771) was queued against the latest source; result pending. Workflow trigger was restored to manual-only immediately after each temporary push-triggered run.
