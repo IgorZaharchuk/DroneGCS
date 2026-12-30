@@ -555,7 +555,7 @@ void destroyPresentationFrameResources(Runtime* r) {
         vkDestroyFence(r->device,r->presentationFence,nullptr);
         r->presentationFence=VK_NULL_HANDLE;
     }
-    if(r->presentationTimestampPool) {
+    if(r->presentationTimestampPool && r->gmcTimestampValidBits>0) {
         vkDestroyQueryPool(r->device,r->presentationTimestampPool,nullptr);
         r->presentationTimestampPool=VK_NULL_HANDLE;
     }
@@ -4443,7 +4443,7 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
         const std::string report="FAIL | "+vkError("begin video command buffer",vr);
         invalidatePresentationSwapchain(r); return report;
     }
-    if(r->presentationTimestampPool)
+    if(r->presentationTimestampPool && r->gmcTimestampValidBits>0)
         vkCmdResetQueryPool(frame.command,r->presentationTimestampPool,0,2);
     VkBufferMemoryBarrier sourceReady{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
     sourceReady.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT;
@@ -4462,7 +4462,7 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
     renderInfo.renderPass=r->presentationRenderPass; renderInfo.framebuffer=frame.framebuffer;
     renderInfo.renderArea.offset={0,0}; renderInfo.renderArea.extent=r->presentationExtent;
     renderInfo.clearValueCount=1; renderInfo.pClearValues=&clear;
-    if(r->presentationTimestampPool)
+    if(r->presentationTimestampPool && r->gmcTimestampValidBits>0)
         vkCmdWriteTimestamp(frame.command,VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,r->presentationTimestampPool,0);
     vkCmdBeginRenderPass(frame.command,&renderInfo,VK_SUBPASS_CONTENTS_INLINE);
     vkCmdBindPipeline(frame.command,VK_PIPELINE_BIND_POINT_GRAPHICS,r->presentationPipeline);
@@ -4507,7 +4507,7 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
     vkCmdSetScissor(frame.command,0,1,&scissor);
     vkCmdDraw(frame.command,3,1,0,0);
     vkCmdEndRenderPass(frame.command);
-    if(r->presentationTimestampPool)
+    if(r->presentationTimestampPool && r->gmcTimestampValidBits>0)
         vkCmdWriteTimestamp(frame.command,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,r->presentationTimestampPool,1);
     vr=vkEndCommandBuffer(frame.command);
     if(vr!=VK_SUCCESS) {
@@ -4534,7 +4534,7 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
         const std::string report="FAIL | "+vkError("vkQueueSubmit(video)",vr);
         invalidatePresentationSwapchain(r); return report;
     }
-    r->presentationTimestampPending=(r->presentationTimestampPool!=VK_NULL_HANDLE);
+    r->presentationTimestampPending=(r->presentationTimestampPool!=VK_NULL_HANDLE && r->gmcTimestampValidBits>0);
     VkPresentInfoKHR presentInfo{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     presentInfo.waitSemaphoreCount=1; presentInfo.pWaitSemaphores=&frame.renderFinished;
     presentInfo.swapchainCount=1; presentInfo.pSwapchains=&r->presentationSwapchain;
