@@ -4189,10 +4189,10 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAttachPresentationSur
             std::to_string(r->presentationExtent.height)+" | images="+
             std::to_string(r->presentationImages.size())+" | format="+
             std::to_string(static_cast<int>(r->presentationFormat))+
-            " | computeQueueFamily="+std::to_string(r->queueFamily)+
+            " | gmcQueueFamily="+std::to_string(r->queueFamily)+
             " | family0AvailableQueueCount="+std::to_string(r->queueFamilyAvailableCount)+
             " | family0RequestedQueueCount="+std::to_string(r->queueCount)+
-            " | gmcQueueIndex=0 | yoloQueueIndex=1 | presentationQueueFamily="+std::to_string(r->presentationQueueFamily)+
+            " | gmcQueueIndex=0 | yoloQueueFamily="+std::to_string(r->isolatedPreprocessQueueFamily)+" | yoloQueueIndex=0 | presentationQueueFamily="+std::to_string(r->presentationQueueFamily)+
             " | presentationQueueIndex="+std::to_string(r->presentationQueueIndex)+
             " | surfaceAwarePhysicalSelection="+(r->physicalDeviceSelectedWithSurface?"yes":"no")+
             " | sameProductionVkDevice=yes | surfaceReused=yes | framePresentation=video-draw-path-ready";
@@ -4224,10 +4224,10 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAttachPresentationSur
         std::to_string(r->presentationExtent.height)+" | images="+
         std::to_string(r->presentationImages.size())+" | format="+
         std::to_string(static_cast<int>(r->presentationFormat))+
-        " | computeQueueFamily="+std::to_string(r->queueFamily)+
+        " | gmcQueueFamily="+std::to_string(r->queueFamily)+
         " | family0AvailableQueueCount="+std::to_string(r->queueFamilyAvailableCount)+
         " | family0RequestedQueueCount="+std::to_string(r->queueCount)+
-        " | gmcQueueIndex=0 | yoloQueueIndex=1 | presentationQueueFamily="+std::to_string(r->presentationQueueFamily)+
+        " | gmcQueueIndex=0 | yoloQueueFamily="+std::to_string(r->isolatedPreprocessQueueFamily)+" | yoloQueueIndex=0 | presentationQueueFamily="+std::to_string(r->presentationQueueFamily)+
         " | presentationQueueIndex="+std::to_string(r->presentationQueueIndex)+
         " | surfaceAwarePhysicalSelection="+(r->physicalDeviceSelectedWithSurface?"yes":"no")+
         " | sameProductionVkDevice=yes | framePresentation=video-draw-path-ready";
