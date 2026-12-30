@@ -5210,3 +5210,9 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 ### Confirmed-track quality coupling
 - Poor/absent local LK support on a confirmed track now raises tracking to source-frame cadence and independently shortens the detector interval for a bounded reacquisition window. High track speed raises tracking cadence but does not by itself force YOLO.
 - Added a test assertion that LK degradation accelerates detector cadence independently of the tracking update path.
+
+
+### Final source-audit checkpoint for this slice
+- Confirmed-track observation gaps within lifecycle grace now accelerate both tracking and detector schedules; the new unit test covers that case.
+- The latest validation marker is Android CI #1781; it includes the observation-gap test and LK-driven detector urgency. The workflow YAML is verified back to `workflow_dispatch` only.
+- #1777 passed full build for the earlier quarantine-only snapshot. #1779 is validating the adaptive cadence/overlay snapshot; #1781 is queued for the latest source. No physical-device verification has been performed.
