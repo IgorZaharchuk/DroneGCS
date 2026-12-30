@@ -672,6 +672,8 @@ class VisDroneDetector(
     fun resetTrackingState() {
         check(initialized && !closed) { "VisDrone detector is not initialized" }
         synchronized(trackerLock) { requireNotNull(tracker).reset() }
+        candidateQuarantine.reset()
+        lastConfirmedTrackDetections = emptyList()
         VulkanYuvPreprocessor.resetGmcHistory()
     }
 
