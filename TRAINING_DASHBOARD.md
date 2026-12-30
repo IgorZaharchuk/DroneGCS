@@ -18,3 +18,20 @@ Controls:
 The panel uses Python's standard library, HTTPS and HTTP Basic authentication. Mutating requests are POST-only and same-origin checked. There is no arbitrary shell endpoint. GPU/system telemetry and recent training log are displayed.
 
 Source-level implementation only until installed and exercised on A10. Resume, graceful-stop checkpoint behavior, firewall reachability, browser certificate trust and live telemetry remain to be verified on that host. Do not treat Start as proof that optimizer restore is validated; inspect the training log and restore markers before a long run.
+
+
+## Epoch progress and live log
+
+The dashboard displays the current epoch's batch progress at the top. The launcher atomically publishes `/home/ubuntu/dronegcs-work/run/training-progress.json` during training (about 100 updates per epoch, plus epoch start/end). The progress snapshot is telemetry only and cannot interrupt training.
+
+The log viewer normalizes terminal carriage-return progress updates and ANSI escapes, then suppresses adjacent duplicate lines. This keeps the latest state of a rewritten progress line instead of displaying stale copies.
+
+After pulling this change on A10, restart the dashboard process so the updated page and API are loaded:
+
+```bash
+cd /home/ubuntu/DroneGCS
+git pull --ff-only origin feature/colab-training-auto-recovery
+bash install_training_dashboard.sh stop || true
+sleep 1
+bash install_training_dashboard.sh start
+```
