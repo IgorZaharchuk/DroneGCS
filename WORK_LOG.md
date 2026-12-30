@@ -5245,3 +5245,7 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 ### CI checkpoint #1782
 - The AI core / preprocessing / YOLO unit-test step passed after removal of fixed cadence A/B passes.
 - Production + Test Lab APK build is in progress. This snapshot predates the final quarantine reset/epoch-isolation additions; #1783 will validate those latest changes.
+
+
+### LK sampling allocation reduction
+- Replaced per-point temporary list creation with direct finite-checked float reads in candidate-local LK sampling. This keeps the bounded serial CPU scan lightweight when the pending pool is full.
