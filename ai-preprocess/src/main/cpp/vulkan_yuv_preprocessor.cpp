@@ -1290,13 +1290,10 @@ bool init(Runtime* r) {
     // GMC uses a dedicated COMPUTE-only family. YOLO uses qf0/queue0;
     // Present uses qf0/queue1. No queue-family fallback is permitted.
     r->isolatedPreprocessQueueFamily=UINT32_MAX;
-    for(uint32_t i=0;i<familyCount;i++) {
-        if(i!=0 && familyProperties[i].queueCount>0 &&
-           (familyProperties[i].queueFlags&VK_QUEUE_COMPUTE_BIT) &&
-           !(familyProperties[i].queueFlags&VK_QUEUE_GRAPHICS_BIT)) {
-            r->isolatedPreprocessQueueFamily=i;
-            break;
-        }
+    if(familyCount>1 && familyProperties[1].queueCount>0 &&
+       (familyProperties[1].queueFlags&VK_QUEUE_COMPUTE_BIT) &&
+       !(familyProperties[1].queueFlags&VK_QUEUE_GRAPHICS_BIT)) {
+        r->isolatedPreprocessQueueFamily=1u;
     }
     if(r->isolatedPreprocessQueueFamily==UINT32_MAX || r->isolatedPreprocessQueueFamily>=familyProperties.size() ||
        familyProperties[0].queueCount<2 ||
@@ -1381,7 +1378,7 @@ bool init(Runtime* r) {
         r->gmcGlobalPriority="FAILED";
         r->error=vr==VK_ERROR_NOT_PERMITTED_EXT
             ? "Vulkan driver rejected elevated and default GMC-family global priority"
-            : vkError("vkCreateDevice(global priority "+gmcGlobalPriorityLabel+")",vr);
+            : vkError("vkCreateDevice(GMC qf1 global priority "+gmcGlobalPriorityLabel+")",vr);
         return false;
     }
     if(r->gmcGlobalPriority=="REALTIME_REJECTED_HIGH_RETRY") r->gmcGlobalPriority="HIGH_APPLIED";
@@ -4159,7 +4156,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
     std::ostringstream trace;
     trace.setf(std::ios::fixed); trace.precision(3);
     trace << r->lastGmcGpuTimings
-          // GMC uses the dedicated compute-only family; YOLO uses qf0/queue0; Present uses qf0/queue1.
+          // GMC uses qf1/queue0; YOLO uses qf0/queue0; Present uses qf0/queue1.
           << ";gmcQueueFamily=" << r->queueFamily
           << ";gmcFamilyAvailableQueueCount=" << r->queueFamilyAvailableCount
           << ";gmcQueueIndex=0;yoloQueueIndex=0"
