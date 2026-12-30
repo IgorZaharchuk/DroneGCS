@@ -11,21 +11,22 @@ class CandidateQuarantineTest {
         Detection(classId = 3, label = "car", confidence = confidence, box = candidateBox, canonicalClassId = 2)
 
     @Test
-    fun firstObservationIsHiddenAndSecondStableObservationIsAdmittedByTime() {
+    fun candidateRequiresThreeMatchingDetectorObservations() {
         val gate = CandidateQuarantine()
         assertTrue(gate.update(1_000_000_000L, true, listOf(detection())).isEmpty())
-        assertTrue(gate.update(1_119_000_000L, true, listOf(detection())).isEmpty())
-        val admitted = gate.update(1_120_000_000L, true, listOf(detection()))
+        assertTrue(gate.update(1_010_000_000L, true, listOf(detection())).isEmpty())
+        val admitted = gate.update(1_020_000_000L, true, listOf(detection()))
         assertEquals(1, admitted.size)
         assertEquals(3, admitted.single().classId)
         assertTrue(gate.diagnostics().contains("candidate_quarantine_pending=0"))
     }
 
     @Test
-    fun stableStationaryDetectionDoesNotNeedFlowEvidence() {
-        val gate = CandidateQuarantine(minimumStableDurationNs = 120_000_000L)
+    fun stationaryCandidateConfirmsByObservationCountWithoutFlowEvidence() {
+        val gate = CandidateQuarantine()
         gate.update(1_000_000_000L, true, listOf(detection()))
-        val admitted = gate.update(1_150_000_000L, true, listOf(detection()))
+        assertTrue(gate.update(1_010_000_000L, true, listOf(detection())).isEmpty())
+        val admitted = gate.update(1_020_000_000L, true, listOf(detection()))
         assertEquals(1, admitted.size)
     }
 
@@ -41,13 +42,12 @@ class CandidateQuarantineTest {
     }
 
     @Test
-    fun detectorObservationGapDoesNotResetDebounceWindow() {
+    fun longGapDoesNotErasePriorObservationButThreeMatchesAreStillRequired() {
         val gate = CandidateQuarantine()
         gate.update(1_000_000_000L, true, listOf(detection()))
-        val admitted = gate.update(1_600_000_001L, true, listOf(detection()))
-        assertEquals(1, admitted.size)
-        assertTrue(gate.diagnostics().contains("candidate_quarantine_pending=0"))
-        assertTrue(gate.diagnostics().contains("candidate_debounce_gap_reset=DISABLED"))
+        assertTrue(gate.update(1_600_000_001L, true, listOf(detection())).isEmpty())
+        assertEquals(1, gate.update(9_000_000_000L, true, listOf(detection())).size)
+        assertTrue(gate.diagnostics().contains("candidate_quarantine_required_observations=3"))
     }
 
     @Test
@@ -56,7 +56,8 @@ class CandidateQuarantineTest {
         gate.update(1_000_000_000L, true, listOf(detection()))
         assertTrue(gate.update(1_100_000_000L, false, emptyList()).isEmpty())
         assertTrue(gate.update(1_200_000_000L, false, emptyList()).isEmpty())
-        assertEquals(1, gate.update(1_300_000_000L, true, listOf(detection())).size)
+        assertTrue(gate.update(1_300_000_000L, true, listOf(detection())).isEmpty())
+        assertEquals(1, gate.update(1_400_000_000L, true, listOf(detection())).size)
     }
 
     @Test
