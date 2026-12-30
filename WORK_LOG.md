@@ -4888,3 +4888,13 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Source commit: 841f00bbe5686f3099c00e62cfc1cddd361dba17 в `feature/colab-training-auto-recovery`.
 - Требуются pull, Python compile, restart только dashboard service и browser verification. CI не запускался.
 - Training PID 10909 не трогать; `main` не изменялся.
+
+
+## 2026-12-30 — Удалён дублирующий блок «Состояние» из A10 dashboard
+
+- Полностью удалена HTML-секция «Состояние» и её JavaScript-заполнение.
+- В интерфейсе остаются: верхняя панель прогресса эпохи/batch/процента, кнопки управления, системные плитки (процесс, GPU, GPU load, температура, VRAM) и последний лог. Повторяющиеся PID/GPU/VRAM/load average больше не выводятся отдельным блоком.
+- API-поля process/system сохранены; удалена только избыточная визуальная секция.
+- Source commit: a0ad37f4316741d4da3b9799d7a74649b416b5ec в feature/colab-training-auto-recovery.
+- Статус: implemented in GitHub. Pull на A10, Python compile, restart только dronegcs-training-dashboard.service и authenticated browser/UI verification — pending. CI не запускался.
+- Обучение PID 10909 не останавливалось и не перезапускалось. Пароль панели не менялся. main не изменялся.
