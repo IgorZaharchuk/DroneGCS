@@ -5452,6 +5452,7 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 
 ### Verification
 - Implemented: 295e2a4227a11c5fa4dc92e97d433d6fa740010b (candidate counter visibility/readback and telemetry); e1e3b078b80237dfd404e0984b80dd541467b306 (finite-prefix LK dispatch).
-- CI-passed: not yet run.
+- CI-passed: pending Android CI run #1795 (run ID 52849778151), queued against the source changes; no pass claimed.
 - Physical-device-verified: not yet verified on Galaxy Z Fold 7. Validate candidateCount, finiteSelectedPoints, lkPoints, and gmcFinitePairs on the same clip under qf0 and qf1.
+- The temporary push trigger was restored immediately; the workflow is manual-only again.
 - main untouched; no PR or merge created.
