@@ -899,9 +899,10 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     receivedFrames,
                     result,
                 )
+                // Only Rust-confirmed tracks reach the overlay and tap-to-follow.
+                // Raw YOLO candidates remain diagnostics and stay invisible throughout quarantine.
                 val detections = result.detections
-                val overlayDetections = if (detections.isNotEmpty()) detections
-                    else if (result.detectorExecuted) result.yoloCandidates else emptyList()
+                val overlayDetections = detections
                 runOnUiThread {
                     detectionOverlay.setDetections(
                         detections = overlayDetections,
