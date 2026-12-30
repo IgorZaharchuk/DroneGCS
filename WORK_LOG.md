@@ -4916,3 +4916,12 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Source commit: c8da2106bd99008bbfe3a0916c07922f725e6e0c в `feature/colab-training-auto-recovery`.
 - Статус: исправление опубликовано в GitHub; pull, Python compile, dashboard-only restart и локальный authenticated API smoke test на A10 ожидаются. CI не запускался.
 - Training PID 10909 не останавливался и не перезапускался. `main` не изменялся.
+
+
+## 2026-12-30 — Диагностика аппаратного GPU scheduling для Present
+
+- В отдельной ветке `feature/present-gpu-partition-probe` добавлен startup/trace probe: vendor/device/driver/API, queue-family count/flags/queue count/timestamp bits и Surface present support для каждого family.
+- Отдельно проверяется наличие `VK_ARM_scheduling_controls`, `VK_ARM_shader_core_builtins`, `VK_QCOM_queue_perf_hint` и `VK_QCOM_tile_shading`. Probe не трактует queue index/family как физическую GPU-группу и не заявляет, что Qualcomm queue performance hint обеспечивает partitioning.
+- Диагностика включена в native trace и `SWAPCHAIN_READY` report. Добавлены статические проверки контракта в `scripts/check_vulkan_queue_contract.py`.
+- Текущий выбор очередей и production routing не менялись: это диагностический этап, до получения реальных возможностей Fold 7 нельзя безопасно назначить Present во вторую аппаратную группу.
+- Статус: source changes committed in GitHub; Android native compile, checker execution, CI, runtime log collection и Fold 7 verification pending. Не запускались сборки и физические тесты. `main` не изменялся; A10 training не затрагивалось.
