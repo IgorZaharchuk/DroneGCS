@@ -4907,3 +4907,12 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Source commit: b782aaa44a9f1ecb03d250b20b8a5ede84d08970 в `feature/colab-training-auto-recovery`.
 - Статус: implemented in GitHub. Pull на A10, Python compile, restart только `dronegcs-training-dashboard.service` и browser/UI verification — pending. CI не запускался.
 - Training PID 10909 не останавливался и не перезапускался. `main` не изменялся.
+
+
+## 2026-12-30 — Исправлена регрессия API после сортировки лога сверху вниз
+
+- Исправлена ошибка форматирования в `tail()`: перенос строки между комментарием и `return` был записан как буквальная последовательность `\\n`, из-за чего `return` комментировался, а функция возвращала `None`.
+- API status теперь дополнительно нормализует пустой результат `tail()` в пустую строку перед regex-разбором, чтобы отсутствие лога не приводило к падению запроса.
+- Source commit: c8da2106bd99008bbfe3a0916c07922f725e6e0c в `feature/colab-training-auto-recovery`.
+- Статус: исправление опубликовано в GitHub; pull, Python compile, dashboard-only restart и локальный authenticated API smoke test на A10 ожидаются. CI не запускался.
+- Training PID 10909 не останавливался и не перезапускался. `main` не изменялся.
