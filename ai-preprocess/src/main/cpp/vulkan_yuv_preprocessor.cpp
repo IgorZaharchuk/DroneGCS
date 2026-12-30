@@ -440,8 +440,9 @@ bool hasDeviceExtension(VkPhysicalDevice physical,const char* name) {
 }
 
 bool resolveGmcGlobalPriority(VkInstance instance,VkPhysicalDevice physical,uint32_t family,
-                              VkQueueGlobalPriorityEXT* selected,std::string* label,std::string* error) {
-    if(!selected || !label || !error) return false;
+                              VkQueueGlobalPriorityEXT* selected,bool* highSupported,std::string* label,std::string* error) {
+    if(!selected || !highSupported || !label || !error) return false;
+    *highSupported=false;
     if(!hasDeviceExtension(physical,"VK_EXT_global_priority") ||
        !hasDeviceExtension(physical,"VK_EXT_global_priority_query")) {
         *error="VK_EXT_global_priority and VK_EXT_global_priority_query are required for GMC priority experiment";
@@ -472,6 +473,8 @@ bool resolveGmcGlobalPriority(VkInstance instance,VkPhysicalDevice physical,uint
         return false;
     }
     const auto& available=priorities[family];
+    for(uint32_t i=0;i<available.priorityCount;i++)
+        if(available.priorities[i]==VK_QUEUE_GLOBAL_PRIORITY_HIGH_EXT) *highSupported=true;
     const VkQueueGlobalPriorityEXT preference[]={
         VK_QUEUE_GLOBAL_PRIORITY_REALTIME_EXT,
         VK_QUEUE_GLOBAL_PRIORITY_HIGH_EXT,
@@ -1309,17 +1312,20 @@ bool init(Runtime* r) {
     prioritiesByFamily.reserve(requestedFamilies.size());
     for(uint32_t requested:requestedCounts) prioritiesByFamily.emplace_back(requested,1.0f);
     VkQueueGlobalPriorityEXT qf0GlobalPriorityValue=VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_EXT;
+    bool qf0HighPrioritySupported=false;
     std::string qf0GlobalPriorityLabel;
     std::string globalPriorityError;
     if(!resolveGmcGlobalPriority(r->instance,r->physical,r->queueFamily,
-                                 &qf0GlobalPriorityValue,&qf0GlobalPriorityLabel,&globalPriorityError)) {
+                                 &qf0GlobalPriorityValue,&qf0HighPrioritySupported,
+                                 &qf0GlobalPriorityLabel,&globalPriorityError)) {
         r->error="GMC global priority unavailable: "+globalPriorityError;
         return false;
     }
     VkDeviceQueueGlobalPriorityCreateInfoEXT qf0GlobalPriorityInfo{
         VK_STRUCTURE_TYPE_DEVICE_QUEUE_GLOBAL_PRIORITY_CREATE_INFO_EXT};
     qf0GlobalPriorityInfo.globalPriority=qf0GlobalPriorityValue;
-    r->qf0GlobalPriority=qf0GlobalPriorityLabel+"_REQUESTED";
+    const bool qf0PriorityPNext=qf0GlobalPriorityValue!=VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_EXT;
+    r->qf0GlobalPriority=qf0PriorityPNext?qf0GlobalPriorityLabel+"_REQUESTED":"MEDIUM_DEFAULT";
 
     std::vector<VkDeviceQueueCreateInfo> queueCreateInfos;
     queueCreateInfos.reserve(requestedFamilies.size());
@@ -1328,7 +1334,7 @@ bool init(Runtime* r) {
         queueInfo.queueFamilyIndex=requestedFamilies[i];
         queueInfo.queueCount=requestedCounts[i];
         queueInfo.pQueuePriorities=prioritiesByFamily[i].data();
-        if(requestedFamilies[i]==r->queueFamily) queueInfo.pNext=&qf0GlobalPriorityInfo;
+        if(requestedFamilies[i]==r->queueFamily && qf0PriorityPNext) queueInfo.pNext=&qf0GlobalPriorityInfo;
         queueCreateInfos.push_back(queueInfo);
     }
     VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
@@ -1352,13 +1358,30 @@ bool init(Runtime* r) {
     di.enabledExtensionCount=static_cast<uint32_t>(deviceExtensions.size());
     di.ppEnabledExtensionNames=deviceExtensions.data();
     vr=vkCreateDevice(r->physical,&di,nullptr,&r->device);
-    if(vr==VK_ERROR_NOT_PERMITTED_EXT) {
-        r->qf0GlobalPriority=qf0GlobalPriorityLabel+"_REJECTED_NOT_PERMITTED";
-        r->error="GMC global priority "+qf0GlobalPriorityLabel+" was rejected by the Vulkan driver; refusing to silently downgrade priority";
+    if(vr==VK_ERROR_NOT_PERMITTED_EXT && qf0GlobalPriorityValue==VK_QUEUE_GLOBAL_PRIORITY_REALTIME_EXT &&
+       qf0HighPrioritySupported) {
+        qf0GlobalPriorityInfo.globalPriority=VK_QUEUE_GLOBAL_PRIORITY_HIGH_EXT;
+        qf0GlobalPriorityLabel="HIGH";
+        r->qf0GlobalPriority="REALTIME_REJECTED_HIGH_RETRY";
+        vr=vkCreateDevice(r->physical,&di,nullptr,&r->device);
+    }
+    if(vr==VK_ERROR_NOT_PERMITTED_EXT && qf0PriorityPNext) {
+        for(auto& queueInfo:queueCreateInfos)
+            if(queueInfo.queueFamilyIndex==r->queueFamily) queueInfo.pNext=nullptr;
+        qf0GlobalPriorityLabel="MEDIUM_DEFAULT";
+        r->qf0GlobalPriority="ELEVATED_PRIORITY_REJECTED_MEDIUM_DEFAULT_RETRY";
+        vr=vkCreateDevice(r->physical,&di,nullptr,&r->device);
+    }
+    if(vr!=VK_SUCCESS) {
+        r->qf0GlobalPriority="FAILED";
+        r->error=vr==VK_ERROR_NOT_PERMITTED_EXT
+            ? "Vulkan driver rejected elevated and default qf0 global priority"
+            : vkError("vkCreateDevice(global priority "+qf0GlobalPriorityLabel+")",vr);
         return false;
     }
-    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDevice(global priority "+qf0GlobalPriorityLabel+")",vr);return false;}
-    r->qf0GlobalPriority=qf0GlobalPriorityLabel+"_APPLIED";
+    if(r->qf0GlobalPriority=="REALTIME_REJECTED_HIGH_RETRY") r->qf0GlobalPriority="HIGH_APPLIED";
+    else if(r->qf0GlobalPriority=="ELEVATED_PRIORITY_REJECTED_MEDIUM_DEFAULT_RETRY") r->qf0GlobalPriority="MEDIUM_DEFAULT_APPLIED";
+    else if(qf0PriorityPNext) r->qf0GlobalPriority=qf0GlobalPriorityLabel+"_APPLIED";
     vkGetDeviceQueue(r->device,r->queueFamily,0,&r->queue);
     vkGetDeviceQueue(r->device,r->isolatedPreprocessQueueFamily,0,&r->isolatedPreprocessQueue);
     if(!r->queue || !r->isolatedPreprocessQueue || r->queue==r->isolatedPreprocessQueue) {
