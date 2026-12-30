@@ -30,7 +30,7 @@ class SharedAiPipeline(
             cadence.onTrackingResult(
                 timestampNs = result.frameTimestampNs,
                 trackIdsByClass = lifecycle.effectiveTrackIdsByClass,
-                motionMagnitudePx = result.gmcMotionMagnitudePx,
+                trackDetections = result.detections,
                 detectorExecuted = result.detectorExecuted,
                 yoloCandidateClassIds = result.yoloCandidates.map { it.canonicalClassId ?: it.classId }.toSet(),
                 exitedTrackIds = lifecycle.exitedTrackIds,
