@@ -21,6 +21,9 @@ required = {
     "submit mutex is selected by actual queue handle": "queueSubmitMutexFor(Runtime* r,VkQueue queue)",
     "device idle waits lock all queue submit mutexes": "struct QueueSubmitLocks",
     "GPU scheduling capability probe is implemented": "buildGpuSchedulingProbe",
+    "GPU probe is callable on demand through JNI": "nativeGpuSchedulingProbe",
+    "LPAC control is not falsely claimed through Vulkan": "lpacControl=not-exposed-by-vulkan-api",
+    "full device extension inventory is captured": "deviceExtensions=",
     "ARM Mali scheduling extension is only probed, not assumed": "VK_ARM_scheduling_controls",
     "Qualcomm queue performance hint is distinguished from partitioning": "VK_QCOM_queue_perf_hint",
     "probe explicitly avoids claiming physical partition assignment": "physicalPartitionAssignment=not-exposed-by-core-vulkan",
@@ -45,12 +48,21 @@ required = {
 }
 
 missing = [label for label, token in required.items() if token not in source]
+test_lab = Path("testlab/src/main/java/ru/dronegcs/testlab/TestLabActivity.kt").read_text(encoding="utf-8")
+test_lab_required = {
+    "GPU probe button is in Test Lab": "Снять GPU scheduling / LPAC probe",
+    "button invokes explicit probe action": "runGpuSchedulingProbe()",
+    "probe result is persisted in report preferences": "last_gpu_scheduling_probe",
+    "probe is forwarded to the live app log": 'AppFileLogger.log(this, "gpu_scheduling_probe"',
+}
+missing.extend(label for label, token in test_lab_required.items() if token not in test_lab)
 forbidden = {
     "preprocess queue must never alias GMC queue": "r->preprocessQueue=r->queue",
     "no conditional shared-queue submit": "slot?r->preprocessQueue:r->queue",
     "no queue-index fallback in diagnostics": 'yoloQueueIndex=" << (r->queueCount>1?1:0)',
     "no shared-queue separation status": 'gmcYoloSeparateVkQueues=" << (r->queueCount>1?"yes":"no")',
     "no global queue submit mutex remains": "r->queueSubmitMutex",
+    "GPU probe is not run automatically during Vulkan initialization": "r->gpuSchedulingProbe=buildGpuSchedulingProbe",
 }
 present = [label for label, token in forbidden.items() if token in source]
 
