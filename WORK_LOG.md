@@ -4990,3 +4990,20 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Global priority HIGH, queue family 1 и forced DVFS выделены как отложенные эксперименты: первый требует отдельного Vulkan queue-create/query instrumentation; второй — корректной проверки ownership/synchronization; третий не автоматизируется и не выполняет sysfs writes.
 - Изменения: 7440e930ce2748f5aca40c8d192e94c67fb5b90d, 71fdc9bdce4e1d8a5b8580e483cb1bdf1fb1e571, 7e9c300436aca90c68eccf3a6664d3d39c8f5baf, 0e643ad628a542ddcc6dc023da331f6ba13e696e.
 - CI run 52746081394 (head 592006ab70e3e9de7e0efab273b21125a6c66e87) запущен после исправления checker; на последней проверке выполнялся шаг Install Vulkan shader compiler. Workflow возвращён к manual-only commit 56a27bf9922d2b915e097055a06b57dcf1dc36ed. APK и runtime Fold 7 пока не подтверждены. `main` и A10 training не затрагивались.
+
+
+## 2026-12-30 — Реальный эксперимент разделения GMC / YOLO по Queue Family
+
+- По требованию убрана из Test Lab UI бесполезная матрица Present ON/OFF, cadence и resolution, а также отдельная idle→CV KGSL sampling кнопка. Она не доказывала изоляцию GPU-задач.
+- Создана отдельная ветка `feature/gpu-queue-isolation-experiments` от `feature/present-gpu-partition-probe`; `main` не затронут.
+- Реализован экспериментальный маршрут prepared YOLO preprocessing:
+  - GMC остаётся на `qf0 / queue0`.
+  - Legacy/compatibility preprocess остаётся на `qf0 / queue1`.
+  - Prepared YOLO slots получают отдельную очередь из первого отдельного COMPUTE-only family (на Fold 7 ожидается `qf1 / queue0`).
+  - Отсутствие отдельной compute-only family приводит к явному fail-closed; скрытого возврата prepared YOLO на qf0 нет.
+  - Буферы, используемые обеими family, создаются с `VK_SHARING_MODE_CONCURRENT` для qf0 + экспериментальной family, поэтому ownership transfer между ними не требуется. Queue submission имеет отдельный host mutex.
+  - Command pools prepared YOLO создаются для экспериментальной family. Timestamp pool используется только если family сообщает ненулевой `timestampValidBits`.
+- Добавлена Test Lab кнопка `GPU queue isolation · qf0 GMC / qf1 YOLO`: снимает последний фактический queue-family ID YOLO, GMC/YOLO GPU intervals, queue-lock/fence wait и cross-queue overlap. Trace требует, чтобы live CV/HTP уже работали.
+- Static checker обновлён под новый маршрут. Global priority HIGH и аппаратное физическое partitioning пока не реализованы; разные queue families всё ещё не являются доказательством отдельных физических GPU engines.
+- Коммиты ветки: `b5bfad51ef3e68fe536ad4963750e842f31a57d8`, `7b65ef9d4e023fd8a94678eb656a035bb3d39fb0`, `daeffed8cc75314cdd1d86928783e6788619fd49`, `47647569460172cbd02794cebd11092baffd161e`, `133e07c24546fbc90686ff42ff9756e7a51c077e`, `35a8adbe57a8ea8d73934ad609d6f59870c108c1`, `61185a9f720466284307af47ac6a7599dfe73d0f`, `f18587c0cd23131052c7daa591d0d1bc02a92f10`, `2c084d1e2a87b0ee36c4c85f8030858ea6a18c3c`.
+- Статус на момент записи: source committed; checker, Kotlin/native compile, Android CI и Fold 7 runtime ещё не подтверждены. Не считать изоляцию аппаратно доказанной до реального теста на устройстве. A10 training и `main` не затронуты.
