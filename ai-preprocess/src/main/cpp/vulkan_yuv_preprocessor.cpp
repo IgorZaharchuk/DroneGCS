@@ -176,7 +176,7 @@ struct Runtime {
     uint32_t queueCount=2;
     uint32_t queueFamilyAvailableCount=0;
     uint32_t apiVersion=VK_API_VERSION_1_0;
-    std::string gmcGlobalPriority="UNAVAILABLE";
+    std::string qf0GlobalPriority="UNAVAILABLE";
     VkCommandPool commandPool=VK_NULL_HANDLE;
     VkCommandBuffer command=VK_NULL_HANDLE;
     VkFence fence=VK_NULL_HANDLE;
@@ -1308,18 +1308,18 @@ bool init(Runtime* r) {
     std::vector<std::vector<float>> prioritiesByFamily;
     prioritiesByFamily.reserve(requestedFamilies.size());
     for(uint32_t requested:requestedCounts) prioritiesByFamily.emplace_back(requested,1.0f);
-    VkQueueGlobalPriorityEXT gmcGlobalPriorityValue=VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_EXT;
-    std::string gmcGlobalPriorityLabel;
+    VkQueueGlobalPriorityEXT qf0GlobalPriorityValue=VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_EXT;
+    std::string qf0GlobalPriorityLabel;
     std::string globalPriorityError;
     if(!resolveGmcGlobalPriority(r->instance,r->physical,r->queueFamily,
-                                 &gmcGlobalPriorityValue,&gmcGlobalPriorityLabel,&globalPriorityError)) {
+                                 &qf0GlobalPriorityValue,&qf0GlobalPriorityLabel,&globalPriorityError)) {
         r->error="GMC global priority unavailable: "+globalPriorityError;
         return false;
     }
-    VkDeviceQueueGlobalPriorityCreateInfoEXT gmcGlobalPriorityInfo{
+    VkDeviceQueueGlobalPriorityCreateInfoEXT qf0GlobalPriorityInfo{
         VK_STRUCTURE_TYPE_DEVICE_QUEUE_GLOBAL_PRIORITY_CREATE_INFO_EXT};
-    gmcGlobalPriorityInfo.globalPriority=gmcGlobalPriorityValue;
-    r->gmcGlobalPriority=gmcGlobalPriorityLabel+"_REQUESTED";
+    qf0GlobalPriorityInfo.globalPriority=qf0GlobalPriorityValue;
+    r->qf0GlobalPriority=qf0GlobalPriorityLabel+"_REQUESTED";
 
     std::vector<VkDeviceQueueCreateInfo> queueCreateInfos;
     queueCreateInfos.reserve(requestedFamilies.size());
@@ -1328,7 +1328,7 @@ bool init(Runtime* r) {
         queueInfo.queueFamilyIndex=requestedFamilies[i];
         queueInfo.queueCount=requestedCounts[i];
         queueInfo.pQueuePriorities=prioritiesByFamily[i].data();
-        if(requestedFamilies[i]==r->queueFamily) queueInfo.pNext=&gmcGlobalPriorityInfo;
+        if(requestedFamilies[i]==r->queueFamily) queueInfo.pNext=&qf0GlobalPriorityInfo;
         queueCreateInfos.push_back(queueInfo);
     }
     VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
@@ -1353,12 +1353,12 @@ bool init(Runtime* r) {
     di.ppEnabledExtensionNames=deviceExtensions.data();
     vr=vkCreateDevice(r->physical,&di,nullptr,&r->device);
     if(vr==VK_ERROR_NOT_PERMITTED_EXT) {
-        r->gmcGlobalPriority=gmcGlobalPriorityLabel+"_REJECTED_NOT_PERMITTED";
-        r->error="GMC global priority "+gmcGlobalPriorityLabel+" was rejected by the Vulkan driver; refusing to silently downgrade priority";
+        r->qf0GlobalPriority=qf0GlobalPriorityLabel+"_REJECTED_NOT_PERMITTED";
+        r->error="GMC global priority "+qf0GlobalPriorityLabel+" was rejected by the Vulkan driver; refusing to silently downgrade priority";
         return false;
     }
-    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDevice(global priority "+gmcGlobalPriorityLabel+")",vr);return false;}
-    r->gmcGlobalPriority=gmcGlobalPriorityLabel+"_APPLIED";
+    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDevice(global priority "+qf0GlobalPriorityLabel+")",vr);return false;}
+    r->qf0GlobalPriority=qf0GlobalPriorityLabel+"_APPLIED";
     vkGetDeviceQueue(r->device,r->queueFamily,0,&r->queue);
     vkGetDeviceQueue(r->device,r->isolatedPreprocessQueueFamily,0,&r->isolatedPreprocessQueue);
     if(!r->queue || !r->isolatedPreprocessQueue || r->queue==r->isolatedPreprocessQueue) {
@@ -4345,7 +4345,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAttachPresentationSur
             std::to_string(r->presentationImages.size())+" | format="+
             std::to_string(static_cast<int>(r->presentationFormat))+
             " | gmcQueueFamily="+std::to_string(r->queueFamily)+
-        " | gmc_global_priority="+r->gmcGlobalPriority+
+        " | qf0_global_priority="+r->qf0GlobalPriority+
             " | family0AvailableQueueCount="+std::to_string(r->queueFamilyAvailableCount)+
             " | family0RequestedQueueCount="+std::to_string(r->queueCount)+
             " | gmcQueueIndex=0 | yoloQueueFamily="+std::to_string(r->isolatedPreprocessQueueFamily)+" | yoloQueueIndex=0 | presentationQueueFamily="+std::to_string(r->presentationQueueFamily)+
