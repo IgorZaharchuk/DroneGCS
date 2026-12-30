@@ -96,9 +96,11 @@ internal class AdpfGpuWorkloadSession(context: Context) : AutoCloseable {
         return (value * 1_000_000.0).toLong().coerceAtLeast(0L)
     }
 
-    override fun close() = synchronized(lock) {
-        runCatching { session?.close() }
-        session = null
-        status = "CLOSED"
+    override fun close() {
+        synchronized(lock) {
+            runCatching { session?.close() }
+            session = null
+            status = "CLOSED"
+        }
     }
 }
