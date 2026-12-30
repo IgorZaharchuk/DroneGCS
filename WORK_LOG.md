@@ -5440,3 +5440,18 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Temporarily enabled a push trigger scoped only to `feature/adaptive-tracking-lk-quarantine` in commit `9a08ac3155dcc3373208237b84f0db1d0c60b847`; Android CI run #1794 (ID `52841345793`) started against that commit, which includes the queue-role swap and contract updates.
 - Immediately restored `.github/workflows/android.yml` to `workflow_dispatch` only in commit `b4acb7d159b95d336ef73ada419fad136ecff8aa`; the branch workflow has been re-fetched and confirmed manual-only.
 - CI status at this log update: run #1794 in progress. The run is not yet a pass.
+ 
+## 2026-12-31 — Correct finite-point dispatch for Vulkan LK
+
+### Implemented
+- Read back the GPU compact-stage candidate counter only after the GMC fence, with an explicit compute/transfer-to-host memory barrier and non-coherent invalidate.
+- Added candidateCount and finiteSelectedPoints to the GMC timing trace. finiteSelectedPoints is min(candidateCount, 128) for a non-overflowed compact list; overflow (candidateCount > 32768) yields zero because the select shader deliberately writes NaN to every slot in that case.
+- Corrected the LK dispatch contract: gmcPointCounts[slot] now stores the actual finite selected prefix, not the fixed capacity 128. The next frame dispatches LK only for those valid points; NaN-padded workgroups are no longer dispatched.
+- Preserved the fixed 128-slot / 5-float Rust flow-output ABI. Unused records remain zero; only the valid prefix is copied and converted.
+- Did not change the LK math, workgroup size, queue priorities, queue topology, candidate sorting, or the 128-point capacity.
+
+### Verification
+- Implemented: 295e2a4227a11c5fa4dc92e97d433d6fa740010b (candidate counter visibility/readback and telemetry); e1e3b078b80237dfd404e0984b80dd541467b306 (finite-prefix LK dispatch).
+- CI-passed: not yet run.
+- Physical-device-verified: not yet verified on Galaxy Z Fold 7. Validate candidateCount, finiteSelectedPoints, lkPoints, and gmcFinitePairs on the same clip under qf0 and qf1.
+- main untouched; no PR or merge created.
