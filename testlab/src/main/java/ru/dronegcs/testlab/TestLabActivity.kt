@@ -1,6 +1,7 @@
 package ru.dronegcs.testlab
 
 import ru.dronegcs.AppFileLogger
+import ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor
 
 import android.app.Activity
 import android.content.ClipData
@@ -32,6 +33,7 @@ class TestLabActivity : Activity() {
     private lateinit var logView: TextView
     private lateinit var statusView: TextView
     private lateinit var telemetryView: TextView
+    private lateinit var gpuProbeButton: Button
     private lateinit var deviceTelemetry: DeviceTelemetry
     private lateinit var rootTelemetry: RootCoreTelemetry
     @Volatile private var rootTelemetryStatus = "RootCore: проверка доступа…"
@@ -51,6 +53,7 @@ class TestLabActivity : Activity() {
     private val logBuffer = StringBuilder()
     private val archiveBusy = AtomicBoolean(false)
     private val archiveExecutor = Executors.newSingleThreadExecutor()
+    private val gpuProbeExecutor = Executors.newSingleThreadExecutor()
     private val sessionLogFile by lazy { File(filesDir, "testlab-session.log") }
     private val telemetryFile by lazy { File(filesDir, "testlab-telemetry.jsonl") }
 
@@ -104,6 +107,20 @@ class TestLabActivity : Activity() {
         content.addView(telemetryHeader)
         content.addView(telemetryView)
 
+        val gpuProbeHeader = TextView(this).apply {
+            text = "GPU / Vulkan scheduling"
+            textSize = 15f
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, dp(12), 0, dp(3))
+        }
+        content.addView(gpuProbeHeader)
+        gpuProbeButton = button("Снять GPU scheduling / LPAC probe") {
+            runGpuSchedulingProbe()
+        }
+        content.addView(gpuProbeButton, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+
         content.addView(button("A/B: T15/D10 против адаптивного · выбрать видео") {
             val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
@@ -153,6 +170,29 @@ class TestLabActivity : Activity() {
             isFillViewport = true
             addView(content)
         })
+    }
+
+    private fun runGpuSchedulingProbe() {
+        if (!gpuProbeButton.isEnabled) return
+        gpuProbeButton.isEnabled = false
+        statusView.text = "Сбор GPU/Vulkan capabilities…"
+        appendLog("INFO", "GPU scheduling probe requested from Test Lab")
+        gpuProbeExecutor.execute {
+            val report = runCatching { VulkanYuvPreprocessor.gpuSchedulingProbe() }
+                .getOrElse { "GPU_SCHEDULING_PROBE_ERROR | ${it.javaClass.simpleName}: ${it.message}" }
+            prefs.edit().putString("last_gpu_scheduling_probe", report).apply()
+            val successful = report.startsWith("GPU_SCHEDULING_PROBE |")
+            appendLog(if (successful) "INFO" else "WARN", report)
+            AppFileLogger.log(this, "gpu_scheduling_probe", report, if (successful) "INFO" else "WARN")
+            runOnUiThread {
+                gpuProbeButton.isEnabled = true
+                statusView.text = if (successful) {
+                    "GPU probe сохранён в журнал и отчёт Test Lab"
+                } else {
+                    "GPU probe не выполнен: см. журнал"
+                }
+            }
+        }
     }
 
     private fun currentThermalStatus(): Int {
@@ -259,6 +299,8 @@ class TestLabActivity : Activity() {
             appendLine("abis=${Build.SUPPORTED_ABIS.joinToString()}")
             appendLine("cpuCores=${Runtime.getRuntime().availableProcessors()}")
             appendLine("thermal=${thermalName(currentThermalStatus())}")
+            appendLine("gpuSchedulingProbe:")
+            appendLine(prefs.getString("last_gpu_scheduling_probe", "not-run").orEmpty())
             appendLine("deviceTelemetry:")
             appendLine(deviceTelemetry.render(rootTelemetrySnapshot))
             appendLine("timestamp=${Date()}")
@@ -303,6 +345,7 @@ class TestLabActivity : Activity() {
         telemetryHandler.removeCallbacks(telemetryTicker)
         if (::rootTelemetry.isInitialized) rootTelemetry.close()
         archiveExecutor.shutdownNow()
+        gpuProbeExecutor.shutdownNow()
         super.onDestroy()
     }
 }
