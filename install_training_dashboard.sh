@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 REPO="/home/ubuntu/DroneGCS"; WORK="/home/ubuntu/dronegcs-work"; APP="$REPO/scripts/training_dashboard.py"
-CONF="$HOME/.config/dronegcs-training-dashboard"; PASS="$CONF/password"; CERT="$CONF/server.crt"; KEY="$CONF/server.key"; IPFILE="$CONF/public_ip"
+CONF="/home/ubuntu/.config/dronegcs-training-dashboard"; PASS="$CONF/password"; CERT="$CONF/server.crt"; KEY="$CONF/server.key"; IPFILE="$CONF/public_ip"
 PID="$WORK/run/training-dashboard.pid"; LOG="$WORK/logs/training-dashboard.log"
 HOST=0.0.0.0; PORT="${DRONEGCS_DASHBOARD_PORT:-8443}"; action="${1:-install}"
 mkdir -p "$WORK/run" "$WORK/logs" "$CONF"; chmod 700 "$CONF"
@@ -59,7 +59,7 @@ case "$action" in
    if ! is_dashboard_pid "$(cat "$PID")"; then echo "Dashboard failed:"; tail -n 50 "$LOG" || true; exit 1; fi
    echo "Dashboard started, PID $(cat "$PID")"
   fi
-  echo "URL: https://$PUBLIC_IP:$PORT"; echo "Username: trainer"; echo "Password: $(cat "$PASS")"
+  echo "URL: https://$PUBLIC_IP:$PORT"; echo "Username: trainer"; echo "Password file: $PASS (persistent; not regenerated when present)"
   echo "Certificate: $CERT (self-signed; browser warning until trusted)"
   echo "Firewall: allow inbound TCP $PORT only from your trusted source IP where possible. Installer does not change firewall rules."
   echo "Log: $LOG";;
