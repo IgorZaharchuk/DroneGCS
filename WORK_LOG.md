@@ -4966,3 +4966,15 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Причина: GPU audit использовал имена состояния, которые не были объявлены в классе. Исправлено локальным `connectStatus` внутри задачи executor; callback `connect()` обновляет статус, snapshot здесь не нужен. Поведение подключения и read-only audit не менялись.
 - Fix commit: `0339609402d9255858e38fdd611609a2f15a2619` на `feature/present-gpu-partition-probe`.
 - Повторная CI проверка после исправления ожидается; APK и Fold 7 runtime пока не подтверждены.
+
+
+## 2026-12-30 — Многоступенчатый read-only GPU load test
+
+- В Test Lab добавлена кнопка «GPU test: idle → CV + Present».
+- Этап 1: 10 секунд idle baseline, 1 sample/s.
+- Этап 2: оператор вручную подтверждает, что видео/CV/Present уже запущены; затем собираются 30 секунд нагрузки, 1 sample/s.
+- Каждый sample запрашивает через RootCore только чтение KGSL gpuclk, gpu_busy_percentage, gpu_clock_stats и /proc/<pid>/stat. Запись в sysfs/debugfs не выполняется; force-clock, min-frequency, Vulkan queue routing и global priority не меняются.
+- Отчёт сохраняет все raw samples обеих фаз в Test Lab preferences, журнал и основной Test Lab report; AppFileLogger получает короткую запись о завершении.
+- Цель — сопоставить idle и CV+Present и получить clock-stat deltas из сырых первых/последних samples. Это диагностический сбор, не автоматический A/B Present OFF/ON и не тест global priority.
+- Источник: commits 70bfd5ad1f211c9a9368d3e7feb3e5a2e098692e, dce66b5dcf36a7f16b7d9165b1ec1c0907ef1079, 7d918ab26ae2cf0aff4c19eaa3863ff14dadc718, cab95d3922d22a10a30169f3bbfdd09edda5fde0 в feature/present-gpu-partition-probe.
+- Статус: source changes committed; Kotlin/Java compile, native build, unit tests, Android CI, APK и Fold 7 runtime пока pending. main не изменялся. Обучение A10 не затрагивалось.
