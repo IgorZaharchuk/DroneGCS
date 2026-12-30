@@ -11,8 +11,8 @@
 - В публичном Android Java API нет `MODE_GPU_LOAD_UP`; реализация не использует несуществующий метод.
 
 ### Статус проверки
-- Implemented: commits `079277a`, `2888b00`, `2f5b804`, `500dca4` в `feature/adpf-gpu-workload-hints`.
-- CI passed: **не проверено**; сборка Android ещё не запускалась.
+- Implemented: commits `079277a`, `2888b00`, `2f5b804`, `500dca4`, `f38ddb2`, `a2a8b77` в `feature/adpf-gpu-workload-hints`.
+- CI passed: **не проверено**. Временный push-trigger включался и сразу возвращён к manual-only; для trigger commit GitHub Actions run не появился. Android compile/build ещё не подтверждены.
 - Physical-device verified: **не проверено**. Нужен Fold 7 прогон с ADPF status, GPU clock, GMC/YOLO GPU intervals, pipeline wall/frame age, температурой и током.
 - Ограничение: WorkDuration GPU reporting зависит от реализации ADPF/HAL прошивки; наличие Android API само по себе не доказывает, что Samsung HAL изменит GPU DVFS. Проверять только по фактической частоте и длительности GPU.
 
