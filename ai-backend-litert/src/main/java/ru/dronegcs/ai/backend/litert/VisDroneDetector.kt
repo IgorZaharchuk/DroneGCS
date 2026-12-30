@@ -465,6 +465,10 @@ class VisDroneDetector(
         check(prepared.frameSequenceNumber == frame.frameSequenceNumber) {
             "Prepared-frame wrapper sequence ${frame.frameSequenceNumber} does not match payload sequence ${prepared.frameSequenceNumber}"
         }
+        if (prepared.resetTrackerBeforeUpdate) {
+            candidateQuarantine.reset()
+            lastConfirmedTrackDetections = emptyList()
+        }
         adpf.includeCurrentInferenceThread()
         val inferenceStartedNs = SystemClock.elapsedRealtimeNanos()
         val output = detectionOutput
