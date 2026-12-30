@@ -5009,3 +5009,5 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Статус на момент записи: source committed; checker, Kotlin/native compile, Android CI и Fold 7 runtime ещё не подтверждены. Не считать изоляцию аппаратно доказанной до реального теста на устройстве. A10 training и `main` не затронуты.
 
 - CI correction: run `52747907893` (head `56a9198bd387e85fce5c3b54f70242517c37f18c`) failed at the static queue contract checker because the checker expected an active-route marker in the now-removed matrix report. The live qf1 trace header now explicitly identifies `preparedYoloRoute=ACTIVE_EXPERIMENTAL_ROUTE` (fix `fb011d10dbdf520ba68cc3278bd4d29caf9fd004`). This was a checker/test-contract failure, not a Kotlin or native compiler result; compile stages had not started. A new CI run is required for the corrected head.
+
+- Повторный Android CI run `52748087573`, head `36645fbc82c443eec5a43dfd3a45f341f7e9e6c7`, поставлен в очередь после checker fix. Workflow сразу возвращён к manual-only отдельным commit `3ddda03edbfa8e0740611c619dbe532781a0827e`. Результат сборки пока не известен.
