@@ -23,6 +23,10 @@ data class Detection(
     val canonicalClassId: Int? = null,
     /** Ordered source-class transitions observed for this track, including the current class. */
     val sourceClassHistory: List<Int> = emptyList(),
+    /** Support from the already-computed scene GMC/LK rows inside this confirmed track ROI. */
+    val lkSupport: Int = 0,
+    /** Median local-flow coherence in [0,1]; zero means unavailable/poor support. */
+    val lkCoherence: Float = 0f,
 )
 
 data class InferenceResult(
