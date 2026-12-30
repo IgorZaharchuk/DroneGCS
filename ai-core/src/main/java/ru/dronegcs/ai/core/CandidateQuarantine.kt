@@ -226,7 +226,7 @@ class CandidateQuarantine(
         }
 
     private fun admissionScore(candidate: Candidate): Float =
-        candidate.confidenceEvidence * 0.5f + candidate.stableAssociation * 0.25f +
+        evidence(candidate.detection) * 0.55f + candidate.stableAssociation * 0.20f +
             candidate.lkCoherence * (min(candidate.lkSupport, 8) / 8f) * 0.25f
 
     @Synchronized
