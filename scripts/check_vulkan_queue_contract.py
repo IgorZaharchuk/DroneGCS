@@ -55,6 +55,12 @@ test_lab_required = {
     "probe result is persisted in report preferences": "last_gpu_scheduling_probe",
     "probe is forwarded to the live app log": 'AppFileLogger.log(',
     "button triggers the read-only RootCore KGSL audit": "rootTelemetry.gpuDriverAudit()",
+    "staged GPU load test button is present": "GPU test: idle → CV + Present",
+    "idle baseline is sampled for ten seconds": "collectGpuLoadSamples(\"IDLE\", 10)",
+    "active CV plus Present phase requires operator confirmation": "operatorConfirmed=true",
+    "active CV plus Present phase is sampled for thirty seconds": "collectGpuLoadSamples(\"CV_PRESENT\", 30)",
+    "GPU samples are read-only": "NOT_PERFORMED_READ_ONLY",
+    "KGSL clock statistics are sampled": "gpu_clock_stats",
     "Vulkan and KGSL outputs are combined": "KGSL_DRIVER_AUDIT |",
 }
 root_core = Path("testlab/src/main/java/ru/dronegcs/testlab/RootCoreTelemetry.kt").read_text(encoding="utf-8")
@@ -65,6 +71,8 @@ missing.extend(
         "KGSL sysfs nodes are enumerated": 'addChildren(paths, "/sys/class/kgsl/kgsl-3d0"',
         "KGSL debugfs nodes are enumerated": 'addChildren(paths, "/sys/kernel/debug/kgsl"',
         "no kernel write tests are performed": "writeTestsPerformed",
+        "RootCore exposes on-demand GPU load samples": \"gpuLoadSample\",
+        "GPU load samples include clock statistics": \"gpu_clock_stats\",
     }.items() if token not in (root_core if "RootCore" in label else root_probe)
 )
 missing.extend(label for label, token in test_lab_required.items() if token not in test_lab)
