@@ -1,3 +1,20 @@
+## ADPF этап 2 — worker CPU accounting и Present GPU timestamps (2026-12-30)
+
+### Implemented
+- GMC, YOLO Vulkan-preprocess и Rust tracker workers измеряют CPU duration непосредственно на своих executor threads через `Debug.threadCpuTimeNanos()`. Значения привязаны к текущему frame result; CPU не выводится как `wall-GPU`.
+- ADPF CPU duration теперь учитывает измеренный inference caller + GMC + YOLO preprocess + tracker CPU. Для Android WorkDuration aggregate CPU duration ограничивается frame work-period wall duration.
+- В Vulkan video-present command buffer добавлены timestamp queries вокруг GPU rendering. Query pool создаётся вместе с presentation resources, очищается и переиспользуется после завершения предыдущего presentation fence; измерение пропускается, если queue family не поддерживает timestamps.
+- Последний завершённый Present GPU interval выводится отдельно как `presentGpuIntervalMs`.
+- Present interval пока **не включается** в ADPF `actualGpuDuration`: текущий JNI present contract не передаёт frame sequence/timestamp, поэтому последний завершённый present нельзя достоверно сопоставить с текущим ADPF frame. Это telemetry-only, а не ложная корреляция.
+- Capture/UVC copy CPU также пока не включён: он выполняется до `VideoFrame.receivedAtNs`/preprocess work period и требует отдельной инструментализации capture source, чтобы правильно привязать CPU sample к frame.
+
+### Проверка и статус
+- Implemented: commits `4a46b58`, `56e2412`, `e93b6d7`, `7647370`, `f7c988c`, `f0ed12f` в `feature/adpf-gpu-workload-hints`.
+- Static source review: Kotlin worker samples и native query-pool lifecycle добавлены; **компиляция ещё не подтверждена**.
+- CI passed: **не проверено**. Android workflow остаётся manual-only; workflow_dispatch через доступный GitHub action connector недоступен.
+- Physical-device verified: **не проверено**. Нужен Fold 7 прогон, где одновременно видны `gmcGpuIntervalMs`, `yoloGpuIntervalMs`, `presentGpuIntervalMs`, `adpfWorkerCpuNs`, `cpuNs`, GPU MHz и frame sequence.
+- Следующий P2: добавить frame-correlated capture/copy CPU accounting и передавать frame identity в presentation telemetry; только после этого решать, можно ли включать Present GPU duration в ADPF WorkDuration без двойного учёта overlap.
+
 ## Этап 2026-12-30 — ADPF GPU workload reporting (P1)
 
 ### Реализовано в ветке `feature/adpf-gpu-workload-hints`
