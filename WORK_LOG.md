@@ -5233,3 +5233,10 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 ### Scenario reset correctness
 - Added `CandidateQuarantine.reset()` and wired it into `VisDroneDetector.resetTrackingState()`, clearing pending candidates and prior confirmed-track boxes when Test Lab switches independent video scenarios.
 - Added a unit test proving a pending candidate cannot carry evidence across a scenario reset.
+
+
+### Quarantine epoch isolation
+- Quarantine now resets on non-monotonic source timestamps, invalidating pending evidence across a source epoch boundary.
+- Prepared-frame tracker resets also clear quarantine and prior confirmed-track boxes.
+- LK rows with non-finite validity flags are ignored.
+- Added a unit test for non-monotonic timestamp reset.
