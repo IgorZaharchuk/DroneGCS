@@ -105,6 +105,30 @@ internal class RootCoreTelemetry(context: Context) : AutoCloseable {
         }
     }
 
+    /**
+     * On-demand, read-only KGSL/sysfs/debugfs inventory for GPU scheduler research.
+     * Runs on the same serialized RootCore executor as periodic telemetry.
+     */
+    fun gpuDriverAudit(): String {
+        val future = executor.submit<String> {
+            if (closed) return@submit "ROOTCORE_GPU_AUDIT_UNAVAILABLE | telemetry closed"
+            if (session == null || probe == null || probe?.isClosed == true) {
+                val connected = connect { status, snapshot ->
+                    rootTelemetryStatus = status
+                    rootTelemetrySnapshot = snapshot
+                }
+                if (!connected) return@submit "ROOTCORE_GPU_AUDIT_UNAVAILABLE | $rootTelemetryStatus"
+            }
+            val activeProbe = probe ?: return@submit "ROOTCORE_GPU_AUDIT_UNAVAILABLE | probe unavailable"
+            activeProbe.invoke("audit", String::class.java, RootCoreArguments.empty())
+        }
+        return try {
+            future.get(20L, TimeUnit.SECONDS)
+        } catch (error: Throwable) {
+            "ROOTCORE_GPU_AUDIT_ERROR | ${error.javaClass.simpleName}: ${error.message}"
+        }
+    }
+
     private fun invalidateSession() {
         val oldProbe = probe
         val oldSession = session
