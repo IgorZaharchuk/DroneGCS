@@ -176,6 +176,7 @@ struct Runtime {
     uint32_t queueCount=2;
     uint32_t queueFamilyAvailableCount=0;
     uint32_t apiVersion=VK_API_VERSION_1_0;
+    std::string gmcGlobalPriority="UNAVAILABLE";
     VkCommandPool commandPool=VK_NULL_HANDLE;
     VkCommandBuffer command=VK_NULL_HANDLE;
     VkFence fence=VK_NULL_HANDLE;
@@ -435,6 +436,59 @@ bool hasDeviceExtension(VkPhysicalDevice physical,const char* name) {
     std::vector<VkExtensionProperties> extensions(count);
     if(vkEnumerateDeviceExtensionProperties(physical,nullptr,&count,extensions.data())!=VK_SUCCESS)return false;
     for(const auto& extension:extensions)if(std::strcmp(extension.extensionName,name)==0)return true;
+    return false;
+}
+
+bool resolveGmcGlobalPriority(VkInstance instance,VkPhysicalDevice physical,uint32_t family,
+                              VkQueueGlobalPriorityEXT* selected,std::string* label,std::string* error) {
+    if(!selected || !label || !error) return false;
+    if(!hasDeviceExtension(physical,"VK_EXT_global_priority") ||
+       !hasDeviceExtension(physical,"VK_EXT_global_priority_query")) {
+        *error="VK_EXT_global_priority and VK_EXT_global_priority_query are required for GMC priority experiment";
+        return false;
+    }
+    auto getProperties2=reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties2>(
+        vkGetInstanceProcAddr(instance,"vkGetPhysicalDeviceQueueFamilyProperties2"));
+    if(!getProperties2) {
+        *error="vkGetPhysicalDeviceQueueFamilyProperties2 is unavailable for global-priority query";
+        return false;
+    }
+    uint32_t count=0;
+    getProperties2(physical,&count,nullptr);
+    if(count==0 || family>=count) {
+        *error="Global-priority queue-family query returned an invalid family count";
+        return false;
+    }
+    std::vector<VkQueueFamilyGlobalPriorityPropertiesEXT> priorities(count);
+    std::vector<VkQueueFamilyProperties2> properties(count);
+    for(uint32_t i=0;i<count;i++) {
+        priorities[i]={VK_STRUCTURE_TYPE_QUEUE_FAMILY_GLOBAL_PRIORITY_PROPERTIES_EXT};
+        properties[i]={VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2};
+        properties[i].pNext=&priorities[i];
+    }
+    getProperties2(physical,&count,properties.data());
+    if(family>=count) {
+        *error="Global-priority queue-family count changed during query";
+        return false;
+    }
+    const auto& available=priorities[family];
+    const VkQueueGlobalPriorityEXT preference[]={
+        VK_QUEUE_GLOBAL_PRIORITY_REALTIME_EXT,
+        VK_QUEUE_GLOBAL_PRIORITY_HIGH_EXT,
+        VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_EXT,
+        VK_QUEUE_GLOBAL_PRIORITY_LOW_EXT
+    };
+    const char* names[]={"REALTIME","HIGH","MEDIUM","LOW"};
+    for(size_t p=0;p<sizeof(preference)/sizeof(preference[0]);p++) {
+        for(uint32_t i=0;i<available.priorityCount;i++) {
+            if(available.priorities[i]==preference[p]) {
+                *selected=preference[p];
+                *label=names[p];
+                return true;
+            }
+        }
+    }
+    *error="GMC queue family exposes no usable global priority";
     return false;
 }
 
@@ -1254,6 +1308,19 @@ bool init(Runtime* r) {
     std::vector<std::vector<float>> prioritiesByFamily;
     prioritiesByFamily.reserve(requestedFamilies.size());
     for(uint32_t requested:requestedCounts) prioritiesByFamily.emplace_back(requested,1.0f);
+    VkQueueGlobalPriorityEXT gmcGlobalPriorityValue=VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_EXT;
+    std::string gmcGlobalPriorityLabel;
+    std::string globalPriorityError;
+    if(!resolveGmcGlobalPriority(r->instance,r->physical,r->queueFamily,
+                                 &gmcGlobalPriorityValue,&gmcGlobalPriorityLabel,&globalPriorityError)) {
+        r->error="GMC global priority unavailable: "+globalPriorityError;
+        return false;
+    }
+    VkDeviceQueueGlobalPriorityCreateInfoEXT gmcGlobalPriorityInfo{
+        VK_STRUCTURE_TYPE_DEVICE_QUEUE_GLOBAL_PRIORITY_CREATE_INFO_EXT};
+    gmcGlobalPriorityInfo.globalPriority=gmcGlobalPriorityValue;
+    r->gmcGlobalPriority=gmcGlobalPriorityLabel+"_REQUESTED";
+
     std::vector<VkDeviceQueueCreateInfo> queueCreateInfos;
     queueCreateInfos.reserve(requestedFamilies.size());
     for(size_t i=0;i<requestedFamilies.size();i++) {
@@ -1261,12 +1328,14 @@ bool init(Runtime* r) {
         queueInfo.queueFamilyIndex=requestedFamilies[i];
         queueInfo.queueCount=requestedCounts[i];
         queueInfo.pQueuePriorities=prioritiesByFamily[i].data();
+        if(requestedFamilies[i]==r->queueFamily) queueInfo.pNext=&gmcGlobalPriorityInfo;
         queueCreateInfos.push_back(queueInfo);
     }
     VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     di.queueCreateInfoCount=static_cast<uint32_t>(queueCreateInfos.size());
     di.pQueueCreateInfos=queueCreateInfos.data();
-    std::vector<const char*> deviceExtensions{VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    std::vector<const char*> deviceExtensions{VK_KHR_SWAPCHAIN_EXTENSION_NAME,
+        "VK_EXT_global_priority","VK_EXT_global_priority_query"};
     // Optional diagnostics capability only: accelerated execution remains mandatory and
     // never changes backend/queue selection when cross-queue timestamp comparison is absent.
     if(r->apiVersion>=VK_API_VERSION_1_1 && timestampDeviceProperties.apiVersion>=VK_API_VERSION_1_1) {
@@ -1283,7 +1352,13 @@ bool init(Runtime* r) {
     di.enabledExtensionCount=static_cast<uint32_t>(deviceExtensions.size());
     di.ppEnabledExtensionNames=deviceExtensions.data();
     vr=vkCreateDevice(r->physical,&di,nullptr,&r->device);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDevice",vr);return false;}
+    if(vr==VK_ERROR_NOT_PERMITTED_EXT) {
+        r->gmcGlobalPriority=gmcGlobalPriorityLabel+"_REJECTED_NOT_PERMITTED";
+        r->error="GMC global priority "+gmcGlobalPriorityLabel+" was rejected by the Vulkan driver; refusing to silently downgrade priority";
+        return false;
+    }
+    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDevice(global priority "+gmcGlobalPriorityLabel+")",vr);return false;}
+    r->gmcGlobalPriority=gmcGlobalPriorityLabel+"_APPLIED";
     vkGetDeviceQueue(r->device,r->queueFamily,0,&r->queue);
     vkGetDeviceQueue(r->device,r->isolatedPreprocessQueueFamily,0,&r->isolatedPreprocessQueue);
     if(!r->queue || !r->isolatedPreprocessQueue || r->queue==r->isolatedPreprocessQueue) {
@@ -4270,6 +4345,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAttachPresentationSur
             std::to_string(r->presentationImages.size())+" | format="+
             std::to_string(static_cast<int>(r->presentationFormat))+
             " | gmcQueueFamily="+std::to_string(r->queueFamily)+
+        " | gmc_global_priority="+r->gmcGlobalPriority+
             " | family0AvailableQueueCount="+std::to_string(r->queueFamilyAvailableCount)+
             " | family0RequestedQueueCount="+std::to_string(r->queueCount)+
             " | gmcQueueIndex=0 | yoloQueueFamily="+std::to_string(r->isolatedPreprocessQueueFamily)+" | yoloQueueIndex=0 | presentationQueueFamily="+std::to_string(r->presentationQueueFamily)+
