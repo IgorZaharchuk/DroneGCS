@@ -113,11 +113,9 @@ internal class RootCoreTelemetry(context: Context) : AutoCloseable {
         val future = executor.submit<String> {
             if (closed) return@submit "ROOTCORE_GPU_AUDIT_UNAVAILABLE | telemetry closed"
             if (session == null || probe == null || probe?.isClosed == true) {
-                val connected = connect { status, snapshot ->
-                    rootTelemetryStatus = status
-                    rootTelemetrySnapshot = snapshot
-                }
-                if (!connected) return@submit "ROOTCORE_GPU_AUDIT_UNAVAILABLE | $rootTelemetryStatus"
+                var connectStatus = "RootCore: соединение не установлено"
+                val connected = connect { status, _ -> connectStatus = status }
+                if (!connected) return@submit "ROOTCORE_GPU_AUDIT_UNAVAILABLE | $connectStatus"
             }
             val activeProbe = probe ?: return@submit "ROOTCORE_GPU_AUDIT_UNAVAILABLE | probe unavailable"
             activeProbe.invoke("audit", String::class.java, RootCoreArguments.empty())
