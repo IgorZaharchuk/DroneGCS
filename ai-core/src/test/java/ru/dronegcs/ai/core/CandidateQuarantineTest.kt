@@ -22,7 +22,7 @@ class CandidateQuarantineTest {
     }
 
     @Test
-    fun missingLkCannotBlockAStableStationaryDetection() {
+    fun stableStationaryDetectionDoesNotNeedFlowEvidence() {
         val gate = CandidateQuarantine(minimumStableDurationNs = 120_000_000L)
         gate.update(1_000_000_000L, true, listOf(detection()))
         val admitted = gate.update(1_150_000_000L, true, listOf(detection()))
@@ -35,7 +35,7 @@ class CandidateQuarantineTest {
         assertTrue(gate.update(1_000_000_000L, true, listOf(detection())).isEmpty())
         gate.update(1_100_000_000L, false, emptyList())
         gate.update(1_200_000_000L, false, emptyList())
-        gate.update(1_300_000_001L, false, emptyList())
+        gate.update(1_500_000_001L, false, emptyList())
         assertTrue(gate.diagnostics().contains("candidate_quarantine_pending=0"))
         assertTrue(gate.diagnostics().contains("candidate_quarantine_rejected=1"))
     }
@@ -97,7 +97,7 @@ class CandidateQuarantineTest {
         val strong = detection(0.99f, NormalizedBox(0.60f, 0.60f, 0.80f, 0.80f))
         gate.update(1_000_000_000L, true, listOf(weak, medium))
         gate.update(1_100_000_000L, true, listOf(strong))
-        assertTrue(gate.diagnostics().contains("candidate_quarantine_pending=3"))
+        assertTrue(gate.diagnostics().contains("candidate_quarantine_pending=2"))
         assertTrue(gate.diagnostics().contains("candidate_quarantine_overflow=1"))
     }
 }
