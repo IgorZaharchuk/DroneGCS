@@ -232,6 +232,15 @@ class CandidateQuarantine(
         evidence(candidate.detection) * 0.55f + candidate.stableAssociation * 0.20f +
             candidate.lkCoherence * (min(candidate.lkSupport, 8) / 8f) * 0.25f
 
+
+    @Synchronized
+    fun reset() {
+        pending.clear()
+        confirmedCount = 0L
+        rejectedCount = 0L
+        overflowCount = 0L
+    }
+
     @Synchronized
     fun diagnostics(): String =
         "candidate_quarantine_pending=${pending.size};candidate_quarantine_confirmed=$confirmedCount;" +
