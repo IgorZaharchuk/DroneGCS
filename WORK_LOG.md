@@ -4842,3 +4842,11 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Область логов получила отдельную увеличенную прокрутку; при автообновлении сохраняется позиция чтения, если пользователь не находится внизу лога.
 - Commit 6070f3d6c100857c98dcc6c91c3cd685b5d46f60 в feature/colab-training-auto-recovery; main не изменялся.
 - Статус: implemented in GitHub. Pull на A10, Python compile, restart dashboard, API/UI проверка — pending. Текущее обучение PID 10909 не перезапускалось и не останавливалось этим изменением.
+
+
+## 2026-12-30 — Исправление истории логов и отображения эпохи A10 dashboard
+
+- Исправлен разбор training log: символы CR и LF теперь оба считаются границами строк. История tqdm больше не схлопывается в одну последнюю строку; API сохраняет до 500 строк / 30 KB.
+- Добавлен fallback для epoch/total_epochs/batch/batches из Ultralytics tqdm output, если sidecar `training-progress.json` отсутствует или временно недоступен. При наличии sidecar он остаётся приоритетным источником.
+- Commit исходника: `a7b07d7f3e831a7416c8e7cf694c1613f23afb05` в `feature/colab-training-auto-recovery`.
+- Статус: implemented in GitHub; pull, Python compile, dashboard restart и browser/API verification на A10 ожидаются. CI не запускался. Обучение PID 10909 не перезапускать и не останавливать. `main` не изменялся.
