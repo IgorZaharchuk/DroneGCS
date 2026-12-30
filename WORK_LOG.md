@@ -5253,3 +5253,8 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 
 ### Confirmed-track epoch reset
 - `VisDroneDetector` now clears both pending quarantine evidence and the confirmed-track bypass cache on non-monotonic source PTS or a prepared-frame tracker reset. This prevents a stale prior-epoch box from bypassing quarantine.
+
+
+### Latest validation queue
+- Android CI #1784 is queued against the latest source, including reset on non-monotonic PTS, clearing the confirmed-track bypass cache, the additional quarantine reset tests, and low-allocation LK sampling.
+- #1782 has passed AI core / preprocessing / YOLO unit tests; its APK build remains in progress. #1784 will be the validation run for the latest branch snapshot.
