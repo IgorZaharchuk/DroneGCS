@@ -5435,3 +5435,8 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - CI-passed: not yet run for this queue-role swap.
 - Physical-device-verified: not yet verified on Galaxy Z Fold 7. Must confirm SWAPCHAIN_READY reports GMC family 1/index 0, YOLO family 0/index 0, Present family 0/index 1, plus live qf1 global-priority result and stable presentation.
 - `main` untouched; no PR or merge created.
+
+### CI trigger for queue-role swap
+- Temporarily enabled a push trigger scoped only to `feature/adaptive-tracking-lk-quarantine` in commit `9a08ac3155dcc3373208237b84f0db1d0c60b847`; Android CI run #1794 (ID `52841345793`) started against that commit, which includes the queue-role swap and contract updates.
+- Immediately restored `.github/workflows/android.yml` to `workflow_dispatch` only in commit `b4acb7d159b95d336ef73ada419fad136ecff8aa`; the branch workflow has been re-fetched and confirmed manual-only.
+- CI status at this log update: run #1794 in progress. The run is not yet a pass.
