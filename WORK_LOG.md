@@ -5177,3 +5177,15 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Added deterministic unit tests for hidden first observation, LK-supported confirmation, repeated-evidence confirmation when LK support is absent, LK advancement on non-detector frames, pass-through of existing confirmed tracks, and bounded evidence-ranked overflow.
 - Important limitation: existing LK is scene-wide sparse flow, not an object-specific optical-flow tracker. The quarantine samples points already inside each candidate ROI; small/low-texture objects can have no local LK points and therefore require stronger repeated detector evidence. No second LK module was added.
 - Status: implementation committed; targeted tests and Android CI not yet run; no physical-device verification. Adaptive confirmed-track cadence redesign remains a separate next slice; the current cadence controller still contains legacy fixed-rate reference parameters and global GMC-motion boosting and must not be treated as final.
+
+
+## 2026-12-30 — Adaptive confirmed-track cadence: implementation slice 2
+
+- Replaced the controller's optional fixed T/D reference mode with adaptive-only scheduling. Removed fixed interval constructor parameters and fixed-rate diagnostic mode.
+- Tracking and YOLO schedules remain independent. Unconfirmed YOLO candidates are retained only in diagnostic counters and do not influence either schedule.
+- Confirmed track cadence now rises to every accepted source frame when confirmed-track motion is high, confidence is low, LK support/coherence is poor, or a confirmed track is temporarily missing within lifecycle grace. Stable, high-quality tracks ramp back toward the lower update rate.
+- Added LK support/coherence fields to `Detection`; values are sampled from the already computed GMC/LK rows inside each confirmed track ROI. No new LK dispatch or per-candidate jobs.
+- Detector cadence accelerates independently for low-confidence confirmed tracks, with a bounded urgency hold; track speed/LK urgency does not force YOLO to run every tracking frame.
+- `SharedAiPipeline` now passes confirmed detections to cadence; global GMC camera motion no longer drives tracking or detector cadence.
+- Added controller tests for source-rate urgency, stable adaptive cadence, low-confidence detector acceleration, candidate-count isolation, and reacquisition after track loss.
+- Status: code committed; CI run #1777 was started against the earlier quarantine-only snapshot and is still in progress at the time of this log update. The latest cadence commits are not yet CI-validated. No physical-device verification.
