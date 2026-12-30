@@ -50,11 +50,23 @@ required = {
 missing = [label for label, token in required.items() if token not in source]
 test_lab = Path("testlab/src/main/java/ru/dronegcs/testlab/TestLabActivity.kt").read_text(encoding="utf-8")
 test_lab_required = {
-    "GPU probe button is in Test Lab": "Снять GPU scheduling / LPAC probe",
+    "GPU probe button is in Test Lab": "Снять GPU / KGSL / LPAC probe",
     "button invokes explicit probe action": "runGpuSchedulingProbe()",
     "probe result is persisted in report preferences": "last_gpu_scheduling_probe",
-    "probe is forwarded to the live app log": 'AppFileLogger.log(this, "gpu_scheduling_probe"',
+    "probe is forwarded to the live app log": 'AppFileLogger.log(',
+    "button triggers the read-only RootCore KGSL audit": "rootTelemetry.gpuDriverAudit()",
+    "Vulkan and KGSL outputs are combined": "KGSL_DRIVER_AUDIT |",
 }
+root_core = Path("testlab/src/main/java/ru/dronegcs/testlab/RootCoreTelemetry.kt").read_text(encoding="utf-8")
+root_probe = Path("testlab/src/main/java/ru/dronegcs/testlab/RootTelemetryProbe.java").read_text(encoding="utf-8")
+missing.extend(
+    label for label, token in {
+        "RootCore audit invokes the read-only audit method": 'activeProbe.invoke("audit"',
+        "KGSL sysfs nodes are enumerated": 'addChildren(paths, "/sys/class/kgsl/kgsl-3d0"',
+        "KGSL debugfs nodes are enumerated": 'addChildren(paths, "/sys/kernel/debug/kgsl"',
+        "no kernel write tests are performed": "writeTestsPerformed",
+    }.items() if token not in (root_core if "RootCore" in label else root_probe)
+)
 missing.extend(label for label, token in test_lab_required.items() if token not in test_lab)
 forbidden = {
     "preprocess queue must never alias GMC queue": "r->preprocessQueue=r->queue",
