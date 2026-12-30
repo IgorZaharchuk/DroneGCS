@@ -26,7 +26,9 @@ The dashboard displays the current epoch's batch progress at the top. The launch
 
 The log viewer normalizes terminal carriage-return progress updates and ANSI escapes, then suppresses adjacent duplicate lines. This keeps the latest state of a rewritten progress line instead of displaying stale copies.
 
-The installer now uses TCP 8443 by default (override only with `DRONEGCS_DASHBOARD_PORT`). It attempts to stop a running legacy `scripts/training_panel_server.py` process before starting the new dashboard. The legacy implementation is retired; only `scripts/training_dashboard.py` serves the UI and API.\n\nAfter pulling this change on A10, restart the dashboard process so the updated page and API are loaded:
+The installer now uses TCP 8443 by default (override only with `DRONEGCS_DASHBOARD_PORT`). It attempts to stop a running legacy `scripts/training_panel_server.py` process before starting the new dashboard. The legacy implementation is retired; only `scripts/training_dashboard.py` serves the UI and API.
+
+After pulling this change on A10, restart the dashboard process so the updated page and API are loaded:
 
 ```bash
 cd /home/ubuntu/DroneGCS
