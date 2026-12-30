@@ -5223,3 +5223,8 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Source audit showed those parameters belonged to two explicit `FIXED_T15_D10` / `FIXED_T20_D10` comparison passes, not to the new controller itself.
 - Removed both fixed cadence passes and all fixed-rate target fields from the Test Lab comparison. Retained a three-pass adaptive-only comparison for GMC workgroup/early-exit and Present on/off. The adaptive controller is now the only cadence mode in Test Lab.
 - #1781 predates this cleanup and is not expected to validate it; a new CI run is required. No physical-device verification.
+
+
+### CI run #1781
+- #1781 failed at the same two stale `fixedTrackerIntervalNs` / `fixedDetectorIntervalNs` references in Test Lab; this run was triggered before the A/B configuration removal commit.
+- Android CI #1782 is now running against the snapshot that removes those references and all fixed T/D passes. The workflow trigger is restored to manual-only.
