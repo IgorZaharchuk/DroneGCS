@@ -5,27 +5,27 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Serial, bounded admission gate for new detector objects.
+ * Time-based debounce for newly detected objects.
  *
- * It consumes the existing scene-wide GMC/LK rows (prevX, prevY, currX, currY,
- * valid) in half-resolution source coordinates. It never schedules LK work.
- * Pending objects are deliberately not returned to the tracker or overlay.
+ * This gate uses only repeated detector observations, class family and box
+ * overlap. GMC/LK data is deliberately not accepted here: LK is reserved for
+ * cadence control of already-confirmed tracks.
+ *
+ * Pending candidates are never returned to the tracker or overlay.
  */
 class CandidateQuarantine(
     private val capacity: Int = 128,
     private val minimumIndependentObservations: Int = 2,
+    private val minimumStableDurationNs: Long = 120_000_000L,
+    private val maximumObservationGapNs: Long = 500_000_000L,
     private val minimumConfidence: Float = 0.20f,
 ) {
-    data class FlowQuality(val support: Int, val coherence: Float, val dxPx: Float, val dyPx: Float)
-
     private data class Candidate(
         var detection: Detection,
+        val firstSeenNs: Long,
         var observations: Int,
-        var confidenceEvidence: Float,
         var lastSeenNs: Long,
-        var lkSupport: Int = 0,
-        var lkCoherence: Float = 0f,
-        var stableAssociation: Float = 0f,
+        var confidenceEvidence: Float,
     )
 
     private val pending = ArrayList<Candidate>()
@@ -37,48 +37,29 @@ class CandidateQuarantine(
     init {
         require(capacity > 0)
         require(minimumIndependentObservations >= 2)
+        require(minimumStableDurationNs >= 0L)
+        require(maximumObservationGapNs >= minimumStableDurationNs)
         require(minimumConfidence in 0f..1f)
     }
 
     @Synchronized
     fun update(
         timestampNs: Long,
-        sourceWidth: Int,
-        sourceHeight: Int,
         detectorExecuted: Boolean,
         detections: List<Detection>,
-        gmcFlowRows: FloatArray,
         confirmedTracks: List<Detection> = emptyList(),
     ): List<Detection> {
-        require(timestampNs >= 0L && sourceWidth > 0 && sourceHeight > 0)
-        require(gmcFlowRows.size % 5 == 0 && gmcFlowRows.size <= 2000)
+        require(timestampNs >= 0L)
         if (lastTimestampNs != Long.MIN_VALUE && timestampNs <= lastTimestampNs) reset()
         lastTimestampNs = timestampNs
+        expire(timestampNs)
 
-        // Existing LK observations update candidate-local motion estimates. No new
-        // flow computation or per-candidate work queue is created here.
-        pending.forEach { candidate ->
-            val flow = localFlow(candidate.detection.box, sourceWidth, sourceHeight, gmcFlowRows)
-            candidate.lkSupport = flow.support
-            candidate.lkCoherence = flow.coherence
-            if (flow.support >= 2 && flow.coherence >= 0.55f) {
-                val dx = flow.dxPx * 2f / sourceWidth
-                val dy = flow.dyPx * 2f / sourceHeight
-                candidate.detection = candidate.detection.copy(
-                    box = translate(candidate.detection.box, dx, dy),
-                )
-            }
-        }
-
-        if (!detectorExecuted) {
-            expire(timestampNs)
-            return emptyList()
-        }
+        if (!detectorExecuted) return emptyList()
 
         val valid = detections.asSequence()
             .filter { it.confidence.isFinite() && it.confidence >= minimumConfidence }
             .filter { it.box.right > it.box.left && it.box.bottom > it.box.top }
-            .sortedByDescending { evidence(it) }
+            .sortedByDescending(::evidence)
             .toList()
 
         val matched = HashSet<Candidate>()
@@ -86,23 +67,27 @@ class CandidateQuarantine(
         for (detection in valid) {
             val family = detection.canonicalClassId ?: detection.classId
             val belongsToConfirmedTrack = confirmedTracks.any { known ->
-                (known.canonicalClassId ?: known.classId) == family && iou(known.box, detection.box) >= 0.18f
+                (known.canonicalClassId ?: known.classId) == family &&
+                    iou(known.box, detection.box) >= 0.12f
             }
             if (belongsToConfirmedTrack) {
                 admitted += detection
                 continue
             }
+
             val match = pending.asSequence()
-                .filter { it !in matched && (it.detection.canonicalClassId ?: it.detection.classId) == family }
+                .filter { it !in matched &&
+                    (it.detection.canonicalClassId ?: it.detection.classId) == family
+                }
                 .map { it to iou(it.detection.box, detection.box) }
-                .filter { it.second >= 0.12f }
+                .filter { it.second >= 0.10f }
                 .maxByOrNull { it.second }
                 ?.first
 
             if (match == null) {
                 if (pending.size >= capacity) {
-                    val weakest = pending.minByOrNull { admissionScore(it) }
-                    if (weakest != null && evidence(detection) > admissionScore(weakest)) {
+                    val weakest = pending.minByOrNull { evidence(it.detection) }
+                    if (weakest != null && evidence(detection) > evidence(weakest.detection)) {
                         pending.remove(weakest)
                         rejectedCount++
                         overflowCount++
@@ -113,46 +98,50 @@ class CandidateQuarantine(
                 }
                 pending += Candidate(
                     detection = detection,
+                    firstSeenNs = timestampNs,
                     observations = 1,
-                    confidenceEvidence = detection.confidence,
                     lastSeenNs = timestampNs,
+                    confidenceEvidence = detection.confidence,
                 )
                 continue
             }
 
             matched += match
-            val overlap = iou(match.detection.box, detection.box)
+            val gapNs = timestampNs - match.lastSeenNs
+            if (gapNs > maximumObservationGapNs) {
+                // A long disappearance breaks the debounce continuity. Start a
+                // fresh hidden candidate rather than confirming stale evidence.
+                match.detection = detection
+                match.observations = 1
+                match.lastSeenNs = timestampNs
+                match.confidenceEvidence = detection.confidence
+                pending.remove(match)
+                pending += Candidate(
+                    detection = detection,
+                    firstSeenNs = timestampNs,
+                    observations = 1,
+                    lastSeenNs = timestampNs,
+                    confidenceEvidence = detection.confidence,
+                )
+                continue
+            }
+
             match.observations++
-            match.confidenceEvidence = (match.confidenceEvidence * 0.55f + detection.confidence * 0.45f)
-                .coerceIn(0f, 1f)
-            match.stableAssociation = (match.stableAssociation * 0.45f + overlap * 0.55f)
-                .coerceIn(0f, 1f)
             match.lastSeenNs = timestampNs
+            match.confidenceEvidence =
+                (match.confidenceEvidence * 0.55f + detection.confidence * 0.45f).coerceIn(0f, 1f)
             match.detection = detection
 
-            // Confirmation is evidence-driven, not a frame/time countdown.
-            // Two independent detector observations are the hard lower bound;
-            // weak/absent LK requires stronger repeated detector consistency.
-            val lkEvidence = (match.lkCoherence * (min(match.lkSupport, 8) / 8f))
-                .coerceIn(0f, 1f)
-            val repeatEvidence = (match.observations - 1).coerceAtLeast(0) /
-                (match.observations + 1f)
-            val score = 0.45f * match.confidenceEvidence +
-                0.30f * match.stableAssociation +
-                0.25f * max(lkEvidence, repeatEvidence)
-            val robustRepeat = match.observations >= minimumIndependentObservations &&
-                match.stableAssociation >= 0.35f &&
-                (lkEvidence >= 0.12f || (match.observations >= 3 && match.confidenceEvidence >= 0.72f))
-            if (robustRepeat && score >= 0.48f) {
+            val stableDurationNs = timestampNs - match.firstSeenNs
+            if (match.observations >= minimumIndependentObservations &&
+                stableDurationNs >= minimumStableDurationNs
+            ) {
                 admitted += detection
                 pending.remove(match)
                 confirmedCount++
             }
         }
 
-        // A pending candidate missed by a detector pass is not instantly discarded;
-        // it remains hidden while LK supports its predicted location. Expiry is
-        // evidence/quality based, with a generous age bound only to bound stale state.
         expire(timestampNs)
         return admitted
     }
@@ -161,24 +150,56 @@ class CandidateQuarantine(
         val iterator = pending.iterator()
         while (iterator.hasNext()) {
             val candidate = iterator.next()
-            val age = (timestampNs - candidate.lastSeenNs).coerceAtLeast(0L)
-            val unsupported = candidate.lkSupport == 0 || candidate.lkCoherence < 0.15f
-            if (age > 1_500_000_000L && unsupported) {
+            if (timestampNs - candidate.lastSeenNs > maximumObservationGapNs) {
                 iterator.remove()
                 rejectedCount++
             }
         }
     }
 
-    fun flowQuality(box: NormalizedBox, width: Int, height: Int, rows: FloatArray): FlowQuality =
-        localFlow(box, width, height, rows)
+    private fun evidence(detection: Detection): Float =
+        detection.confidence *
+            (0.75f + min(
+                (detection.box.right - detection.box.left) *
+                    (detection.box.bottom - detection.box.top) * 8f,
+                0.25f,
+            ))
 
-    private fun localFlow(
-        box: NormalizedBox,
-        width: Int,
-        height: Int,
-        rows: FloatArray,
-    ): FlowQuality {
+    private fun iou(a: NormalizedBox, b: NormalizedBox): Float {
+        val w = max(0f, min(a.right, b.right) - max(a.left, b.left))
+        val h = max(0f, min(a.bottom, b.bottom) - max(a.top, b.top))
+        val intersection = w * h
+        val union = (a.right - a.left) * (a.bottom - a.top) +
+            (b.right - b.left) * (b.bottom - b.top) - intersection
+        return if (union > 0f) intersection / union else 0f
+    }
+
+    @Synchronized
+    fun reset() {
+        pending.clear()
+        confirmedCount = 0L
+        rejectedCount = 0L
+        overflowCount = 0L
+        lastTimestampNs = Long.MIN_VALUE
+    }
+
+    @Synchronized
+    fun diagnostics(): String =
+        "candidate_quarantine_pending=${pending.size};candidate_quarantine_confirmed=$confirmedCount;" +
+            "candidate_quarantine_rejected=$rejectedCount;candidate_quarantine_overflow=$overflowCount;" +
+            "candidate_debounce_min_presence_ms=${minimumStableDurationNs / 1_000_000.0};" +
+            "candidate_debounce_max_gap_ms=${maximumObservationGapNs / 1_000_000.0}"
+}
+
+/**
+ * Measures existing GMC/LK rows inside confirmed track boxes for cadence
+ * decisions. It does not participate in new-object admission.
+ */
+object ExistingLkFlowQuality {
+    data class FlowQuality(val support: Int, val coherence: Float, val dxPx: Float, val dyPx: Float)
+
+    fun measure(box: NormalizedBox, width: Int, height: Int, rows: FloatArray): FlowQuality {
+        require(width > 0 && height > 0 && rows.size % 5 == 0)
         val left = box.left * width * 0.5f
         val right = box.right * width * 0.5f
         val top = box.top * height * 0.5f
@@ -210,44 +231,4 @@ class CandidateQuarantine(
         val sorted = values.sorted()
         return sorted[sorted.size / 2]
     }
-
-    private fun translate(box: NormalizedBox, dx: Float, dy: Float) = NormalizedBox(
-        (box.left + dx).coerceIn(0f, 1f),
-        (box.top + dy).coerceIn(0f, 1f),
-        (box.right + dx).coerceIn(0f, 1f),
-        (box.bottom + dy).coerceIn(0f, 1f),
-    )
-
-    private fun iou(a: NormalizedBox, b: NormalizedBox): Float {
-        val w = max(0f, min(a.right, b.right) - max(a.left, b.left))
-        val h = max(0f, min(a.bottom, b.bottom) - max(a.top, b.top))
-        val intersection = w * h
-        val union = (a.right - a.left) * (a.bottom - a.top) +
-            (b.right - b.left) * (b.bottom - b.top) - intersection
-        return if (union > 0f) intersection / union else 0f
-    }
-
-    private fun evidence(detection: Detection) = detection.confidence *
-        ((detection.box.right - detection.box.left) * (detection.box.bottom - detection.box.top)).coerceAtLeast(0f).let {
-            0.75f + min(it * 8f, 0.25f)
-        }
-
-    private fun admissionScore(candidate: Candidate): Float =
-        evidence(candidate.detection) * 0.55f + candidate.stableAssociation * 0.20f +
-            candidate.lkCoherence * (min(candidate.lkSupport, 8) / 8f) * 0.25f
-
-
-    @Synchronized
-    fun reset() {
-        pending.clear()
-        confirmedCount = 0L
-        rejectedCount = 0L
-        overflowCount = 0L
-        lastTimestampNs = Long.MIN_VALUE
-    }
-
-    @Synchronized
-    fun diagnostics(): String =
-        "candidate_quarantine_pending=${pending.size};candidate_quarantine_confirmed=$confirmedCount;" +
-            "candidate_quarantine_rejected=$rejectedCount;candidate_quarantine_overflow=$overflowCount"
 }
