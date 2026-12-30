@@ -4125,6 +4125,9 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
     // Allow full-resolution 4K/8K YUV presentation; the actual Vulkan storage-buffer limit is checked below.
     constexpr VkDeviceSize kMaxVideoUploadBytes=64u*1024u*1024u;
     if(!r) return "NOT_READY | Vulkan runtime is not initialized";
+    if(!r->presentationQueue || r->presentationQueue==r->queue ||
+       r->presentationQueue==r->preprocessQueue)
+        return "FAIL | Dedicated Vulkan presentation queue is unavailable";
     if(width<=0 || height<=0 || width>8192 || height>8192 ||
        (colorStandard!=0 && colorStandard!=1) || (fullRange!=0 && fullRange!=1) ||
        (rotationDegrees!=0 && rotationDegrees!=90 && rotationDegrees!=180 && rotationDegrees!=270)) {
@@ -4319,8 +4322,6 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
     submit.pCommandBuffers=&frame.command; submit.signalSemaphoreCount=1;
     submit.pSignalSemaphores=&frame.renderFinished;
     VkQueue presentQueue=r->presentationQueue;
-    if(!presentQueue || presentQueue==r->queue || presentQueue==r->preprocessQueue)
-        return "FAIL | Dedicated Vulkan presentation queue is unavailable";
     vr=vkResetFences(r->device,1,&r->presentationFence);
     if(vr!=VK_SUCCESS) {
         const std::string report="FAIL | "+vkError("vkResetFences(video)",vr);
@@ -4448,6 +4449,9 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePresentClearFrame(JNI
     { std::lock_guard<std::mutex> runtimeLock(gMutex); r=gRuntime; }
     if(!r) return env->NewStringUTF("NOT_READY | Vulkan runtime is not initialized");
     std::lock_guard<std::mutex> presentationLock(r->presentationMutex);
+    if(!r->presentationQueue || r->presentationQueue==r->queue ||
+       r->presentationQueue==r->preprocessQueue)
+        return env->NewStringUTF("FAIL | Dedicated Vulkan presentation queue is unavailable");
     if(!r->presentationSwapchain || r->presentationFrames.empty() ||
        !r->presentationImageAvailable || !r->presentationFence) {
         return env->NewStringUTF("NOT_READY | Presentation swapchain/resources are not ready");
@@ -4523,8 +4527,6 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePresentClearFrame(JNI
     submit.signalSemaphoreCount=1;
     submit.pSignalSemaphores=&frame.renderFinished;
     VkQueue presentQueue=r->presentationQueue;
-    if(!presentQueue || presentQueue==r->queue || presentQueue==r->preprocessQueue)
-        return env->NewStringUTF("FAIL | Dedicated Vulkan presentation queue is unavailable");
     vr=vkResetFences(r->device,1,&r->presentationFence);
     if(vr!=VK_SUCCESS) {
         const std::string report="FAIL | "+vkError("vkResetFences(presentation)",vr);
