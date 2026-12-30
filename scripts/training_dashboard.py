@@ -18,7 +18,7 @@ HTML=r"""<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" 
 <div class="grid" id="cards"></div><section class="card"><h3>Состояние</h3><pre id="state">Загрузка…</pre></section><section class="card"><h3>Последний лог</h3><pre id="log"></pre></section></main>
 <script>
 async function act(a){if(!confirm(a==='start'?'Запустить/продолжить обучение с recovery checkpoint?':'Остановить обучение?'))return;let b=document.getElementById(a);b.disabled=true;try{let r=await fetch('/api/'+a,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});let d=await r.json();document.getElementById('msg').textContent=d.message||d.error||r.status;await refresh()}catch(e){document.getElementById('msg').textContent=String(e)}finally{b.disabled=false}}
-async function refresh(){try{let r=await fetch('/api/status',{cache:'no-store'});let d=await r.json();document.getElementById('cards').innerHTML=[['Процесс',d.process.running?'РАБОТАЕТ':'ОСТАНОВЛЕН'],['Epoch',d.epoch||'—'],['GPU',d.gpu.name||'нет данных'],['GPU load',d.gpu.util==null?'—':d.gpu.util+'%'],['Температура',d.gpu.temp==null?'—':d.gpu.temp+' °C'],['VRAM',d.gpu.mem||'—']].map(x=>'<div class="card"><div class="muted">'+x[0]+'</div><div class="value">'+String(x[1]).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))+'</div></div>').join('');document.getElementById('state').textContent=JSON.stringify(d.process,null,2)+'\n'+JSON.stringify(d.system,null,2);document.getElementById('log').textContent=d.log||'Лог пока отсутствует';document.getElementById('start').disabled=d.process.running;document.getElementById('stop').disabled=!d.process.running}catch(e){document.getElementById('msg').textContent=String(e)}}
+async function refresh(){try{let r=await fetch('/api/status',{cache:'no-store'});let d=await r.json();document.getElementById('cards').innerHTML=[['Процесс',d.process.running?'РАБОТАЕТ':'ОСТАНОВЛЕН'],['Epoch',d.epoch||'—'],['GPU',d.gpu.name||'нет данных'],['GPU load',d.gpu.util==null?'—':d.gpu.util+'%'],['Температура',d.gpu.temp==null?'—':d.gpu.temp+' °C'],['VRAM',d.gpu.mem||'—']].map(x=>'<div class="card"><div class="muted">'+x[0]+'</div><div class="value">'+String(x[1]).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))+'</div></div>').join('');document.getElementById('state').textContent=JSON.stringify(d.process,null,2)+'\n'+JSON.stringify(d.system,null,2);document.getElementById('log').textContent=d.log||'Лог пока отсутствует';let p=d.progress||{};let pct=Number.isFinite(Number(p.percent))?Math.max(0,Math.min(100,Number(p.percent))):0;document.getElementById('epochLabel').textContent=p.epoch?'Эпоха '+p.epoch+' / '+(p.total_epochs||'—'):'Эпоха —';document.getElementById('epochDetail').textContent=p.updated_utc?'Текущая эпоха':'Ожидание данных обучения';document.getElementById('epochBatch').textContent=p.batches?'Batch '+(p.batch||0)+' / '+p.batches:'Batch — / —';document.getElementById('epochPercent').textContent=pct.toFixed(1)+'%';document.getElementById('epochFill').style.width=pct+'%';document.getElementById('epochTrack').setAttribute('aria-valuenow',String(Math.round(pct)));document.getElementById('start').disabled=d.process.running;document.getElementById('stop').disabled=!d.process.running}catch(e){document.getElementById('msg').textContent=String(e)}}
 refresh();setInterval(refresh,5000);
 </script></body></html>"""
 def process():
@@ -33,14 +33,14 @@ def tail():
  try:
   with LOG.open("rb") as f:
    f.seek(0,2);f.seek(max(0,f.tell()-90000));raw=f.read().decode("utf-8","replace")
-  raw=re.sub(r"\\x1b\\[[0-?]*[ -/]*[@-~]", "", raw)
+  raw=re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", raw)
   lines=[]
-  for chunk in raw.split("\\n"):
+  for chunk in raw.split("\n"):
    # tqdm/terminal progress updates overwrite the current line with CR.
    # Keep the final state of that line rather than replaying stale copies.
-   line=chunk.split("\\r")[-1].strip()
+   line=chunk.split("\r")[-1].strip()
    if line and (not lines or lines[-1]!=line):lines.append(line)
-  return "\\n".join(lines)[-12000:]
+  return "\n".join(lines)[-12000:]
  except OSError:return ""
 def read_progress():
  try:
