@@ -36,10 +36,10 @@
 
 ## Текущее состояние
 
-- Дата последнего обновления: 2026-12-26.
+- Дата последнего обновления: 2026-12-30.
 - Репозиторий: `IgorZaharchuk/DroneGCS`.
-- Рабочая ветка: `feature/unified-vulkan-video`.
-- Последний source HEAD перед обновлением этой записи: `92eb0c2e397b3d7dc322418b94ba2633a8159733`.
+- Рабочая ветка для текущего P0: `feature/colab-training-auto-recovery`.
+- Последний source commit P0: `b6c357ad0f329d0b4c454236c1d435b7f9df110e`; документация обновлена отдельными commit `cdf06fc34e9c6cccbc3dee64708166d69247553d` и `f44e3d982763c40542aabf25a2eb81ff16da8947`.
 - PR #22 остаётся Draft/open и не слит; `main` не изменялся. Слияние запрещено без отдельной команды пользователя «сливаем».
 - Android CI workflow `.github/workflows/android.yml` — только `workflow_dispatch`; постоянный push-trigger запрещён.
 - Сборки Android выполняются GitHub Actions; локальная Android/NDK-сборка не требуется.
