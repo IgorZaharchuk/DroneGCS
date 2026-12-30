@@ -2,9 +2,6 @@ name: Android CI
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - feature/present-gpu-partition-probe
 permissions:
   contents: read
 
