@@ -5372,3 +5372,7 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - CI-passed: not yet run for this change.
 - Physical-device-verified: not yet verified; actual Fold 7 sysfs readability and observed 1 Hz cadence still require a live Test Lab archive.
 - main untouched; no PR or merge created.
+
+### CI validation for 1 Hz telemetry
+- Android CI run #1790 (run ID 52820268887) was triggered by a temporary branch-scoped push trigger against commit da527b26f48d8f42d6da73d5ab9189175b7069b6, which contains the telemetry change. The trigger was immediately removed in commit 6c182fe73753ff52851a039e440f854294711db2; workflow_dispatch-only configuration was re-verified.
+- At this log update, CI run #1790 is in progress; no CI pass is claimed yet.
