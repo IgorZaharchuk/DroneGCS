@@ -4878,3 +4878,13 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Source commit: 44bd8a64f085b5421b882869a4146dde6b15c327 в `feature/colab-training-auto-recovery`.
 - Требуются pull на A10, Python compile, restart только dashboard systemd service и authenticated API/browser verification. CI не запускался.
 - Training PID 10909 не останавливать и не перезапускать. `main` не изменялся.
+
+
+## 2026-12-30 — Убрано дублирование статуса эпохи в A10 dashboard
+
+- Верхняя progress-панель остаётся единственным местом отображения текущей эпохи, batch и процента.
+- Плитка `Epoch` удалена из сетки карточек.
+- Из блока `Состояние` убраны повторяющиеся строки эпохи, batch и процента; оставлены PID и системные/GPU-метрики.
+- Source commit: 841f00bbe5686f3099c00e62cfc1cddd361dba17 в `feature/colab-training-auto-recovery`.
+- Требуются pull, Python compile, restart только dashboard service и browser verification. CI не запускался.
+- Training PID 10909 не трогать; `main` не изменялся.
