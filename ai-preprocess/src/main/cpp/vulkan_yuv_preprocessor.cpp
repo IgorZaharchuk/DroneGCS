@@ -1274,8 +1274,8 @@ bool init(Runtime* r) {
     }
     if(!r->physical){
         r->error=r->presentationSurface
-            ? "Vulkan queue-family contract failed: family 0 must expose at least two COMPUTE queues, and a GRAPHICS family must present to the Android Surface"
-            : "Vulkan queue-family contract failed: family 0 must expose at least two COMPUTE queues";
+            ? "Vulkan queue-family contract failed: qf0 must expose two GRAPHICS+COMPUTE queues and qf1 must expose COMPUTE-only"
+            : "Vulkan queue-family contract failed: qf0 must expose two GRAPHICS+COMPUTE queues and qf1 must expose COMPUTE-only";
         return false;
     }
     vkGetPhysicalDeviceMemoryProperties(r->physical,&r->memory);
@@ -1387,7 +1387,7 @@ bool init(Runtime* r) {
     vkGetDeviceQueue(r->device,r->queueFamily,0,&r->queue);
     vkGetDeviceQueue(r->device,r->isolatedPreprocessQueueFamily,0,&r->isolatedPreprocessQueue);
     if(!r->queue || !r->isolatedPreprocessQueue || r->queue==r->isolatedPreprocessQueue) {
-        r->error="GPU queue isolation failed: GMC qf0/queue0 and YOLO dedicated compute-family/queue0 must be distinct";
+        r->error="GPU queue topology failed: GMC qf1/queue0 and YOLO qf0/queue0 must be distinct";
         return false;
     }
     // Presentation must use a queue distinct from both compute queues.
@@ -4521,7 +4521,7 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
         const std::string report="FAIL | "+vkError("vkWaitForFences(video)",vr);
         invalidatePresentationSwapchain(r); return report;
     }
-    if(r->presentationTimestampPending && r->presentationTimestampPool && r->gmcTimestampValidBits>0) {
+    if(r->presentationTimestampPending && r->presentationTimestampPool && r->presentationTimestampValidBits>0) {
         uint64_t presentTicks[2]{};
         const VkResult queryResult=vkGetQueryPoolResults(r->device,r->presentationTimestampPool,0,2,
             sizeof(presentTicks),presentTicks,sizeof(uint64_t),VK_QUERY_RESULT_64_BIT);
