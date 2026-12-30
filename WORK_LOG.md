@@ -5104,3 +5104,12 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - CI validation trigger marker for ADPF worker/present accounting.
 
 - CI marker: ADPF nullable-manager compile fix validation.
+
+### CI failure analysis and Kotlin fix (2026-12-30)
+- Android CI run #1775 failed in `:ai-backend-litert:compileDebugKotlin`, not in native Vulkan compilation or unit-test assertions.
+- Exact compiler diagnostic: `AdpfGpuWorkloadSession.kt:53:20 Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type PerformanceHintManager?`.
+- Root cause: Kotlin did not retain the nullable `manager` smart-cast inside the `runCatching` lambda. Fixed by capturing `val hintManager = manager ?: return status` before entering the lambda and invoking `createHintSession` on that non-null local.
+- Updated stale class KDoc to reflect the now-included measured GMC, YOLO-preprocess and tracker executor CPU samples; capture/copy remains excluded.
+- Fix commit: `224ed7e1f18dc1cd2a9122589f5372f58daf2ed4`.
+- Validation run #1776 (`52787904986`) was queued from marker commit `66508c037850cf9b912e4c69fbfe291bae89b71f`; awaiting result at log update time.
+- Workflow was restored to `workflow_dispatch` only in `62183b326b852a459dc93ae60a6a333a38ecb0a6`.
