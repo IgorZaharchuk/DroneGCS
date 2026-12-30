@@ -455,6 +455,27 @@ class LatestFrameProcessorTest {
         val firstInferenceStarted = CountDownLatch(1)
         val releaseFirstInference = CountDownLatch(1)
         val secondPreprocessCompleted = CountDownLatch(1)
+        val secondPreprocessMetricsRecorded = CountDownLatch(1)
+        val delegatePreprocessExecutor = Executors.newSingleThreadExecutor()
+        val observedPreprocessExecutor = object : AbstractExecutorService() {
+            override fun execute(command: Runnable) {
+                delegatePreprocessExecutor.execute {
+                    try {
+                        command.run()
+                    } finally {
+                        if (secondPreprocessCompleted.count == 0L) {
+                            secondPreprocessMetricsRecorded.countDown()
+                        }
+                    }
+                }
+            }
+            override fun shutdown() = delegatePreprocessExecutor.shutdown()
+            override fun shutdownNow() = delegatePreprocessExecutor.shutdownNow()
+            override fun isShutdown() = delegatePreprocessExecutor.isShutdown
+            override fun isTerminated() = delegatePreprocessExecutor.isTerminated
+            override fun awaitTermination(timeout: Long, unit: TimeUnit) =
+                delegatePreprocessExecutor.awaitTermination(timeout, unit)
+        }
         val results = CountDownLatch(2)
         val secondDiagnostics = AtomicReference<String>()
         val detector = object : PipelinedDetector {
@@ -485,12 +506,13 @@ class LatestFrameProcessorTest {
                 if (result.frameTimestampNs == 2L) secondDiagnostics.set(result.diagnostics)
                 results.countDown()
             },
+            preprocessExecutor = observedPreprocessExecutor,
         )
 
         processor.submit(FakeFrame(1L))
         assertTrue(firstInferenceStarted.await(2, TimeUnit.SECONDS))
         processor.submit(FakeFrame(2L))
-        assertTrue(secondPreprocessCompleted.await(2, TimeUnit.SECONDS))
+        assertTrue(secondPreprocessMetricsRecorded.await(2, TimeUnit.SECONDS))
         releaseFirstInference.countDown()
 
         assertTrue(results.await(2, TimeUnit.SECONDS))
