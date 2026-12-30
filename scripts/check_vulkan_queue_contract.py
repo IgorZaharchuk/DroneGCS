@@ -9,11 +9,11 @@ source = SOURCE.read_text(encoding="utf-8")
 
 required = {
     "queue family 0 is mandatory": "r->queueFamily=0;",
-    "family 0 must expose two compute queues": "q[0].queueCount<2",
+    "family 0 has separate GMC and presentation queues": "q[0].queueCount<2",
     "family 0 must support compute": "(q[0].queueFlags&VK_QUEUE_COMPUTE_BIT)==0",
     "GMC receives queue 0": "vkGetDeviceQueue(r->device,r->queueFamily,0,&r->queue);",
-    "YOLO receives queue 1": "vkGetDeviceQueue(r->device,r->queueFamily,1,&r->preprocessQueue);",
-    "legacy YOLO compatibility path uses qf0 queue 1": "vkGetDeviceQueue(r->device,r->queueFamily,1,&r->preprocessQueue);",
+    "YOLO receives dedicated qf1 queue 0": "vkGetDeviceQueue(r->device,r->isolatedPreprocessQueueFamily,0,&r->isolatedPreprocessQueue);",
+    "direct and prepared YOLO submit on qf1": "VkQueue yoloSubmitQueue=r->isolatedPreprocessQueue;",
     "prepared YOLO submits on the dedicated compute-only family": "vkQueueSubmit(yoloSubmitQueue,1,&submit,fence);",
     "qf1 is required and selected fail-closed": "refusing qf0 fallback",
     "prepared YOLO command pools belong to qf1": "slotPoolInfo.queueFamilyIndex=r->isolatedPreprocessQueueFamily;",
@@ -23,7 +23,7 @@ required = {
     "queue-family route is reported": "preparedYoloQueueFamily=",
     "GMC submits only to queue 0": "vkQueueSubmit(r->queue,1,&submit,r->gmcFence);",
     "GMC has a dedicated queue submit mutex": "std::mutex gmcQueueSubmitMutex;",
-    "YOLO has a dedicated queue submit mutex": "std::mutex preprocessQueueSubmitMutex;",
+    "YOLO has a dedicated queue submit mutex": "std::mutex isolatedPreprocessQueueSubmitMutex;",
     "presentation has a dedicated queue submit mutex": "std::mutex presentationQueueSubmitMutex;",
     "submit mutex is selected by actual queue handle": "queueSubmitMutexFor(Runtime* r,VkQueue queue)",
     "device idle waits lock all queue submit mutexes": "struct QueueSubmitLocks",
@@ -39,8 +39,8 @@ required = {
     "GPU overlap measurement status is explicitly reported": "gmcYoloGpuOverlapMeasured",
     "GPU overlap unavailable reason is dynamic": "overlapReason",
     "queue lock and fence timings are reported": "yoloFenceWaitMs",
-    "distinct queue handles are checked": "r->queue==r->preprocessQueue",
-    "presentation prefers family-0 queue 2": "addPresentationCandidate(r->queueFamily,2u)",
+    "GMC and YOLO queue handles are distinct": "r->queue==r->isolatedPreprocessQueue",
+    "presentation owns qf0 queue 1": "addPresentationCandidate(r->queueFamily,1u)",
     "available queue count is diagnosed": "family0AvailableQueueCount",
     "swapchain uses identity preTransform": "ci.preTransform=VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;",
     "shader rotation uses source rotation only": "const int composedDisplayRotationDegrees=rotationDegrees;",
@@ -62,7 +62,7 @@ test_lab_required = {
     "probe result is persisted in report preferences": "last_gpu_scheduling_probe",
     "probe is forwarded to the live app log": 'AppFileLogger.log(',
     "button triggers the read-only RootCore KGSL audit": "rootTelemetry.gpuDriverAudit()",
-    "compute family 1 route is active in the isolation experiment": "ACTIVE_EXPERIMENTAL_ROUTE",
+    "dedicated YOLO route is active in the isolation experiment": "ACTIVE_EXPERIMENTAL_ROUTE",
     "qf1 live execution trace button is present": "GPU queue isolation · qf0 GMC / qf1 YOLO",
     "qf1 trace action is wired": "runGpuQueueIsolationTrace()",
     "qf1 trace is persisted": "last_gpu_queue_isolation_trace",
@@ -89,6 +89,7 @@ forbidden = {
     "no conditional shared-queue submit": "slot?r->preprocessQueue:r->queue",
     "no queue-index fallback in diagnostics": 'yoloQueueIndex=" << (r->queueCount>1?1:0)',
     "no shared-queue separation status": 'gmcYoloSeparateVkQueues=" << (r->queueCount>1?"yes":"no")',
+    "no qf0 preprocessing queue remains": "preprocessQueue",
     "no global queue submit mutex remains": "r->queueSubmitMutex",
     "GPU probe is not run automatically during Vulkan initialization": "r->gpuSchedulingProbe=buildGpuSchedulingProbe",
 }
@@ -101,5 +102,5 @@ if missing or present:
         print(f"FAIL: forbidden fallback: {label}", file=sys.stderr)
     raise SystemExit(1)
 
-print("PASS: GMC=qf0/queue0; legacy preprocess=qf0/queue1; prepared YOLO=dedicated compute-only family/queue0")
-print("PASS: family 0 queue 2 is preferred for presentation when available")
+print("PASS: GMC=qf0/queue0; all YOLO preprocessing=dedicated compute-only family/queue0")
+print("PASS: presentation=qf0/queue1; no qf0 YOLO compatibility route")
