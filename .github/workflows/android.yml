@@ -2,6 +2,12 @@ name: Android CI
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - feature/adpf-gpu-workload-hints
+    paths:
+      - WORK_LOG.md
+      - ai-backend-litert/src/main/java/ru/dronegcs/ai/backend/litert/AdpfGpuWorkloadSession.kt
 permissions:
   contents: read
 
