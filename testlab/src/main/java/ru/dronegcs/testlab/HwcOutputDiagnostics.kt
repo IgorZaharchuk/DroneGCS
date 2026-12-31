@@ -130,10 +130,12 @@ object HwcOutputDiagnostics {
 
             val probeLayer = SurfaceControl.Builder()
                 .setName(layerName)
-                .setParent(parent)
                 .setFormat(PixelFormat.RGBA_8888)
                 .build()
             child = probeLayer
+            // AttachedSurfaceControl is not itself a SurfaceControl parent.
+            // Use its public reparent transaction to attach the new child layer.
+            parent.buildReparentTransaction(probeLayer).apply()
 
             val releaseCallback = Consumer<SyncFence> { fence ->
                 if (callbackStarted.compareAndSet(false, true)) {
@@ -163,7 +165,7 @@ object HwcOutputDiagnostics {
             SurfaceControl.Transaction()
                 .setLayer(probeLayer, 10_000)
                 .setPosition(probeLayer, 16f, 120f)
-                .show(probeLayer)
+                .setVisibility(probeLayer, true)
                 .setBuffer(probeLayer, allocatedBuffer, null, releaseCallback)
                 .apply()
             submitted = true
@@ -173,7 +175,7 @@ object HwcOutputDiagnostics {
             // The release callback waits its fence before closing the buffer.
             SurfaceControl.Transaction().setBuffer(probeLayer, null, null).apply()
             val callbackArrived = releaseDone.await(8L, TimeUnit.SECONDS)
-            SurfaceControl.Transaction().remove(probeLayer).apply()
+            SurfaceControl.Transaction().setVisibility(probeLayer, false).reparent(probeLayer, null).apply()
             probeLayer.release()
             child = null
             buffer = null
@@ -192,7 +194,7 @@ object HwcOutputDiagnostics {
         } finally {
             // After submission, only the release callback may close the buffer.
             if (!submitted) runCatching { buffer?.close() }
-            child?.let { runCatching { SurfaceControl.Transaction().remove(it).apply() }; runCatching { it.release() } }
+            child?.let { runCatching { SurfaceControl.Transaction().setVisibility(it, false).reparent(it, null).apply() }; runCatching { it.release() } }
         }
     }
 
