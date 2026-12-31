@@ -304,7 +304,7 @@ def assert_legacy_training_stopped():
 def classifier_output_key(key: str) -> bool:
     parts = key.split(".")
     return (
-        len(parts) >= 5
+        len(parts) >= 4
         and parts[0] in ("cv3", "one2one_cv3")
         and parts[-2] == "2"
         and parts[-1] in ("weight", "bias")
