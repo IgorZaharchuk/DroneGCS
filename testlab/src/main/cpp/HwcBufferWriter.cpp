@@ -3,6 +3,7 @@
 #include <android/hardware_buffer_jni.h>
 
 #include <cerrno>
+#include <cstddef>
 #include <cstdint>
 #include <poll.h>
 #include <string>
@@ -80,7 +81,7 @@ Java_ru_dronegcs_testlab_HwcOutputDiagnostics_nativeFillHardwareBuffer(
         do {
             poll_result = poll(&fence_poll, 1, -1);
         } while (poll_result < 0 && errno == EINTR);
-        fence_signaled = poll_result > 0 && (fence_poll.revents & (POLLIN | POLLERR | POLLHUP)) != 0;
+        fence_signaled = poll_result > 0 && (fence_poll.revents & POLLIN) != 0;
         close(release_fence_fd);
     }
     if (!fence_signaled) return ToJavaString(env, "error=CPU-write-release-fence");
