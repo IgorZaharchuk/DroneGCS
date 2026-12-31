@@ -5628,3 +5628,11 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - CI-passed: not run; no Android compile/build was triggered.
 - Physical-device-verified: not run. Must execute on Galaxy Z Fold 7 separately on cover and inner displays, then inspect the reported layer in SurfaceFlinger and Perfetto. No HWC DEVICE result or performance gain is claimed.
 - Production renderer, UVC frame path, and AI/GMC queue routing were not changed in this stage. PR #42 remains draft and PR #40 remains unmerged.
+
+
+### CG-008 implementation correction — direct HardwareBuffer producer
+- **Correction:** the initial Java ImageReader-based producer sketch was not retained. Android's ImageReader documentation limits non-PRIVATE image formats to CPU_READ usage combinations and warns that CPU_WRITE usage can violate producer assumptions; therefore it is not a valid general producer for the requested CPU_WRITE + GPU_SAMPLED_IMAGE + COMPOSER_OVERLAY allocation.
+- Replaced it with a Test Lab-only NDK helper: allocate the exact public RGBA HardwareBuffer usage combination in Java, fill the buffer with `AHardwareBuffer_lock/unlock`, and wait for the CPU unlock fence before SurfaceControl submission.
+- The Test Lab module now builds a separate `libdronegcs_testlab_hwc.so`; this native helper is not added to the Production module. The SurfaceControl release callback waits for the compositor release SyncFence before closing the Java HardwareBuffer.
+- Implemented source files: `testlab/src/main/cpp/CMakeLists.txt`, `testlab/src/main/cpp/HwcBufferWriter.cpp`, updated `testlab/build.gradle.kts` and `HwcOutputDiagnostics.kt`.
+- **Verification:** source-only. No Android/NDK build, CI run, or Fold 7 test has been performed. The exact usage combination may be unsupported by the device; in that case the probe reports the capability/allocation failure without falling back to an incompatible buffer.
