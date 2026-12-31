@@ -1,3 +1,19 @@
+## 2026-12-31 — Permanent signing-key bootstrap and APK version patch
+
+### Implemented
+- Added manual-only workflow `.github/workflows/create-keystore.yml` on `feature/adaptive-tracking-lk-quarantine`.
+- The workflow uses GitHub-hosted JDK 17; no Java installation on the VDS is required.
+- It generates one permanent RSA-4096 PKCS12 keystore with alias `dronegcs-release`, random independent store/key passwords, and packages the keystore plus a `GITHUB_SECRETS.txt` handoff file into a private GitHub Actions artifact with 1-day retention. The artifact contains private signing material and must not be shared or committed.
+- Production and Test Lab `versionName` now derive from the GitHub Actions run number as `0.1.x`; each new workflow run increments x by one. Existing `versionCode` remains monotonic using run number and run attempt.
+- Stable release signing remains gated on the four GitHub Actions secrets. No secret values have been configured by this change.
+
+### Verification
+- Implemented: workflow and Gradle source changes committed.
+- CI-passed: pending; the one-time key-generation workflow has not yet been dispatched, and Android release build has not been run with the new key.
+- Physical-device-verified: not verified.
+- `main` untouched; no PR or merge created.
+- Next: manually run `Create permanent Android signing key` on this branch, download the one-day artifact securely, add its four values as Actions secrets, then run Android CI. Preserve an offline backup of the keystore and credentials before artifact expiry.
+
 ## 2026-12-31 — Fix Vulkan GMC candidate overflow
 
 ### Implemented
