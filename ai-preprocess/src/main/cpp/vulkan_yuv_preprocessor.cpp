@@ -2147,10 +2147,10 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     hostFenceSignaled=std::chrono::steady_clock::now();
     if(!invalidate(r,r->gmcCandidateCount,&r->gmcError))return false;
     const uint32_t rawCandidateCount=*static_cast<const uint32_t*>(r->gmcCandidateCount.mapped);
-    // The select shader materializes exactly 128 slots and pads the remainder
-    // with NaNs. Keep LK's fixed slot stride/ABI; report the actual finite prefix.
-    const int finiteSelectedPoints=rawCandidateCount<=32768u
-        ?static_cast<int>(std::min(rawCandidateCount,128u)):0;
+    // Select clamps the raw counter to the 32768-entry buffer, then writes
+    // min(clampedCount, 128) finite XY records and NaN-pads only the remainder.
+    const uint32_t clampedCandidateCount=std::min(rawCandidateCount,32768u);
+    const int finiteSelectedPoints=static_cast<int>(std::min(clampedCandidateCount,128u));
     if(r->gmcTimestampPool){
         uint64_t timestamps[9]{};
         vr=vkGetQueryPoolResults(r->device,r->gmcTimestampPool,0,9,sizeof(timestamps),timestamps,sizeof(uint64_t),VK_QUERY_RESULT_64_BIT);
@@ -2184,7 +2184,8 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
                    << ";lkSkipReason=" << (runLk ? "none" : lkSkipReason)
                    << ";previousPointCount=" << (previousSlot >= 0 ? r->gmcPointCounts[previousSlot] : 0)
                    << ";currentSelectedPoints=" << (selectedCount ? *selectedCount : 0)
-                   << ";candidateCount=" << rawCandidateCount
+                   << ";rawCandidateCount=" << rawCandidateCount
+                   << ";clampedCandidateCount=" << clampedCandidateCount
                    << ";finiteSelectedPoints=" << finiteSelectedPoints
                    << ";dispatches=half:1,cornerResponse:1,compact:1,sort:" << sortDispatchCount
                    << ",select:1,pyramid:" << pyramidDispatchCount
