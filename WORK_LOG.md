@@ -5681,3 +5681,23 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Physical-device-verified: not verified. HWC composition and release-fence behavior still require Fold 7 testing.
 - Run #1807: failed at Test Lab Kotlin compilation; no APKs produced.
 - `main` untouched; PR #42 remains draft.
+
+
+## 2026-12-31 — Android CI #1808: nullable SurfaceControl transaction
+
+### Finding
+- Android CI run #1808 (`53033510333`) passed all static/source gates, Rust tracker tests (28 passed, 5 ignored), and reached `:testlab:compileDebugKotlin`.
+- Kotlin compilation failed at `HwcOutputDiagnostics.kt:138`: `AttachedSurfaceControl.buildReparentTransaction(child)` returns a nullable `SurfaceControl.Transaction?`; the code invoked `.apply()` without handling null.
+- The Android unit-test task and all APK/signing/artifact steps were skipped. No APKs were produced.
+
+### Implemented
+- Changed the probe to require a non-null reparent transaction with `checkNotNull(...)` and a diagnostic error message before applying it.
+- This is fail-closed: if Android cannot create the transaction, the probe reports failure instead of continuing with an unattached diagnostic layer.
+- No Production renderer, UVC/AI frame path, or Vulkan queue routing changed.
+
+### Verification
+- Implemented: source fix committed as `4797043` on `feature/testlab-hwc-output-diagnostics`.
+- CI-passed: pending a new Android CI run.
+- Physical-device-verified: not verified; HWC composition and release-fence behavior still require Fold 7 testing.
+- Run #1808: failed at Test Lab Kotlin compilation; no APKs produced.
+- `main` untouched; PR #42 remains draft.
