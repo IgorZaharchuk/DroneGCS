@@ -277,12 +277,31 @@ object DeviceTelemetryManager {
                 (it.key.contains("gpu") || it.key.contains("kgsl") || it.key.contains("adreno")) &&
                 it.key.endsWith("_governor")
         }?.value
+        val gpuAvailableFreq = data["kgsl_devfreq_available_frequencies"] ?: data.entries.firstOrNull {
+            it.key.startsWith("devfreq_") &&
+                (it.key.contains("gpu") || it.key.contains("kgsl") || it.key.contains("adreno")) &&
+                it.key.endsWith("_available_frequencies")
+        }?.value
+        val gpuThrottle = data["kgsl_gpu_throttling"] ?: data["kgsl_throttling"]
+        val gpuPowerLevel = data["kgsl_gpu_pwrlevel"] ?: data["kgsl_pwrlevel"]
+        val gpuThermalZones = data.keys.filter { it.startsWith("thermal_zone") && it.endsWith("_type") }
+            .mapNotNull { typeKey ->
+                val type = data[typeKey].orEmpty()
+                if (type.contains("gpu", true) || type.contains("adreno", true) || type.contains("kgsl", true)) {
+                    val zone = typeKey.removeSuffix("_type")
+                    "${zone}=${clean(type)}:${clean(data["${zone}_temp"] ?: "UNAVAILABLE")}"
+                } else null
+            }.joinToString(",")
         result += "gpu_freq_raw=${gpuFreq?.let(::clean) ?: "UNAVAILABLE"}"
         result += "gpu_freq_hz=${currentHz?.toString() ?: "UNAVAILABLE"}"
         result += "gpu_target_freq_hz=${targetHz?.toString() ?: "UNAVAILABLE"}"
         result += "gpu_min_freq_hz=${minHz?.toString() ?: "UNAVAILABLE"}"
         result += "gpu_max_freq_hz=${maxHz?.toString() ?: "UNAVAILABLE"}"
         result += "gpu_governor=${gpuGovernor?.let(::clean) ?: "UNAVAILABLE"}"
+        result += "gpu_available_frequencies=${gpuAvailableFreq?.let(::clean) ?: "UNAVAILABLE"}"
+        result += "gpu_throttling=${gpuThrottle?.let(::clean) ?: "UNAVAILABLE"}"
+        result += "gpu_power_level=${gpuPowerLevel?.let(::clean) ?: "UNAVAILABLE"}"
+        result += "gpu_thermal_zones=${gpuThermalZones.ifBlank { "UNAVAILABLE" }}"
         result += "gpu_clock_stats=${data["kgsl_gpu_clock_stats"]?.let(::clean) ?: "UNAVAILABLE"}"
         result += "gpu_freq_pct_of_max=${if (currentHz != null && maxHz != null) fmt(currentHz.toDouble() * 100.0 / maxHz) else "UNAVAILABLE"}"
         result += "gpu_freq_source=${if (gpuFreq == null) "UNAVAILABLE" else "sysfs_devfreq_or_kgsl"}"
