@@ -49,6 +49,7 @@ class SurfaceControlVideoOutput(
     private var poolHeight = 0
     private var generation = 0L
     private var poolAllocated = 0
+    private var inFlight = 0
     @Volatile private var closed = false
 
     init {
@@ -115,6 +116,7 @@ class SurfaceControlVideoOutput(
             val x = (viewportWidth - scaledWidth) * 0.5f
             val yPosition = (viewportHeight - scaledHeight) * 0.5f
             val callbackGeneration = synchronized(lock) { generation }
+            synchronized(lock) { inFlight++ }
             val callback = Consumer<SyncFence> { fence ->
                 releaseExecutor.execute {
                     var safe = false
@@ -123,12 +125,14 @@ class SurfaceControlVideoOutput(
                         runCatching { fence?.close() }
                         released.incrementAndGet()
                         synchronized(lock) {
+                            inFlight = (inFlight - 1).coerceAtLeast(0)
                             if (safe && !closed && callbackGeneration == generation) {
                                 available.addLast(buffer)
                             } else {
                                 runCatching { buffer.close() }
                                 if (callbackGeneration == generation) poolAllocated = (poolAllocated - 1).coerceAtLeast(0)
                             }
+                            if (closed && inFlight == 0) releaseExecutor.shutdown()
                         }
                     }
                 }
@@ -140,6 +144,7 @@ class SurfaceControlVideoOutput(
                     .setBuffer(layer, buffer, null, callback)
                     .apply()
             } catch (error: Throwable) {
+                synchronized(lock) { inFlight = (inFlight - 1).coerceAtLeast(0) }
                 returnBuffer(buffer)
                 failed.incrementAndGet()
                 return "FAIL | SurfaceControl_submit:${error.javaClass.simpleName}:${error.message}"
@@ -198,6 +203,6 @@ class SurfaceControlVideoOutput(
         }
         runCatching { SurfaceControl.Transaction().setBuffer(layer, null, null).setVisibility(layer, false).reparent(layer, null).apply() }
         runCatching { layer.release() }
-        releaseExecutor.shutdown()
+        synchronized(lock) { if (inFlight == 0) releaseExecutor.shutdown() }
     }
 }
