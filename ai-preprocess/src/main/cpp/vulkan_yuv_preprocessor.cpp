@@ -1270,7 +1270,7 @@ bool init(Runtime* r) {
         r->physical=d;
         r->queueFamily=0;
         r->queueFamilyAvailableCount=q[0].queueCount;
-        r->queueCount=2u; // qf0/queue0 YOLO; qf0/queue1 Present
+        r->queueCount=3u; // qf0/queue0 reserved; qf0/queue1 Present; qf0/queue2 GMC
         break;
     }
     if(!r->physical){
@@ -1612,8 +1612,8 @@ bool initGmc(Runtime* r) {
     r->gmcHalfDescriptorSet=gmcSets[0]; r->gmcCornerDescriptorSet=gmcSets[1]; r->gmcCompactDescriptorSet=gmcSets[2];
     r->gmcSortDescriptorSet=gmcSets[3]; r->gmcSelectDescriptorSet=gmcSets[4];
     r->gmcPyrdownDescriptorSet=gmcSets[5]; r->gmcScharrDescriptorSet=gmcSets[6]; r->gmcLkDescriptorSet=gmcSets[7];
-    // GMC owns an independent command pool, command buffer and fence on the dedicated
-    // compute-only family. YOLO submits to qf0/queue0; Present submits to qf0/queue1.
+    // GMC owns an independent command pool, command buffer and fence on qf0/queue2.
+    // YOLO submits to qf1/queue0; Present submits to qf0/queue1.
     VkCommandPoolCreateInfo gmcCommandPoolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     gmcCommandPoolInfo.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     gmcCommandPoolInfo.queueFamilyIndex=r->queueFamily;
@@ -4194,7 +4194,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
           << ";gmcYoloSeparateVkQueues=yes"
           << ";yoloQueueFamily=" << r->isolatedPreprocessQueueFamily
           << ";lastYoloQueueFamily=" << lastYoloQueueFamily
-          << ";yoloQueueIndex=0"
+          << ";yoloQueueIndex=" << r->isolatedPreprocessQueueIndex
           << ";yoloBufferSharing=CONCURRENT(qf" << r->queueFamily << ",qf" << r->isolatedPreprocessQueueFamily << ")"
           << ";queueFamilyIsolation=ACTIVE_YOLO_QF1_QUEUE0_PRESENT_QF0_QUEUE1_GMC_QF0_QUEUE2"
           << ";gmcGpuIntervalMs=" << gmcMs
