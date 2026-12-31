@@ -1,13 +1,172 @@
+## 2026-12-31 — Permanent signing-key bootstrap and APK version patch
+
+### Implemented
+- Added manual-only workflow `.github/workflows/create-keystore.yml` on `feature/adaptive-tracking-lk-quarantine`.
+- The workflow uses GitHub-hosted JDK 17; no Java installation on the VDS is required.
+- It generates one permanent RSA-4096 PKCS12 keystore with alias `dronegcs-release`, random independent store/key passwords, and packages the keystore plus a `GITHUB_SECRETS.txt` handoff file into a private GitHub Actions artifact with 1-day retention. The artifact contains private signing material and must not be shared or committed.
+- Production and Test Lab `versionName` now derive from the GitHub Actions run number as `0.1.x`; each new workflow run increments x by one. Existing `versionCode` remains monotonic using run number and run attempt.
+- Stable release signing remains gated on the four GitHub Actions secrets. No secret values have been configured by this change.
+
+### Verification
+- Implemented: workflow and Gradle source changes committed.
+- CI-passed: pending; the one-time key-generation workflow has not yet been dispatched, and Android release build has not been run with the new key.
+- Physical-device-verified: not verified.
+- This change is included in PR #25; merge is pending review and CI.
+- Next: manually run `Create permanent Android signing key` on this branch, download the one-day artifact securely, add its four values as Actions secrets, then run Android CI. Preserve an offline backup of the keystore and credentials before artifact expiry.
+
+## 2026-12-31 — Fix Vulkan GMC candidate overflow
+
+### Implemented
+- Candidate compaction remains bounded to the allocated 32768-record buffer: atomic counter records the raw number of thresholded local maxima, while writes occur only for slots below 32768.
+- Candidate sort continues to operate on the full fixed 32768-record array; the command buffer zero-fills that array before compaction, so unused entries remain deterministic and cannot expose stale frame data.
+- Candidate-select now computes `clampedCount = min(rawCount, 32768)`. It selects from the bounded sorted list even when the raw counter exceeds capacity; NaN padding is emitted only for indices beyond the clamped count.
+- Host LK point count is derived from the exact select contract, `min(clampedCount, 128)`, rather than treating overflow as zero. The 128 × 5-float Rust flow ABI and existing GPU LK stage are unchanged.
+- GMC trace now reports `rawCandidateCount`, `clampedCandidateCount`, and `finiteSelectedPoints` separately.
+
+### Verification
+- Implemented: candidate-select shader, native host count/trace.
+- Static source review: candidate buffer is zero-filled before compact, fixed 32768 sort remains safe, select clamps before indexing, and only the selected 128 XY slots feed existing LK.
+- CI-passed: pending.
+- Physical-device-verified: not yet verified on Galaxy Z Fold 7.
+- `main` untouched; no PR or merge created.
+
+---
+
+## 2026-12-30 — Adaptive tracking / LK quarantine: source audit
+
+### CI baseline
+- Android CI run #1776 (`52787904986`) completed successfully on the ADPF branch. Job `Build Production and Test Lab release APKs` concluded `success`; unit tests, Production/Test Lab Release APK builds, native compile checks, and APK uploads all completed. This confirms the validated source at the run's head commit; it does not constitute Fold 7 runtime verification.
+
+### New work branch
+- Created `feature/adaptive-tracking-lk-quarantine` from `feature/adpf-gpu-workload-hints` at commit `b72b484a448124495e4aeb0350f18c937ff4346f`.
+- `main` is untouched; no PR or merge created.
+
+### Findings that constrain implementation
+- The existing GMC path already runs one GPU Lucas–Kanade stage over up to 128 globally selected corner points. Native output rows are `prevX,prevY,currentX,currentY,valid`; coordinates are converted to the nominal half-resolution source coordinate system before returning to Kotlin.
+- The existing output buffer passed by `VisDroneDetector` is 400×5 floats, while the actual LK dispatch is capped at 128 selected points. No second LK module or per-candidate LK dispatch is necessary or allowed.
+- Current LK export does not expose a per-point forward/backward error. Candidate evidence must use fields actually exported (validity, point displacement/coherence and spatial support) plus repeated YOLO observations/class history; do not claim FB-error filtering unless the native contract is explicitly extended and measured.
+- Existing `AdaptiveCvCadenceController` defaults to 50 ms tracker interval in search and 66.67 ms when stable (nominally 20→15 Hz), and still contains an optional fixed-rate A/B mode. That is not the desired final adaptive-only policy.
+- Existing cadence boost is triggered by aggregate GMC motion magnitude, while raw unmatched YOLO candidate classes are diagnostic-only. The next design must ensure candidate count/quality never drives tracking cadence; cadence inputs should be confirmed-track state and LK evidence associated with those tracks, not raw detector clutter.
+- `SharedAiPipeline.shouldAcceptFrame()` gates the complete CV frame path, so raising tracker/GMC cadence to source-frame rate means accepting every source frame during confirmed-track urgency. Detector scheduling remains a separate decision.
+- Current Rust tracker can create internal track IDs from raw YOLO candidates and has its own visibility/reporting logic. Quarantine must be applied before unconfirmed candidates are admitted as births to the confirmed tracker/overlay path; hiding only the final UI rectangle would still let clutter consume tracker work and influence lifecycle.
+- Candidate quarantine should be a bounded, serial state machine on the existing inference/postprocess path. It must not create per-candidate executors, jobs, or additional LK work. First-seen candidates remain completely absent from overlay and target selection until confirmed.
+
+### Status
+- Implemented: branch created; source audit completed. No runtime behavior changed in this audit.
+- CI passed: #1776 passed for its validated source head; this new branch has not yet been built.
+- Physical-device verified: not verified.
+- Next implementation slice: add a bounded candidate-quarantine component with deterministic unit tests, consuming existing GMC LK rows and repeated detector observations; wire it before Rust tracker births. Then revise adaptive cadence to use confirmed-track motion/LK quality only, permit per-source-frame processing under urgency, and remove fixed-rate reference mode from the active product controller. Update diagnostics and WORK_LOG with exact implemented/CI/device status.
+- Preserve fail-closed target architecture and dedicated GMC/YOLO/Present queue routing. Do not introduce compatibility or fallback paths.
+
+---
+
+## Следующий этап — адаптивный cadence и LK-based quarantine для новых детекций (2026-12-30)
+
+### Архитектурные требования пользователя — зафиксировано, реализация не заявляется
+
+- Разделить систему на два независимых адаптивных контура:
+  - **Сопровождение:** GMC + существующий LK + Tracker. Частота определяется только состоянием подтверждённых треков, их скоростью/движением и качеством LK. При необходимости обновление допускается на каждом доступном кадре; при стабильном сопровождении частота автоматически снижается.
+  - **Обнаружение:** YOLO работает по собственной адаптивной логике. Новые детекции не должны сами по себе повышать cadence трекера или форсировать дополнительные запуски YOLO.
+- Количество новых детекций, в том числе сотни ложных срабатываний, не должно влиять на частоту вычислений контура сопровождения.
+- Неподтверждённые кандидаты не создают отдельных LK/GMC/tracker задач и не конкурируют с подтверждёнными треками за вычислительные ресурсы.
+- Для карантина новых объектов переиспользовать **уже существующий LK** в текущем GMC/tracking pipeline; второй независимый LK-модуль и дублирующий расчёт не добавлять.
+- Длительность карантина адаптировать по качеству и устойчивости уже доступных LK-наблюдений, с учётом согласованности движения с GMC и повторных детекций. Не вводить фиксированное правило на 5–8 кадров.
+- Первое обнаружение и весь период карантина полностью невидимы в пользовательском overlay: не рисовать рамку, подпись или маркер; не разрешать выбор цели и tap-to-follow.
+- После подтверждения кандидат впервые становится видимым и допускается в обычное сопровождение. Кратковременные/нестабильные ложные детекции удаляются без появления на экране.
+- Частота сопровождения повышается только из-за подтверждённых треков и реального ухудшения их состояния (например, высокая скорость или потеря качества LK), вплоть до каждого кадра; после стабилизации автоматически снижается.
+- Шумовые кандидаты не должны форсировать cadence даже при массовых ложных срабатываниях. Ограничения/ранжирование кандидатов не должны приводить к слепому правилу «оставить первые N» и терять качественные реальные объекты.
+
+### Статус
+- **Specified:** требования и архитектурное разделение записаны в журнал.
+- **Implemented:** нет — это план следующего этапа, исходники этим обновлением не менялись.
+- **CI passed:** не запускался для этой записи.
+- **Physical-device verified:** не проверено.
+- Существующие правила проекта сохраняются: никаких legacy/compatibility/fallback маршрутов; при недоступности целевого пути — явная ошибка/fail-closed. GPU-задачи GMC, YOLO и Present остаются изолированными.
+
+---
+
+## ADPF этап 2 — worker CPU accounting и Present GPU timestamps (2026-12-30)
+
+### Implemented
+- GMC, YOLO Vulkan-preprocess и Rust tracker workers измеряют CPU duration непосредственно на своих executor threads через `Debug.threadCpuTimeNanos()`. Значения привязаны к текущему frame result; CPU не выводится как `wall-GPU`.
+- ADPF CPU duration теперь учитывает измеренный inference caller + GMC + YOLO preprocess + tracker CPU. Для Android WorkDuration aggregate CPU duration ограничивается frame work-period wall duration.
+- В Vulkan video-present command buffer добавлены timestamp queries вокруг GPU rendering. Query pool создаётся вместе с presentation resources, очищается и переиспользуется после завершения предыдущего presentation fence; измерение пропускается, если queue family не поддерживает timestamps.
+- Последний завершённый Present GPU interval выводится отдельно как `presentGpuIntervalMs`.
+- Present interval пока **не включается** в ADPF `actualGpuDuration`: текущий JNI present contract не передаёт frame sequence/timestamp, поэтому последний завершённый present нельзя достоверно сопоставить с текущим ADPF frame. Это telemetry-only, а не ложная корреляция.
+- Capture/UVC copy CPU также пока не включён: он выполняется до `VideoFrame.receivedAtNs`/preprocess work period и требует отдельной инструментализации capture source, чтобы правильно привязать CPU sample к frame.
+
+### Проверка и статус
+
+### CI trigger attempt
+- Temporary push trigger was enabled only for commit `d8ef271c5484a76b4aebeebd02971b0e49b824c2`, then immediately removed in commit `69eec03d1fdff22513045aaac55e976e09524af4`.
+- GitHub Actions run #1774 (`52785507430`) was created but completed `failure` with `total_count=0` jobs. No build job ran, so this is **not** a Kotlin/C++ compiler result and provides no compile validation.
+- Verified current workflow YAML is restored to `workflow_dispatch` only. No persistent push trigger remains.
+- Implemented: commits `4a46b58`, `56e2412`, `e93b6d7`, `7647370`, `f7c988c`, `f0ed12f` в `feature/adpf-gpu-workload-hints`.
+- Static source review: Kotlin worker samples и native query-pool lifecycle добавлены; **компиляция ещё не подтверждена**.
+- CI passed: **не проверено**. Android workflow остаётся manual-only; workflow_dispatch через доступный GitHub action connector недоступен.
+- Physical-device verified: **не проверено**. Нужен Fold 7 прогон, где одновременно видны `gmcGpuIntervalMs`, `yoloGpuIntervalMs`, `presentGpuIntervalMs`, `adpfWorkerCpuNs`, `cpuNs`, GPU MHz и frame sequence.
+- Следующий P2: добавить frame-correlated capture/copy CPU accounting и передавать frame identity в presentation telemetry; только после этого решать, можно ли включать Present GPU duration в ADPF WorkDuration без двойного учёта overlap.
+
+## Этап 2026-12-30 — ADPF GPU workload reporting (P1)
+
+### Реализовано в ветке `feature/adpf-gpu-workload-hints`
+- Новая ветка создана от `feature/gpu-queue-isolation-experiments`; `main` не затронут.
+- Добавлен `AdpfGpuWorkloadSession` в `:ai-backend-litert`. Используется публичный Android API `PerformanceHintManager` и API 35 `WorkDuration` / `reportActualWorkDuration(WorkDuration)`.
+- Целевой бюджет ADPF: **13,333,333 ns** (60 Hz с 20% резервом относительно 16,67 ms frame budget). Это performance target, а не установка фиксированной частоты.
+- Сессия включает долгоживущие GMC Vulkan, YOLO Vulkan и Rust postprocess worker TID; inference worker добавляется через `Session.setThreads()` при первом prepared inference.
+- GPU duration берётся только из реальных Vulkan timestamp-полей `gmcGpuIntervalMs` и `yoloGpuIntervalMs`. CPU duration передаётся как 0 (не измерялась), а не выдумывается из wall time. Полный цикл измеряется от `preprocessStartedNs` до завершения результата.
+- Если ADPF session или валидные GPU timestamps недоступны, записывается явный статус; root/sysfs фиксация частоты, dummy workload и fallback-маршруты не добавляются.
+- Test Lab передаёт application context в VisDrone backend. ADPF статус и отчёт на каждый CV frame попадают в `cv_frame_result` diagnostics.
+- В публичном Android Java API нет `MODE_GPU_LOAD_UP`; реализация не использует несуществующий метод.
+
+### Статус проверки
+- Implemented: commits `079277a`, `2888b00`, `2f5b804`, `500dca4`, `f38ddb2`, `a2a8b77` в `feature/adpf-gpu-workload-hints`.
+- CI passed: **не проверено**. Временный push-trigger включался и сразу возвращён к manual-only; для trigger commit GitHub Actions run не появился. Android compile/build ещё не подтверждены.
+- Physical-device verified: **не проверено**. Нужен Fold 7 прогон с ADPF status, GPU clock, GMC/YOLO GPU intervals, pipeline wall/frame age, температурой и током.
+- Ограничение: WorkDuration GPU reporting зависит от реализации ADPF/HAL прошивки; наличие Android API само по себе не доказывает, что Samsung HAL изменит GPU DVFS. Проверять только по фактической частоте и длительности GPU.
+
 # DroneGCS — журнал работ
 
 > Единая точка фиксации состояния проекта: что сделано, что проверено, что осталось и откуда продолжать. Обновлять этот файл после каждого существенного этапа, коммита, результата CI и проверки на устройстве.
 
+## Этап 2026-12-30 — Vulkan dedicated presentation queue (P0)
+
+### Аудит и уточнение логов
+- В `vulkan_yuv_preprocessor.cpp` поле `computeQueueCount=2` формируется литералом и означает две compute-очереди: GMC index 0 и YOLO preprocessing index 1. Оно **не** сообщает общее число очередей, созданных для VkDevice.
+- Для family 0 число доступных очередей отдельно выводится как `family0AvailableQueueCount`, а число запрошенных — как `family0RequestedQueueCount`. При наличии минимум трёх очередей исходник запрашивает три.
+- До правки очередь index 2 уже была первым кандидатом present, но оставался опасный fallback: GMC queue 0 предварительно назначалась как `presentationQueue`, а оба submit-пути подменяли отсутствующую presentation queue на GMC queue.
+- `presentationQueueFamily` и `presentationQueueIndex` уже выводились в событии `SWAPCHAIN_READY`; теперь они дополнительно включены в GMC timing trace.
+
+### Сделано в исходниках
+- Удалено предварительное назначение GMC queue как presentation queue; начальное состояние — `VK_NULL_HANDLE` / `UINT32_MAX`.
+- Сохранён приоритет family 0 / queue index 2, если эта очередь создана и family поддерживает GRAPHICS. Очереди GMC 0 и YOLO 1 исключены из списка кандидатов; отдельная graphics family остаётся допустимым вариантом.
+- Удалён queue-0 fallback из video-present и clear-present submit paths. При отсутствии отдельной очереди возвращается явный FAIL.
+- Обычные submit/present операции продолжают использовать mutex конкретной очереди через `queueSubmitMutexFor`. `QueueSubmitLocks` оставлен для операций ожидания/замены/уничтожения presentation resources, где выполняется `vkDeviceWaitIdle`.
+- В GMC timing trace добавлены фактические `presentationQueueFamily` и `presentationQueueIndex`; добавлен комментарий, фиксирующий семантику `computeQueueCount=2`.
+- Проверка dedicated queue выполняется до `vkAcquireNextImageKHR` в video-present и clear-present путях: fail-closed не оставляет уже acquired swapchain image в незавершённом состоянии.
+
+### Статус проверки
+- Implemented: source commits `68aaaee32a70969c2e2d107b59ee9fded557dd13` и `b6c357ad0f329d0b4c454236c1d435b7f9df110e` в ветке `feature/colab-training-auto-recovery`.
+- CI passed: **не проверено**. Workflow Android настроен на ручной запуск; сборка не запускалась.
+- Server verified: GitHub source update подтверждён; компиляция/тесты на сервере не выполнялись.
+- Physical-device verified: **не проверено**. Нужен Fold 7 runtime прогон с подтверждением `presentationQueueIndex=2` (либо отдельной graphics family), отсутствия fallback, GMC/YOLO intervals, queue wait, GPU MHz и present-CB timing.
+- A/B present ON/OFF уже выполнен ранее по сообщению пользователя; повторять его для доказательства самого факта регрессии не требуется. Новый контроль должен сравнить present ON на отдельной очереди с историческим ON и OFF на сопоставимых сборках.
+- Прогноз GMC 3–6 ms и queue_wait <15 ms остаётся гипотезой, не критерием подтверждённого результата.
+
+### Следующие этапы
+- [ ] P1: overlay geometry fallback при потере swapchain; проверить rotation/crop/scale и добавить `geometry_source`.
+- [ ] P2: tracker noise — запрет spawn из low-score recovery, min-box, cross-class NMS, геометрический tie-break и ограниченный recovery pool с диагностикой.
+- [ ] P3: измерить CPU time/migration/frequency copy-thread; только затем менять приоритет. GPU deinterleave — отдельная задача с проверкой реального buffer import/lifetime/synchronization.
+- [ ] P4: адаптивный cadence после P2; не вводить фиксированные режимы T/D.
+- [ ] P5: исследовать AHB sampled-image только после P0 runtime measurement и проверки реального backing storage USB source.
+- [ ] Для каждого этапа отдельно фиксировать source, CI, server и physical-device status; не заявлять ускорение без измерения.
+
 ## Текущее состояние
 
-- Дата последнего обновления: 2026-12-26.
+- Дата последнего обновления: 2026-12-30.
 - Репозиторий: `IgorZaharchuk/DroneGCS`.
-- Рабочая ветка: `feature/unified-vulkan-video`.
-- Последний source HEAD перед обновлением этой записи: `92eb0c2e397b3d7dc322418b94ba2633a8159733`.
+- Рабочая ветка для текущего P0: `feature/colab-training-auto-recovery`.
+- Последний source commit P0: `b6c357ad0f329d0b4c454236c1d435b7f9df110e`; документация обновлена отдельными commit `cdf06fc34e9c6cccbc3dee64708166d69247553d` и `f44e3d982763c40542aabf25a2eb81ff16da8947`.
 - PR #22 остаётся Draft/open и не слит; `main` не изменялся. Слияние запрещено без отдельной команды пользователя «сливаем».
 - Android CI workflow `.github/workflows/android.yml` — только `workflow_dispatch`; постоянный push-trigger запрещён.
 - Сборки Android выполняются GitHub Actions; локальная Android/NDK-сборка не требуется.
@@ -3867,3 +4026,1553 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Implemented: yes; source checked to confirm no references to the removed control state or buttons remain.
 - CI passed: pending; no build was started.
 - Physical-device verified: not verified.
+
+
+## Repair Colab training notebook recovery (2026-12-27)
+
+### Implemented
+- Restored the notebook's Python cells as real multiline source; the prior branch version had collapsed each code cell into one line and was not runnable.
+- Added Drive-persisted BDD annotation-index cache and a validated archive of generated training labels/manifests.
+- Added in-process resumable Ultralytics checkpoints approximately every 120 seconds, atomic Drive publication, recovery ZIP validation/rotation, progress metadata, and dataset scan-cache archiving.
+- Updated the notebook instructions to distinguish source dataset ZIPs from actual model checkpoints and explain the recovery/restart behavior.
+- Committed on `feature/colab-training-auto-recovery`; `main` was not changed.
+
+### Validation status
+- Implemented: yes.
+- Notebook JSON re-read from GitHub; 20 cells and 13 code cells present. All code cells are multiline; no flattened one-line code cells remain. Recovery/index/cache markers are present.
+- CI / Colab runtime training: not run. Python-cell execution, GPU training, Drive upload behavior, and resume-from-checkpoint still require a Colab runtime test.
+- Physical-device verified: not applicable.
+
+## Colab T4 training throughput tuning (2026-12-28)
+
+### Implemented
+- Kept the training geometry and data contract unchanged: YOLO26n, 1088×1088 input, 1080×1080 center crop with 4-pixel padding, all VisDrone + BDD100K training images, 50/50 source sampling, five canonical classes, AMP enabled, 80-epoch target, and COCO weights for initialization only.
+- Changed fresh-run Ultralytics batch selection from fixed 8 to automatic `batch=-1`, allowing Ultralytics to estimate a safe batch for the runtime GPU VRAM. A resumed checkpoint retains its saved training arguments; existing checkpoint state is not silently rewritten.
+- Selected DataLoader workers conservatively from the runtime CPU count, bounded to 2–4. Kept `cache=False` to avoid materializing the full 100k+ image set into Colab RAM/disk.
+- Added runtime GPU model/VRAM and CPU/worker diagnostics, plus per-epoch elapsed time, dataset sample throughput, and peak CUDA allocated/reserved memory telemetry.
+- CUDA remains mandatory; CPU fallback is explicitly rejected before training. Drive checkpoint/recovery behavior remains in place.
+- Updated the notebook's usage notes to explain the T4-oriented profile and telemetry.
+
+### Validation status
+- Implemented: committed on `feature/colab-training-auto-recovery` in commit `57e9ec259f6293b362790d42599d24e00fdd9053`; `main` unchanged.
+- Static notebook structure: update generated valid JSON from the existing 20-cell notebook and preserved all cell IDs; Python cell execution and Ultralytics callback/API compatibility have not been tested in Colab.
+- CI / Colab training: not run. Auto-batch memory fit, measured epoch speed, Drive upload reliability, and resume behavior require a live T4 Colab run.
+- Physical-device verified: not applicable.
+
+
+
+## Colab AUTO GPU with CPU checkpoint fallback (2026-12-28)
+
+### Implemented
+- Added `DEVICE_MODE='AUTO'`: use CUDA when available; if a Colab session reconnects without CUDA, resume the latest Drive checkpoint on CPU.
+- CPU recovery uses batch 2, AMP disabled, and zero DataLoader workers. The unchanged 1088×1088 input, full VisDrone + BDD100K data, 50/50 sampling, five classes and 80-epoch target are preserved. Ultralytics gradient accumulation is relied on to keep the nominal effective batch near its configured target; the actual batch/device remain visible in run args.
+- Added a `DeviceAwareTrainer` for the pinned Ultralytics 8.4.90 API so AMP is explicitly disabled on CPU resume; the pinned trainer source confirms `device`, `batch` and `workers` can be overridden when resuming.
+- Guarded CUDA-only memory telemetry so CPU mode does not call CUDA memory APIs.
+- A forcibly terminated Colab runtime cannot migrate an active optimizer/model process to CPU in-place. The fallback takes effect after reconnect: rerun setup/preparation and the training cell, which resumes from the latest Drive checkpoint (periodic checkpoint interval remains about 120 seconds).
+
+### Validation status
+- Implemented: committed on `feature/colab-training-auto-recovery`; `main` unchanged.
+- Static validation: notebook JSON and cell structure checked after update; source-level checks cover AUTO device selection, CPU resume overrides, AMP disablement and CUDA telemetry guards.
+- CI / Colab execution: not run. The first live Colab test must verify CPU fresh-start, GPU-to-CPU checkpoint resume, optimizer/scaler restoration and Drive checkpoint publication. Do not treat fallback as runtime-verified until that test passes.
+- Physical-device verified: not applicable.
+
+
+### Follow-up validation — AUTO fallback notebook
+- Repaired the notebook cell-source serialization and re-read the committed notebook from GitHub: valid JSON, 20 cells, 13 code cells, all code cells retain multiline source.
+- Confirmed the CPU-safe CUDA telemetry guards and both fresh-start/resume device-selection paths are present.
+- Checked the pinned Ultralytics `v8.4.90` source: `DetectionTrainer` is exported by the detection package; resume permits `device`, `batch` and `workers` overrides. The custom trainer explicitly turns AMP off for CPU resume because AMP is not in that version's resume override allowlist.
+- This is source/API inspection only. No Python cell execution, live CPU training, T4 training, checkpoint migration, or Colab Drive test has been performed.
+
+
+## Colab per-source automatic quality gate and early stopping (2026-12-28)
+
+### Implemented
+- Added a source-separated, deterministic epoch-validation sample with equal numbers of VisDrone and BDD100K images. The two sources are evaluated independently after each saved epoch, so one dataset cannot hide a weak result on the other.
+- Added a configurable quality gate: minimum epoch 20; per-source mAP50 >= 0.45, mAP50-95 >= 0.22, precision >= 0.40 and recall >= 0.40; all four metrics must pass on both sources for two consecutive epochs before early stopping.
+- Kept the hard maximum at 80 epochs and retained the ordinary plateau patience separately. The notebook disables Ultralytics' duplicate built-in validation and uses the source-specific quality callback instead, avoiding a third redundant validation pass each epoch.
+- Persists quality-gate streak/metrics and the best mean-mAP50-95 checkpoint to Drive. The final validation cell still evaluates each complete source validation split, not only the smaller per-epoch samples.
+- Training datasets, 50/50 source sampling, 1088 input size, crop/padding geometry, model, and GPU/CPU recovery policy are unchanged.
+
+### Validation status
+- Implemented: committed on `feature/colab-training-auto-recovery`; `main` unchanged.
+- Static validation: notebook re-fetched from GitHub and parsed as valid nbformat 4 JSON; 20 cells and 20 unique cell IDs. Verified presence of the source-separated gate, all thresholds, minimum epoch, two-epoch streak, early-stop flag, Drive state/best checkpoint, resume-time validation policy, and full-split final validation.
+- CI / Colab execution: not run. The first Colab run must confirm that the pinned Ultralytics 8.4.90 `on_model_save` callback runs after the epoch checkpoint is available, source-specific `val()` returns the expected metric keys, early stopping triggers correctly, and the gate state/checkpoint survive reconnect/resume. Do not treat the quality gate as runtime-verified until that test passes.
+- Physical-device verified: not applicable.
+
+## 2026-12-28 — адаптивное сокращение BDD100K в Colab
+
+### Сделано в ноутбуке (runtime ещё не проверен)
+
+- В ноутбук yolo26n-hybrid-colab/DroneGCS_YOLO26n_Hybrid_W8A8_1088_COLAB.ipynb добавлен Colab-этап анализа BDD100K train до преобразования изображений.
+- Выборка не ограничивается заранее заданным количеством. Алгоритм строит признаки по пяти целевым классам и трём диапазонам видимого размера объекта, учитывает фоновые кадры, затем ранжирует изображения по редкости покрытия и останавливается, когда достигаются доступные целевые уровни покрытия.
+- Для удаления почти одинаковых кадров используется 64-bit difference hash; сравнение выполняется только между изображениями с одинаковым набором class/scale признаков. В группе оставляется кадр с большим числом объектов.
+- Выбранный список и JSON-отчёт сохраняются в Google Drive (training_cache/bdd_adaptive_selection_v1.json и bdd_adaptive_selection_report.json) и повторно используются при совпадении сигнатуры исходных изображений и JSON-разметки.
+- Подготовленные старые BDD train-пары, не входящие в новую выборку, удаляются только из производного каталога prepared; исходные архивы и RAW-датасет не изменяются.
+- Полный BDD100K validation и полный VisDrone train/validation сохраняются. Полные validation YAML имеют собственные файлы и не перезаписываются уменьшенными epoch quality-gate YAML.
+- В архив derivative indexes добавлены selection manifest/report и отдельные full-validation index/YAML.
+- Баланс источников 50/50, разрешение 1088, классы, модель и целевой лимит 80 эпох не менялись.
+
+### Проверки и ограничения
+
+- Implemented: изменения внесены в feature branch feature/colab-training-auto-recovery; main не изменялся.
+- Static structure: notebook JSON повторно загружен и разобран; стабильные cell IDs сохранены. Проверены точки интеграции selection до BDD train conversion, очистка stale prepared train-файлов и раздельные full/quality validation YAML.
+- Colab runtime: **не проверен**. Фактическое число выбранных кадров, время анализа, корректность near-duplicate группировки и влияние на mAP должны быть получены при первом запуске Colab.
+- Нельзя обещать отсутствие потери качества до обучения и сравнения на полном validation. Пороговые уровни покрытия являются стартовой эвристикой, а не эмпирически подтверждённым оптимумом.
+- При запуске нужно проверить итоговый JSON selection report и полный source-separated validation; если качество проседает, выборку следует расширить/пересчитать и продолжить с checkpoint.
+
+- Follow-up static review clarified the persistence order: BDD annotation pickle caches are written while labels are indexed; adaptive selection JSON/report are written immediately after BDD train selection; the consolidated training index ZIP is created only after both source conversions and the balanced manifest/full-validation indexes exist. Fixed ZIP member paths so Drive-resident selection JSON/report are stored under training_cache/ rather than incorrectly applying OUT-relative paths.
+
+
+## 2026-12-28 — staged Drive persistence for Colab preprocessing
+
+### Implemented
+- Added independent Drive archives for each prepared source split:
+  - `training_cache/prepared_visdrone_train_stage_v1.zip`
+  - `training_cache/prepared_visdrone_val_stage_v1.zip`
+  - `training_cache/prepared_bdd_train_stage_v1.zip`
+  - `training_cache/prepared_bdd_val_stage_v1.zip`
+- Each stage archive contains the transformed 1088×1088 JPEGs, matching YOLO label files, and `stage_manifest.json` with source/configuration signature, file paths/sizes, split counts and preprocessing geometry.
+- VisDrone train is archived immediately after conversion, then VisDrone val. BDD train and full BDD validation are archived independently after their respective conversions. A Colab reconnect can restore each matching stage and skip its image conversion; missing, corrupt or signature-mismatched archives trigger a rebuild from the retained original source archives.
+- Stage ZIPs use ZIP CRC verification and file-size checks. They are written to a temporary Drive path, validated, then published with `os.replace`, so an existing valid stage archive is not replaced by a failed/incomplete new one.
+- Kept the consolidated `training_indexes_v2.zip` for text labels/indexes/manifests; it remains a separate, later step after both datasets and the balanced manifest are ready. The original source ZIPs remain untouched.
+- Updated the notebook's Drive persistence instructions and end-of-session storage audit. Added progress bars while archiving/restoring prepared files.
+
+### Validation status
+- Implemented: committed on `feature/colab-training-auto-recovery`; `main` unchanged.
+- Static validation: notebook re-fetched from GitHub and parsed as valid nbformat 4 JSON; 20 cells, 13 code cells and 20 unique cell IDs. Verified stage signature generation, per-split save/restore hooks for VisDrone and BDD100K, CRC validation, atomic publication, full BDD validation path and retention of the consolidated index archive.
+- Colab runtime: **not tested**. Archive sizes, Google Drive FUSE write/rename behavior, time/space requirements, interrupted upload recovery and actual reconnect/restore must be verified in the first Colab run. Prepared-data archives contain transformed images and can be large; sufficient Drive quota is required.
+- Python cells were not executed in this environment; static structure checks are not a substitute for a live Colab test.
+- CI passed: not run. Physical-device verified: not applicable.
+
+
+## 2026-12-28 — verified source-archive cleanup and prepared-stage-only recovery
+
+### Implemented
+- Made the four transformed per-split stage ZIPs the canonical recovery inputs. On a new Colab session, the setup cell preflights their CRC and manifest/configuration before deciding whether original source ZIPs need to be downloaded/extracted.
+- VisDrone and BDD conversion now attempt a verified prepared-stage restore before accessing RAW source images or annotation files. A matching stage therefore restores without requiring the original image archives.
+- After both train and validation stages for a source are present and pass ZIP CRC plus manifest/configuration/pair-count checks, the notebook deletes only that source's known original Drive ZIPs (vis_train.zip, vis_val.zip; bdd_images.zip, bdd_labels.zip) and its temporary extracted /content RAW directory. If either stage is missing or invalid, deletion is refused and source archives are retained.
+- BDD annotation pickle caches, adaptive selection JSON/report, transformed stage archives, consolidated training indexes, and model checkpoints are retained. Full BDD validation and all existing training geometry/sampling/quality-gate settings are unchanged.
+- Added an end-of-session audit showing retained source ZIPs and verification status for all four prepared stages.
+- Replaced the deprecated Pillow getdata() use with get_flattened_data() where available, retaining a compatibility fallback.
+
+### Validation status
+- Implemented: notebook updated on feature/colab-training-auto-recovery; main unchanged.
+- Static validation: re-fetched and parsed as nbformat 4 JSON; 20 cells, 13 code cells, unique cell IDs. Verified source-stage preflight, guarded source deletion, restore-before-RAW access for both datasets, full BDD validation retention, and the Pillow compatibility change.
+- Colab runtime / Drive deletion / restore: NOT tested. The current already-running Colab kernel has the previous cell definitions loaded; this update will apply on the next execution of the notebook. Do not manually delete source archives until the current run's four stage archives are independently confirmed valid.
+- CI passed: not run. Physical-device verified: not applicable.
+
+- Follow-up static review: stage member names are materialized once per verification pass, avoiding repeated ZIP directory enumeration for every file in large dataset stages.
+
+
+## 2026-12-28 — BDD100K post-crop adaptive selector v2
+
+### Implemented
+- Replaced the previous static rarity ranking and class/scale-signature dHash deduplication with a deterministic lazy-greedy selector whose marginal gain is recalculated against the remaining feature deficits.
+- BDD boxes are clipped and measured after the same aspect-preserving resize and exact 1080×1080 center crop used by the training converter. Fully cropped or degenerate boxes do not contribute to selection features.
+- Selection features now include visible canonical classes, post-crop object-size bands, per-class instance-count bands, vertical object-position bands, background frames, and coarse brightness/contrast/saturation/edge bins as weak scene-diversity proxies.
+- Targets are proportional to the available feature frequency with minimum coverage floors. If a rare feature has fewer examples than its floor, all available examples in that bin are retained. The selector has no arbitrary fixed total-image quota.
+- Disabled perceptual-hash deletion. Similar-looking sequential frames are no longer discarded automatically. The report records zero auto-deleted near duplicates and reports candidate/selected per-class instance counts, feature frequencies, targets and achieved coverage.
+- Added a versioned selection cache and prepared_bdd_train_stage_v2.zip; the old BDD train stage is retired only after the new stage passes ZIP CRC and manifest checks. BDD validation remains full, VisDrone train/validation remain unchanged, and 50/50 source sampling is unchanged.
+- Updated notebook instructions and the consolidated index archive to retain the v2 selection report.
+
+### Validation status
+- Implemented: notebook changes committed on feature/colab-training-auto-recovery; main unchanged. Notebook commits: 6cae4a5, 45aedda, 4a3d1a3, 0235bbe, bcce0e2.
+- Static validation: latest notebook re-fetched from GitHub and parsed as valid nbformat 4 JSON; 20 cells and 20 unique cell IDs. Verified multiline source for modified code cells, post-crop geometry, lazy-greedy selector, rare-bin retention, disabled dHash deletion, v2 cache/stage paths, guarded retirement of the old stage, v2 report archiving, unchanged VisDrone conversion, full BDD validation and unchanged 50/50 sampling.
+- Python execution / Colab runtime: NOT tested. The selector's actual selected count, runtime, memory use, prepared-stage restore, and resulting per-source mAP must be measured in Colab. No training or quality improvement is claimed.
+- Important runtime note: the already-running Colab kernel retains its previously loaded code. These notebook changes apply only after reloading/re-executing the updated notebook. The currently running conversion/training session is not modified remotely.
+- CI passed: not run. Physical-device verified: not applicable.
+
+
+### Follow-up — BDD v2 prepared-stage restore safety
+- Fixed the reconnect path so BDD train/validation stages are restored before attempting to locate RAW source folders; this is required because the source archives and extracted RAW tree are intentionally removed after both prepared stages validate.
+- BDD train v2 manifests now carry the explicit selector version. Setup preflight, prepared-stage restore and stage verification reject a train archive with a missing/mismatched selector version. The old v1 train stage is removed only after the v2 archive has passed CRC and manifest checks.
+- Re-fetched the latest notebook and checked that setup preflight, stage writer/reader/verifier and BDD converter agree on the v2 archive/version contract. Colab execution remains untested.
+
+
+## 2026-12-28 — Repair malformed VisDrone notebook cell source
+- Fixed the notebook serialization bug that concatenated separate VisDrone Python statements into one physical line. The VisDrone cell source had been stored as an array of line strings without newline terminators; normalized it into a single multiline source string with explicit line breaks.
+- Found and repaired the same malformed line-array encoding in the cleanup code cell. Audited all 20 cells: no remaining multi-element source arrays with missing line separators.
+- Re-fetched the committed notebook and verified valid JSON, 20 cells, and the VisDrone function/statement boundaries (`VIS_NAMES`, `VIS_MAP`, `find_vis`, `convert_vis`) are on separate lines.
+- This is a notebook serialization/static check only. No Colab Python execution or training was run; user must reload the updated notebook and rerun the corrected cell.
+
+
+## 2026-12-28 — Fix prepared-stage pair counting for nested split directories
+- Diagnosed the VisDrone train stage failure after conversion reported 6,471 images and 284,867 boxes: `save_pair()` writes to `OUT/<source>/images/<split>/` and `labels/<split>/`, but `save_prepared_stage()` classified files using `p.parent.name == 'images'/'labels'`. For these files, `p.parent.name` is the split name (for example, `train`), so both lists were incorrectly empty.
+- Corrected classification to inspect `p.parent.parent.name`, matching the actual directory layout. This preserves the already converted files and allows the stage writer to validate image/label stems before creating the ZIP.
+- Notebook fix committed on `feature/colab-training-auto-recovery`; `main` unchanged. The user-reported Colab run has not yet been rerun, so archive creation, CRC verification, and cleanup remain runtime-unverified. Do not claim a prepared archive exists until Colab prints `PREPARED_STAGE_SAVED`.
+
+
+## 2026-12-28 — Harden VisDrone split conversion and stage verification
+
+### Implemented
+- Hardened the VisDrone conversion cell so a missing/empty image or annotation directory fails immediately with the exact source path instead of reaching stage archiving and failing later with a misleading missing prepared-folder error.
+- Added per-split source/output count checks: every source image must produce one prepared JPEG and one label file before the archive is written.
+- After writing a stage, the notebook now re-runs the archive verifier. The cell finishes with an explicit train+val verification summary and refuses to continue if either stage is invalid.
+- A valid existing stage is restored and re-verified without reconverting it. The train stage already created by the user's run remains reusable; the val stage is converted independently.
+- Removed saved cell outputs from the modified code cell so Colab does not display stale success/error output as if it came from the updated source.
+
+### Validation status
+- Implemented: commit 4774996 on feature/colab-training-auto-recovery; main unchanged.
+- Static validation: updated notebook was parsed as JSON before commit; the VisDrone cell now has explicit nonempty source checks, per-split output-pair checks, post-save CRC/manifest verification, and a final two-stage assertion.
+- Colab runtime: not run here. The next Colab execution must confirm VISDRONE_STAGES_VERIFIED with both values True. The previously reported train archive is preserved/reused; no claim is made that val has been generated yet.
+- CI passed: not run. Physical-device verified: not applicable.
+
+
+## 2026-12-28 — one-click Colab preparation and training launcher
+
+### Implemented
+- Added a separate Colab notebook `yolo26n-hybrid-colab/DroneGCS_YOLO26n_Hybrid_W8A8_1088_ONE_CLICK.ipynb` with a single launch cell. It installs the pinned Ultralytics/LiteRT dependencies, downloads the versioned launcher script, mounts Google Drive, checks all four prepared dataset stage ZIPs (CRC + source/split/1088 crop/pad/classes/BDD selector manifest) and `training_indexes_v2.zip`, restores the prepared stages, regenerates balanced training/validation manifests, and starts training.
+- The fast-start path requires all four prepared stages and stops before source download/conversion if an archive is missing, corrupt, or mismatched. It checks for at least 18 GB free local Colab disk before restoring the prepared dataset.
+- Added `yolo26n-hybrid-colab/DroneGCS_YOLO26n_Hybrid_W8A8_1088_ONE_CLICK.py`, generated from the canonical notebook setup/preparation/training cells, as the launcher payload.
+- Fresh training now passes `ACTIVE_BATCH` and `ACTIVE_WORKERS` to Ultralytics (fixing the prior CPU AutoBatch mismatch where `batch=-1` could reach a CPU run despite the configured CPU batch of 2).
+- A fresh run is blocked when CUDA is unavailable; CPU remains permitted only when resuming an existing Drive checkpoint. This avoids accidentally starting a very slow 80-epoch CPU training session.
+- Added a link to the one-click notebook in the main notebook introduction. The original notebook remains available for manual preparation, validation and export workflows. `main` was not changed.
+
+### Validation status
+- Implemented: committed on `feature/colab-training-auto-recovery`.
+- Static validation: notebook and launcher files were created/updated through GitHub. The fast-start notebook contains one executable launch cell; the launcher payload contains Drive stage/index preflight, prepared-stage restore calls, manifest generation and training entry point. The canonical training cell now uses the active device-specific batch/worker values and blocks fresh CPU-only training.
+- Colab runtime: **not run here**. User must open the new notebook, select a GPU runtime, and run its single cell. Package installation, Google Drive authorization, archive restore throughput, CUDA availability, and training startup remain runtime-unverified.
+- CI: not run. Physical-device verified: not applicable.
+
+
+## 2026-12-28 — One-click Colab: compact Drive metrics and final results
+
+### Implemented
+- Added `TEST_MODE=True` to the one-click notebook. CPU-safe test mode runs dependency setup, Drive stage/index CRC and manifest preflight, prepared-stage restore, balanced manifest/YAML generation, then exits before YOLO import/model initialization/training. Set it to `False` for actual training or checkpoint resume.
+- Added compact Drive metrics under `DroneGCS/YOLO26n_Hybrid_W8A8_1088/training_metrics/`: latest `results.csv`, per-epoch `epoch_metrics.jsonl`, `training_state.json`, and mirrored quality-gate state. Snapshots are atomically replaced and updated after epoch saves and periodic recovery checkpoints.
+- Kept periodic recovery checkpoints and added the compact metrics snapshot to the recovery cadence; model checkpoints remain separately available as `last.pt`, `best.pt`, and the quality-best checkpoint.
+- At training completion, publish final `best.pt`/`last.pt`, final CSV and args, quality-gate state, training curves when plotting dependencies/columns are available, a final manifest, and CRC-verified `training_results_final.zip`.
+- Final bundle contains compact logs/configuration/plots and does not duplicate large model weights; weights remain separate Drive files.
+
+### Validation status
+- Implemented on `feature/colab-training-auto-recovery`; `main` unchanged.
+- Static checks to run before considering this complete: Python syntax compilation for launcher, notebook JSON/nbformat structure, TEST_MODE exit ordering, and presence of periodic/final Drive publication hooks.
+- Colab runtime, Drive FUSE atomic replace behavior, interruption/reconnect, final bundle contents and GPU training are not yet runtime-verified. No CI or physical-device validation claimed.
+
+
+## 2026-12-28 — Fix prepared-stage image discovery in One-click test
+
+- Colab TEST_MODE completed Drive archive CRC/manifest checks and restored all four prepared stages, but failed at split discovery with `Empty bdd train/val split`.
+- Root cause in launcher: `source_images()` searched only immediate children matching lowercase `*.jpg`. It did not handle nested restored paths or `.jpeg`/uppercase suffixes.
+- Changed discovery to recursive traversal with case-normalized `.jpg/.jpeg/.png` suffix handling and added diagnostic output when a restored split directory has no discoverable images.
+- Next runtime check: rerun One-click with `TEST_MODE=True`. User's successful archive preflight and restore are confirmed; successful manifest creation is not yet confirmed.
+
+
+## 2026-12-28 — Normalize BDD prepared-stage archive paths during restore
+
+- Follow-up Colab TEST_MODE diagnostics isolated the remaining failure: the BDD train v2 archive stores paths relative to its BDD working directory (images/train/..., labels/train/...), while BDD val v1 stores paths with the source prefix (bdd/images/val/..., bdd/labels/val/...). Both archives pass CRC and manifest checks, but the original restore code wrote train files to prepared/images/train instead of prepared/bdd/images/train.
+- Updated restore_prepared_stage() with a safe canonical path mapper: for BDD only, archive paths beginning with images/ or labels/ are restored under OUT/bdd/; already-prefixed validation paths remain unchanged. ZIP member lookup still uses the original archive path, and path traversal checks remain in place.
+- This is a path-layout compatibility fix; it does not rewrite or require re-uploading the Drive archives.
+
+### Validation status
+- Implemented and committed on feature/colab-training-auto-recovery; main unchanged.
+- Static replacement checks confirmed the canonicalizer is present, ZIP reads use the original member path, and the old direct restore mapping is gone.
+- Colab TEST_MODE rerun is still required to confirm BDD train and val discovery, balanced manifests/YAML generation, and the TEST_MODE_PREPARATION_OK terminal marker. No training, CI, or physical-device validation is claimed.
+
+## 2026-12-28 — YOLO26n Hybrid Colab training corrections
+
+- Updated `yolo26n-hybrid-colab/DroneGCS_YOLO26n_Hybrid_W8A8_1088_ONE_CLICK.py` on `feature/colab-training-auto-recovery`.
+- Replaced T4 AutoBatch probing (`batch=-1`) with fixed `batch=3`, matching the batch selected by the observed Tesla T4 run and avoiding repeated CUDA OOM probes during startup.
+- Kept the per-epoch source-specific quality gate on deterministic balanced 548-image VisDrone and 548-image BDD subsets. `val=False` remains intentional because the custom checkpoint callback performs that gate; it is not an absence of all validation.
+- Added a final full-split validation pass for the selected best checkpoint: all 548 VisDrone validation images and all 10,000 BDD validation images. Results are atomically written to `full_validation_metrics.json` in the Drive run directory.
+- OUC-UAV-DET remains disabled because its archive/source schema has not been verified; current source mix remains the previously accepted 50/50 VisDrone/BDD configuration.
+- Status: source updated; CI/runtime execution and new Colab validation results are pending. No claim of successful training or model-quality validation is made.
+
+
+## 2026-12-28 — ограничение первого YOLO26n Hybrid прохода
+
+- Первый обучающий проход сокращён с 80 до 5 эпох при сохранении фиксированного `batch=3`, `imgsz=1088` и текущего состава данных. По наблюдавшейся скорости около 1.8 batch/s это ориентировочно около 12 часов вместо порядка 190 часов; фактическое время зависит от Colab GPU и validation.
+- `QUALITY_MIN_EPOCH` снижен с 20 до 3; quality gate остаётся активным и может остановить проход раньше после двух последовательных успешных проверок по обоим источникам.
+- Для восстановления из `last.pt` `DeviceAwareTrainer.check_resume()` теперь явно переопределяет `epochs=5`, поскольку Ultralytics иначе восстанавливает исходную цель эпох из checkpoint. Это ограничивает также продолжение уже начатого 80-эпохового запуска.
+- Это короткий первичный проход для получения и оценки checkpoint, а не утверждение о полной сходимости модели. Полные source-specific validation метрики после обучения остаются обязательными.
+- Изменения записаны в Python launcher и One-Click notebook. CI и фактический Colab запуск не выполнялись.
+
+
+## 2026-12-28 — Colab resume guard after invalid COCO8 run
+- User-provided Colab log showed the Drive `last.pt` was a stripped, non-resumable artifact. Ultralytics silently fell back to a fresh run and, because the resume call omitted `data`, selected its default `coco8.yaml`. The run trained only 2 batches/epoch and produced zero validation metrics; it is not valid VisDrone+BDD training evidence.
+- Updated the one-click launcher to verify checkpoint epoch/optimizer state and the saved dataset path before allowing resume. Invalid checkpoints are quarantined on Drive with related stale best/quality/metrics files; the old local run directory is cleared before a fresh start.
+- Fresh training now validates the generated `data.yaml` class contract and balanced training manifest before invoking Ultralytics with explicit `data=DATA_YAML`. This prevents a silent fallback to coco8.
+- Commit: `01a3815b8a7c704ee28d313dc9da8a676467883b` on `feature/colab-training-auto-recovery`.
+- Verification status: launcher source updated on GitHub; CI not run; Colab rerun not yet performed; no model-quality or physical-device validation claimed.
+
+- Follow-up: changed the notebook's code-cell default from `TEST_MODE = True` to `False`, so opening the current one-click notebook runs the guarded training path rather than preparation-only mode. Commit: `27d19c1c379c4b1c62736cd78f634634c58f181b`. Colab execution remains unverified.
+
+
+## 2026-12-28 — Stop stale one-click launcher from silently running COCO8
+
+### Incident and root cause
+- The user-provided 2026-12-28 Colab log again showed a non-resumable Drive `last.pt` being loaded as the model, Ultralytics falling back to `resume=False` and defaulting to `data=coco8.yaml`. The run trained only four COCO8 images for five epochs; VisDrone/BDD metrics were all zero. These weights are invalid and must not be exported or calibrated.
+- The current GitHub launcher source already contained a fresh-start guard and explicit `data=DATA_YAML`, but its fetched source was 63,024 characters while the launcher actually executed in the user's log reported 60,676 characters and emitted none of the guard markers. This proves the running Colab session did not execute the current guarded launcher. The mutable branch-based raw URL allowed a stale launcher response to be used; the earlier fix was therefore not reliably deployed to the running notebook.
+- The fetched one-click notebook also still had `TEST_MODE=True` in its committed default, despite the user's run reporting `ONE_CLICK_TEST_MODE False`; this indicates the running copy had been manually changed or differed from the current committed notebook.
+
+### Implemented
+- Added a unique launcher build marker `2026-12-28-training-guard-v2`.
+- Strengthened fresh-training preflight: validate generated VisDrone+BDD class contract, both train and validation manifests, every training image path, and a plausible full balanced manifest size before calling Ultralytics.
+- Updated the one-click notebook to use `TEST_MODE=False` by default and download the launcher from immutable commit `20fe58dfe999c4f023054751829b31ff3666abaa`, rather than a mutable branch URL.
+- Notebook now rejects the downloaded launcher unless the unique build marker and fresh-training preflight marker are present and the source length is at least 62,000 characters. A stale cached launcher must fail before training/GPU work.
+- Commits on `feature/colab-training-auto-recovery`: launcher `20fe58dfe999c4f023054751829b31ff3666abaa`; notebook `386e6162a2a697eecb9ff4d1d4cab1be8e88d5ca`. `main` unchanged.
+
+### Validation status
+- Implemented: launcher and notebook updated on the feature branch.
+- Static source checks: notebook JSON parsed after edit; the immutable commit URL, `TEST_MODE=False`, build-marker check and stale-launcher rejection are present. Launcher source contains the fresh dataset/image preflight and existing explicit `data=DATA_YAML` fresh-training call.
+- Not yet verified: actual Colab download returns the pinned launcher; Python runtime execution; a genuine VisDrone+BDD training epoch; model quality; CI. Do not treat the five-epoch COCO8 artifact from the user's log as valid.
+- Re-run instruction: reload the updated notebook from GitHub (do not reuse an old Colab tab/cell), run its single cell, and confirm output includes `DRONEGCS_LAUNCHER_BUILD 2026-12-28-training-guard-v2` and `FRESH_TRAINING_PREFLIGHT_OK` before any epoch begins. It must not contain `data=coco8.yaml`, `model=.../last.pt` for a fresh run, or a stale launcher length.
+
+
+## 2026-12-28 — Disable unsafe Ultralytics resume path after repeated COCO8 fallback
+
+### Implemented
+- Root cause from the latest user log: the launcher accepted a Drive checkpoint based on a weak check (optimizer is not None), then called model.train(resume=True). Ultralytics rejected that checkpoint as non-resumable and fell back to a fresh run while retaining the checkpoint model path; because resume does not pass the generated dataset YAML, Ultralytics selected its default coco8.yaml. The fresh-training preflight was conditional on fresh_start, so it was skipped on this bad resume path.
+- Removed the resume branch from this one-click experiment entirely. Every run now quarantines prior checkpoints/metrics, clears the stale local run directory, initializes only from yolo26n.pt, and calls the single model.train() with explicit data=str(DATA_YAML).
+- Moved the dataset/class/manifest checks to an unconditional pre-training gate. It verifies the generated VisDrone+BDD YAML, five-class contract, balanced manifest path, validation manifest, all image paths, plausible sample count, CUDA availability, and absence of COCO paths. A last-moment TRAIN_CALL_GUARD_OK is printed immediately before the only training call.
+- Updated the notebook to download the new launcher from immutable commit 6a4333a62bb2616abaa348eb6e677e1529f88ec9.
+
+### Validation status
+- Implemented on feature/colab-training-auto-recovery; main unchanged. Launcher commit: 6a4333a62bb2616abaa348eb6e677e1529f88ec9; notebook pin commit: d135823194fa2fb4bb205405ebc15fc8464dab6d.
+- Static source review: one model.train() call remains and it explicitly passes the generated data YAML; no executable resume=True training branch remains; unconditional preflight and immediate call guard are present.
+- Colab execution, Python runtime validation, training epoch, model quality, CI, and physical-device validation: NOT verified. Do not start GPU training until the notebook is reloaded and the log reaches FRESH_TRAINING_PREFLIGHT_OK and TRAIN_CALL_GUARD_OK; Ultralytics args must show the generated data.yaml, never coco8.yaml.
+
+
+## 2026-12-28 — Delete invalid COCO8 artifacts before fresh Colab training
+
+### Implemented
+- Changed the one-click launcher from quarantining the failed COCO8 run to deleting only its invalid training outputs: Drive `last.pt`, `best.pt`, quality checkpoint/state, compact metrics, full-validation metrics, recovery ZIPs, epoch recovery ZIPs, and known final metric/report files.
+- Preserved the prepared VisDrone/BDD stage archives, `training_indexes_v2.zip`, source/prepared dataset archives, and dataset cache. The cleanup does not recurse into or remove `training_cache/`.
+- Removed the now-unneeded recovery-checkpoint extraction from the startup cleanup path. Fresh training still starts only from `yolo26n.pt`, runs the unconditional VisDrone+BDD preflight, and passes explicit `data=DATA_YAML`.
+- Updated the one-click notebook to pin the immutable launcher commit and require build marker `2026-12-28-training-guard-v3-delete-invalid-artifacts`.
+
+### Validation status
+- Implemented on `feature/colab-training-auto-recovery`; `main` unchanged.
+- Launcher commit: `1c5f201c26fde099bc8ec78249abd3304fb22e7c`; notebook pin commit: `733f27a0f0eb56249ec67ea27b1a5e3ff289321f`.
+- Static checks: launcher cleanup block was replaced; notebook JSON parses and pins the exact immutable launcher commit/build marker.
+- Colab execution and actual Drive deletion: NOT yet verified. On the next fresh notebook run, confirm output includes `INVALID_COCO8_TRAINING_STATE_CLEANED` and the individual `DELETED_...` lines. Prepared dataset archives/indexes are intended to remain untouched.
+- CI, model training/quality, and physical-device validation: not run.
+
+
+## 2026-12-28 — Restore verified Colab training recovery (v4)
+
+### Implemented
+- Removed the startup cleanup that deleted Drive checkpoints, recovery ZIPs, quality-gate state, and training metrics. Startup no longer treats all prior training artifacts as invalid COCO8 output.
+- Added strict recovery validation: ZIP CRC, manifest contract, sequence, Ultralytics version, model-init/imgsz contract, five class names, model weights, optimizer state, and AMP GradScaler state.
+- Recovery selection now checks both recovery_latest.zip and recovery_previous.zip, chooses the highest valid manifest sequence, and extracts the checkpoint to a fresh local /content/dronegcs_recovery/ path without overwriting Drive artifacts. Standalone last.pt is a validated fallback only when no valid archive exists.
+- Added a DeviceAwareTrainer.resume_training() override for Ultralytics 8.4.90. Its stock resume implementation rejects epoch=-1 (start_epoch=0); the override explicitly restores optimizer, GradScaler, EMA, and best-fitness state, then replays the interrupted epoch from its beginning. Scheduler is reset to epoch-start by Ultralytics' normal setup. This is intentionally not exact batch/RNG/sampler resume.
+- Recovery archive publication now deserializes and validates the checkpoint before replacing recovery_latest.zip; rotation to recovery_previous.zip uses a temporary copy and ZIP verification. Invalid old latest archives do not block publishing a newly verified archive.
+- Fixed restoration of the quality-gate best score to read the persisted best_mean_map5095 field.
+- Final best-checkpoint selection prefers the local run's best checkpoint and validates a quality-gate checkpoint before selecting it, avoiding accidental use of stale incompatible Drive weights.
+- Updated the notebook's immutable launcher URL and required build marker to 2026-12-28-training-recovery-v4-verified-resume.
+
+### Validation status
+- Implemented on feature/colab-training-auto-recovery; main unchanged; no merge performed.
+- Launcher commit: 8acd0bfdd159bfdccd77a3ffce7814068372bb27.
+- Notebook pin commit: 1b7664bc85b2d47c3dcbf52cf4cabd5c17e3ee0d.
+- Static review against Ultralytics v8.4.90 source confirmed its stock resume_training() asserts start_epoch > 0, while the custom recovery checkpoint intentionally uses epoch=-1. The new override handles this specific start-at-epoch-zero case and calls the pinned trainer's _load_checkpoint_state().
+- Not yet verified: Python syntax/runtime execution in Colab, actual recovery resume from the user's sequence-30 archive, a complete training epoch, per-source validation, model quality, or export. Do not start a GPU run until the updated notebook is reloaded and its build marker is confirmed. First verify the log prints RECOVERY_SELECTED with sequence 30 and then RECOVERY_RESUME_OK; if it prints TRAIN_MODE=FRESH_INITIALIZATION, stop before training because the saved archive was not selected.
+- The current recovery preserves optimizer and scaler state, but does not restore exact batch position, RNG, or balanced-sampler position. The interrupted epoch is replayed from its beginning with the saved optimizer/EMA state. No claim of exact resume is made.
+
+
+### Recovery v5 follow-up
+- Static review of Ultralytics v8.4.90 showed YOLO26 end-to-end models also require the criterion update counter to be reinitialized on resume. Added this to the epoch-zero recovery override to match the stock resume path's end-to-end handling.
+- Final launcher build marker: 2026-12-28-training-recovery-v5-yolo26-criterion.
+- Final launcher commit: e6ef7c17b53237c40b724e6a3332696414b3f9b2.
+- Final notebook pin commit: 4781b273295deb1c04e2bc82e005227d76a95e67.
+- Python/Colab execution remains pending; this follow-up is source-level only.
+
+
+### Recovery v6 follow-up
+- Fixed validation for subsequent recovery cycles: Ultralytics rewrites train_args.model to the resumed checkpoint path. The validator now accepts only the original yolo26n.pt initialization or the launcher's known local recovery checkpoint filenames, rather than rejecting every checkpoint after the first resume.
+- New recovery manifests also record model_init, imgsz, classes, and source datasets.
+- Final launcher commit: d1aa97a501af77a1c6904d6a3e51d4e4c2e01d86.
+- Final notebook pin commit: 58bf97726acdd30b19c6717ad44d34f236e1051d.
+- Runtime verification remains pending.
+
+
+### Recovery v7 follow-up
+- Removed a reference to LOGGER from the standalone launcher; it was not imported in the notebook's global namespace. Resume confirmation now uses print(), avoiding a NameError after restoring checkpoint state.
+- Final launcher build marker: 2026-12-28-training-recovery-v7-logger-fix.
+- Final launcher commit: a963fed0e34234bf22c4ec6f518ef236d30e151d.
+- Final notebook pin commit: f8ce009d4baf4b130656dde6754f1a6cc14f7745.
+- Runtime verification remains pending.
+
+
+### Recovery v8 follow-up
+- Added a fail-closed startup guard: if any recovery archive or standalone last.pt exists but none passes validation, the launcher aborts instead of silently starting fresh training. Fresh initialization is allowed only when no prior recovery artifacts exist.
+- Final launcher build marker: 2026-12-28-training-recovery-v8-fail-closed.
+- Final launcher commit: 81b9ad368c29c1bca3e978babe41bdbb8b38f04f.
+- Final notebook pin commit: d1fd8d70427388c94ce971a7d01750fcda23152e.
+- Runtime verification remains pending.
+
+
+### Recovery v9 follow-up — CPU recovery preflight ordering
+- Root cause of the user's CPU run: the launcher checked `if not USE_CUDA` and raised the training guard **before** calling `find_recovery_checkpoint()`. Therefore the recovery archives were never scanned; `FRESH_TRAINING_PREFLIGHT_OK` was followed by the expected CPU training block. This was an ordering bug, not evidence that sequence 30 was corrupt or absent.
+- Moved recovery discovery/validation ahead of the CUDA guard. A CPU-only run now scans both recovery ZIPs, validates the manifest and deserializes the checkpoint (including model/classes/imgsz/optimizer contract), prints `RECOVERY_SELECTED` and `RECOVERY_CPU_PREFLIGHT_OK`, then stops before model training. CPU fresh initialization remains blocked. A GPU run proceeds to resume the selected checkpoint; fresh initialization is still allowed only when no recovery artifacts exist.
+- Drive recovery archives and metrics are read-only during this preflight; no ZIP rotation, deletion, or overwrite is performed.
+- Launcher build marker: `2026-12-28-training-recovery-v9-cpu-recovery-preflight`.
+- Launcher commit: `34022c3d82c70d23254949f40b5536d838d5413d`.
+- Notebook pin commit: `529dd579e18bed2235a6a7b2272de5911a1c77b3`, pinned to the immutable launcher commit above.
+- Validation status: source-level patch and notebook pin updated; Colab execution, sequence-30 selection, GPU resume, completed epoch, quality, export, CI, and physical-device validation remain pending.
+
+
+### Immers.cloud Tesla A10 migration — 2026-12-29
+- Added `yolo26n-hybrid-colab/DroneGCS_YOLO26n_Hybrid_W8A8_1088_A10.py`, adapted from the canonical v9 one-click recovery launcher rather than the older notebook-only resume logic.
+- Preserved the v9 recovery contract and its checkpoint compatibility settings (`EPOCHS=5`, `BATCH=3`, model/classes/imgsz, optimizer/AMP state validation, interrupted-epoch replay). Do not silently change the epoch target or initialize fresh weights.
+- A10 launcher uses the persistent `/home/ubuntu/dronegcs-work` volume, copies only prepared VisDrone/BDD100K stages, indexes and recovery artifacts from Google Drive via rclone, and uploads new checkpoints/metrics back to Drive after recovery saves.
+- Added Tesla A10 CUDA guard and two modes: default `DRONEGCS_MODE=preflight` performs strict data/checkpoint validation plus an isolated short training smoke test; `DRONEGCS_MODE=resume` continues only from the validated prior checkpoint. Missing/invalid recovery state blocks training.
+- Replaced the A10 notebook body with a thin front end to the canonical A10 launcher. The original Colab notebook and `main` were not changed.
+- Validation status: GitHub source fetch and structural checks completed; **A10 runtime smoke test, checkpoint selection, resumed epoch, Drive upload, validation and export remain pending** because this session has no shell/SSH access to the Immers.cloud VM. Do not mark the A10 run as tested until server logs show `A10_RECOVERY_TRAINING_SMOKE_PASS`, `RECOVERY_RESUME_OK`, and `DRIVE_RECOVERY_OK`.
+
+- Final A10 launcher commit: `11ae85e91f7dba39ea5f82ddd688425e751b88cf`; branch head confirmed at this commit. Final recovery/metrics bundles are also mirrored back to the same Drive folder.
+
+
+## 2026-12-29 — A10 recovery backup moved from Google Drive OAuth to Swedish VDS
+
+### Implemented on `feature/colab-training-auto-recovery`
+- Removed the A10 launcher's hard dependency on the unusable Google Drive OAuth/rclone remote. Prepared datasets and indexes are consumed from the existing A10 persistent-volume mirror.
+- Added a restricted SSH/rsync backup target for `hiplet-156991` (`185.153.181.90`), using the existing A10 key `~/.ssh/dronegcs_backup`. The VDS key is restricted by `rrsync -wo` to `/home/zip/dronegcs-backups`; no shell or port forwarding is granted.
+- Backup filenames are flattened/namespaced to avoid requiring remote directory creation. Transfers use rsync checksums and its temporary-file/rename publication behavior.
+- Added an early backup-channel probe and initial seeding of the current recovery ZIP/state before the smoke test or real resume. Periodic recovery, best weights, quality state and compact metrics now sync to the VDS on the existing 120-second cadence.
+- Added import of the already downloaded `recovery_inspection/recovery_latest.zip` into the launcher's canonical local checkpoint path when it is not already present. The checkpoint itself is not modified by this copy.
+- Updated the A10 notebook instructions and verification markers to describe the local prepared-data path and Swedish VDS backup instead of rclone/Google Drive.
+
+### Verified evidence
+- The user manually transferred a 34-byte test file from A10 to the VDS using the dedicated SSH key and `rsync`.
+- SHA256 matched on both machines: `a4d06f9f269e92127d0a5419e90272153e38cbc77f5aed648ac9ad26f43fe0d2`.
+- The VDS confirmed the file landed under `/home/zip/dronegcs-backups/`.
+- The user confirmed all four prepared VisDrone/BDD stage ZIPs and `training_indexes_v2.zip` were downloaded to A10 and passed ZIP CRC validation.
+
+### Commits and validation status
+- Launcher: `c7236d912f11157d34d87f5dd96725a475e0a958`.
+- A10 notebook: `13593c3d24efe565921301263fa5de78bf2a410b`.
+- This WORK_LOG update is being committed separately after those source updates.
+- Implemented: GitHub source updated on the feature branch; `main` unchanged and no PR merged.
+- Static source checks: rclone references and old `sync_to_drive` calls removed from the launcher; VDS channel probe, initial recovery seed and periodic rsync callbacks are present.
+- Not yet verified: launcher Python compilation/runtime on A10, actual rsync upload from the launcher, recovery sequence selection after import, smoke test, resumed training epoch, model quality, CI, or export. Do not claim training has started or passed.
+- The VDS key is write-only. This is sufficient for off-machine backup publication; automated restoration to a newly provisioned A10 would require a separately authorized read-only key. Existing A10 persistent-volume recovery remains local.
+
+
+### A10 VDS launcher follow-up
+- Replaced all remaining recovery callback references with `sync_to_vds` and removed stale Drive-specific preflight/log wording from the launcher. Local prepared-stage/cache paths remain under the existing persistent-volume directory; the VDS receives recovery outputs only.
+- Final launcher source commit after this follow-up: `6e6eb426e17c35b7af4ba58b70d4baf3c364e37d`.
+- Notebook commit remains `13593c3d24efe565921301263fa5de78bf2a410b`.
+- Static GitHub re-fetch confirms: zero rclone references, zero old `sync_to_drive` calls, six VDS sync references, four VDS save-timer references, and valid notebook JSON.
+- Runtime compilation and launcher-driven VDS upload remain pending on A10.
+
+
+### A10 resume path correction — 2026-12-29
+- The first background resume attempt exited before training because Ultralytics 8.4.90 restored the checkpoint's Colab save_dir (/content/dronegcs_runs/yolo26n_hybrid_1088) and attempted to create its weights directory on the A10 VM.
+- Updated DeviceAwareTrainer.check_resume() on feature/colab-training-auto-recovery to override project, name, save_dir, and exist_ok after the base resume arguments are restored and before BaseTrainer.__init__ computes self.save_dir/self.wdir. The output is pinned to the A10 local run directory; checkpoint tensors, optimizer, scaler and EMA are not edited.
+- Added an explicit RESUME_OUTPUT_PATH_OVERRIDE log marker.
+- Launcher commit: 2bee0745432e88a4e4384353ea653939b992ce67.
+- Validation: fetched the exact Ultralytics 8.4.90 BaseTrainer.__init__, check_resume, and get_save_dir source. Confirmed check_resume restores checkpoint args, then BaseTrainer.__init__ derives save_dir and creates weights; setting args.save_dir after super().check_resume() redirects this mkdir before it occurs. GitHub re-fetch confirms the patch is present.
+- Not yet verified: Python compile on A10, trainer initialization with the real recovery checkpoint, restoration of optimizer/scaler/EMA, RECOVERY_RESUME_OK, or any training batches. The failed process is confirmed exited; GPU was idle. Do not start paid training until the A10 path-only validation succeeds.
+- main and pull requests remain unchanged; recovery sequence 30 and its VDS backup remain preserved.
+
+
+### CPU-only A10 resume path probe — 2026-12-29
+- Added DRONEGCS_MODE=resume_path_check to the A10 launcher. It selects and validates the real recovery checkpoint, invokes the actual DeviceAwareTrainer.check_resume() against it, and asserts project/name/save_dir resolve to the A10 run directory.
+- The probe exits before VDS initial seeding, CUDA training guard, YOLO model construction, optimizer restoration, or any training. It performs no GPU training and does not modify checkpoint bytes.
+- Launcher commit: 0a559d482c4715b804066287c3ae0ce498b2f125.
+- Pending: A10 py_compile and execution of resume_path_check. This probe is the required gate before another paid training launch.
+
+
+## 2026-12-29 — A10 one-batch recovery diagnostic
+- Added `DRONEGCS_MODE=resume_batch_check` on `feature/colab-training-auto-recovery`; it performs a real Ultralytics resume from the selected recovery checkpoint on Tesla A10, validates optimizer state-count restoration plus AMP scaler and EMA availability, and stops immediately after the first training batch.
+- The diagnostic uses a dedicated `resume_diagnostics/sequence_30_batch_check` output directory, one tiny dataset fraction, zero DataLoader workers, `save=False`, and does not register production recovery/epoch callbacks. It hashes the local checkpoint and durable recovery archive before/after to detect mutation.
+- The stop sentinel derives from `BaseException` so it cannot be swallowed by ordinary trainer exception handlers; if the expected first-batch marker is not reached, the diagnostic exits as failure rather than authorizing a normal resume.
+- Validation status: source updated; syntax/runtime verification on the A10 is pending. This is not a full training run and does not establish physical-device validation.
+
+
+### A10 resume diagnostic stop-condition correction — 2026-12-29
+- The interrupted `resume_batch_check` reached backward on batch 452 without stopping. Inspection of the exact Ultralytics 8.4.90 `BaseTrainer` source identified the defect: that version does not define `trainer.batch_i`, so the diagnostic callback's `getattr(..., -1)` guard returned on every batch.
+- Replaced the nonexistent batch-index check with a `DeviceAwareTrainer.run_callbacks()` override that counts the guaranteed `on_train_batch_end` events and raises the diagnostic sentinel after the first completed batch. The first-batch marker records the event ordinal rather than reading a nonexistent trainer attribute.
+- Explicitly force diagnostic-only `save=False`, `save_period=0`, `val=False`, `plots=False`, `fraction=0.0001`, and `workers=0` after `super().check_resume()`, because Ultralytics restores these values from checkpoint args and does not honor all call-site overrides during resume.
+- Launcher commit: `6c0bc03de9d37beb60f6923a124212fcb4753e60`.
+- Validation: exact Ultralytics 8.4.90 source inspection confirms the callback event is invoked after each completed batch and that `trainer.batch_i` is absent. GitHub source update completed. Python compilation and A10 runtime verification are pending; do not start full resume until the corrected `resume_batch_check` prints `A10_RESUME_BATCH_CHECK_PASS`.
+- The user's interrupted process is confirmed exited and A10 GPU memory is 0 MiB. The sequence-30 archive/checkpoint have not yet been re-hashed after the diagnostic. No changes to `main`, no PR merge, and no Fold 7 validation.
+
+
+### A10 one-batch recovery diagnostic — runtime PASS (2026-12-29)
+- User executed the corrected resume_batch_check on the Immers.cloud Tesla A10 using launcher build 2026-12-29-a10-v11-resume-batch-check.
+- Runtime markers observed: A10_RESUME_STATE_RESTORE_PASS, A10_RESUME_FIRST_BATCH_OK, and A10_RESUME_BATCH_CHECK_PASS.
+- The real sequence-30 checkpoint restored EMA, all 366 optimizer states, and AMP GradScaler state; the first completed batch reached on_train_batch_end.
+- Diagnostic exited immediately after that batch. It reported checkpoint_unchanged=true, recovery_archive_unchanged=true, save_enabled=false, and production_callbacks_disabled=true.
+- The run's diagnostic profile intentionally used workers=0, fraction=0.0001, save=False, and no validation. Its 1.43 GiB reported GPU memory and single-batch duration are not representative of full training throughput or normal GPU utilization.
+- Status: corrected one-batch resume diagnostic runtime passed on A10. Full resumed training, throughput tuning, model quality, export, CI, and Fold 7 physical-device validation remain unverified. Do not infer full-resume safety solely from this diagnostic.
+
+
+### A10 isolated throughput benchmark mode — implemented (2026-12-29)
+- Added DRONEGCS_MODE=performance_benchmark to the A10 launcher on feature/colab-training-auto-recovery.
+- The benchmark tests four profiles: batch/workers 3/4, 4/6, 6/6, and 6/8. Each profile reloads the selected sequence-30 model weights into a fresh in-memory YOLO instance, creates a fresh optimizer, excludes four warm-up batches, and measures the next 20 completed batches at 1088 resolution with AMP.
+- The diagnostic stops after batch 24 via a BaseException sentinel. It does not resume optimizer state, run validation, register production recovery callbacks, save model/checkpoint files, or seed/update the VDS backup. It verifies SHA256 of the local recovery checkpoint and recovery_latest.zip before and after all profiles.
+- Reported metrics include images/sec, elapsed measurement time, peak allocated/reserved VRAM, and average process CPU cores consumed including DataLoader worker CPU time. GPU utilization should be observed separately with nvidia-smi dmon during the run.
+- Launcher commit: 7f043eb59873ab2e49d7ca008978fcaa85167b2d.
+- Static GitHub re-fetch confirms all four configurations, 4+20 batch stop, weights-only load (resume=False), save=False, and before/after checkpoint/archive hash guards are present.
+- Pending: Python compilation and runtime on the A10. This benchmark has not yet been executed; no throughput conclusions or full-training parameter changes are authorized by this source-only update. Main remains unchanged; no PR merge.
+
+- Launcher build marker advanced to 2026-12-29-a10-v12-performance-benchmark in follow-up commit 75f2b928f80c3cedaf4760644a76ef38930a19fb; this is the exact launcher revision to pull for the benchmark.
+
+
+## 2026-12-29 — A10 benchmark output isolation correction
+
+- **Observed runtime discrepancy:** the completed four-profile benchmark used the requested batch/worker values, but Ultralytics checkpoint argument restoration overrode `epochs=1`, `project`, and `name`. Logs showed `epochs=5` and the normal recovery run directory rather than the isolated benchmark directory.
+- **Correction implemented on `feature/colab-training-auto-recovery`:** `DeviceAwareTrainer.check_resume()` now has a dedicated `performance_benchmark` branch that reapplies the explicit benchmark `project`, `name`, `epochs`, and `exist_ok` overrides after checkpoint argument restoration. Benchmark output is directed to `performance_benchmarks/b{batch}_w{workers}`; the regular recovery-resume path remains separate.
+- **Commit:** `60cd472b41a93adb1c7bae0e79360c56f21108df`.
+- **Verification status:** source edit committed; A10 rerun and isolated-directory verification are still pending. The prior benchmark throughput measurements remain valid as short-run comparative measurements for the batch/worker combinations, but that run did not satisfy output-directory isolation.
+- **Safety:** do not start full training or change the recovery batch size based on this correction. Preserve sequence-30 checkpoint and `recovery_latest.zip`; no changes to `main` or PR merge.
+
+
+## 2026-12-29 — A10 benchmark rerun: output isolation verified
+
+- **Runtime:** user reran `DRONEGCS_MODE=performance_benchmark` on Tesla A10 after commit `562eb2c9`.
+- **Isolation verified in all four trainer logs:** `epochs=1`; project `/home/ubuntu/dronegcs-work/yolo26n_hybrid_1088/performance_benchmarks`; names `b3_w4`, `b4_w6`, `b6_w6`, `b6_w8`. `save=False`, `save_period=0`, `val=False`, `resume=False`.
+- **Results (20 measured batches after 4 warm-up batches):**
+  - batch 3 / workers 4: 19.07 images/s; peak reserved VRAM 1.51 GB.
+  - batch 4 / workers 6: 22.42 images/s; peak reserved VRAM 2.08 GB.
+  - batch 6 / workers 6: 31.51 images/s; peak reserved VRAM 3.13 GB.
+  - batch 6 / workers 8: 26.13 images/s; peak reserved VRAM 3.01 GB.
+- **Final marker:** `A10_PERFORMANCE_BENCHMARK_PASS`; local checkpoint and durable recovery archive both reported unchanged.
+- **Interpretation:** batch 6 / workers 6 was the fastest of these short profiles (about 65% higher measured throughput than batch 3 / workers 4); workers 8 reduced throughput versus workers 6. This is a weights-only microbenchmark with a fresh optimizer, 2% data fraction, no validation, and no checkpoint save. It does not validate optimizer-resume behavior at batch 6 and is not sufficient to change the recovery training batch.
+- **Status:** A10 benchmark runtime PASS and output isolation PASS, based on user-provided terminal output. Full recovery resume/training and Fold 7 device validation remain unverified. Keep recovery batch at 3 until a separate no-save resume diagnostic establishes safe batch-6 optimizer-state handling.
+
+
+## 2026-12-29 — Isolated batch-6 recovery diagnostic added
+- Added a separate `DRONEGCS_MODE=resume_batch6_check` path on `feature/colab-training-auto-recovery`; the existing `resume_batch_check` path and production recovery batch setting remain unchanged.
+- The new diagnostic uses the validated sequence-30 recovery checkpoint, restores optimizer/AMP GradScaler/EMA through the real Ultralytics resume path, explicitly pins trainer batch size to 6 and workers to 0, and stops after the first completed batch.
+- Output is isolated under `resume_diagnostics/sequence_30_batch6_check`; diagnostic-only `save=False`, `save_period=0`, `val=False`, `plots=False`, tiny data fraction, and production recovery callbacks disabled. Local checkpoint and durable archive SHA256 guards are retained.
+- It does not seed or write to the VDS backup and does not change `BATCH=3` for actual recovery training. Passing this diagnostic would establish only that the restored state can execute one batch of size 6; it would not prove equivalent optimization dynamics or authorize changing the real training batch.
+- Launcher commits: `43892f2f3781d6faac67dfe2087e035c9326462a` (new mode) and `86199e3a9a612c38c095eaf5077510215db07665` (explicit trainer batch pin).
+- Validation status: GitHub source update completed; A10 `py_compile` and runtime execution are pending. Do not start full training until the A10 run prints `A10_RESUME_STATE_RESTORE_PASS`, `A10_RESUME_FIRST_BATCH_OK`, and `A10_RESUME_BATCH_CHECK_PASS` with batch size 6 and unchanged checkpoint/archive hashes.
+- `main` unchanged; no PR merged; Fold 7 physical-device validation remains unverified.
+
+- Read-only safeguard follow-up: the shared initial VDS seeding block is now explicitly skipped for both one-batch diagnostic modes, so `resume_batch6_check` performs no VDS upload or remote mutation. Launcher commit: `ddd867b68ef5f2dfd0ca8b386fe96d3232d1efc8`.
+
+
+## 2026-12-29 — Batch-6 diagnostic mode whitelist correction
+- User ran `resume_batch6_check`; the launcher passed Python compilation, restored/verified prepared datasets, selected recovery sequence 30, then stopped at the global `DRONEGCS_MODE` allowlist before model construction, optimizer restoration, or training.
+- Added `resume_batch6_check` to the global mode allowlist and updated the error message. Launcher commit: `e28507018f6aef635ab1140daa70f39639d50b25`.
+- User-provided output confirms this attempt did not reach `A10_RESUME_STATE_RESTORE_PASS` or execute a training batch. No evidence of checkpoint/archive mutation was reported; do not mark the diagnostic as passed.
+- Next validation: pull feature branch, rerun `py_compile`, then rerun the same `DRONEGCS_MODE=resume_batch6_check` command. Full training remains blocked pending all three diagnostic pass markers and unchanged SHA256 guards.
+
+
+## 2026-12-29 — Batch-6 diagnostic: verify actual tensor batch size
+
+- User's first corrected `resume_batch6_check` run restored all 366 optimizer states, AMP GradScaler and EMA, completed one optimizer step, and confirmed both recovery hashes unchanged. However, the `fraction=0.0001` dataset subset contained only five images, so the log did not prove that the executed tensor batch had six images.
+- Updated the diagnostic on `feature/colab-training-auto-recovery`: increased the diagnostic fraction to `0.0003` (still a tiny no-save subset) and added a hard assertion against the actual `self.batch['img'].shape[0]` at `on_train_batch_end`. The expected size is six for `resume_batch6_check`; the result marker now reports both actual and expected batch sizes. The ordinary `resume_batch_check` continues to assert its configured batch size.
+- Launcher build marker: `2026-12-29-a10-v13-batch6-fullbatch-check`.
+- Launcher commit: `d1a9aefbdd44d8d74be7be20efb05500d2f776e0`.
+- Validation still required on A10: pull the feature branch, run `py_compile`, then rerun `DRONEGCS_MODE=resume_batch6_check`. A valid pass must show `actual_batch_size: 6` in `A10_RESUME_FIRST_BATCH_OK` and `A10_RESUME_BATCH_CHECK_PASS`, with both recovery hashes unchanged.
+- This remains a one-batch diagnostic only. It does not authorize changing the real recovery profile from batch 3 to batch 6 or starting full training. `main`, PR state, and sequence-30 recovery artifacts remain untouched by this source update.
+
+
+## 2026-12-29 — Correct batch-size instrumentation for Ultralytics 8.4.90
+
+- The v13 A10 run restored all 366 optimizer states, GradScaler and EMA, and the loader scanned 14 images with a three-batch epoch at configured batch 6. The new assertion failed because `self.batch` is not populated by Ultralytics 8.4.90 at `on_train_batch_end`; it reported 0. This was an instrumentation error, not evidence of a batch-size or optimizer-resume failure.
+- Replaced the invalid `self.batch` lookup with capture in `DeviceAwareTrainer.preprocess_batch(batch)`, recording the incoming `batch['img'].shape[0]`. The end-of-batch diagnostic now asserts that captured tensor size equals six and includes it in both pass markers.
+- Launcher build marker: `2026-12-29-a10-v14-preprocess-batch-capture`.
+- Launcher commit: `d34dc6f86b3ddc35609362938ef7b95a81d3cdae`.
+- A10 `py_compile` and rerun are pending. The failed v13 run did not reach its final hash-check marker, so unchanged recovery hashes were not verified by that run. It had `save=False`, and the assertion occurred after one in-memory training step; do not treat it as a checkpoint write. Reverify hashes on the next diagnostic pass.
+- No full recovery training started. Keep production recovery batch at 3 pending the corrected test. `main` and PR state unchanged.
+
+
+## 2026-12-29 — Ten-batch batch-6 recovery diagnostic
+
+- User-provided A10 v14 output passed: sequence-30 recovery restored all 366 optimizer states, GradScaler and EMA; the actual preprocessed first tensor batch was 6 images; the run completed its diagnostic stop; local checkpoint and durable recovery archive SHA256 guards both passed unchanged.
+- Added a separate `DRONEGCS_MODE=resume_batch6_multi_check` on `feature/colab-training-auto-recovery`. It resumes the same sequence-30 checkpoint and validates ten consecutive completed batches, asserting every preprocessed tensor batch has size 6 and rechecking optimizer state, GradScaler and EMA at the end.
+- The diagnostic subset is increased to `fraction=0.002` so the loader has enough samples for ten full batches. It uses `workers=0`, `save=False`, `save_period=0`, `val=False`, `plots=False`, isolated output directory `resume_diagnostics/sequence_30_batch6_multi_check`, and no production recovery callbacks or VDS uploads. It hashes the local checkpoint and `recovery_latest.zip` before/after, failing if either changes.
+- It emits `A10_RESUME_FIRST_BATCH_OK`, `A10_RESUME_MULTI_BATCH_OK` (ten batches and ten sizes of 6), and the final `A10_RESUME_BATCH_CHECK_PASS` with unchanged artifact guards.
+- Launcher build marker: `2026-12-29-a10-v15-batch6-ten-step-resume-check`. Launcher commit: `5a808f040d2208b45f1302f1c995a7317eb3c2b7`.
+- Pending: A10 `py_compile` and runtime execution. This is still a no-save diagnostic, not full training. Keep the actual recovery batch at 3 until the ten-batch result is reviewed; no changes to `main` or PR merge. Fold 7 physical-device validation remains unverified.
+
+- Read-only refinement: the diagnostic modes now skip the VDS probe upload as well as the initial recovery-artifact seeding, so the ten-batch check does not write to the VDS at all. Launcher follow-up commit: `e96269878e1c0a8074f2abb3f2caa1961689436b`.
+
+
+## 2026-12-29 — A10 ten-batch batch-6 recovery diagnostic PASS
+
+- User-provided A10 v15 runtime output confirms `py_compile` completed without errors and launcher marker `2026-12-29-a10-v15-batch6-ten-step-resume-check` ran.
+- Recovery sequence 30 restored all 366/366 optimizer states, GradScaler state, and EMA.
+- Ten consecutive optimizer steps completed. The instrumentation captured all ten incoming preprocessed image tensors and verified every batch had exactly 6 images: `batch_sizes=[6,6,6,6,6,6,6,6,6,6]`.
+- `A10_RESUME_MULTI_BATCH_OK` reported `completed_batches=10`, `expected_batches=10`, final optimizer state count 366, GradScaler state keys present, and final EMA present.
+- Final `A10_RESUME_BATCH_CHECK_PASS`: `checkpoint_unchanged=true`, `recovery_archive_unchanged=true`, `save_enabled=false`, `production_callbacks_disabled=true`.
+- This establishes a successful ten-step batch-6 recovery-state diagnostic on the A10, not a full epoch or full training run. The checkpoint epoch remains -1 with interrupted epoch 1 replayed from its beginning; this is not exact mid-epoch continuation.
+- Recommended next gate: a short no-save stability run at batch 6 over a substantially larger sample (e.g. 100 consecutive batches), then review loss/throughput/VRAM and recovery behavior before authorizing the full resumed training. Do not silently change the production recovery batch or start full training. No changes to `main`; PR remains untouched; Fold 7 physical validation remains unverified.
+
+
+
+## 2026-12-29 — 100-step batch-6 recovery stability diagnostic added
+
+- Added isolated `DRONEGCS_MODE=resume_batch6_100_check` to the A10 launcher on `feature/colab-training-auto-recovery`.
+- The mode resumes the sequence-30 recovery checkpoint through the real Ultralytics recovery path, verifies optimizer/GradScaler/EMA restoration, and executes exactly 100 consecutive optimizer steps with every incoming preprocessed image tensor asserted to contain six images.
+- Uses `fraction=0.02` (about 950 of the 47,492 balanced training images, sufficient for 100 full batches), `workers=0`, `save=False`, `save_period=0`, `val=False`, `plots=False`, and isolated output `resume_diagnostics/sequence_30_batch6_100_check`.
+- Diagnostic mode skips the VDS preflight probe, initial VDS artifact seeding, and all production recovery/quality callbacks. It hashes the local checkpoint and durable `recovery_latest.zip` before and after the run and fails if either changes. It does not change the production `BATCH=3` setting or start full training.
+- Expected runtime markers: `A10_RESUME_STATE_RESTORE_PASS`, `A10_RESUME_FIRST_BATCH_OK`, `A10_RESUME_MULTI_BATCH_OK` with `completed_batches=100` and 100 batch sizes of 6, then `A10_RESUME_BATCH_CHECK_PASS` with both artifact hashes unchanged.
+- Launcher build marker: `2026-12-29-a10-v16-batch6-100-step-resume-check`. Launcher commit: `0640f482aaadd21633fc98a503ace95918d966ed`.
+- Pending A10 `py_compile` and runtime execution. This is a stability diagnostic, not full training or a definitive production-throughput test; workers are intentionally set to zero to isolate recovery-state stability. Review loss/throughput/VRAM and the final integrity marker before deciding whether to authorize the real recovery batch change from 3 to 6.
+- `main` unchanged; no PR merged; Fold 7 physical-device validation remains unverified.
+
+
+
+## 2026-12-29 — 100-step diagnostic allowlist correction
+
+- User's first v16 A10 attempt passed `py_compile`, restored/verified prepared VisDrone + BDD stages and selected sequence-30 recovery checkpoint, but exited at the global `DRONEGCS_MODE` allowlist before model construction or optimizer restoration. The new mode had been added to diagnostic guards and trainer logic but omitted from this separate global allowlist.
+- Added `resume_batch6_100_check` to the global allowlist and its error text. Launcher commit: `e3d3dcc4dd7069c7c4ad00a3aaa9364ddb363faa`.
+- The failed attempt did not reach any training batch and did not report checkpoint/archive hash checks; it is not a diagnostic pass. It used the read-only path and skipped VDS preflight; no training was started.
+- Next: pull the feature branch, rerun `py_compile`, then rerun the same `resume_batch6_100_check` command. Require the complete 100-batch marker and unchanged local/archive SHA256 guards.
+- Production recovery batch remains 3. No changes to `main`, no PR merge, Fold 7 physical validation remains unverified.
+
+
+## 2026-12-29 — 500-step batch-6 / four-worker recovery diagnostic
+
+- Added isolated `DRONEGCS_MODE=resume_batch6_500_workers4_check` on `feature/colab-training-auto-recovery`.
+- The mode resumes the sequence-30 checkpoint through Ultralytics' real resume path and executes exactly 500 consecutive optimizer steps with batch size 6 and DataLoader workers=4. It uses a 7% subset of the balanced 47,492-image manifest (enough for more than 500 full batches), 1088px input, AMP, and the same prepared VisDrone + BDD100K data.
+- The diagnostic-only overrides are enforced after checkpoint argument restoration: batch=6, workers=4, fraction=0.07, epochs=1, `save=False`, `save_period=0`, `val=False`, `plots=False`, and isolated output under `resume_diagnostics/sequence_30_batch6_500_workers4_check`.
+- The mode skips VDS probe/initial backup writes and production recovery/quality callbacks. It hashes the local sequence-30 checkpoint and durable `recovery_latest.zip` before/after, and must finish with both unchanged. It asserts every preprocessed tensor batch has exactly six images and verifies optimizer state, GradScaler and EMA at the end.
+- Required A10 markers: `A10_RESUME_STATE_RESTORE_PASS`, `A10_RESUME_FIRST_BATCH_OK`, `A10_RESUME_MULTI_BATCH_OK` with `completed_batches=500`, then `A10_RESUME_BATCH_CHECK_PASS` with `checkpoint_unchanged=true`, `recovery_archive_unchanged=true`, and `save_enabled=false`.
+- Launcher build marker: `2026-12-29-a10-v17-batch6-500-workers4-check`. Launcher commits: `318787cbbcd78a9fe2afe1481125b1bac0b82809` (initial mode) and `4482f170acecd90877e81ae6b77c64cd87205484` (mode-guard and resume-override correction).
+- Pending A10 `py_compile` and runtime execution. This is the final planned batch-6/DataLoader gate before deciding the production recovery batch. Do not start full training or alter the production batch until the result is reviewed. Sequence 30 remains protected; `main` and PR state unchanged; Fold 7 physical validation remains unverified.
+
+
+## 2026-12-29 — A10 batch-6 / 500-step diagnostic worker correction
+- Corrected the isolated 500-step recovery diagnostic from `workers=4` to `workers=6`, matching the previously measured A10 microbenchmark: batch 6 / workers 6 reached 31.51 images/s, while batch 6 / workers 8 reached 26.13 images/s. Batch 6 / workers 4 was not benchmarked, so it was not justified as the preferred setting.
+- Renamed the mode to `resume_batch6_500_workers6_check`; both the trainer resume overrides and `model.train()` arguments now pin six workers. The diagnostic remains batch 6, 500 completed batches, fraction 0.07, no validation, no checkpoint saving, production callbacks disabled, and SHA256 protection for the sequence-30 checkpoint and recovery archive.
+- Scope: `feature/colab-training-auto-recovery` only. Runtime/py_compile pending on A10; no training or device validation claimed.
+
+
+## 2026-12-29 — Select measured A10 profile for full recovery training
+- Updated the production recovery-training profile to `batch=6`, `workers=6` (five epochs, 1088 input, AMP), matching the best measured A10 microbenchmark configuration at 31.51 images/s. The prior `batch=3`, `workers=4` defaults were conservative placeholders and did not reflect the measured optimum.
+- Added an explicit `resume`-mode pin in `DeviceAwareTrainer.check_resume()` so Ultralytics cannot silently restore the old checkpoint's batch/worker settings over the A10 values passed to `model.train()`.
+- The 500-step read-only diagnostic is separately configured as `resume_batch6_500_workers6_check`; full recovery training is still not started. A10 py_compile/runtime validation of the revised v18 launcher is pending. Recovery sequence 30 and its durable archive remain protected; no main-branch or PR changes.
+
+
+## 2026-12-29 — A10 batch-6 / workers-6 500-step resume diagnostic PASS
+- User-run v18 launcher passed `python3 -m py_compile` and the real A10 `resume_batch6_500_workers6_check` diagnostic.
+- Runtime confirmed Tesla A10, batch=6, DataLoader workers=6, imgsz=1088, AMP enabled; restored sequence-30 recovery state with 366/366 optimizer entries, GradScaler state, and EMA.
+- Completed exactly 500 training-batch callbacks; all 500 observed tensor batch sizes were 6. Final optimizer state count remained 366; scaler and EMA remained present.
+- Final `A10_RESUME_BATCH_CHECK_PASS`: local checkpoint unchanged, durable recovery archive unchanged, saving disabled, production callbacks disabled. Diagnostic elapsed approximately 84 seconds for the 500-step segment; this is not full-epoch/full-training evidence.
+- A10 syntax/runtime diagnostic PASS. Full five-epoch recovery training has not yet started; no model-quality or Fold 7 device result claimed.
+
+
+## 2026-12-29 — Simplify Test Lab and add same-video cadence comparison
+
+- Replaced the old stepwise adaptive cadence transition with a linear 2-second ramp from search cadence (T20/D10) to stable cadence (T15/D5). The interpolation is calculated independently for tracker and detector intervals from the continuous-track start time; camera capture and presentation remain independent.
+- Removed the old diagnostic fixed-cadence override API. The only fixed cadence left is the isolated A/B reference configuration: T15/D10, matching the strongest prior cadence-matrix candidate. That reference disables track-loss reacquisition bursts so it remains a genuine fixed-rate comparator; the adaptive pass retains normal reacquisition behavior.
+- Added a Test Lab video A/B flow. The selected URI is decoded twice from the beginning through the same MediaCodec → YUV_420_888 → Vulkan → HTP pipeline: first fixed T15/D10, then adaptive. The archive logs per-pass decoded/published frames, detector runs, track observations, inference/frame-age p50/p95, and pipeline processed/replaced/failed/dropped counts.
+- Removed the completed one-shot Test Lab checks and their runner/checkpoint UI: device identity check, read-only hardware qualification inventory, and GPU steady-state sampler. Removed their catalog and dedicated test-only implementations. Existing persistent session logs, telemetry JSONL, prior last_report content, and archive export paths remain; historical test evidence is not erased.
+- Source changes are on `feature/colab-training-auto-recovery` only. No `main` changes and no PR merge.
+- Validation status: source edits committed; Gradle compilation, unit-test execution, CI build, A/B runtime execution, and Fold 7 physical-device verification are pending. Do not mark the cadence comparison as measured until both passes complete on the same selected video and the exported per-pass summaries are reviewed.
+
+
+## 2026-12-29 — Track lifecycle classification and FOV-aware reacquisition
+
+- Added source-frame lifecycle classification using tracked normalized boxes, source width/height, monotonic timestamps, and GMC camera-motion magnitude.
+- New confirmed tracker IDs emit `new_track_acquired`; a new ID at an image boundary is additionally marked `object_entered_fov`. Nearby same-class ID hand-offs are classified as `track_id_reassigned` and mapped into cadence continuity rather than treated as a new/lost object.
+- A boundary exit requires outward box movement at one of the four source-frame edges. If a track disappears after an outward boundary trajectory, it is classified as `exited_fov`. One missing result is retained as grace; an interior disappearance is reported as `temporarily_lost`, with a later `track_reacquired` event if it returns.
+- Strong GMC camera motion suppresses edge-exit classification for that update. Source-buffer coordinates are used consistently; preview rotation does not alter FOV classification.
+- Cadence now drops confirmed exited IDs from continuity checks and enters periodic search mode after all tracked objects leave the FOV. It does not force the detector on every subsequent empty frame; the normal search scan continues so new entrants can be acquired. Interior track loss still permits one forced reacquisition before returning to periodic search.
+- Added regression tests for all four edges, interior occlusion/loss, nearby ID reassignment, camera-motion suppression, boundary acquisition, smooth T/D ramp, and no repeated forced detector run after FOV exit.
+- The focused A/B test remains fixed T15/D10 versus adaptive on the same selected video replayed from the beginning. Per-pass output includes measured tracker/detector Hz, p50/p95 inference and frame-age latency, track observations, and pipeline counters; the combined result is appended to the prior Test Lab report rather than replacing it.
+- Validation status remains source-only: Gradle compilation, unit-test execution, CI build, same-video A/B runtime, and physical Fold 7 verification have not yet been run. `main` remains unchanged; no PR was merged.
+
+
+- Follow-up refinement: lifecycle classification now emits an explicit old-ID → new-ID mapping for nearby same-class tracker hand-offs; the cadence controller consumes it so an ID switch does not trigger a false reacquisition. If frame dimensions are unavailable, active track IDs pass through unchanged rather than being dropped.
+- Final source scan of the changed Kotlin files found no remaining references to the deleted test runner/catalog, old fixed-cadence override, or removed diagnostic classes. The deleted test implementation files are absent from the branch tree.
+- The latest branch head has no associated GitHub Actions push run. A local checkout could not be established in this session; compile and unit-test status therefore remains pending, not passed.
+
+
+## 2026-12-29 — Extend same-video comparison with adaptive GMC 32/128 early-exit
+
+- Expanded the replay test from two to four passes, always replaying the same selected video from the beginning through the same MediaCodec → Vulkan → HTP pipeline:
+  1. Fixed T15/D10 reference with GMC LK 128 and full iterations.
+  2. Adaptive T20→15 / D10→5 with GMC LK 128 and full iterations.
+  3. Adaptive cadence with GMC LK 32 and convergence early-exit enabled.
+  4. Adaptive cadence with GMC LK 128 and convergence early-exit enabled.
+- The requested GMC comparison is isolated: passes 3 and 4 differ only in LK workgroup variant (32 vs 128); both use early-exit and the same adaptive T/D controller.
+- GMC workgroup and early-exit settings are applied between closed pipeline passes on the camera executor, after the presentation Surface has initialized the Vulkan runtime and before the next AI pipeline is created. The test records whether both native settings were accepted and the native GMC status; a rejected setting aborts the comparison rather than silently testing the wrong variant.
+- Added per-pass counters for YOLO candidates, unique track IDs, tracks with 3+ observations, median observations per ID, median/p95 track lifetime, FOV exits, interior losses, reacquisitions, inference latency, frame age, and pipeline processed/replaced/failed/dropped counts.
+- Results are appended to the existing Test Lab report and exported session logs; the old report is preserved.
+- Validation is still pending: no Gradle compilation, unit-test execution, CI build, actual four-pass video replay, or physical Fold 7 test has been completed for this change.
+- All changes remain on `feature/colab-training-auto-recovery`; `main` is unchanged and no PR was merged.
+
+## 2026-12-29 — One-shot Android CI build
+
+- Triggered exactly one Android CI run for `feature/colab-training-auto-recovery` using a temporary push trigger scoped only to this WORK_LOG update; the workflow trigger is restored to `workflow_dispatch` immediately afterward.
+- Build validation covers the current four-pass adaptive cadence + GMC 32/128 early-exit comparison source. Results must be read from the Actions run; source changes are not considered compile-verified until it completes.
+
+
+## 2026-12-29 — Replace inaccessible VisDrone W8A8 package source
+
+### Package verification
+
+- Received `visdrone_yolo26s_1024_w8a8_package.zip` as a conversation attachment and inspected the exact uploaded bytes.
+- ZIP integrity test passed; archive contains exactly `manifest.json` and `model.tflite` (no extra entries).
+- Archive SHA-256: `8554f9398b04099b9e0c05d4ccce604002968865c56b182bf9d138b1ddb42709`.
+- Model size: 10,277,408 bytes; actual model SHA-256 `f3912dd2c5e4b4bae23d449a7e48c0e4ecec2dfe73ed387e362d3e7fb28bba9d` matches both the manifest and the existing CI pin. TFLite FlatBuffer header is valid (`TFL3`).
+- Manifest profile/precision: `visdrone-yolo26s-1024-w8a8` / `w8a8`; checkpoint SHA-256 `1695b3de737b5884fb8d1616147124ad7514e19c0fd21968c5eee48bc6b1b679`; Ultralytics `8.4.90`.
+- Contract verified from manifest: FP32 NCHW RGB input `[1,3,1024,1024]`; detections `[1,14,21504]` with normalized XYXY + 10 scores, no NMS; P3 `[1,128,128,128]`; internal static W8A8 recipe `static_wi8_ai8`; calibration/held-out frame counts `400/400`; calibration profile `visdrone-vid-train-val-v1`.
+
+### CI source update
+
+- Updated only the pinned `DRIVE_FILE_ID` in `.github/workflows/android.yml` to the user-provided direct file ID `1blq7hMtBhGHhsVLsnLWAoiD_03j9_3ch`.
+- Preserved the expected model SHA-256 and all package/manifest/calibration gates unchanged. No checksum bypass or model substitution.
+- The new Drive link's public-download permission cannot be tested from this environment; GitHub Actions will be the definitive check that `gdown` can retrieve it.
+- Implemented: package bytes verified locally; workflow source updated on `feature/colab-training-auto-recovery`.
+- Tests/CI: not yet run. APK compilation and artifacts: not yet verified. Fold 7: not tested.
+- `main` was not modified.
+
+
+## 2026-12-29 — One-shot Android CI retry after package source repair
+
+- Retrying Android CI once after locally verifying the uploaded W8A8 ZIP and updating the pinned Drive file ID.
+- Temporary push trigger is restricted to this exact branch and `WORK_LOG.md`; it will be removed immediately after the triggering commit.
+- This run validates the current feature-branch source plus the new Drive download. No APK/build success is assumed until Actions reports completion.
+
+
+## 2026-12-29 — Resume hybrid training with adaptive plateau stopping
+
+- Updated the A10 launcher to resume the existing recovery checkpoint with the optimizer/AMP/EMA state and an 80-epoch training horizon; existing recovery manifests from the prior 5-epoch run remain accepted.
+- Replaced the old two-consecutive-passes stop condition with adaptive plateau stopping on the mean VisDrone + BDD mAP50-95 from the balanced per-epoch validation subset. The score is smoothed over the latest 3 epochs; stopping is allowed only after epoch 20 and 12 consecutive epochs without an improvement of at least 0.0015.
+- The previous quality thresholds remain reported as diagnostics but no longer terminate training. Ultralytics' independent patience stop is disabled so only the adaptive controller decides early stopping.
+- Best raw-score checkpoint selection, periodic recovery archives, optimizer-state validation, VDS backup, and full validation/reporting are retained.
+- Implemented in source: launcher build `2026-12-29-a10-v19-adaptive-80`, commit `d45c29288cddfcec72051b8e913c24835d724650`.
+- Execution status: not started from this session. No live A10 shell/remote execution tool is available here, so no claim is made that training has resumed. The user must run the launcher on the existing A10 VM.
+- Validation status: source edit committed; Python syntax check, A10 resume preflight, actual training, adaptive-stop behavior, and post-resume metrics remain pending. `main` unchanged.
+
+
+## 2026-12-29 — Add detached A10 restart procedure
+
+- Added `resume_a10_adaptive.sh` to stop only processes whose command line matches the exact hybrid A10 launcher, first with SIGTERM and then SIGKILL after a 30-second grace period.
+- The script switches to `feature/colab-training-auto-recovery`, refuses to pull over a dirty working tree, fast-forwards from origin, verifies the activation script and launcher, then starts the adaptive resume in a detached `nohup setsid` session.
+- stdout/stderr are persisted under `/home/ubuntu/dronegcs-work/logs/`; PID is written under `/home/ubuntu/dronegcs-work/run/`.
+- Script commit: `579f367f874b57d416ad91e586d14ab3e9f053a4`.
+- Execution remains pending: no SSH/remote shell access is available in this ChatGPT session. The old process has not been killed and the new process has not been started or verified.
+- `main` unchanged. The script's stop/start behavior has not yet been exercised on the A10 VM.
+
+
+## 2026-12-29 — A10 detached restart path correction
+
+- User ran `resume_a10_adaptive.sh`; the detached child exited because `activate.sh` changed the working directory to `/home/ubuntu/dronegcs-work`, while the launcher was invoked using a repository-relative path.
+- Corrected the child command to return to `/home/ubuntu/DroneGCS` after environment activation and invoke the launcher via its absolute repository path.
+- Commit: `ef61f77c2b1e09bd76dce7b61b034910048ee105`.
+- Runtime status: the attempted child process exited during startup; this correction is committed but has not yet been executed on the A10 VM. Training is not confirmed running. The output did not report finding an old launcher PID, so termination of an earlier process is not confirmed.
+
+
+## 2026-12-29 — Diagnose A10 optimizer resume group mismatch
+
+- User confirmed the detached resume process exited; the log's primary failure remains PyTorch ValueError: loaded state dict has a different number of parameter groups.
+- Inspected last_sequence_136.pt: epoch 2 (zero-based), 3 saved optimizer groups, 366 optimizer state entries, AMP scaler present, EMA present. Saved group sizes are 126/114/126; the prior startup log printed a current MuSGD grouping of 114/126/126, so group count alone does not yet explain the failure.
+- Added a safe resume_optimizer_probe mode to the A10 launcher. It reports saved/current group counts, parameter counts and numel, learning rates, weight decay, optimizer type, state counts, and AMP/EMA presence, then exits before any training batch or checkpoint write.
+- Added probe_a10_optimizer_resume.sh; it refuses to interfere if the launcher is already running, fast-forwards the feature branch, activates the A10 environment, and runs only the diagnostic mode.
+- Source commit: ff92f5ceb9553019643ea674941453ab6df9d890; probe script commit: 36c38629a978c8d7562fc4b89586110457eab40e.
+- Execution status: diagnostic has not yet been run on A10. Training remains stopped; no checkpoint was modified. Do not start the full adaptive resume until the probe identifies the exact group mismatch and the state-preserving restore path is validated.
+- main unchanged.
+
+
+## 2026-12-29 — A10 optimizer mismatch diagnosed and corrected in source
+- Read-only A10 probe confirmed the selected recovery checkpoint is epoch 2 with 366 optimizer states, AMP scaler and EMA present. Saved optimizer state has 3 AdamW-style groups (126/114/126); current `optimizer=auto` constructed MuSGD with 8 groups (including empty/split Muon groups), causing PyTorch's parameter-group mismatch.
+- Pinned `self.args.optimizer='AdamW'` after `super().check_resume()` and before trainer optimizer construction, matching the checkpoint's saved optimizer family and 3-group layout. No optimizer state was discarded; no checkpoint was modified; no training was started.
+- Commit: `4b7e3a8f161472bea0ca28dcc800ca67297db5b1`.
+- Status: source change committed; A10 pull, read-only optimizer probe confirmation (3 current groups), actual optimizer/scaler/EMA restore, and resumed training remain unverified. `main` unchanged.
+
+
+## 2026-12-29 — A10 optimizer group layout confirmed; restore probe added
+- A10 read-only probe after AdamW pin confirmed saved/current group counts 3/3 and parameter counts 126/114/126. Current pre-load LR/weight-decay differ from checkpoint values, as expected before `load_state_dict`; this still requires checking the post-load values.
+- Added `resume_optimizer_restore_probe` mode: calls the real checkpoint-state loader, then asserts all 366 optimizer states, AMP scaler state and EMA are restored, prints post-restore group hyperparameters, and exits before any training batch. No checkpoint writes are enabled.
+- `probe_a10_optimizer_resume.sh` accepts the restore-probe mode as its first argument.
+- Commits: `09ad77b` (restore probe), `d334ac0` (script mode).
+- Status: source committed; A10 execution and state restore remain unverified. `main` unchanged.
+
+
+## 2026-12-29 — Добавлена защищённая read-only панель A10 training
+- Добавлен scripts/training_dashboard.py: лёгкий HTTP-сервер на Python standard library, Basic Auth, обновление интерфейса каждые 5 секунд. Показывает состояние adaptive-resume PID, epoch marker из training log, последние строки лога, results.csv (если найден), GPU utilization/temperature/VRAM через nvidia-smi, host load/RAM/disk и имя последнего локального checkpoint.
+- Добавлен install_training_dashboard.sh: команды install/start/stop/status, detached запуск, случайный пароль, каталог конфигурации с правами 0700 и файл пароля 0600.
+- Безопасность: сервер принудительно bind только на 127.0.0.1; удалённый доступ рассчитан через SSH tunnel. Нет endpoint-ов управления обучением, запуска shell-команд или изменения checkpoint.
+- Добавлена инструкция TRAINING_DASHBOARD.md.
+- Коммиты файлов: 4fc28c3 (dashboard), 5e8a9d5 (installer), ca1a7a2 (docs), последующая правка shell defaults — 17ab655.
+- Проверки: файлы записаны в feature branch; installer и сервер ещё не запускались на A10. Python syntax/runtime, browser login, live metrics и сохранение процесса после SSH logout пока не проверены. CI не запускался. main не изменялся.
+
+- Installer safety follow-up: PID is now checked against the dashboard command line before reporting, reusing, or stopping it; unrelated processes cannot be killed via a stale PID file. Commit: 578ab30.
+
+ 
+## 2026-12-29 — Исправлен жизненный цикл видео в Test Lab (после сборки #1753)
+- В `CameraAiTestActivity` добавлен жёсткий предел просмотра 60 000 мс на одну сессию для file/CameraX/UVC. По истечении времени Activity закрывается, что запускает штатную очистку источника, подписок, pipeline и Surface.
+- После EOF обычного видеофайла декодер закрывается через `use`, затем выполняется явное повторное подключение текущего Vulkan presentation Surface и создаётся новый `VirtualVideoSource` с начала файла. Это повторяется только в пределах 60-секундной сессии.
+- После каждого прохода GMC/cadence перед следующим проходом заново подключается Vulkan Surface; после четвёртого прохода AI pipeline закрыт, Surface восстановлен и запускается preview-only replay до истечения общей минуты.
+- Добавлена чистая политика `VideoViewingSessionPolicy` и unit tests на границу 60 секунд, превышение лимита и некорректные monotonic timestamps.
+- Коммиты: Activity lifecycle/replay `8e74dd1`, policy `f12b552`, tests `e75c6a7`, Surface reattach per pass `be44df8`, Kotlin interpolation fix `1c1af73`.
+- Статус проверки: изменения закоммичены в `feature/colab-training-auto-recovery`; CI/Gradle и физический повторный тест на Galaxy Z Fold 7 ещё не выполнены. Сборка #1753 остаётся успешной для прежнего исходника, но не содержит этого исправления. `main` не менялся.
+
+- Одноразовый CI для проверки этого исправления запускается отдельным push-trigger по изменению WORK_LOG; после запуска trigger будет возвращён к manual-only. Это не меняет `main`.
+
+- Последующее усиление лимита: дедлайн 60 секунд сохраняется при пересоздании Activity, а при его наступлении CameraX unbind и UVC capture stop вызываются до закрытия экрана. Commit: 938ce80.
+
+- Одноразовый CI #1755 проверяет итоговое состояние после сохранения deadline и остановки CameraX/UVC; trigger будет сразу восстановлен в manual-only.
+
+- CI: run #1754 (`ef9aeca`) запущен на промежуточном состоянии до persistence-hardening; run #1755 (`a11ec88`) создан для итогового состояния после commit `938ce80`. Временный push-trigger восстановлен к `workflow_dispatch` commit `9ef0fa6`. На момент записи #1755 ожидает очередь, #1754 выполняется. `main` не изменялся.
+
+
+## 2026-12-29 — Исправлен таймер четырёхпроходного просмотра
+- Уточнение требования: ограничение 60 секунд относится к каждому из четырёх cadence/GMC тестов отдельно, а не ко всей четырёхпроходной сессии.
+- При запуске каждого прохода prepareCadenceComparisonPass отменяется предыдущий watchdog и создаётся новый дедлайн на 60 секунд: cadence_pass_1_of_4 … cadence_pass_4_of_4.
+- После завершения четвёртого прохода запускается ещё один независимый 60-секундный дедлайн для post_comparison_preview.
+- Текущий стартовый timestamp и имя фазы сохраняются при пересоздании Activity; таймер текущего теста не обнуляется поворотом/пересозданием.
+- Обычный одиночный просмотр CameraX/UVC/файла по-прежнему ограничен одной минутой.
+- Unit test дополнен проверкой пяти независимых окон (четыре теста + preview) с проверкой границы 59 999/60 000 мс.
+- Коммиты: Activity 6e6b2e1; policy docs 71a9ab6; unit test a8001cf.
+- Статус: изменения исходников закоммичены в feature/colab-training-auto-recovery; Gradle/CI и физическая проверка на Galaxy Z Fold 7 ещё не выполнены. Ранее поставленный CI #1755 собран на предыдущем SHA и не проверяет это исправление. main не менялся.
+
+- CI verification for the per-phase timer fix: a one-shot push trigger is temporarily enabled only for this feature branch and WORK_LOG.md; it will be restored to manual-only immediately after the run is created.
+- CI #1756 (`52577471474`) создан на commit `c911230` с исправленным per-phase timer; на момент проверки ожидает запуска из-за очереди после #1754. Временный push-trigger возвращён к `workflow_dispatch` commit `3277a2b`. `main` unchanged.
+
+
+## 2026-12-29 — Исправлен переход между четырьмя GMC-проходами по таймауту
+- Причина возврата на главный экран: 60-секундный watchdog каждого cadence-прохода всё ещё вызывал stopVideoViewingSession(), который закрывал Activity целиком. Это не соответствовало требованию.
+- Теперь при таймауте cadence-прохода выставляется отдельный filePlaybackStopRequested; декодирующий цикл корректно закрывает текущий кадр/источник и передаёт частичные метрики в finishCadenceComparisonPass(). Следующий проход стартует автоматически, без finish Activity.
+- 60-секундный бюджет cadence-прохода начинается с фактического старта воспроизведения, а не с подготовки GMC/HTP; таймер отменяется при обычном EOF. Каждый следующий проход получает собственный дедлайн. Восстановленный истёкший дедлайн также завершает только текущий проход.
+- После четвёртого прохода остаётся отдельный 60-секундный preview; его таймаут завершает Activity штатно.
+- Изменения: commits `99b1652`, `8876290`, `ba5c8cb`. Проверка исходника выполнена чтением изменённых участков; CI ещё не запущен на этих SHA, физическая проверка Fold 7 не выполнена.
+- Для проверки исправления запущен временный push-trigger только на feature/colab-training-auto-recovery и изменение WORK_LOG.md; после создания run workflow возвращается к workflow_dispatch.
+- CI #1757 (`52586003221`) создан на коде с исправленным переходом по таймауту; сейчас queued. Workflow возвращён к manual-only commit `b36ddd3`. Предыдущий CI #1756 успешно собрал APK, но не содержал исправления перехода на следующий тест. `main` не изменён.
+
+
+## 2026-12-29 — Перезапуск Activity между четырьмя GMC-проходами
+- Исправлен жизненный цикл сравнения: после закрытия AI pipeline текущий проход сохраняет сводку и передаёт следующему Activity исходный URI, номер прохода и накопленные результаты. Следующая Activity запускается только из onDestroy предыдущей, после остановки декодирующего executor и отсоединения Vulkan presentation Surface.
+- Каждый из четырёх проходов получает отдельную Activity и отдельный лимит 60 секунд; после 4/4 запускается отдельная preview-only Activity на 60 секунд без повторной инициализации AI pipeline.
+- Все четыре варианта используют адаптивное управление cadence; фиксированный T15/D10 вариант удалён. Сравниваются только GMC workgroup и early-exit.
+- Изменения находятся в feature/colab-training-auto-recovery. Android CI ещё не запущен для этого состояния; Gradle compilation, последовательность Activity и фактическое освобождение Surface пока не подтверждены на CI/устройстве. main не изменялся.
+
+
+- Android CI #1758 (52588077799) запущен временным push-trigger на commit c48bebf, который содержит реализацию Activity restart. Workflow сразу возвращён к workflow_dispatch only; временная отметка удалена. На момент записи build выполняется; CI result и физическая проверка Fold 7 ещё не подтверждены.
+
+
+## 2026-12-29 — Training panel: HTTPS и управление Start/Stop
+- Расширен `scripts/training_dashboard.py`: панель слушает HTTPS, требует Basic Auth, показывает GPU/system/log status, добавлены POST endpoints Start/Stop.
+- Start запускает только фиксированный A10 launcher с `DRONEGCS_MODE=resume` и отказывается запускать второй экземпляр; установка панели сама обучение не стартует.
+- Stop отправляет SIGINT группе процесса и ждёт до 30 секунд; SIGKILL не применяется. Checkpoint при остановке зависит от фактического поведения trainer и требует проверки на A10.
+- `install_training_dashboard.sh` создаёт самоподписанный TLS-сертификат с SAN публичного IP, случайный пароль, сохраняет секреты локально с ограниченными правами. Порт 8765; firewall автоматически не меняется.
+- Нет Pause; нет произвольного shell endpoint. Документация обновлена.
+- Проверки: изменения записаны в feature branch. Установка, Python runtime, TLS/browser, firewall reachability, Start/Stop, сохранение checkpoint и optimizer resume на A10 ещё не проверены. Установка не должна запускать обучение. `main` не изменялся.
+
+
+## 2026-12-29 — Добавлена публичная HTTPS-панель A10 training
+- Добавлены `scripts/training_panel_server.py` и `scripts/install_training_panel.sh`: HTTPS/TLS 1.2+, Basic Auth, self-signed сертификат с IP SAN, случайный пароль, мониторинг процесса/GPU/RAM/лога и кнопки Start/Stop.
+- Start запускает фиксированный launcher в режиме `DRONEGCS_MODE=resume`, не создаёт второй процесс, если launcher уже работает. Stop отправляет SIGINT и ждёт до 180 секунд; принудительное убийство не выполняется. Проверка сохранения checkpoint после SIGINT обязательна.
+- Установка не запускает обучение и не меняет SSH/UFW. Панель слушает TCP 8443; порт нужно разрешить в firewall/security group провайдера.
+- Коммиты server `34d9f988`, installer `e6b2d33b` в feature/colab-training-auto-recovery. A10 runtime/TLS/auth/Start/Stop и checkpoint-on-SIGINT пока не проверены. `main` не изменялся.
+
+
+- Дополнительная защита Start: перед запуском сканируется `/proc` на любой уже работающий экземпляр фиксированного A10 launcher, включая процесс, запущенный старым `resume_a10_adaptive.sh`; второй процесс не создаётся. Commit `2e8dd2c3`.
+## 2026-12-29 — Исправлена матрица cadence: Adaptive против фиксированных частот
+
+- Предыдущая четырёхпроходная серия была некорректной для цели cadence: все четыре прохода использовали `AdaptiveCvCadenceController()`, а менялись только GMC WG/early-exit. Эта серия не проверяла преимущество адаптивной частоты.
+- Заменена на три прохода одного и того же видео/full UI с отдельным Activity на каждый проход:
+  1. `ADAPTIVE` — существующий adaptive controller без изменения его search/stable профиля.
+  2. `FIXED_T15_D10` — tracker 15 Hz, detector 10 Hz.
+  3. `FIXED_T20_D10` — tracker 20 Hz, detector 10 Hz.
+- Present оставлен неизменным и не включён в сравнение повторно.
+- GMC зафиксирован одинаково для всех проходов: `lk_workgroup=128`, `early_exit=false`.
+- Для fixed-reference режимов добавлен фазовый аккумулятор по временным меткам исходных кадров. Он сохраняет дробное соотношение частот (например, 20 Hz на источнике 30 fps чередует интервалы в 1 и 2 кадра), вместо ошибочного округления 50 ms до каждого второго кадра и фактических 15 Hz.
+- Fixed reference отключает внеплановый detector reacquisition после потери треков, чтобы контрольный режим действительно измерял заданную частоту; первоначальный запуск detector остаётся принудительным для первичного поиска.
+- В отчёт добавлены target и measured tracker/detector Hz, p50 фактических интервалов, IDs3+, потери/повторные захваты, inference/frame age и pipeline counters.
+- Добавлены unit tests для fixed 15/10 и 20/10 на синтетическом 30 fps timestamp stream. Ожидаемые counts: около 150/100 и 200/100 обновлений за 10 секунд.
+- Коммиты: controller fixed-rate scheduler `d49dc91`, Activity matrix `fb740b0`, cadence tests `a3842c8`, fractional phase correction `5afda32`, test class correction `9c11374` + `04260f7`, timestamp-reset reacquisition `9d5463e`.
+- Статус: изменения закоммичены в `feature/colab-training-auto-recovery`. Unit tests, Gradle compilation, Android CI и физический прогон на Galaxy Z Fold 7 ещё не выполнены. Результат эффективности Adaptive пока не известен — его даст только новый прогон. `main` не изменялся.
+
+- Последующая проверка fixed scheduler выявила и исправила две граничные ошибки до CI: фазовый остаток теперь сохраняется по modulo (20 Hz на 30 fps даёт 200 tracker / 100 detector обновлений за 10 секунд), а PTS=0 корректно считается допустимой временной меткой. P50 интервалов в Activity также измеряется с sentinel, поддерживающим нулевой PTS.
+- Дополнительные коммиты после первоначальной записи: `b342fd7`, `02fc2c6`, `29f78ef`, `c0ed48a`.
+- Локальный изолированный Kotlin harness для алгоритма fixed-rate scheduler скомпилирован `kotlinc` и показал 20/10 → 200/100 и 15/10 → 150/100 на 30 fps / 10 s. Это не Gradle unit-test run и не Android build; исходные project tests и CI остаются непроверенными.
+
+
+## 2026-12-29 — Добавлен четвёртый GMC A/B проход WG32 + early-exit
+- Сохранены три cadence-прохода на одинаковом базовом GMC: Adaptive WG128/early_exit=0, Fixed T15/D10 WG128/early_exit=0 и Fixed T20/D10 WG128/early_exit=0.
+- Добавлен четвёртый проход `ADAPTIVE_WG32_E1`: тот же адаптивный cadence controller, но GMC `lk_workgroup=32` и `early_exit=true`. Это изолирует влияние нового GMC профиля относительно первого Adaptive WG128/E0 прохода.
+- Каждый проход по-прежнему использует отдельный Activity с перезапуском между проходами; источник воспроизводится с начала. Present остаётся неизменным. После четвёртого прохода запускается отдельный preview.
+- В логах каждого прохода фиксируются фактически заданные GMC параметры и cadence targets; итоговый отчёт теперь четырёхпроходный.
+- Статус: исходник обновлён в `feature/colab-training-auto-recovery`, commit `e0eefe5a763426cba2c7de2ac2754d276c09ab89`. Gradle/unit tests, Android CI и физический прогон на Fold 7 ещё не выполнялись. `main` не изменялся.
+
+
+## 2026-12-29 — Добавлен пятый AI-only проход для оценки влияния Present
+
+- К четырём существующим проходам добавлен пятый: `ADAPTIVE_WG128_E0_PRESENT_OFF`.
+- Пятый проход повторяет настройки первого прохода: adaptive cadence, GMC workgroup 128, `early_exit=false`; меняется только Present.
+- Present отключается на уровне потребителя кадров: display subscription не создаётся, Vulkan presentation Surface/swapchain не подключается и `vkQueuePresentKHR` не вызывается. Декодирование исходного видео, Vulkan compute/preprocessing, YOLO/HTP, GMC и Rust tracker остаются активными.
+- В конфигурационном логе и итоговой сводке фиксируются `present_enabled=false`, факт отсутствия display subscription и нулевые display counters; это позволяет сопоставить пятый проход с первым и оценить влияние именно display/Present нагрузки.
+- Финальный preview после пятого прохода не запускается: после сохранения результатов Activity закрывается и освобождает ресурсы.
+- Изменён файл `testlab/src/main/java/ru/dronegcs/CameraAiTestActivity.kt`, commit `0efe5c917f2095002901e6bccdc0351ca1dbb84f`.
+- Статус: исходник обновлён в `feature/colab-training-auto-recovery`. Gradle/unit tests, Android CI и физический прогон на Galaxy Z Fold 7 ещё не выполнены. Не считать AI/HTP/GMC/tracker runtime pass подтверждённым до получения пятого тестового архива. `main` не изменялся.
+
+- Follow-up commit `9533ab4736e165e4a61c1341df6c327dba03ae8f`: после пятого прохода отчёт сохраняется и Activity завершается; preview replay удалён из автоматической последовательности.
+
+
+## 2026-12-30 — Восстановлены скрипты HTTPS-панели A10 в рабочей ветке
+
+- Серверный checkout на A10 был синхронизирован с origin (2127086), но в Git tree ветки отсутствовали scripts/training_panel_server.py и scripts/install_training_panel.sh; sparse-checkout выключен. Это подтвердили git ls-tree на сервере.
+- В feature/colab-training-auto-recovery повторно добавлены HTTPS-панель и installer. Серверный скрипт дополнительно исправляет поиск процессов в /proc (обработка NUL-разделителей командной строки).
+- Безопасность запуска: по умолчанию кнопка Start и API запуска обучения заблокированы; разрешение требует явного DRONEGCS_PANEL_ALLOW_START=1. Installer не задаёт этот флаг. Stop доступен только для остановки существующего процесса.
+- Панель по-прежнему показывает GPU/температуру/VRAM/RAM и журнал; блок training metrics пока placeholder, не реальная визуализация results.csv.
+- На A10 подтверждены checkout feature/colab-training-auto-recovery, HEAD=origin HEAD 2127086, CUDA PyTorch 2.14.1+cu126, torch.cuda.is_available()=True, GPU NVIDIA A10. Panel process и listener :8443 отсутствуют.
+- Файлы пока только добавлены в GitHub; установка и HTTP/TLS/API-проверка на сервере не выполнены. Обучение не запускалось. yolo26n.pt и __pycache__ на сервере не трогали. main не изменялся.
+
+
+## 2026-12-30 — Подключены live training metrics к A10 HTTPS-панели
+
+- Панель теперь читает последнюю строку Ultralytics `results.csv` из основного A10 run: `/home/ubuntu/dronegcs-work/yolo26n_hybrid_1088/runs/yolo26n_hybrid_1088/results.csv`; если локальный файл ещё отсутствует, проверяется durable-копия в `drive/DroneGCS/YOLO26n_Hybrid_W8A8_1088/training_metrics/results.csv`.
+- Из CSV извлекаются epoch, loss-поля, precision, recall и mAP-поля; показываются источник и время изменения файла. Обновление идёт вместе с существующим polling раз в 5 секунд. Пустой/отсутствующий CSV отображается явно, без выдуманных нулевых метрик.
+- Изменён `scripts/training_panel_server.py`, commits `9f85136`, `bb4dc90`, `bf4ec8e`. Start guard сохранён: без `DRONEGCS_PANEL_ALLOW_START=1` запуск обучения заблокирован; installer этот флаг не выставляет.
+- Проверка содержимого GitHub-файла выполнена; Python compile, HTTP/API smoke test после обновления и отображение на внешнем телефоне ещё не выполнены. Обучение не запускалось. `main` не изменялся.
+
+
+## 2026-12-30 — Разделены training и validation metrics в A10-панели
+
+- В dashboard metrics block добавлены отдельные секции TRAINING METRICS и VALIDATION METRICS.
+- Из results.csv в training секцию попадают только train/* loss-поля; epoch остаётся отдельным статусным значением.
+- Validation секция явно показывает N/A с причиной: launcher использует val=False для epoch-by-epoch training. Нулевые validation-поля Ultralytics CSV больше не выдаются за измеренное качество.
+- Если CSV отсутствует, API возвращает пустые training values и отдельный N/A для validation.
+- Изменён scripts/training_panel_server.py, commit 1a428dd1f3392704e42d5d5f0ad66201a0c398f2.
+- Исходник обновлён в feature/colab-training-auto-recovery; Python compile и HTTP/API smoke test после обновления ещё не выполнены. A10 training не запускалось; Start guard остаётся включённым (без DRONEGCS_PANEL_ALLOW_START=1 запуск заблокирован). main не изменялся.
+
+
+## 2026-12-30 — Подключена финальная full-split validation к A10-панели
+
+- Панель отдельно читает `drive/DroneGCS/YOLO26n_Hybrid_W8A8_1088/full_validation_metrics.json`, который launcher атомарно записывает после полной финальной оценки VisDrone и BDD100K.
+- API возвращает отдельный объект `full_validation`; значения mAP50, mAP50-95, precision, recall и число изображений валидируются по типам. Отсутствующий файл отображается как N/A, повреждённый JSON — как ошибка чтения; нулевые значения не подставляются.
+- Dashboard показывает три независимых блока: training losses из results.csv, per-epoch validation как N/A (val=False), и FULL VALIDATION (FINAL) по источникам VisDrone/BDD, когда файл появится.
+- Путь файла подтверждён по launcher: `DRIVE_OUT/full_validation_metrics.json`, где `DRIVE_OUT=/home/ubuntu/dronegcs-work/drive/DroneGCS/YOLO26n_Hybrid_W8A8_1088`.
+- Изменён `scripts/training_panel_server.py`. Требуется pull и restart панели на A10; Python compile и API/UI smoke test новой версии ещё не выполнены. Текущий validation JSON не ожидается, поскольку обучение остановлено на epoch 4 до финальной оценки. Обучение не запускалось; Start guard не менялся; `main` не изменялся.
+
+## Этап 2026-12-30 — systemd для A10 training panel и разрешение ручного старта
+
+- Добавлен systemd unit `scripts/dronegcs-training-panel.service`: запуск от пользователя ubuntu, автозапуск после boot, автоматический restart при аварийном завершении, журналирование в journald.
+- Installer `scripts/install_training_panel.sh` теперь устанавливает unit, выполняет daemon-reload и включает/запускает сервис.
+- В unit задано `DRONEGCS_PANEL_ALLOW_START=1`: кнопка «Старт обучения» будет доступна после перехода панели под systemd. Установка/перезапуск панели **не запускает обучение**; запуск возможен только отдельным нажатием в UI.
+- Сохранены HTTPS, Basic Auth и существующие сертификат/пароль. Installer откажется стартовать сервис, если порт занят старым ручным процессом, чтобы не завершать неизвестный процесс автоматически.
+- Проверки на сервере: **ожидаются** после pull и установки сервиса. До этого момента нельзя считать systemd service установленным или Start button включённой.
+- Обучение не запускалось; `main` не изменялся.
+
+
+## 2026-12-30 — Restore adaptive stopping state compatibly
+
+- Fixed A10 launcher recovery of adaptive early-stop state: prefer the canonical nested `adaptive_stopping` object, with backward-compatible fallback to legacy top-level aliases.
+- For older quality-state files that predate adaptive stopping, seed the smoothing history from the recorded per-source mAP50-95 metrics and reset the no-improvement counter rather than interpreting the legacy quality-gate streak as plateau history.
+- The 80-epoch value remains a hard upper bound; adaptive plateau stopping remains active from epoch 20 with a 12-epoch patience and 0.0015 minimum smoothed mAP50-95 improvement.
+- Committed on `feature/colab-training-auto-recovery`; not merged to `main`. CI and live training validation are pending. No training was started by this change.
+
+## 2026-12-30 — Постоянный пароль HTTPS-панели A10
+
+- Installer `install_training_dashboard.sh` теперь использует фиксированный путь `/home/ubuntu/.config/dronegcs-training-dashboard/password`, независимо от того, запущен он от `ubuntu` или через `sudo`; это исключает создание второго пароля в `/root/.config/...` при запуске с другим `HOME`.
+- Пароль создаётся только если файл отсутствует или пуст. При обычном restart/install существующий пароль сохраняется.
+- Убрана печать самого пароля в вывод установщика; вместо него показывается путь к файлу.
+- Изменён файл `install_training_dashboard.sh` в `feature/colab-training-auto-recovery`. CI, `bash -n`, повторный запуск installer и проверка входа на A10 ещё не выполнены. Текущий пароль на сервере не менялся этим коммитом; `main` не изменялся.
+
+
+## 2026-12-30 — Исправление отображения статуса A10 dashboard
+
+- scripts/training_dashboard.py теперь восстанавливает PID обучения, если PID-файл пустой или устарел: проверяет сохранённый PID, затем ищет точный путь launcher в /proc и атомарно обновляет PID-файл.
+- Блок «Состояние» вместо сырых JSON-объектов показывает понятные поля: статус, PID, эпоха, batch, процент эпохи, GPU, температура, VRAM и load average.
+- Область логов получила отдельную увеличенную прокрутку; при автообновлении сохраняется позиция чтения, если пользователь не находится внизу лога.
+- Commit 6070f3d6c100857c98dcc6c91c3cd685b5d46f60 в feature/colab-training-auto-recovery; main не изменялся.
+- Статус: implemented in GitHub. Pull на A10, Python compile, restart dashboard, API/UI проверка — pending. Текущее обучение PID 10909 не перезапускалось и не останавливалось этим изменением.
+
+
+## 2026-12-30 — Исправление истории логов и отображения эпохи A10 dashboard
+
+- Исправлен разбор training log: символы CR и LF теперь оба считаются границами строк. История tqdm больше не схлопывается в одну последнюю строку; API сохраняет до 500 строк / 30 KB.
+- Добавлен fallback для epoch/total_epochs/batch/batches из Ultralytics tqdm output, если sidecar `training-progress.json` отсутствует или временно недоступен. При наличии sidecar он остаётся приоритетным источником.
+- Commit исходника: `a7b07d7f3e831a7416c8e7cf694c1613f23afb05` в `feature/colab-training-auto-recovery`.
+- Статус: implemented in GitHub; pull, Python compile, dashboard restart и browser/API verification на A10 ожидаются. CI не запускался. Обучение PID 10909 не перезапускать и не останавливать. `main` не изменялся.
+
+
+## 2026-12-30 — systemd service для A10 training dashboard
+
+- Добавлен unit-файл `deploy/systemd/dronegcs-training-dashboard.service`: запуск от пользователя `ubuntu`, рабочая директория репозитория, HTTPS на 8443, существующие password/cert/key paths, автоматический restart при аварийном завершении.
+- Сервис управляет только `scripts/training_dashboard.py`; training launcher/PID 10909 не включён в unit и не затрагивается.
+- Коммит unit-файла: aba0cda3d641a1e03b4106b9833c79f7cc8d45ad в `feature/colab-training-auto-recovery`; `main` не изменялся.
+- Статус: unit добавлен в GitHub; установка и `systemd-analyze verify`, запуск сервиса, HTTPS/API и browser verification на A10 — pending. CI не запускался. Обучение PID 10909 не останавливалось и не перезапускалось.
+
+
+## 2026-12-30 — Проверен systemd и HTTPS A10 training dashboard
+
+- На A10 подтверждено: `dronegcs-training-dashboard.service` имеет состояние `enabled` и `active`.
+- Порт TCP 8443 слушает процесс PID 12629, запущенный точной командой `/usr/bin/python3 -u /home/ubuntu/DroneGCS/scripts/training_dashboard.py ...` из systemd unit.
+- Локальный HTTPS smoke test без Basic Auth вернул HTTP 401 — ожидаемый ответ, подтверждающий доступность HTTPS endpoint и требование авторизации.
+- Training PID 10909 отдельно проверен через `ps`: процесс остаётся активным (STAT Rsl); dashboard migration его не останавливала и не перезапускала.
+- Server verified: systemd enabled/active, listener и HTTPS 401 подтверждены пользователем на A10.
+- Browser/UI authenticated verification и reboot persistence test: не выполнялись. CI: не запускался. Physical-device verification: не относится к этому dashboard этапу.
+- Изменения документируются в `feature/colab-training-auto-recovery`; `main` не изменялся.
+
+
+## 2026-12-30 — Исправлено поле Epoch в A10 dashboard
+
+- Исправлена плитка `Epoch`: теперь приоритетно используется `progress.epoch`, а верхнеуровневое `epoch` остаётся резервным источником.
+- Причина: API публикует эпоху из progress sidecar в `progress.epoch`, но плитка читала только верхнеуровневое `epoch`, которое может быть пустым, когда лог не содержит отдельного совпадения regex.
+- Source commit: 44bd8a64f085b5421b882869a4146dde6b15c327 в `feature/colab-training-auto-recovery`.
+- Требуются pull на A10, Python compile, restart только dashboard systemd service и authenticated API/browser verification. CI не запускался.
+- Training PID 10909 не останавливать и не перезапускать. `main` не изменялся.
+
+
+## 2026-12-30 — Убрано дублирование статуса эпохи в A10 dashboard
+
+- Верхняя progress-панель остаётся единственным местом отображения текущей эпохи, batch и процента.
+- Плитка `Epoch` удалена из сетки карточек.
+- Из блока `Состояние` убраны повторяющиеся строки эпохи, batch и процента; оставлены PID и системные/GPU-метрики.
+- Source commit: 841f00bbe5686f3099c00e62cfc1cddd361dba17 в `feature/colab-training-auto-recovery`.
+- Требуются pull, Python compile, restart только dashboard service и browser verification. CI не запускался.
+- Training PID 10909 не трогать; `main` не изменялся.
+
+
+## 2026-12-30 — Удалён дублирующий блок «Состояние» из A10 dashboard
+
+- Полностью удалена HTML-секция «Состояние» и её JavaScript-заполнение.
+- В интерфейсе остаются: верхняя панель прогресса эпохи/batch/процента, кнопки управления, системные плитки (процесс, GPU, GPU load, температура, VRAM) и последний лог. Повторяющиеся PID/GPU/VRAM/load average больше не выводятся отдельным блоком.
+- API-поля process/system сохранены; удалена только избыточная визуальная секция.
+- Source commit: a0ad37f4316741d4da3b9799d7a74649b416b5ec в feature/colab-training-auto-recovery.
+- Статус: implemented in GitHub. Pull на A10, Python compile, restart только dronegcs-training-dashboard.service и authenticated browser/UI verification — pending. CI не запускался.
+- Обучение PID 10909 не останавливалось и не перезапускалось. Пароль панели не менялся. main не изменялся.
+
+
+## 2026-12-30 — Новые строки лога A10 dashboard сверху
+
+- API tail сохраняет последние до 500 строк / 30 KB, но теперь возвращает их в обратном хронологическом порядке: самые свежие события отображаются первыми (сверху).
+- Автопрокрутка обновлена под новый порядок: если пользователь находится у верхней границы, после polling остаётся сверху; при чтении более старых строк позиция прокрутки сохраняется.
+- Source commit: b782aaa44a9f1ecb03d250b20b8a5ede84d08970 в `feature/colab-training-auto-recovery`.
+- Статус: implemented in GitHub. Pull на A10, Python compile, restart только `dronegcs-training-dashboard.service` и browser/UI verification — pending. CI не запускался.
+- Training PID 10909 не останавливался и не перезапускался. `main` не изменялся.
+
+
+## 2026-12-30 — Исправлена регрессия API после сортировки лога сверху вниз
+
+- Исправлена ошибка форматирования в `tail()`: перенос строки между комментарием и `return` был записан как буквальная последовательность `\\n`, из-за чего `return` комментировался, а функция возвращала `None`.
+- API status теперь дополнительно нормализует пустой результат `tail()` в пустую строку перед regex-разбором, чтобы отсутствие лога не приводило к падению запроса.
+- Source commit: c8da2106bd99008bbfe3a0916c07922f725e6e0c в `feature/colab-training-auto-recovery`.
+- Статус: исправление опубликовано в GitHub; pull, Python compile, dashboard-only restart и локальный authenticated API smoke test на A10 ожидаются. CI не запускался.
+- Training PID 10909 не останавливался и не перезапускался. `main` не изменялся.
+
+
+## 2026-12-30 — Диагностика аппаратного GPU scheduling для Present
+
+- В отдельной ветке `feature/present-gpu-partition-probe` добавлен startup/trace probe: vendor/device/driver/API, queue-family count/flags/queue count/timestamp bits и Surface present support для каждого family.
+- Отдельно проверяется наличие `VK_ARM_scheduling_controls`, `VK_ARM_shader_core_builtins`, `VK_QCOM_queue_perf_hint` и `VK_QCOM_tile_shading`. Probe не трактует queue index/family как физическую GPU-группу и не заявляет, что Qualcomm queue performance hint обеспечивает partitioning.
+- Диагностика включена в native trace и `SWAPCHAIN_READY` report. Добавлены статические проверки контракта в `scripts/check_vulkan_queue_contract.py`.
+- Текущий выбор очередей и production routing не менялись: это диагностический этап, до получения реальных возможностей Fold 7 нельзя безопасно назначить Present во вторую аппаратную группу.
+- Статус: source changes committed in GitHub; Android native compile, checker execution, CI, runtime log collection и Fold 7 verification pending. Не запускались сборки и физические тесты. `main` не изменялся; A10 training не затрагивалось.
+
+
+## 2026-12-30 — Ручная GPU scheduling / LPAC диагностика в Test Lab
+
+### Сделано
+- Добавлен JNI-вызов `nativeGpuSchedulingProbe()`: по запросу перечисляет Vulkan physical devices, device name/type/vendor/device ID, API/driver versions, все device extensions и свойства каждой queue family.
+- Если production Vulkan runtime уже активен, probe использует его физическое устройство и текущую Surface (если подключена), не создавая второй Vulkan device. Если runtime отсутствует, создаёт временный Vulkan instance только для перечисления GPU capabilities; видеопоток, swapchain и HTP не запускаются.
+- Убран автоматический сбор GPU scheduling probe при инициализации Vulkan и из постоянного GMC trace / SWAPCHAIN_READY. Сбор выполняется только по кнопке.
+- В окне Test Lab добавлена кнопка «Снять GPU scheduling / LPAC probe». Результат попадает в журнал Test Lab, отчёт, диагностический ZIP и, если включён AppFileLogger, в Download/DroneGCS.
+- В отчёт явно включены ограничения: публичный Vulkan API не раскрывает управление LPAC и не предоставляет назначение на физический GPU slice. Это диагностический статус, а не утверждение, что LPAC выключен.
+- Статический checker расширен проверкой ручного JNI-вызова, отсутствия автоматического запуска и присутствия кнопки в Test Lab.
+
+### Статус проверки
+- Implemented: изменения в `ai-preprocess/src/main/cpp/vulkan_yuv_preprocessor.cpp`, `ai-preprocess/src/main/java/ru/dronegcs/ai/preprocess/VulkanYuvPreprocessor.kt`, `testlab/src/main/java/ru/dronegcs/testlab/TestLabActivity.kt` и `scripts/check_vulkan_queue_contract.py`.
+- Source commits: `40ca37bdaff1b8b12d79842d712089496339040f`, `392f1593f3e9f52db139026e175b85b6b78a1647`, `19399df87d2787f5121f1a8484676c0f2b6e72f8`; checker commit: `004bae6f0eb951a049515d12ea1643c05a663179`.
+- Static checker: добавлены проверки, запуск ещё не выполнен.
+- Native/Android build, CI и Fold 7 runtime: не проверены.
+- LPAC KGSL kernel-driver interface: не подтверждён этим Vulkan probe; требуется отдельное чтение доступных драйверных интерфейсов на устройстве или сопоставление с точной версией Samsung KGSL.
+- `main` и активное обучение не затронуты.
+
+### Дополнение — чтение KGSL интерфейсов по кнопке
+- Кнопка теперь дополнительно вызывает существующий RootCore read-only audit() через сериализованный RootCore executor.
+- Расширен инвентарь одним уровнем содержимого /sys/class/kgsl/kgsl-3d0, /sys/kernel/debug/kgsl и /sys/kernel/debug/kgsl/kgsl-3d0. Это позволяет обнаружить доступные на конкретной прошивке vendor-specific файлы/узлы, не предполагая заранее их имена.
+- Проверка строго read-only: фиксируется доступность/читаемость и короткие образцы файлов; никаких записей в sysfs/debugfs и тестов записи не выполняется.
+- Результат Vulkan + KGSL объединяется в сохранённый GPU probe, попадает в отчёт/ZIP и в live log (если включён).
+- Дополнительные source commits: RootCore audit 3d94ea9af70187de80e30b823bda6ebb9da69e58, Test Lab wiring 4fd0723fd02c4d135b890c89642d3aeb19a55078; checker commit 64479e0dba6e001a5fc44fc49c06916adb024ba4.
+- Сборка, checker execution, CI и физический запуск по-прежнему не проверены.
+
+### Исправление нестабильного unit-теста overlap
+- Причина первой CI-ошибки: LatestFrameProcessorTest.measuresPreprocessOverlapWithPreviousInference проверял очень короткое пересечение стадий, полагаясь на планирование потоков; тест мог завершить inference до регистрации preprocess interval.
+- Тест синхронизирован latch-барьерами: второй preprocess удерживается активным, пока завершается первая inference; только после фиксации её результата preprocess отпускается. Это проверяет реальное пересечение интервалов без изменения production-кода и без ослабления assertion.
+- Изменение теста: aa997b1b3fd74231c0ad59a3d7d95cc6fd68546.
+- Повторный Android CI run: 52735907697, head 019424422bd25c041a6383f855edcf2257d6573a. На момент записи queued; trigger push удалён отдельным коммитом 00619892c82f4ea3fbbcfd54e17144e522ab26b7.
+- Результат повторного CI, APK build и device verification ожидаются.
+
+
+### Исправление Kotlin-компиляции RootCore GPU audit
+- Повторный CI run `52735907697` завершился failure на `:testlab:compileDebugKotlin`, а не на unit-тестах. Ошибки: unresolved references `rootTelemetryStatus` (строки 117 и 120) и `rootTelemetrySnapshot` (строка 118) в `RootCoreTelemetry.kt`.
+- Причина: GPU audit использовал имена состояния, которые не были объявлены в классе. Исправлено локальным `connectStatus` внутри задачи executor; callback `connect()` обновляет статус, snapshot здесь не нужен. Поведение подключения и read-only audit не менялись.
+- Fix commit: `0339609402d9255858e38fdd611609a2f15a2619` на `feature/present-gpu-partition-probe`.
+- Повторная CI проверка после исправления ожидается; APK и Fold 7 runtime пока не подтверждены.
+
+
+## 2026-12-30 — Многоступенчатый read-only GPU load test
+
+- В Test Lab добавлена кнопка «GPU test: idle → CV + Present».
+- Этап 1: 10 секунд idle baseline, 1 sample/s.
+- Этап 2: оператор вручную подтверждает, что видео/CV/Present уже запущены; затем собираются 30 секунд нагрузки, 1 sample/s.
+- Каждый sample запрашивает через RootCore только чтение KGSL gpuclk, gpu_busy_percentage, gpu_clock_stats и /proc/<pid>/stat. Запись в sysfs/debugfs не выполняется; force-clock, min-frequency, Vulkan queue routing и global priority не меняются.
+- Отчёт сохраняет все raw samples обеих фаз в Test Lab preferences, журнал и основной Test Lab report; AppFileLogger получает короткую запись о завершении.
+- Цель — сопоставить idle и CV+Present и получить clock-stat deltas из сырых первых/последних samples. Это диагностический сбор, не автоматический A/B Present OFF/ON и не тест global priority.
+- Источник: commits 70bfd5ad1f211c9a9368d3e7feb3e5a2e098692e, dce66b5dcf36a7f16b7d9165b1ec1c0907ef1079, 7d918ab26ae2cf0aff4c19eaa3863ff14dadc718, cab95d3922d22a10a30169f3bbfdd09edda5fde0 в feature/present-gpu-partition-probe.
+- Статус: source changes committed; Android CI run 52745586446 (head 9aaa903340e9a42f774c76290b5e7edb36b32ed6) запущен, на последней проверке выполнялся checkout. Kotlin/Java compile, native build, unit tests, APK и Fold 7 runtime пока не подтверждены. Временный push trigger восстановлен в manual-only commit 49fc9ad22f024e53d1579b564cdb0d7ac4818ce2. main не изменялся. Обучение A10 не затрагивалось.
+
+
+## 2026-12-30 — Конкретная GPU experiment matrix
+
+- Добавлена отдельная кнопка Test Lab «GPU experiment matrix · 5 stages».
+- A: Present ON, штатная конфигурация; B: Present ON с 30 fps; C: Present ON с уменьшенным примерно вдвое разрешением; D: Present OFF как контроль полного отключения presentation branch; A2: повтор исходной конфигурации для оценки thermal/DVFS drift.
+- Каждый этап требует подтверждения оператора и собирает 20 секунд KGSL samples с интервалом 1 с. Оператор может пропустить этап, если соответствующая настройка недоступна. Источник/сцена и адаптивный GMC должны оставаться неизменными.
+- Отчёт содержит raw KGSL samples, хвост Test Lab app log, thermal status, факт пропуска и идентификатор изменяемого параметра; включён в основной Test Lab report и AppFileLogger.
+- KGSL probe дополнен чтением обоих интерфейсов busy (`gpu_busy_percentage` и `gpubusy`) и `gpu_clock_stats`. Все операции read-only.
+- Global priority HIGH, queue family 1 и forced DVFS выделены как отложенные эксперименты: первый требует отдельного Vulkan queue-create/query instrumentation; второй — корректной проверки ownership/synchronization; третий не автоматизируется и не выполняет sysfs writes.
+- Изменения: 7440e930ce2748f5aca40c8d192e94c67fb5b90d, 71fdc9bdce4e1d8a5b8580e483cb1bdf1fb1e571, 7e9c300436aca90c68eccf3a6664d3d39c8f5baf, 0e643ad628a542ddcc6dc023da331f6ba13e696e.
+- CI run 52746081394 (head 592006ab70e3e9de7e0efab273b21125a6c66e87) запущен после исправления checker; на последней проверке выполнялся шаг Install Vulkan shader compiler. Workflow возвращён к manual-only commit 56a27bf9922d2b915e097055a06b57dcf1dc36ed. APK и runtime Fold 7 пока не подтверждены. `main` и A10 training не затрагивались.
+
+
+## 2026-12-30 — Реальный эксперимент разделения GMC / YOLO по Queue Family
+
+- По требованию убрана из Test Lab UI бесполезная матрица Present ON/OFF, cadence и resolution, а также отдельная idle→CV KGSL sampling кнопка. Она не доказывала изоляцию GPU-задач.
+- Создана отдельная ветка `feature/gpu-queue-isolation-experiments` от `feature/present-gpu-partition-probe`; `main` не затронут.
+- Реализован экспериментальный маршрут prepared YOLO preprocessing:
+  - GMC остаётся на `qf0 / queue0`.
+  - Legacy/compatibility preprocess остаётся на `qf0 / queue1`.
+  - Prepared YOLO slots получают отдельную очередь из первого отдельного COMPUTE-only family (на Fold 7 ожидается `qf1 / queue0`).
+  - Отсутствие отдельной compute-only family приводит к явному fail-closed; скрытого возврата prepared YOLO на qf0 нет.
+  - Буферы, используемые обеими family, создаются с `VK_SHARING_MODE_CONCURRENT` для qf0 + экспериментальной family, поэтому ownership transfer между ними не требуется. Queue submission имеет отдельный host mutex.
+  - Command pools prepared YOLO создаются для экспериментальной family. Timestamp pool используется только если family сообщает ненулевой `timestampValidBits`.
+- Добавлена Test Lab кнопка `GPU queue isolation · qf0 GMC / qf1 YOLO`: снимает последний фактический queue-family ID YOLO, GMC/YOLO GPU intervals, queue-lock/fence wait и cross-queue overlap. Trace требует, чтобы live CV/HTP уже работали.
+- Static checker обновлён под новый маршрут. Global priority HIGH и аппаратное физическое partitioning пока не реализованы; разные queue families всё ещё не являются доказательством отдельных физических GPU engines.
+- Коммиты ветки: `b5bfad51ef3e68fe536ad4963750e842f31a57d8`, `7b65ef9d4e023fd8a94678eb656a035bb3d39fb0`, `daeffed8cc75314cdd1d86928783e6788619fd49`, `47647569460172cbd02794cebd11092baffd161e`, `133e07c24546fbc90686ff42ff9756e7a51c077e`, `35a8adbe57a8ea8d73934ad609d6f59870c108c1`, `61185a9f720466284307af47ac6a7599dfe73d0f`, `f18587c0cd23131052c7daa591d0d1bc02a92f10`, `2c084d1e2a87b0ee36c4c85f8030858ea6a18c3c`.
+- Статус на момент записи: source committed; checker, Kotlin/native compile, Android CI и Fold 7 runtime ещё не подтверждены. Не считать изоляцию аппаратно доказанной до реального теста на устройстве. A10 training и `main` не затронуты.
+
+- CI correction: run `52747907893` (head `56a9198bd387e85fce5c3b54f70242517c37f18c`) failed at the static queue contract checker because the checker expected an active-route marker in the now-removed matrix report. The live qf1 trace header now explicitly identifies `preparedYoloRoute=ACTIVE_EXPERIMENTAL_ROUTE` (fix `fb011d10dbdf520ba68cc3278bd4d29caf9fd004`). This was a checker/test-contract failure, not a Kotlin or native compiler result; compile stages had not started. A new CI run is required for the corrected head.
+
+- Повторный Android CI run `52748087573`, head `36645fbc82c443eec5a43dfd3a45f341f7e9e6c7`, поставлен в очередь после checker fix. Workflow сразу возвращён к manual-only отдельным commit `3ddda03edbfa8e0740611c619dbe532781a0827e`. Результат сборки пока не известен.
+
+- После checker correction run `52748087573` (head `36645fbc82c443eec5a43dfd3a45f341f7e9e6c7`) прошёл static contract checker и все последующие source/dataset checks. На последнем poll выполнялся `Cache Android SDK packages`; APK/native compilation ещё не начались.
+- Последующие commits после первоначального списка: `61185a9f720466284307af47ac6a7599dfe73d0f` (удаление старых UI тестов), `f18587c0cd23131052c7daa591d0d1bc02a92f10` (checker cleanup), `2c084d1e2a87b0ee36c4c85f8030858ea6a18c3c` (queue family capture без зависимости от timestamps), `40d435bf169274a2f423c9ebf8521a02c1f4c31b` (уточнение qf routing comments), `d9743646da9c0e87a7cc8e94dc87a0c6cf1ad0c3` (trace включён в report), `3f407ef90bc3991acf9f7f29bf74ec121a8284c4` (trace newline), `fb011d10dbdf520ba68cc3278bd4d29caf9fd004` (active qf1 route marker), `dc0610119e0dc44cce40344a5e8def0d7d7fc642` (CI failure/fix record), `36645fbc82c443eec5a43dfd3a45f341f7e9e6c7` (temporary CI trigger), `3ddda03edbfa8e0740611c619dbe532781a0827e` (restore manual-only workflow), `817c643093e30cca0add0b2f89f63c793bc06187` (CI run record).
+
+- CI `52748087573`: после успешных static/source checks перешёл через SDK setup и на последнем poll выполнял `Set up Gradle`; build APK/native compile пока не завершён. Job logs endpoint вернул BlobNotFound, поэтому точный внутренний прогресс шага недоступен. Не заявлять compile success.
+- Даже при успешном build это докажет только корректность реализации Vulkan queue-family маршрута. Отдельный физический Adreno engine/partition может быть подтверждён только замерами на Fold 7 и vendor-specific доказательством; qf1 сама по себе не гарантирует аппаратную изоляцию.
+
+
+## 2026-12-30 — Удаление qf0 preprocessing route и жёсткое разделение GPU задач
+
+### Реализация
+- Удалён legacy/compatibility маршрут YOLO preprocessing через qf0/queue1: поле очереди, mutex, выбор очереди, диагностические идентификаторы и conditional submit.
+- Все вызовы YOLO preprocessing (включая прямой dispatch без prepared slot) направлены только в отдельную COMPUTE-only queue family / queue 0. Command pool прямого и slot preprocessing создаются для этой же family.
+- GMC остаётся только на qf0/queue0. qf0/queue1 зарезервирована исключительно для presentation; она не используется compute/preprocessing.
+- Если отдельная COMPUTE-only family недоступна, Vulkan runtime завершается с явной ошибкой; возврата на qf0 нет.
+- Обновлён статический контрактный checker: он требует отдельный YOLO route и запрещает любые ссылки на прежнюю qf0 preprocessing queue.
+
+### Проверка
+- Implemented: изменения исходника и checker опубликованы в этой ветке.
+- Static checker, Kotlin/native build, Android CI и runtime на Fold 7: пока не запускались/не подтверждены.
+- Физическая независимость Adreno engines не заявляется: Vulkan queue-family separation подтверждает логическую маршрутизацию, но не гарантирует отдельные физические GPU partitions.
+- `main` и активное обучение не затронуты.
+
+
+### CI status update — GPU queue isolation
+- Android CI run 52753651714 (run 1770) passed the Vulkan queue contract checker and subsequent UVC/GMC/CameraX/static dataset-audit checks; at this update it was still running during Android SDK package caching, so native compilation, unit tests and APK build were not yet confirmed.
+- The first run 52753593501 (run 1769) failed at the queue checker because it used the earlier checker revision; it is superseded by run 1770 and is not evidence of a compiler failure.
+- Final diagnostic-only source/checker refinements were pushed after run 1770. Run 52753816101 (run 1771) was queued against the latest source; result pending. Workflow trigger was restored to manual-only immediately after each temporary push-triggered run.
+
+
+## 2026-12-30 — ADPF accounting correction (experimental 5 ms profile)
+
+### Implemented
+- ADPF now uses an explicitly labelled experimental 5,000,000 ns target for the first mechanism test. This is not the product target; the 13.33 ms product profile remains a later step after the 5 ms behavior is measured.
+- Captures PerformanceHintManager.getPreferredUpdateRateNanos() and includes it in each successful report.
+- Measures CPU time with Debug.threadCpuTimeNanos() on the actual detectPrepared caller thread. It does not estimate CPU as wall time minus GPU time.
+- Each report states its measurement boundary: CPU is inference-caller-only; worker CPU and capture/copy CPU are not included.
+- GPU duration is explicitly labelled GMC + YOLO Vulkan only. Present GPU timestamps are not available in this detector-side report and are not represented as measured.
+- Reports registered worker TIDs and inference caller TID for auditability.
+
+### Verification status
+- Implemented: AdpfGpuWorkloadSession.kt updated on feature/adpf-gpu-workload-hints.
+- Android/Kotlin compile, unit tests, Android CI and physical Fold 7 measurement: not run / not verified in this change.
+- The 5 ms target is an experimental ADPF deadline request, not a guaranteed GPU frequency or performance mode.
+- main, the GPU queue isolation branch and active A10 training were not modified.
+
+- Android CI validation requested for this ADPF revision; a temporary push trigger was scoped to this feature branch and the ADPF source/WORK_LOG paths, then restored to manual-only immediately after triggering.
+
+- CI trigger caveat: no workflow run was returned for the scoped push-trigger commit when queried. Therefore Android CI must be treated as not started/not verified; the workflow YAML is confirmed restored to workflow_dispatch-only.
+
+- CI validation trigger marker for ADPF worker/present accounting.
+
+- CI marker: ADPF nullable-manager compile fix validation.
+
+### CI failure analysis and Kotlin fix (2026-12-30)
+- Android CI run #1775 failed in `:ai-backend-litert:compileDebugKotlin`, not in native Vulkan compilation or unit-test assertions.
+- Exact compiler diagnostic: `AdpfGpuWorkloadSession.kt:53:20 Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type PerformanceHintManager?`.
+- Root cause: Kotlin did not retain the nullable `manager` smart-cast inside the `runCatching` lambda. Fixed by capturing `val hintManager = manager ?: return status` before entering the lambda and invoking `createHintSession` on that non-null local.
+- Updated stale class KDoc to reflect the now-included measured GMC, YOLO-preprocess and tracker executor CPU samples; capture/copy remains excluded.
+- Fix commit: `224ed7e1f18dc1cd2a9122589f5372f58daf2ed4`.
+- Validation run #1776 (`52787904986`) was queued from marker commit `66508c037850cf9b912e4c69fbfe291bae89b71f`; awaiting result at log update time.
+- Workflow was restored to `workflow_dispatch` only in `62183b326b852a459dc93ae60a6a333a38ecb0a6`.
+
+
+## 2026-12-30 — Adaptive candidate quarantine: implementation slice 1
+
+- Branch: `feature/adaptive-tracking-lk-quarantine`; based on ADPF branch; `main` untouched.
+- Implemented `CandidateQuarantine` in `ai-core`: bounded serial candidate state, confidence/association evidence, candidate-local support from the already existing GMC/LK flow rows (five-float records, half-resolution source coordinates), adaptive evidence-based confirmation, bounded stale-state expiry, evidence-ranked capacity handling, and diagnostics.
+- Wired quarantine before Rust tracker births in `VisDroneDetector`. First observations and pending candidates are not passed to the tracker or returned as visible detections. Existing confirmed-track detections are allowed through; recovery candidates remain on the existing recovery association input and are not used to create births.
+- P3 descriptors are filtered to the admitted detection indices so tracker feature rows remain aligned.
+- Added deterministic unit tests for hidden first observation, LK-supported confirmation, repeated-evidence confirmation when LK support is absent, LK advancement on non-detector frames, pass-through of existing confirmed tracks, and bounded evidence-ranked overflow.
+- Important limitation: existing LK is scene-wide sparse flow, not an object-specific optical-flow tracker. The quarantine samples points already inside each candidate ROI; small/low-texture objects can have no local LK points and therefore require stronger repeated detector evidence. No second LK module was added.
+- Status: implementation committed; targeted tests and Android CI not yet run; no physical-device verification. Adaptive confirmed-track cadence redesign remains a separate next slice; the current cadence controller still contains legacy fixed-rate reference parameters and global GMC-motion boosting and must not be treated as final.
+
+
+## 2026-12-30 — Adaptive confirmed-track cadence: implementation slice 2
+
+- Replaced the controller's optional fixed T/D reference mode with adaptive-only scheduling. Removed fixed interval constructor parameters and fixed-rate diagnostic mode.
+- Tracking and YOLO schedules remain independent. Unconfirmed YOLO candidates are retained only in diagnostic counters and do not influence either schedule.
+- Confirmed track cadence now rises to every accepted source frame when confirmed-track motion is high, confidence is low, LK support/coherence is poor, or a confirmed track is temporarily missing within lifecycle grace. Stable, high-quality tracks ramp back toward the lower update rate.
+- Added LK support/coherence fields to `Detection`; values are sampled from the already computed GMC/LK rows inside each confirmed track ROI. No new LK dispatch or per-candidate jobs.
+- Detector cadence accelerates independently for low-confidence confirmed tracks, with a bounded urgency hold; track speed/LK urgency does not force YOLO to run every tracking frame.
+- `SharedAiPipeline` now passes confirmed detections to cadence; global GMC camera motion no longer drives tracking or detector cadence.
+- Added controller tests for source-rate urgency, stable adaptive cadence, low-confidence detector acceleration, candidate-count isolation, and reacquisition after track loss.
+- Status: code committed; CI run #1777 was started against the earlier quarantine-only snapshot and is still in progress at the time of this log update. The latest cadence commits are not yet CI-validated. No physical-device verification.
+
+
+### CI checkpoint — Android CI #1777
+- The AI core / preprocessing / YOLO unit-test step completed successfully on the earlier quarantine-only snapshot.
+- The full Production + Test Lab APK build for #1777 is still running; this run predates the confirmed-track cadence rewrite and therefore does not validate the current branch head.
+
+
+### Overlay / target-selection audit
+- Found and removed a Test Lab overlay fallback that drew raw `yoloCandidates` whenever the confirmed tracker list was empty.
+- Overlay now receives only `result.detections` (Rust-confirmed tracks). Raw candidates remain available only for diagnostics/archive traces; they cannot flash on screen or enter tap-to-follow through the overlay.
+
+
+### CI checkpoint update
+- Android CI #1777 completed its unit-test step and full Production + Test Lab release APK build successfully, including native compile-flag inspection and tracker/HTP packaging checks. It validated the quarantine-only snapshot, not the later cadence/overlay changes.
+- Android CI #1778 was cancelled before validation.
+- Android CI #1779 is queued for the latest quarantine + adaptive cadence + overlay changes. Workflow trigger has been restored to manual-only; no persistent push trigger remains.
+
+
+### Confirmed-track quality coupling
+- Poor/absent local LK support on a confirmed track now raises tracking to source-frame cadence and independently shortens the detector interval for a bounded reacquisition window. High track speed raises tracking cadence but does not by itself force YOLO.
+- Added a test assertion that LK degradation accelerates detector cadence independently of the tracking update path.
+
+
+### Final source-audit checkpoint for this slice
+- Confirmed-track observation gaps within lifecycle grace now accelerate both tracking and detector schedules; the new unit test covers that case.
+- The latest validation marker is Android CI #1781; it includes the observation-gap test and LK-driven detector urgency. The workflow YAML is verified back to `workflow_dispatch` only.
+- #1777 passed full build for the earlier quarantine-only snapshot. #1779 is validating the adaptive cadence/overlay snapshot; #1781 is queued for the latest source. No physical-device verification has been performed.
+
+
+### CI failure and corrective cleanup
+- Android CI #1779 reached Kotlin compilation and failed because `CameraAiTestActivity` still instantiated the removed fixed-rate controller parameters.
+- Source audit showed those parameters belonged to two explicit `FIXED_T15_D10` / `FIXED_T20_D10` comparison passes, not to the new controller itself.
+- Removed both fixed cadence passes and all fixed-rate target fields from the Test Lab comparison. Retained a three-pass adaptive-only comparison for GMC workgroup/early-exit and Present on/off. The adaptive controller is now the only cadence mode in Test Lab.
+- #1781 predates this cleanup and is not expected to validate it; a new CI run is required. No physical-device verification.
+
+
+### CI run #1781
+- #1781 failed at the same two stale `fixedTrackerIntervalNs` / `fixedDetectorIntervalNs` references in Test Lab; this run was triggered before the A/B configuration removal commit.
+- Android CI #1782 is now running against the snapshot that removes those references and all fixed T/D passes. The workflow trigger is restored to manual-only.
+
+
+### Scenario reset correctness
+- Added `CandidateQuarantine.reset()` and wired it into `VisDroneDetector.resetTrackingState()`, clearing pending candidates and prior confirmed-track boxes when Test Lab switches independent video scenarios.
+- Added a unit test proving a pending candidate cannot carry evidence across a scenario reset.
+
+
+### Quarantine epoch isolation
+- Quarantine now resets on non-monotonic source timestamps, invalidating pending evidence across a source epoch boundary.
+- Prepared-frame tracker resets also clear quarantine and prior confirmed-track boxes.
+- LK rows with non-finite validity flags are ignored.
+- Added a unit test for non-monotonic timestamp reset.
+
+
+### CI checkpoint #1782
+- The AI core / preprocessing / YOLO unit-test step passed after removal of fixed cadence A/B passes.
+- Production + Test Lab APK build is in progress. This snapshot predates the final quarantine reset/epoch-isolation additions; #1783 will validate those latest changes.
+
+
+### LK sampling allocation reduction
+- Replaced per-point temporary list creation with direct finite-checked float reads in candidate-local LK sampling. This keeps the bounded serial CPU scan lightweight when the pending pool is full.
+
+
+### Confirmed-track epoch reset
+- `VisDroneDetector` now clears both pending quarantine evidence and the confirmed-track bypass cache on non-monotonic source PTS or a prepared-frame tracker reset. This prevents a stale prior-epoch box from bypassing quarantine.
+
+
+### Latest validation queue
+- Android CI #1784 is queued against the latest source, including reset on non-monotonic PTS, clearing the confirmed-track bypass cache, the additional quarantine reset tests, and low-allocation LK sampling.
+- #1782 has passed AI core / preprocessing / YOLO unit tests; its APK build remains in progress. #1784 will be the validation run for the latest branch snapshot.
+
+
+## 2026-12-30 — Correct detection debounce: LK removed from admission
+
+### Evidence and correction
+- Test Lab archive from build #1784 (gitCommit=3eb0a09193f263702491772ea05b57989cf29cf6) is a runtime log archive, not evidence that the latest source changes passed CI.
+- In that archive, YOLO executed and returned candidate boxes (for example 48 on the first logged CV result), while the quarantine counters showed pending candidates and zero visible detections. This localizes the observed regression after YOLO decode, in candidate admission/tracker input.
+- User clarified the intended architecture: **LK is only for adaptive cadence of confirmed tracks. It must not decide whether a new object is detected or admitted.** Detection debounce is a time-based anti-flicker guard.
+
+### Implemented on feature/adaptive-tracking-lk-quarantine
+- Replaced LK-dependent candidate confirmation with time-based debounce using repeated detector observations, canonical class family and box IoU only.
+- New candidates remain hidden until at least two detector observations span the minimum presence duration (default 120 ms). A gap longer than 500 ms expires the pending candidate; skipped detector frames do not create or confirm candidates.
+- Removed GMC/LK rows, LK support and LK coherence from the candidate-admission API and decision.
+- Moved existing GMC/LK box-local quality measurement into the separate ExistingLkFlowQuality helper. It is consumed only when constructing already-confirmed track detections for adaptive cadence.
+- Kept the bounded candidate pool, evidence-ranked overflow handling, confirmed-track bypass, scenario reset and non-monotonic timestamp epoch reset.
+- Updated detector integration and debounce unit tests, including stationary detections with no LK evidence and short-lived flicker rejection.
+
+### Status
+- **Implemented:** commits f2eb2cd4, 1fa875d4, 9ff16ee3, c72472c4, 35b274bf, 8a1b0412 on this feature branch.
+- **CI passed:** not yet run for these commits. The #1784 archive is runtime evidence from its own APK, not a CI result for this fix.
+- **Physical-device verified:** not yet verified after this correction.
+- main remains untouched; no PR or merge created.
+
+## ADPF per-frame timing correction — 30 Dec 2026
+
+- **Implemented:** native Vulkan GPU interval records now carry the source `frameSequenceNumber` for GMC and prepared YOLO dispatches. A per-frame query returns the GMC/YOLO GPU interval union only when calibrated cross-queue timestamps and compatible timestamp domains are available; overlap is subtracted using the existing wrap-aware interval intersection helper. Missing or incompatible measurements return an explicit unavailable reason.
+- **Implemented:** GMC JNI now accepts and forwards the source frame sequence. Kotlin `PreparedFrame` captures a separate `SystemClock.uptimeNanos()` start timestamp for the ADPF work period; ADPF uses an uptime-based end timestamp as well.
+- **Implemented:** ADPF no longer parses the global rolling GPU timing string, sums unrelated latest intervals, or reports `Debug.threadCpuTimeNanos()` as CPU duration. Until per-frame CPU wall-work spans are instrumented, CPU duration is explicitly zero and diagnostics say `cpuCoverage=NOT_YET_MEASURED`. Frames without exact GPU correlation are skipped rather than reported with guessed timings.
+- **Not yet verified:** Android/native compilation and CI for these changes. No physical-device verification has been performed. The 5 ms target remains experimental and is not accepted as a product target.
+- **Additional hardening:** GMC history reset now clears the bounded GPU interval history, preventing a reused source sequence from matching a stale record. ADPF diagnostics expose the exact frame sequence and explicitly mark Present GPU time as excluded because it is not correlated to that frame.
+
+- **CI feedback:** Android CI #1786 (`52806447435`) reached Kotlin compilation and failed on one stale diagnostics reference to the removed `adpfWorkerCpuNs` variable. The reference was removed in `90de0849`. CI #1788 (`52806974697`) was queued for the corrected branch snapshot; no CI pass is claimed yet.
+
+
+## 2026-12-30 — Candidate quarantine: remove hard 500 ms gap reset
+
+### Implemented
+- Removed the 500 ms maximum-observation-gap parameter and expiry path from `CandidateQuarantine`.
+- A candidate's debounce window now survives arbitrarily long intervals without detector observations; the next matching observation is evaluated against its original first-seen timestamp.
+- Pending candidates remain hidden and are still bounded by the existing capacity/evidence-ranked overflow policy. A single transient observation is not admitted merely because time passes; another matching detector observation is still required.
+- Diagnostics now explicitly report `candidate_debounce_gap_reset=DISABLED`.
+- Updated unit tests: a long detector gap no longer resets the debounce window; a one-observation candidate remains hidden and pending rather than being expired by a 500 ms timer.
+
+### Verification
+- Implemented: commits `efeebba1` and `e0ed27e7` on `feature/adaptive-tracking-lk-quarantine`.
+- CI: not yet run for this change.
+- Physical-device verification: not performed.
+- `main` untouched; no merge or PR created.
+
+
+## 2026-12-30 — Candidate quarantine: switch from elapsed time to detection count
+
+### Implemented
+- Removed the 120 ms minimum-presence requirement and all candidate first-seen/last-seen debounce timing state.
+- New candidates now require **three matching YOLO observations** by default. Matching still requires the same canonical class family and IoU >= 0.10; one candidate can be matched at most once per detector execution.
+- A long gap between YOLO executions does not erase prior matching observations. Time is still used only to detect non-monotonic source timestamps / a new source epoch, not to confirm a candidate.
+- First and second observations remain hidden and are not passed to Rust Tracker or overlay. The third matching observation is admitted.
+- Existing confirmed-track detections continue to bypass new-object quarantine. LK remains excluded from candidate admission and is reserved for confirmed-track cadence.
+- Diagnostics now report `candidate_quarantine_required_observations=3` and `candidate_quarantine_confirmation=YOLO_OBSERVATION_COUNT`.
+
+### Tests updated
+- Three matching detections are required regardless of elapsed time.
+- Stationary candidates confirm without LK evidence.
+- A single transient detection remains hidden.
+- A long detector gap preserves the prior observation but does not reduce the three-observation requirement.
+- Skipped detector frames do not count as observations.
+
+### Verification
+- Implemented: commits `2cdb2bb5` (logic) and `86382f4d` (tests) on `feature/adaptive-tracking-lk-quarantine`.
+- CI: not yet run for this change.
+- Physical-device verification: not performed.
+- `main` untouched; no merge or PR created.
+
+
+## 2026-12-30 — Remove duplicate candidate quarantine; Rust owns confirmation
+
+### Implemented on `feature/adaptive-tracking-lk-quarantine`
+- Removed `CandidateQuarantine` from the VisDrone detection path. No Kotlin-side candidate admission gate remains.
+- Every decoded YOLO tracker candidate now reaches the Rust tracker, including the first observation. P3 descriptors remain aligned with the complete unfiltered candidate list.
+- Rust is the single owner of tentative/established track lifecycle. Kotlin builds `InferenceResult.detections` only from native `Hit` rows; the Rust tracker emits a hit for a new identity only when its internal `credible/ready/pending` checks allow it, and its prediction/recovery paths are restricted to previously reported established identities.
+- Overlay and target-selection consumers receive `InferenceResult.detections`, not raw `yoloCandidates`; raw YOLO candidates remain diagnostics only.
+- Preserved `ExistingLkFlowQuality` as a separate helper. It measures the already-computed GMC/LK rows inside returned track boxes and is used only for confirmed-track cadence; it does not participate in detection admission.
+- Deleted `CandidateQuarantine.kt` and its obsolete three-observation unit tests. Moved `ExistingLkFlowQuality` into its own source file. No compatibility or fallback route was added.
+- Tracker diagnostics now state `trackerVisibility=RUST_ESTABLISHED_ONLY`.
+
+### Verification
+- Implemented: source changes committed on `feature/adaptive-tracking-lk-quarantine`; `main` untouched; no PR or merge created.
+- CI passed: pending for this change.
+- Physical-device verified: not performed.
+
+
+### Follow-up validation notes — 2026-12-30
+- Added the package declaration and Kotlin math imports to the extracted `ExistingLkFlowQuality.kt` helper in commit `08c5e1ee`.
+- Android CI run #1789 (`52809167164`) passed, but it validates the earlier three-observation quarantine snapshot, not this removal.
+- Run `52811743940` was triggered against the first removal snapshot before the helper package fix; it is not the final validation target.
+- Run `52811852403` was triggered against corrected source commit `d24a02382be43d457bbad788816e8901b499f42b`; it is pending/queued at the time of this log update.
+- The temporary branch-scoped push trigger was removed immediately; `.github/workflows/android.yml` is restored to `workflow_dispatch` only.
+- Static source review confirms no remaining `CandidateQuarantine` source or test paths, raw YOLO candidates feed Rust, and Test Lab overlay reads only `InferenceResult.detections`. No physical-device test has been performed.
+
+
+## 2026-12-30 — Test Lab GPU telemetry sampling at 1 Hz
+
+### Implemented
+- Reused the existing RootCore read-only RootTelemetryReader; no second root execution path or caller-controlled sysfs path was introduced.
+- Changed the Test Lab DeviceTelemetryManager sampling interval from 5 seconds to 1 second. Existing KGSL gpuclk/gpubusy, devfreq frequency/utilization, CPU frequency, and thermal-zone reads are now sampled on that cadence while file logging is enabled.
+- Added monotonic elapsedRealtime and uptime millisecond timestamps to each device_telemetry record so samples can be aligned with ADPF/frame timing without relying only on wall-clock log timestamps.
+- Root telemetry remains in the :testlab module; no Production source or runtime dependency was changed. RootCore access remains read-only and the existing 30-second connection retry policy is unchanged.
+- Sampling uses the existing single-thread scheduleWithFixedDelay worker; if a sample itself takes longer than one second, the actual cadence will be slower rather than overlapping root reads.
+
+### Verification
+- Implemented: commit 02c97c21b78793122ac9851be09a515bc443801b on feature/adaptive-tracking-lk-quarantine.
+- CI-passed: not yet run for this change.
+- Physical-device-verified: not yet verified; actual Fold 7 sysfs readability and observed 1 Hz cadence still require a live Test Lab archive.
+- main untouched; no PR or merge created.
+
+### CI validation for 1 Hz telemetry
+- Android CI run #1790 (run ID 52820268887) was triggered by a temporary branch-scoped push trigger against commit da527b26f48d8f42d6da73d5ab9189175b7069b6, which contains the telemetry change. The trigger was immediately removed in commit 6c182fe73753ff52851a039e440f854294711db2; workflow_dispatch-only configuration was re-verified.
+- At this log update, CI run #1790 is in progress; no CI pass is claimed yet.
+
+
+## 2026-12-30 — Vulkan global priority experiment (Quinn P2)
+
+### Implemented
+- Added a mandatory capability query for `VK_EXT_global_priority` + `VK_EXT_global_priority_query` on the selected GMC queue family, using `vkGetPhysicalDeviceQueueFamilyProperties2`.
+- Requests the highest advertised qf0 priority in order REALTIME, HIGH, MEDIUM. If REALTIME is explicitly rejected with `VK_ERROR_NOT_PERMITTED_EXT`, retries HIGH only when the query advertised HIGH; if an elevated priority is rejected, retries the Vulkan default MEDIUM with no priority pNext. Other device-creation errors fail initialization.
+- Records the accepted family priority as `qf0_global_priority` in SWAPCHAIN_READY diagnostics. This is intentionally named qf0, not GMC-only: Vulkan global priority is attached to the queue-family create info, so it applies to both qf0/queue0 (GMC) and qf0/queue1 (Present) on this topology.
+- No backend, queue-family, or processing-path fallback was introduced. If the required query extensions or queue-family query are unavailable, initialization fails explicitly.
+- P3 review: the working branch already has no preassigned presentation queue, no GMC/YOLO queue fallback, and uses per-queue submit locks for normal Present submit/present. Its qf0/queue1 is the dedicated Present queue; excluding qf0 indices 0 and 1 as proposed in the main-branch patch would remove the only known presentation candidate on the Fold 7 topology. No P3 source change was made.
+- P1/P4 were not transplanted: the working branch cadence controller and Rust tracker path differ materially from the main snapshot Quinn audited; the current branch has no `motionMagnitudePx` motion-boost block, and recent user direction is to keep tracker/filter admission frozen. P5/P6 require locating and reviewing their current branch call sites; the proposed `wallNs - gpuNs` CPU estimate is not accepted because concurrent GPU/CPU work and waits make it non-equivalent to measured CPU execution.
+
+### Verification
+- Implemented: commits `de96f43d1bd23b7e275fbf5143e62bd4d1ff7883`, `99ef617d7127e38d91bb29b1a4e0e104342cb125`, `1d6d9e4ac681ab6c2e9ed62e1551c8005bf31778` on `feature/adaptive-tracking-lk-quarantine`.
+- CI-passed: not yet run for this change.
+- Physical-device-verified: not performed; the accepted priority and any GPU-frequency response must be read from a live Fold 7 run.
+- `main` untouched; no PR or merge created.
+
+
+### CI trigger outcome
+- Temporarily enabled a push trigger scoped only to `feature/adaptive-tracking-lk-quarantine` in commit `92cd10e3a893e59c3778bdb6a4061796284ee383`, then restored `workflow_dispatch`-only in commit `d59a08af5829e9de63e0e26ff92bfa54c319a16f`.
+- The GitHub API-created commit did not produce a push workflow run (no run associated with the marker commit and no combined status checks). The workflow trigger is restored; CI remains unverified. No build success is claimed.
+
+
+## 2026-12-30 — Branch-aware review of Quinn P1–P6
+
+### Audit findings against the actual working branch
+- P1: rejected as a direct transplant. `main` still has the old `motionMagnitudePx >= 8px` block that forces YOLO on every motion result. This branch replaced it with confirmed-track speed/confidence/LK-quality urgency and independent tracker/detector schedules. Reintroducing the old motion signal and 1-second hold would regress the current policy. Existing forced reacquisition remains tied to initial search, track loss, continuity loss, and timestamp reset; no cadence/filter policy change was made in this audit.
+- P2: retained as an experiment, but its scope is qf0-family priority, not GMC-only priority. Vulkan queue global priority is attached to the queue-family create info; on this device topology qf0 includes GMC queue0 and Present queue1. The proposed three `VkDeviceQueueCreateInfo` entries all naming the same family are not transplanted. Current implementation uses one queue-create info per requested family and reports `qf0_global_priority`. A successful device creation proves only that the driver accepted the requested family priority; it does not prove a GPU clock increase or GMC-only scheduling boost.
+- P3: already implemented on this branch. Presentation queue starts null, only qf0/index1 is considered as the dedicated Present queue on the current graphics family, GMC and isolated YOLO queues are excluded, Present returns an explicit failure if no dedicated queue is available, and normal submits use per-queue locks. Quinn's suggested exclusion of qf0 indices 0 and 1 would also remove the currently allocated Present candidate. No P3 source change made.
+- P4: no new pre-tracker filter added. Rust already separates high-score track birth from low-score recovery: new tracks require `reportable(d)` and the birth policy based on `seed=max(low_thresh,new_thresh)`; NMS-dropped recovery boxes are considered only when existing tracks are present and are used to update/re-associate those tracks, not to create births. The proposed 6x12 px minimum and cross-class IoU suppression could erase small distant drone detections; the existing Rust lifecycle remains authoritative. Tracker/filter admission remains frozen per user direction.
+- P5: confirmed current behavior: overlay returns without drawing when native presentation geometry is null. A synthesized CENTER_CROP geometry is not yet safe to apply because the native geometry includes the Surface currentTransform; the fallback must preserve the composed rotation/transform, not just source rotation. No guessed geometry was introduced. Keep this as an open issue until the fallback transform can be derived and tested.
+- P6: target remains experimental 5 ms. The YUV/YOLO preprocessing executor is already registered in the ADPF session, and its measured thread CPU time includes the native preparation/copy work; GMC and tracker workers are also registered. Replaced the previous zero CPU duration with the sum of actual per-thread CPU measurements from GMC, YOLO preprocessing, tracker, and inference caller. Did not use `wallNs - gpuNs`. This is cumulative thread CPU time, not a GPU-frequency guarantee.
+
+### Verification
+- Implemented: measured CPU reporting in `AdpfGpuWorkloadSession.kt` and `VisDroneDetector.kt`; source commits `410433fb6fd95eae9e87d9c8ae44bf140fbb90da` and `47120ab50bcbbe3e6a11d300fdff776c84eeab1e`.
+- CI-passed: not yet run for the P2/P6 source changes.
+- Physical-device-verified: not performed. Need confirm the live `qf0_global_priority` value and compare GPU frequency/busy with identical Present/GMC/YOLO workload.
+- P1/P3/P4: source audit only; no code change.
+- P5: confirmed defect, implementation deferred pending exact composed-transform handling.
+- `main` untouched; no PR or merge created.
+
+
+## 2026-12-31 — Experimental Vulkan queue-role swap: GMC qf1, YOLO qf0
+
+### Implemented
+- Swapped queue roles on `feature/adaptive-tracking-lk-quarantine`: GMC uses qf1/queue0 (the dedicated compute-only family); YOLO preprocessing uses qf0/queue0; Present uses qf0/queue1.
+- Device creation now requests one queue from the GMC family (qf1) and two queues from qf0. Initialization fails closed unless qf0 exposes at least two GRAPHICS+COMPUTE queues and qf1 exposes a COMPUTE-only queue. No queue-family or backend fallback was added.
+- Moved the existing GMC Global Priority request/query to qf1. The diagnostic is now `gmc_global_priority`; the priority applies to the GMC family only. YOLO and Present remain on qf0 at normal queue-family priority.
+- Reused the existing queue handles, command pools, per-queue submit mutexes, and concurrent buffer sharing: GMC resources belong to qf1; prepared YOLO resources belong to qf0; Present command pool belongs to the selected qf0 presentation queue.
+- Separated Present timestamp valid-bit handling from GMC timestamps. Present now reads the valid-bit count of its selected presentation family rather than incorrectly reusing GMC's qf1 timestamp width.
+- Updated Test Lab queue-topology trace labels and the static Vulkan queue contract checker for the new role assignment.
+- No changes to GMC/YOLO algorithms, Rust tracker, detector cadence, ADPF policy, UVC copy path, or qf2 transfer usage.
+
+### Verification
+- Implemented: native queue routing commit `c03abc2a408da7a9d2d70b32ba2366f4e3c61f89`, diagnostics `14a8d5a9eed64c0478b2f5540fe557d98a3eca66`, qf1 pinning `c648c03341c4f332d86b24315d298e2482ece068`, Test Lab labels `f46c90d2f5d00cfa41c0caed450b3697c0306af0`, static checker `47752670fb02fefb6278c17dad0d176034bff306`.
+- CI-passed: not yet run for this queue-role swap.
+- Physical-device-verified: not yet verified on Galaxy Z Fold 7. Must confirm SWAPCHAIN_READY reports GMC family 1/index 0, YOLO family 0/index 0, Present family 0/index 1, plus live qf1 global-priority result and stable presentation.
+- `main` untouched; no PR or merge created.
+
+### CI trigger for queue-role swap
+- Temporarily enabled a push trigger scoped only to `feature/adaptive-tracking-lk-quarantine` in commit `9a08ac3155dcc3373208237b84f0db1d0c60b847`; Android CI run #1794 (ID `52841345793`) started against that commit, which includes the queue-role swap and contract updates.
+- Immediately restored `.github/workflows/android.yml` to `workflow_dispatch` only in commit `b4acb7d159b95d336ef73ada419fad136ecff8aa`; the branch workflow has been re-fetched and confirmed manual-only.
+- CI status at this log update: run #1794 in progress. The run is not yet a pass.
+ 
+## 2026-12-31 — Correct finite-point dispatch for Vulkan LK
+
+### Implemented
+- Read back the GPU compact-stage candidate counter only after the GMC fence, with an explicit compute/transfer-to-host memory barrier and non-coherent invalidate.
+- Added candidateCount and finiteSelectedPoints to the GMC timing trace. finiteSelectedPoints is min(candidateCount, 128) for a non-overflowed compact list; overflow (candidateCount > 32768) yields zero because the select shader deliberately writes NaN to every slot in that case.
+- Corrected the LK dispatch contract: gmcPointCounts[slot] now stores the actual finite selected prefix, not the fixed capacity 128. The next frame dispatches LK only for those valid points; NaN-padded workgroups are no longer dispatched.
+- Preserved the fixed 128-slot / 5-float Rust flow-output ABI. Unused records remain zero; only the valid prefix is copied and converted.
+- Did not change the LK math, workgroup size, queue priorities, queue topology, candidate sorting, or the 128-point capacity.
+
+### Verification
+- Implemented: 295e2a4227a11c5fa4dc92e97d433d6fa740010b (candidate counter visibility/readback and telemetry); e1e3b078b80237dfd404e0984b80dd541467b306 (finite-prefix LK dispatch).
+- CI-passed: pending Android CI run #1795 (run ID 52849778151), queued against the source changes; no pass claimed.
+- Physical-device-verified: not yet verified on Galaxy Z Fold 7. Validate candidateCount, finiteSelectedPoints, lkPoints, and gmcFinitePairs on the same clip under qf0 and qf1.
+- The temporary push trigger was restored immediately; the workflow is manual-only again.
+- main untouched; no PR or merge created.
+
+### Follow-up — Enable convergence-based LK early exit
+- Confirmed the LK shader already implements convergence exits, but the native production default was disabled (earlyExitMode=0); the Kotlin/native setter also existed.
+- Enabled the existing convergence-based early exit by default (gmcLkEarlyExit=1). No new LK algorithm or fallback path was introduced.
+- The shader exits when the update magnitude is below EPS or when consecutive updates satisfy the existing oscillation/convergence test. This may reduce average iterations, but tracking accuracy and latency impact still require the same-clip A/B check.
+- Implemented: 58f56a74e04f91b6c45adea9da44992affdf55bb.
+- CI-passed: pending; the earlier Android CI #1795 was queued before this follow-up commit and does not validate it.
+- Physical-device-verified: not yet verified.
+
+
+## 2026-12-31 — Declare DroneGCS as a game
+
+### Implemented
+- Added `android:appCategory="game"` to the Production app manifest and the Test Lab manifest so both installed variants declare the game category to Android.
+- Kept the change limited to manifest metadata. No root-dependent controls, KGSL sysfs writes, governor changes, or frequency locks were added.
+- GMC Global Priority on the dedicated qf1 remains part of the existing Vulkan queue-role implementation (see commits `c03abc2a408da7a9d2d70b32ba2366f4e3c61f89` and `c648c03341c4f332d86b24315d298e2482ece068`); this was not duplicated or changed in this manifest-only update.
+
+### Verification
+- Implemented: Production manifest commit `b2b45596768d2c67fbc2540dc81bcff474303e19`; Test Lab manifest commit `77228cdc1145f0591383774cc09d26c6e1ffaec6`.
+- CI-passed: not yet verified for these manifest changes.
+- Physical-device-verified: not yet verified. After installing the build, check whether Android/Game Booster recognizes the package as a game and whether the selected Game Booster performance profile changes GPU behavior under Present ON.
+- qf1 global-priority runtime result remains unverified on Galaxy Z Fold 7; verify the live `gmc_global_priority` diagnostic reports the actual applied priority (not merely requested) and compare GMC latency.
+- `main` untouched; no PR or merge created.
+
+
+## 2026-12-31 — Require HIGH global priority for GMC qf1
+
+### Implemented
+- GMC's dedicated qf1 now selects only `VK_QUEUE_GLOBAL_PRIORITY_HIGH_EXT` from the queue family's advertised priorities.
+- Removed the REALTIME-first selection and the silent retry that removed the priority request and created a default/MEDIUM device.
+- If qf1 does not advertise HIGH, or `vkCreateDevice` rejects the HIGH request, Vulkan initialization now fails with an explicit diagnostic. `HIGH_APPLIED` is emitted only after successful device creation with the HIGH queue-create pNext.
+- Existing queue topology is unchanged: GMC qf1/queue0, YOLO qf0/queue0, Present qf0/queue1.
+- No root access, KGSL sysfs writes, or GPU frequency locks added.
+
+### Verification
+- Implemented: commit `a87cf2ead1c60d463b89196736922d94b5a37626`.
+- CI-passed: not yet. The Android workflow on this branch is `workflow_dispatch` only; no dispatch action is available in this session.
+- Physical-device-verified: not yet. Fold 7 must report `gmc_global_priority=HIGH_APPLIED`; otherwise capture the explicit init error and driver-advertised priorities.
+- `main` untouched; no merge created.
+
+
+## 2026-12-31 — Keep Vulkan video presentation alive when GMC HIGH priority is unavailable
+
+### Implemented
+- Corrected the strict GMC HIGH-priority initialization change after build 1799 showed decoded/published video frames but zero presented frames and a Vulkan runtime that had not been created.
+- GMC HIGH remains requested when the driver advertises it. If the priority extensions/query are unavailable, HIGH is not advertised, or Android policy rejects the HIGH queue-create request, initialization now preserves the shared Vulkan device and records an explicit non-HIGH diagnostic state.
+- A rejected HIGH request retries device creation without the optional priority pNext; it never reports `HIGH_APPLIED` unless device creation succeeded with HIGH.
+- Video presentation, YOLO, and GMC continue to use the same Vulkan device and the existing queue topology. No CPU GMC fallback, root access, KGSL sysfs writes, or GPU frequency locks were added.
+
+### Verification
+- Implemented: commit `d6815c1be22e5dcbf5ae12d0d7699757c593642c`.
+- CI-passed: pending.
+- Physical-device-verified: pending. On Fold 7, confirm video `presented` increases, `dropped` no longer accumulates continuously, and inspect `gmc_global_priority`. If HIGH is rejected, the status must explicitly show the medium-default priority state; do not treat it as HIGH.
+- main untouched; no PR or merge created.
+
+
+## 2026-12-31 — Set permanent Android application IDs
+
+### Implemented
+- Production `applicationId` is now `com.dronegcs`.
+- Test Lab `applicationId` is now `com.dronegcs.testlab`, preserving side-by-side installation.
+- Kept the existing Kotlin/Android `namespace` values (`ru.dronegcs` and `ru.dronegcs.testlab`) unchanged. These are source/resource namespaces, not the installed package IDs; keeping them avoids an unrelated R/BuildConfig/source-package migration.
+- No manifest component class names or source package declarations were changed.
+
+### Verification
+- Implemented: commits `ddc98dcbb32a5f7e6170590006a4320e746f2a18` (Production) and `1ce9cef59ca2c2bd6180213832bbbccbdd9a89ef` (Test Lab) on `feature/adaptive-tracking-lk-quarantine`.
+- CI-passed: pending; no build result is claimed for these application ID changes.
+- Physical-device-verified: pending; install/upgrade behavior has not been tested on Galaxy Z Fold 7.
+- `main` untouched; no PR or merge created.
+
+
+## 2026-12-31 — Restore legacy package IDs and enforce stable release signing
+
+### Implemented
+- Restored Production `applicationId = ru.dronegcs` and Test Lab `applicationId = ru.dronegcs.testlab`; Kotlin namespaces remain unchanged.
+- Both APKs now derive monotonically increasing CI version codes from GitHub Actions run number and attempt, so later builds can be installed as updates rather than being rejected as older versions.
+- Added a dedicated `stableRelease` signing configuration in both application modules, sourced only from the Android keystore path/password/alias environment variables. Local builds without these values retain the existing debug-signing behavior.
+- Android CI now requires the repository Actions secrets `ANDROID_KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD`; it decodes the single persistent keystore into the runner temp directory and signs both Release APKs with it. CI fails before Release assembly if any secret is missing; it no longer silently emits a CI Release APK under an ephemeral runner debug certificate.
+
+### Verification and remaining signing prerequisite
+- Implemented: Production ID/version/signing commits `7e262d2`, `ed6a440`; Test Lab ID/version/signing commits `cfc2fac`, `552665a`; workflow commits `0296d50`, `9a9f932`.
+- CI-passed: pending. No new build was started for this change.
+- Physical-device-verified: pending.
+- The persistent keystore has **not** been provisioned and the four GitHub Actions secrets have **not** been configured in this session. Release CI is intentionally blocked until the same long-lived keystore is supplied.
+- Before claiming seamless update compatibility with an already-installed APK, compare its signing-certificate SHA-256 fingerprint with the persistent keystore certificate. If the currently installed build was signed by a disposable GitHub runner debug key and that private key is unavailable, Android requires a one-time uninstall/reinstall to move to the new stable certificate; subsequent updates will work in place.
+- `main` untouched; no PR or merge created.

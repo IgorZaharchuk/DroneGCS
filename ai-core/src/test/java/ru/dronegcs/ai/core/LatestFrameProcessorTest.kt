@@ -453,15 +453,43 @@ class LatestFrameProcessorTest {
     @Test
     fun measuresPreprocessOverlapWithPreviousInference() {
         val firstInferenceStarted = CountDownLatch(1)
+        val firstInferenceCompleted = CountDownLatch(1)
         val releaseFirstInference = CountDownLatch(1)
+        val secondPreprocessStarted = CountDownLatch(1)
+        val releaseSecondPreprocess = CountDownLatch(1)
         val secondPreprocessCompleted = CountDownLatch(1)
+        val secondPreprocessMetricsRecorded = CountDownLatch(1)
+        val delegatePreprocessExecutor = Executors.newSingleThreadExecutor()
+        val observedPreprocessExecutor = object : AbstractExecutorService() {
+            override fun execute(command: Runnable) {
+                delegatePreprocessExecutor.execute {
+                    try {
+                        command.run()
+                    } finally {
+                        if (secondPreprocessCompleted.count == 0L) {
+                            secondPreprocessMetricsRecorded.countDown()
+                        }
+                    }
+                }
+            }
+            override fun shutdown() = delegatePreprocessExecutor.shutdown()
+            override fun shutdownNow() = delegatePreprocessExecutor.shutdownNow()
+            override fun isShutdown() = delegatePreprocessExecutor.isShutdown
+            override fun isTerminated() = delegatePreprocessExecutor.isTerminated
+            override fun awaitTermination(timeout: Long, unit: TimeUnit) =
+                delegatePreprocessExecutor.awaitTermination(timeout, unit)
+        }
         val results = CountDownLatch(2)
         val secondDiagnostics = AtomicReference<String>()
         val detector = object : PipelinedDetector {
             override val backendName = "pipeline-overlap-test"
             override fun initialize() = Unit
             override fun preprocess(frame: VideoFrame): PreparedAiFrame {
-                if (frame.timestampNs == 2L) secondPreprocessCompleted.countDown()
+                if (frame.timestampNs == 2L) {
+                    secondPreprocessStarted.countDown()
+                    check(releaseSecondPreprocess.await(2, TimeUnit.SECONDS))
+                    secondPreprocessCompleted.countDown()
+                }
                 return FakePreparedFrame(frame.timestampNs, frame.timestampNs)
             }
             override fun detectPrepared(frame: PreparedAiFrame): InferenceResult {
@@ -482,17 +510,25 @@ class LatestFrameProcessorTest {
         val processor = LatestFrameProcessor(
             detector = detector,
             onResult = { result ->
+                if (result.frameTimestampNs == 1L) firstInferenceCompleted.countDown()
                 if (result.frameTimestampNs == 2L) secondDiagnostics.set(result.diagnostics)
                 results.countDown()
             },
+            preprocessExecutor = observedPreprocessExecutor,
         )
 
         processor.submit(FakeFrame(1L))
         assertTrue(firstInferenceStarted.await(2, TimeUnit.SECONDS))
         processor.submit(FakeFrame(2L))
-        assertTrue(secondPreprocessCompleted.await(2, TimeUnit.SECONDS))
-        releaseFirstInference.countDown()
+        assertTrue(secondPreprocessStarted.await(2, TimeUnit.SECONDS))
 
+        // Finish inference while frame 2 is still inside preprocess. This makes
+        // the cross-stage interval overlap deterministic rather than timing-based.
+        releaseFirstInference.countDown()
+        assertTrue(firstInferenceCompleted.await(2, TimeUnit.SECONDS))
+        releaseSecondPreprocess.countDown()
+
+        assertTrue(secondPreprocessMetricsRecorded.await(2, TimeUnit.SECONDS))
         assertTrue(results.await(2, TimeUnit.SECONDS))
         processor.close()
         val report = requireNotNull(secondDiagnostics.get())

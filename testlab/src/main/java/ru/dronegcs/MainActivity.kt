@@ -307,7 +307,7 @@ private fun UsbDiagnosticsScreen(
                         Intent().setClassName(context, "ru.dronegcs.testlab.TestLabActivity")
                     )
                 }) {
-                    Text("Open Test Lab diagnostics and tests")
+                    Text("Open Test Lab cadence comparison")
                 }
             }
 

@@ -107,6 +107,7 @@ struct Runtime;
 void destroyPresentationFrameResources(Runtime* r);
 struct GpuIntervalRecord {
     uint64_t dispatchId=0;
+    int64_t frameSequenceNumber=-1;
     uint64_t startTick=0,endTick=0;
     uint32_t validBits=0;
     double timestampPeriodNs=0.0;
@@ -126,7 +127,10 @@ struct Runtime {
     VkPhysicalDeviceMemoryProperties memory{};
     VkDevice device=VK_NULL_HANDLE;
     VkQueue queue=VK_NULL_HANDLE; // queue 0: serialized temporal GMC compute context
-    VkQueue preprocessQueue=VK_NULL_HANDLE; // mandatory family 0 queue 1: independent YOLO tensor preprocessing
+    VkQueue isolatedPreprocessQueue=VK_NULL_HANDLE; // experiment: prepared YOLO slots on dedicated compute-only family
+    uint32_t isolatedPreprocessQueueFamily=UINT32_MAX;
+    uint32_t isolatedPreprocessTimestampValidBits=0;
+    uint32_t presentationTimestampValidBits=0;
     VkQueue presentationQueue=VK_NULL_HANDLE;
     uint32_t presentationQueueFamily=UINT32_MAX;
     uint32_t presentationQueueIndex=UINT32_MAX;
@@ -143,7 +147,7 @@ struct Runtime {
     // must not share a host mutex; presentation aliases the matching compute lock only if
     // the selected VkQueue handle is actually the same.
     std::mutex gmcQueueSubmitMutex;
-    std::mutex preprocessQueueSubmitMutex;
+    std::mutex isolatedPreprocessQueueSubmitMutex;
     std::mutex presentationQueueSubmitMutex;
     VkSurfaceKHR presentationSurface=VK_NULL_HANDLE;
     VkSwapchainKHR presentationSwapchain=VK_NULL_HANDLE;
@@ -165,11 +169,15 @@ struct Runtime {
     VkCommandPool presentationCommandPool=VK_NULL_HANDLE;
     VkSemaphore presentationImageAvailable=VK_NULL_HANDLE;
     VkFence presentationFence=VK_NULL_HANDLE;
+    VkQueryPool presentationTimestampPool=VK_NULL_HANDLE;
+    bool presentationTimestampPending=false;
+    double lastPresentationGpuIntervalMs=-1.0;
     std::vector<PresentationImageResources> presentationFrames;
     uint32_t queueFamily=0;
     uint32_t queueCount=2;
     uint32_t queueFamilyAvailableCount=0;
     uint32_t apiVersion=VK_API_VERSION_1_0;
+    std::string gmcGlobalPriority="UNAVAILABLE";
     VkCommandPool commandPool=VK_NULL_HANDLE;
     VkCommandBuffer command=VK_NULL_HANDLE;
     VkFence fence=VK_NULL_HANDLE;
@@ -201,7 +209,7 @@ struct Runtime {
     int gmcLkTileMode=3; // production: same-origin reuse + incremental one-pixel shift
     int gmcLkWorkgroupSize=128;
     int gmcLkVectorizedLoads=0;
-    int gmcLkEarlyExit=0; // production: full 30-iteration LK
+    int gmcLkEarlyExit=1; // production: convergence-based early exit enabled
     uint32_t gmcSubgroupSize=0;
     bool gmcSubgroupArithmetic=false;
     bool gmcInitialized=false,gmcInitAttempted=false;
@@ -217,6 +225,7 @@ struct Runtime {
     double lastYoloQueueLockWaitMs=0.0,lastYoloSubmitCallMs=0.0,lastYoloFenceWaitMs=0.0;
     uint64_t lastGmcGpuStartTick=0,lastGmcGpuEndTick=0;
     uint64_t lastYoloGpuStartTick=0,lastYoloGpuEndTick=0;
+    uint32_t lastYoloTimestampValidBits=0,lastYoloQueueFamily=UINT32_MAX;
     bool lastGmcGpuTimestampsValid=false,lastYoloGpuTimestampsValid=false;
     uint64_t nextGpuIntervalDispatchId=1;
     std::vector<GpuIntervalRecord> gpuIntervalHistory;
@@ -317,8 +326,8 @@ int64_t steadyClockNs(std::chrono::steady_clock::time_point value) {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(value.time_since_epoch()).count();
 }
 
-void recordGpuInterval(Runtime* r,bool gmc,uint64_t startTick,uint64_t endTick,
-    uint32_t validBits,double timestampPeriodNs,
+void recordGpuInterval(Runtime* r,bool gmc,int64_t frameSequenceNumber,
+    uint64_t startTick,uint64_t endTick,uint32_t validBits,double timestampPeriodNs,
     std::chrono::steady_clock::time_point submitStart,
     std::chrono::steady_clock::time_point submitEnd,
     std::chrono::steady_clock::time_point fenceWaitStart,
@@ -328,6 +337,7 @@ void recordGpuInterval(Runtime* r,bool gmc,uint64_t startTick,uint64_t endTick,
     std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
     GpuIntervalRecord record;
     record.dispatchId=r->nextGpuIntervalDispatchId++;
+    record.frameSequenceNumber=frameSequenceNumber;
     record.startTick=startTick;
     record.endTick=endTick;
     record.validBits=validBits;
@@ -351,23 +361,23 @@ std::mutex gHtpMutex;
 
 std::mutex& queueSubmitMutexFor(Runtime* r,VkQueue queue) {
     if(queue==r->queue) return r->gmcQueueSubmitMutex;
-    if(queue==r->preprocessQueue) return r->preprocessQueueSubmitMutex;
+    if(queue==r->isolatedPreprocessQueue) return r->isolatedPreprocessQueueSubmitMutex;
     return r->presentationQueueSubmitMutex;
 }
 
 struct QueueSubmitLocks {
     std::unique_lock<std::mutex> gmc;
-    std::unique_lock<std::mutex> preprocess;
+    std::unique_lock<std::mutex> isolatedPreprocess;
     std::unique_lock<std::mutex> presentation;
     explicit QueueSubmitLocks(Runtime* r)
         : gmc(r->gmcQueueSubmitMutex,std::defer_lock),
-          preprocess(r->preprocessQueueSubmitMutex,std::defer_lock),
+          isolatedPreprocess(r->isolatedPreprocessQueueSubmitMutex,std::defer_lock),
           presentation(r->presentationQueueSubmitMutex,std::defer_lock) {
-        std::lock(gmc,preprocess,presentation);
+        std::lock(gmc,isolatedPreprocess,presentation);
     }
     void unlock() {
         presentation.unlock();
-        preprocess.unlock();
+        isolatedPreprocess.unlock();
         gmc.unlock();
     }
 };
@@ -428,6 +438,111 @@ bool hasDeviceExtension(VkPhysicalDevice physical,const char* name) {
     if(vkEnumerateDeviceExtensionProperties(physical,nullptr,&count,extensions.data())!=VK_SUCCESS)return false;
     for(const auto& extension:extensions)if(std::strcmp(extension.extensionName,name)==0)return true;
     return false;
+}
+
+bool resolveGmcGlobalPriority(VkInstance instance,VkPhysicalDevice physical,uint32_t family,
+                              VkQueueGlobalPriorityEXT* selected,bool* highSupported,std::string* label,std::string* error) {
+    if(!selected || !highSupported || !label || !error) return false;
+    *highSupported=false;
+    if(!hasDeviceExtension(physical,"VK_EXT_global_priority") ||
+       !hasDeviceExtension(physical,"VK_EXT_global_priority_query")) {
+        // Queue priority is an optional scheduling enhancement, not a prerequisite
+        // for creating the shared Vulkan device used by video presentation.
+        *selected=VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_EXT;
+        *label="HIGH_UNAVAILABLE_PRIORITY_EXTENSIONS";
+        return true;
+    }
+    auto getProperties2=reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties2>(
+        vkGetInstanceProcAddr(instance,"vkGetPhysicalDeviceQueueFamilyProperties2"));
+    if(!getProperties2) {
+        *selected=VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_EXT;
+        *label="HIGH_UNAVAILABLE_QUERY_ENTRYPOINT";
+        return true;
+    }
+    uint32_t count=0;
+    getProperties2(physical,&count,nullptr);
+    if(count==0 || family>=count) {
+        *error="Global-priority queue-family query returned an invalid family count";
+        return false;
+    }
+    std::vector<VkQueueFamilyGlobalPriorityPropertiesEXT> priorities(count);
+    std::vector<VkQueueFamilyProperties2> properties(count);
+    for(uint32_t i=0;i<count;i++) {
+        priorities[i]={VK_STRUCTURE_TYPE_QUEUE_FAMILY_GLOBAL_PRIORITY_PROPERTIES_EXT};
+        properties[i]={VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2};
+        properties[i].pNext=&priorities[i];
+    }
+    getProperties2(physical,&count,properties.data());
+    if(family>=count) {
+        *error="Global-priority queue-family count changed during query";
+        return false;
+    }
+    const auto& available=priorities[family];
+    for(uint32_t i=0;i<available.priorityCount;i++)
+        if(available.priorities[i]==VK_QUEUE_GLOBAL_PRIORITY_HIGH_EXT) *highSupported=true;
+    // Request HIGH when the driver advertises it. If it does not, preserve
+    // the shared Vulkan device so video presentation remains available; report
+    // the exact non-HIGH state rather than claiming HIGH was applied.
+    for(uint32_t i=0;i<available.priorityCount;i++) {
+        if(available.priorities[i]==VK_QUEUE_GLOBAL_PRIORITY_HIGH_EXT) {
+            *selected=VK_QUEUE_GLOBAL_PRIORITY_HIGH_EXT;
+            *label="HIGH";
+            return true;
+        }
+    }
+    *selected=VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_EXT;
+    *label="HIGH_UNAVAILABLE_MEDIUM_DEFAULT";
+    return true;
+}
+
+
+ // Report actual Vulkan scheduling/queue capabilities; queue indices/families do not
+ // identify physical GPU partitions. VK_ARM_scheduling_controls targets Arm Mali.
+std::string buildGpuSchedulingProbe(VkPhysicalDevice physical,
+    const std::vector<VkQueueFamilyProperties>& families,VkSurfaceKHR surface) {
+    VkPhysicalDeviceProperties properties{};
+    vkGetPhysicalDeviceProperties(physical,&properties);
+    const bool armScheduling=hasDeviceExtension(physical,"VK_ARM_scheduling_controls");
+    const bool armShaderCore=hasDeviceExtension(physical,"VK_ARM_shader_core_builtins");
+    const bool qcomQueuePerf=hasDeviceExtension(physical,"VK_QCOM_queue_perf_hint");
+    const bool qcomTile=hasDeviceExtension(physical,"VK_QCOM_tile_shading");
+    std::ostringstream out;
+    out << "deviceName=" << properties.deviceName
+        << ";deviceType=" << properties.deviceType
+        << ";vendor=0x" << std::hex << properties.vendorID
+        << ";device=0x" << properties.deviceID << std::dec
+        << ";driverVersion=" << properties.driverVersion
+        << ";apiVersion=" << properties.apiVersion
+        << ";queueFamilies=" << families.size()
+        << ";VK_ARM_scheduling_controls=" << (armScheduling?"yes":"no")
+        << ";VK_ARM_shader_core_builtins=" << (armShaderCore?"yes":"no")
+        << ";VK_QCOM_queue_perf_hint=" << (qcomQueuePerf?"yes":"no")
+        << ";VK_QCOM_tile_shading=" << (qcomTile?"yes":"no")
+        << ";lpacControl=not-exposed-by-vulkan-api"
+        << ";physicalPartitionAssignment=not-exposed-by-core-vulkan";
+    uint32_t extensionCount=0;
+    if(vkEnumerateDeviceExtensionProperties(physical,nullptr,&extensionCount,nullptr)==VK_SUCCESS && extensionCount>0) {
+        std::vector<VkExtensionProperties> extensions(extensionCount);
+        if(vkEnumerateDeviceExtensionProperties(physical,nullptr,&extensionCount,extensions.data())==VK_SUCCESS) {
+            out << ";deviceExtensions=";
+            for(uint32_t i=0;i<extensionCount;i++) {
+                if(i) out << ",";
+                out << extensions[i].extensionName;
+            }
+        }
+    }
+    for(uint32_t i=0;i<families.size();++i) {
+        const auto& family=families[i];
+        VkBool32 present=VK_FALSE;
+        if(surface) vkGetPhysicalDeviceSurfaceSupportKHR(physical,i,surface,&present);
+        out << ";qf" << i << "{count=" << family.queueCount
+            << ",flags=0x" << std::hex << family.queueFlags << std::dec
+            << ",timestampBits=" << family.timestampValidBits
+            << ",present=" << (present?"yes":"no") << "}";
+    }
+    out << ";dedicatedPhysicalGpuGroupControl="
+        << (armScheduling?"arm_extension_exposed_architecture_unverified":"not_exposed_by_known_vulkan_extensions");
+    return out.str();
 }
 
 // Core Vulkan timestamps from different queues/submissions are not generally comparable.
@@ -499,6 +614,12 @@ void destroyPresentationFrameResources(Runtime* r) {
         vkDestroyFence(r->device,r->presentationFence,nullptr);
         r->presentationFence=VK_NULL_HANDLE;
     }
+    if(r->presentationTimestampPool) {
+        vkDestroyQueryPool(r->device,r->presentationTimestampPool,nullptr);
+        r->presentationTimestampPool=VK_NULL_HANDLE;
+    }
+    r->presentationTimestampPending=false;
+    r->lastPresentationGpuIntervalMs=-1.0;
     if(r->presentationRenderPass) {
         vkDestroyRenderPass(r->device,r->presentationRenderPass,nullptr);
         r->presentationRenderPass=VK_NULL_HANDLE;
@@ -655,6 +776,15 @@ bool createPresentationFrameResources(Runtime* r) {
         destroyPresentationFrameResources(r);
         return false;
     }
+    VkQueryPoolCreateInfo presentQueryInfo{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+    presentQueryInfo.queryType=VK_QUERY_TYPE_TIMESTAMP;
+    presentQueryInfo.queryCount=2;
+    vr=vkCreateQueryPool(r->device,&presentQueryInfo,nullptr,&r->presentationTimestampPool);
+    if(vr!=VK_SUCCESS) {
+        r->error=vkError("vkCreateQueryPool(presentation timestamps)",vr);
+        destroyPresentationFrameResources(r);
+        return false;
+    }
 
     const uint32_t imageCount=static_cast<uint32_t>(r->presentationImages.size());
     std::vector<VkCommandBuffer> commands(imageCount,VK_NULL_HANDLE);
@@ -749,6 +879,7 @@ void destroyPresentation(Runtime* r) {
     r->presentationQueueFamily=UINT32_MAX;
     r->presentationQueueIndex=UINT32_MAX;
     r->presentationQueue=VK_NULL_HANDLE;
+    r->presentationTimestampValidBits=0;
     r->presentationRequestedWidth=0;
     r->presentationRequestedHeight=0;
 }
@@ -771,6 +902,12 @@ bool createPresentationSwapchain(Runtime* r,uint32_t requestedWidth,uint32_t req
             r->presentationQueue=candidate.queue;
             r->presentationQueueFamily=candidate.family;
             r->presentationQueueIndex=candidate.index;
+            uint32_t timestampFamilyCount=0;
+            vkGetPhysicalDeviceQueueFamilyProperties(r->physical,&timestampFamilyCount,nullptr);
+            std::vector<VkQueueFamilyProperties> timestampFamilies(timestampFamilyCount);
+            vkGetPhysicalDeviceQueueFamilyProperties(r->physical,&timestampFamilyCount,timestampFamilies.data());
+            if(candidate.family<timestampFamilies.size())
+                r->presentationTimestampValidBits=timestampFamilies[candidate.family].timestampValidBits;
             foundPresentQueue=true;
             break; // prefer a queue independent from GMC before the queue-0 presentation fallback
         }
@@ -939,7 +1076,15 @@ bool recreatePresentationSurface(Runtime* r) {
 bool createBuffer(Runtime* r,Buffer* b,VkDeviceSize size,VkBufferUsageFlags extraUsage=0,std::string* errorOut=nullptr) {
     std::string& error=errorOut?*errorOut:r->error;
     VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-    bi.size=size; bi.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|extraUsage; bi.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
+    bi.size=size; bi.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|extraUsage;
+    const uint32_t sharingFamilies[2]={r->queueFamily,r->isolatedPreprocessQueueFamily};
+    if(r->isolatedPreprocessQueue && r->isolatedPreprocessQueueFamily!=UINT32_MAX) {
+        bi.sharingMode=VK_SHARING_MODE_CONCURRENT;
+        bi.queueFamilyIndexCount=2;
+        bi.pQueueFamilyIndices=sharingFamilies;
+    } else {
+        bi.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
+    }
     VkResult vr=vkCreateBuffer(r->device,&bi,nullptr,&b->handle);
     if(vr!=VK_SUCCESS){error=vkError("vkCreateBuffer",vr);return false;}
     VkMemoryRequirements req{}; vkGetBufferMemoryRequirements(r->device,b->handle,&req);
@@ -1108,29 +1253,28 @@ bool init(Runtime* r) {
             for(uint32_t i=0;i<qc;i++) {
                 if(!q[i].queueCount || !(q[i].queueFlags&VK_QUEUE_GRAPHICS_BIT)) continue;
                 VkBool32 supported=VK_FALSE;
-                if(vkGetPhysicalDeviceSurfaceSupportKHR(d,i,r->presentationSurface,&supported)==VK_SUCCESS && supported) {
+                if(i==0 && vkGetPhysicalDeviceSurfaceSupportKHR(d,i,r->presentationSurface,&supported)==VK_SUCCESS && supported) {
                     hasSurfacePresentGraphics=true;
                     break;
                 }
             }
             if(!hasSurfacePresentGraphics) continue;
         }
-        // DroneGCS requires two independent compute queues from queue family 0:
-        // index 0 is GMC and index 1 is YOLO preprocessing. A third queue is
-        // reserved for presentation when family 0 exposes it. Never select a
-        // different family or collapse the two compute stages onto one queue.
+        // qf0/queue0 is YOLO and qf0/queue1 is Present. GMC must use a
+        // separate compute-only family; the queue roles are intentionally fixed.
         if(qc==0 || q[0].queueCount<2 ||
-           (q[0].queueFlags&VK_QUEUE_COMPUTE_BIT)==0) continue;
+           (q[0].queueFlags&VK_QUEUE_COMPUTE_BIT)==0 ||
+           (q[0].queueFlags&VK_QUEUE_GRAPHICS_BIT)==0) continue;
         r->physical=d;
         r->queueFamily=0;
         r->queueFamilyAvailableCount=q[0].queueCount;
-        r->queueCount=q[0].queueCount>=3 ? 3u : 2u;
+        r->queueCount=2u; // qf0/queue0 YOLO; qf0/queue1 Present
         break;
     }
     if(!r->physical){
         r->error=r->presentationSurface
-            ? "Vulkan queue-family contract failed: family 0 must expose at least two COMPUTE queues, and a GRAPHICS family must present to the Android Surface"
-            : "Vulkan queue-family contract failed: family 0 must expose at least two COMPUTE queues";
+            ? "Vulkan queue-family contract failed: qf0 must expose two GRAPHICS+COMPUTE queues and qf1 must expose COMPUTE-only"
+            : "Vulkan queue-family contract failed: qf0 must expose two GRAPHICS+COMPUTE queues and qf1 must expose COMPUTE-only";
         return false;
     }
     vkGetPhysicalDeviceMemoryProperties(r->physical,&r->memory);
@@ -1142,18 +1286,48 @@ bool init(Runtime* r) {
     std::vector<VkQueueFamilyProperties> familyProperties(familyCount);
     vkGetPhysicalDeviceQueueFamilyProperties(r->physical,&familyCount,familyProperties.data());
     if(r->queueFamily<familyProperties.size())r->computeTimestampValidBits=familyProperties[r->queueFamily].timestampValidBits;
-    std::vector<uint32_t> requestedFamilies{r->queueFamily};
-    std::vector<uint32_t> requestedCounts{r->queueCount};
-    for(uint32_t i=0;i<familyCount;i++) {
-        if(!familyProperties[i].queueCount || !(familyProperties[i].queueFlags&VK_QUEUE_GRAPHICS_BIT)) continue;
-        if(std::find(requestedFamilies.begin(),requestedFamilies.end(),i)==requestedFamilies.end()) {
-            requestedFamilies.push_back(i);
-            requestedCounts.push_back(1);
-        }
+    // GMC uses a dedicated COMPUTE-only family. YOLO uses qf0/queue0;
+    // Present uses qf0/queue1. No queue-family fallback is permitted.
+    r->isolatedPreprocessQueueFamily=UINT32_MAX;
+    if(familyCount>1 && familyProperties[1].queueCount>0 &&
+       (familyProperties[1].queueFlags&VK_QUEUE_COMPUTE_BIT) &&
+       !(familyProperties[1].queueFlags&VK_QUEUE_GRAPHICS_BIT)) {
+        r->isolatedPreprocessQueueFamily=1u;
     }
+    if(r->isolatedPreprocessQueueFamily==UINT32_MAX || r->isolatedPreprocessQueueFamily>=familyProperties.size() ||
+       familyProperties[0].queueCount<2 ||
+       (familyProperties[0].queueFlags&VK_QUEUE_GRAPHICS_BIT)==0 ||
+       (familyProperties[0].queueFlags&VK_QUEUE_COMPUTE_BIT)==0) {
+        r->error="GPU queue topology unsupported: GMC requires a dedicated COMPUTE-only family; YOLO/Present require qf0/queue0 and qf0/queue1";
+        return false;
+    }
+    r->queueFamily=r->isolatedPreprocessQueueFamily;
+    r->isolatedPreprocessQueueFamily=0;
+    r->queueFamilyAvailableCount=familyProperties[r->queueFamily].queueCount;
+    r->queueCount=1u;
+    r->isolatedPreprocessTimestampValidBits=familyProperties[0].timestampValidBits;
+    r->computeTimestampValidBits=familyProperties[r->queueFamily].timestampValidBits;
+    std::vector<uint32_t> requestedFamilies{r->queueFamily,0u};
+    std::vector<uint32_t> requestedCounts{1u,2u};
     std::vector<std::vector<float>> prioritiesByFamily;
     prioritiesByFamily.reserve(requestedFamilies.size());
     for(uint32_t requested:requestedCounts) prioritiesByFamily.emplace_back(requested,1.0f);
+    VkQueueGlobalPriorityEXT gmcGlobalPriorityValue=VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_EXT;
+    bool gmcHighPrioritySupported=false;
+    std::string gmcGlobalPriorityLabel;
+    std::string globalPriorityError;
+    if(!resolveGmcGlobalPriority(r->instance,r->physical,r->queueFamily,
+                                 &gmcGlobalPriorityValue,&gmcHighPrioritySupported,
+                                 &gmcGlobalPriorityLabel,&globalPriorityError)) {
+        r->error="GMC global priority unavailable: "+globalPriorityError;
+        return false;
+    }
+    VkDeviceQueueGlobalPriorityCreateInfoEXT gmcGlobalPriorityInfo{
+        VK_STRUCTURE_TYPE_DEVICE_QUEUE_GLOBAL_PRIORITY_CREATE_INFO_EXT};
+    gmcGlobalPriorityInfo.globalPriority=gmcGlobalPriorityValue;
+    const bool gmcPriorityPNext=gmcGlobalPriorityValue!=VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_EXT;
+    r->gmcGlobalPriority=gmcGlobalPriorityLabel+"_REQUESTED";
+
     std::vector<VkDeviceQueueCreateInfo> queueCreateInfos;
     queueCreateInfos.reserve(requestedFamilies.size());
     for(size_t i=0;i<requestedFamilies.size();i++) {
@@ -1161,12 +1335,19 @@ bool init(Runtime* r) {
         queueInfo.queueFamilyIndex=requestedFamilies[i];
         queueInfo.queueCount=requestedCounts[i];
         queueInfo.pQueuePriorities=prioritiesByFamily[i].data();
+        if(requestedFamilies[i]==r->queueFamily && gmcPriorityPNext) queueInfo.pNext=&gmcGlobalPriorityInfo;
         queueCreateInfos.push_back(queueInfo);
     }
     VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     di.queueCreateInfoCount=static_cast<uint32_t>(queueCreateInfos.size());
     di.pQueueCreateInfos=queueCreateInfos.data();
     std::vector<const char*> deviceExtensions{VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    // Enable the priority extensions only when both are advertised and the
+    // HIGH queue-create request will actually be used.
+    if(gmcPriorityPNext) {
+        deviceExtensions.push_back("VK_EXT_global_priority");
+        deviceExtensions.push_back("VK_EXT_global_priority_query");
+    }
     // Optional diagnostics capability only: accelerated execution remains mandatory and
     // never changes backend/queue selection when cross-queue timestamp comparison is absent.
     if(r->apiVersion>=VK_API_VERSION_1_1 && timestampDeviceProperties.apiVersion>=VK_API_VERSION_1_1) {
@@ -1183,34 +1364,49 @@ bool init(Runtime* r) {
     di.enabledExtensionCount=static_cast<uint32_t>(deviceExtensions.size());
     di.ppEnabledExtensionNames=deviceExtensions.data();
     vr=vkCreateDevice(r->physical,&di,nullptr,&r->device);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDevice",vr);return false;}
-    vkGetDeviceQueue(r->device,r->queueFamily,0,&r->queue);
-    vkGetDeviceQueue(r->device,r->queueFamily,1,&r->preprocessQueue);
-    if(!r->queue || !r->preprocessQueue || r->queue==r->preprocessQueue) {
-        r->error="Vulkan queue-family contract failed: family 0 did not create two distinct compute queue handles";
+    // Some Android drivers advertise HIGH but reject it under device policy.
+    // Retry device creation without the optional priority pNext so the shared
+    // Vulkan device (and therefore video presentation) is not lost. The
+    // diagnostic remains explicit: this is not reported as HIGH_APPLIED.
+    if(vr==VK_ERROR_NOT_PERMITTED_EXT && gmcPriorityPNext) {
+        for(auto& queueInfo:queueCreateInfos)
+            if(queueInfo.queueFamilyIndex==r->queueFamily) queueInfo.pNext=nullptr;
+        vr=vkCreateDevice(r->physical,&di,nullptr,&r->device);
+        if(vr==VK_SUCCESS) r->gmcGlobalPriority="HIGH_REJECTED_MEDIUM_DEFAULT_APPLIED";
+    }
+    if(vr!=VK_SUCCESS) {
+        r->gmcGlobalPriority="FAILED";
+        r->error=vkError("vkCreateDevice(shared video/AI Vulkan device)",vr);
         return false;
     }
-    // Prefer a third queue from family 0 for presentation. If it is unavailable,
-    // prefer another graphics/present family; only then may presentation share
-    // queue 0. GMC and YOLO never share a queue under any circumstance.
+    if(gmcPriorityPNext && r->gmcGlobalPriority!="HIGH_REJECTED_MEDIUM_DEFAULT_APPLIED")
+        r->gmcGlobalPriority="HIGH_APPLIED";
+    else if(!gmcPriorityPNext)
+        r->gmcGlobalPriority=gmcGlobalPriorityLabel+"_APPLIED";
+    vkGetDeviceQueue(r->device,r->queueFamily,0,&r->queue);
+    vkGetDeviceQueue(r->device,r->isolatedPreprocessQueueFamily,0,&r->isolatedPreprocessQueue);
+    if(!r->queue || !r->isolatedPreprocessQueue || r->queue==r->isolatedPreprocessQueue) {
+        r->error="GPU queue topology failed: GMC qf1/queue0 and YOLO qf0/queue0 must be distinct";
+        return false;
+    }
+    // Presentation must use a queue distinct from both compute queues.
+    // Surface support is a property of the queue family and applies to its queue indices.
     r->presentationQueueCandidates.clear();
     auto addPresentationCandidate=[&](uint32_t family,uint32_t index) {
         VkQueue candidateQueue=VK_NULL_HANDLE;
         vkGetDeviceQueue(r->device,family,index,&candidateQueue);
-        if(candidateQueue) r->presentationQueueCandidates.push_back({family,index,candidateQueue});
+        if(candidateQueue && candidateQueue!=r->queue && candidateQueue!=r->isolatedPreprocessQueue)
+            r->presentationQueueCandidates.push_back({family,index,candidateQueue});
     };
-    if(r->queueCount>=3 &&
-       (familyProperties[r->queueFamily].queueFlags&VK_QUEUE_GRAPHICS_BIT))
-        addPresentationCandidate(r->queueFamily,2u);
-    for(size_t i=1;i<requestedFamilies.size();i++)
-        addPresentationCandidate(requestedFamilies[i],0u);
-    if(familyProperties[r->queueFamily].queueFlags&VK_QUEUE_GRAPHICS_BIT)
-        addPresentationCandidate(r->queueFamily,0u);
-    r->presentationQueue=r->queue;
-    r->presentationQueueFamily=r->queueFamily;
-    r->presentationQueueIndex=0;
+    if(familyProperties[r->isolatedPreprocessQueueFamily].queueCount>=2 &&
+       (familyProperties[r->isolatedPreprocessQueueFamily].queueFlags&VK_QUEUE_GRAPHICS_BIT))
+        addPresentationCandidate(r->isolatedPreprocessQueueFamily,1u);
+    // No queue fallback: Present is fixed to qf0/queue1 and cannot alias GMC or YOLO.
+    r->presentationQueue=VK_NULL_HANDLE;
+    r->presentationQueueFamily=UINT32_MAX;
+    r->presentationQueueIndex=UINT32_MAX;
     VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
-    pi.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT; pi.queueFamilyIndex=r->queueFamily;
+    pi.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT; pi.queueFamilyIndex=r->isolatedPreprocessQueueFamily;
     vr=vkCreateCommandPool(r->device,&pi,nullptr,&r->commandPool);
     if(vr!=VK_SUCCESS){r->error=vkError("vkCreateCommandPool",vr);return false;}
     VkCommandBufferAllocateInfo cai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
@@ -1241,7 +1437,7 @@ bool init(Runtime* r) {
     cpi.stage=stage; cpi.layout=r->pipelineLayout;
     vr=vkCreateComputePipelines(r->device,VK_NULL_HANDLE,1,&cpi,nullptr,&r->pipeline);
     if(vr!=VK_SUCCESS){r->error=vkError("vkCreateComputePipelines",vr);return false;}
-    // One legacy descriptor set plus one independent set per bounded preprocessing slot.
+    // One direct YOLO descriptor set plus one independent set per bounded preprocessing slot.
     VkDescriptorPoolSize ps{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,6};
     VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     dpi.maxSets=3; dpi.poolSizeCount=1; dpi.pPoolSizes=&ps;
@@ -1259,7 +1455,7 @@ bool init(Runtime* r) {
         slot.descriptorSet=allocatedSets[i+1];
         VkCommandPoolCreateInfo slotPoolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
         slotPoolInfo.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-        slotPoolInfo.queueFamilyIndex=r->queueFamily;
+        slotPoolInfo.queueFamilyIndex=r->isolatedPreprocessQueueFamily;
         vr=vkCreateCommandPool(r->device,&slotPoolInfo,nullptr,&slot.commandPool);
         if(vr!=VK_SUCCESS){r->error=vkError("vkCreateCommandPool(preprocess slot)",vr);return false;}
         VkCommandBufferAllocateInfo slotCommandInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
@@ -1272,7 +1468,7 @@ bool init(Runtime* r) {
         slotFenceInfo.flags=VK_FENCE_CREATE_SIGNALED_BIT;
         vr=vkCreateFence(r->device,&slotFenceInfo,nullptr,&slot.fence);
         if(vr!=VK_SUCCESS){r->error=vkError("vkCreateFence(preprocess slot)",vr);return false;}
-        if(r->computeTimestampValidBits>0) {
+        if(r->isolatedPreprocessTimestampValidBits>0) {
             VkQueryPoolCreateInfo queryInfo{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
             queryInfo.queryType=VK_QUERY_TYPE_TIMESTAMP;
             queryInfo.queryCount=2;
@@ -1411,8 +1607,8 @@ bool initGmc(Runtime* r) {
     r->gmcHalfDescriptorSet=gmcSets[0]; r->gmcCornerDescriptorSet=gmcSets[1]; r->gmcCompactDescriptorSet=gmcSets[2];
     r->gmcSortDescriptorSet=gmcSets[3]; r->gmcSelectDescriptorSet=gmcSets[4];
     r->gmcPyrdownDescriptorSet=gmcSets[5]; r->gmcScharrDescriptorSet=gmcSets[6]; r->gmcLkDescriptorSet=gmcSets[7];
-    // GMC owns an independent command pool, command buffer and fence and submits only
-    // to family 0 queue 0. YOLO preprocessing submits only to family 0 queue 1.
+    // GMC owns an independent command pool, command buffer and fence on the dedicated
+    // compute-only family. YOLO submits to qf0/queue0; Present submits to qf0/queue1.
     VkCommandPoolCreateInfo gmcCommandPoolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     gmcCommandPoolInfo.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     gmcCommandPoolInfo.queueFamilyIndex=r->queueFamily;
@@ -1513,7 +1709,8 @@ static_assert(sizeof(GmcHalfParams)==28 && sizeof(GmcCornerParams)==16 && sizeof
     "GMC push constant layout mismatch");
 
 bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
-    int width,int height,int rowStride,int pixelStride,JNIEnv* env,int* selectedCount,jfloatArray flowOutput) {
+    int width,int height,int rowStride,int pixelStride,int64_t frameSequenceNumber,
+    JNIEnv* env,int* selectedCount,jfloatArray flowOutput) {
     r->gmcError.clear();
     { std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex); r->lastGmcGpuStartTick=0; r->lastGmcGpuEndTick=0; r->lastGmcGpuTimestampsValid=false; }
     const auto hostStart=std::chrono::steady_clock::now();
@@ -1905,6 +2102,20 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
             0,0,nullptr,1,&flowReady,0,nullptr);
     }
 
+    // The compact stage owns this counter. Make its final shader/transfer write
+    // visible to the host independently of whether LK ran on this frame.
+    VkBufferMemoryBarrier candidateCountHostRead{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+    candidateCountHostRead.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+    candidateCountHostRead.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+    candidateCountHostRead.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+    candidateCountHostRead.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
+    candidateCountHostRead.buffer=r->gmcCandidateCount.handle;
+    candidateCountHostRead.offset=0;
+    candidateCountHostRead.size=sizeof(uint32_t);
+    vkCmdPipelineBarrier(r->gmcCommand,
+        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT|VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_HOST_BIT,0,0,nullptr,1,&candidateCountHostRead,0,nullptr);
+
     if(r->gmcTimestampPool)vkCmdWriteTimestamp(r->gmcCommand,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,r->gmcTimestampPool,8);
     VkBufferMemoryBarrier hostRead{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
     hostRead.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT; hostRead.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
@@ -1933,6 +2144,12 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
         r->lastGmcFenceWaitMs=std::chrono::duration<double,std::milli>(gmcFenceWaitEnded-gmcFenceWaitStarted).count();
     }
     hostFenceSignaled=std::chrono::steady_clock::now();
+    if(!invalidate(r,r->gmcCandidateCount,&r->gmcError))return false;
+    const uint32_t rawCandidateCount=*static_cast<const uint32_t*>(r->gmcCandidateCount.mapped);
+    // Select clamps the raw counter to the 32768-entry buffer, then writes
+    // min(clampedCount, 128) finite XY records and NaN-pads only the remainder.
+    const uint32_t clampedCandidateCount=std::min(rawCandidateCount,32768u);
+    const int finiteSelectedPoints=static_cast<int>(std::min(clampedCandidateCount,128u));
     if(r->gmcTimestampPool){
         uint64_t timestamps[9]{};
         vr=vkGetQueryPoolResults(r->device,r->gmcTimestampPool,0,9,sizeof(timestamps),timestamps,sizeof(uint64_t),VK_QUERY_RESULT_64_BIT);
@@ -1943,7 +2160,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
                 r->lastGmcGpuEndTick=timestamps[8];
                 r->lastGmcGpuTimestampsValid=true;
             }
-            recordGpuInterval(r,true,timestamps[0],timestamps[8],r->gmcTimestampValidBits,
+            recordGpuInterval(r,true,frameSequenceNumber,timestamps[0],timestamps[8],r->gmcTimestampValidBits,
                 r->gmcTimestampPeriodNs,gmcQueueLockAcquired,gmcSubmitReturned,
                 gmcFenceWaitStarted,gmcFenceWaitEnded);
             auto elapsedMs=[&](uint32_t a,uint32_t b){
@@ -1966,6 +2183,9 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
                    << ";lkSkipReason=" << (runLk ? "none" : lkSkipReason)
                    << ";previousPointCount=" << (previousSlot >= 0 ? r->gmcPointCounts[previousSlot] : 0)
                    << ";currentSelectedPoints=" << (selectedCount ? *selectedCount : 0)
+                   << ";rawCandidateCount=" << rawCandidateCount
+                   << ";clampedCandidateCount=" << clampedCandidateCount
+                   << ";finiteSelectedPoints=" << finiteSelectedPoints
                    << ";dispatches=half:1,cornerResponse:1,compact:1,sort:" << sortDispatchCount
                    << ",select:1,pyramid:" << pyramidDispatchCount
                    << ",scharr:" << scharrDispatchCount << ",lk:" << lkDispatchCount
@@ -2015,7 +2235,9 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
     }
     env->SetFloatArrayRegion(flowOutput,0,env->GetArrayLength(flowOutput)>=3600?3600:2000,flowValues.data());
     if(env->ExceptionCheck())return false;
-    r->gmcPointCounts[slot]=128;
+    // Only the compacted finite prefix is dispatched by LK on the next frame.
+    // The Rust output ABI remains fixed at 128 * 5 floats; unused records stay zero.
+    r->gmcPointCounts[slot]=finiteSelectedPoints;
     r->gmcLevelCounts[slot]=levels;
     for(int level=0;level<levels;level++){
         r->gmcPyramidWidths[slot][level]=widths[level];
@@ -2093,10 +2315,11 @@ bool dispatchResources(Runtime* r,Buffer& input,Buffer& output,VkDescriptorSet d
         slot->state=PreprocessSlotState::IN_FLIGHT;
     }
     VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO}; submit.commandBufferCount=1; submit.pCommandBuffers=&command;
+    VkQueue yoloSubmitQueue=r->isolatedPreprocessQueue;
     const auto yoloQueueLockWaitStart=std::chrono::steady_clock::now();
-    std::unique_lock<std::mutex> yoloQueueLock(queueSubmitMutexFor(r,r->preprocessQueue));
+    std::unique_lock<std::mutex> yoloQueueLock(queueSubmitMutexFor(r,yoloSubmitQueue));
     const auto yoloQueueLockAcquired=std::chrono::steady_clock::now();
-    vr=vkQueueSubmit(r->preprocessQueue,1,&submit,fence);
+    vr=vkQueueSubmit(yoloSubmitQueue,1,&submit,fence);
     const auto yoloSubmitReturned=std::chrono::steady_clock::now();
     yoloQueueLock.unlock();
     if(vr!=VK_SUCCESS){
@@ -2117,6 +2340,8 @@ bool dispatchResources(Runtime* r,Buffer& input,Buffer& output,VkDescriptorSet d
         r->lastYoloQueueLockWaitMs=std::chrono::duration<double,std::milli>(yoloQueueLockAcquired-yoloQueueLockWaitStart).count();
         r->lastYoloSubmitCallMs=std::chrono::duration<double,std::milli>(yoloSubmitReturned-yoloQueueLockAcquired).count();
         r->lastYoloFenceWaitMs=std::chrono::duration<double,std::milli>(yoloFenceWaitEnded-yoloFenceWaitStarted).count();
+        r->lastYoloTimestampValidBits=r->isolatedPreprocessTimestampValidBits;
+        r->lastYoloQueueFamily=r->isolatedPreprocessQueueFamily;
     }
     if(slot && slot->timestampPool) {
         uint64_t timestamps[2]{};
@@ -2128,7 +2353,8 @@ bool dispatchResources(Runtime* r,Buffer& input,Buffer& output,VkDescriptorSet d
                 r->lastYoloGpuEndTick=timestamps[1];
                 r->lastYoloGpuTimestampsValid=true;
             }
-            recordGpuInterval(r,false,timestamps[0],timestamps[1],r->computeTimestampValidBits,
+            recordGpuInterval(r,false,slot?slot->sequenceNumber:-1,timestamps[0],timestamps[1],
+                r->isolatedPreprocessTimestampValidBits,
                 r->computeTimestampPeriodNs,yoloQueueLockAcquired,yoloSubmitReturned,
                 yoloFenceWaitStarted,yoloFenceWaitEnded);
         }
@@ -3588,7 +3814,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeReleaseUvcYuyvFrame(
 extern "C" JNIEXPORT jint JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeProcessGmcFrameDirect(
 JNIEnv* env,jobject,jobject input,jint offset,jint limit,jint rowStride,jint width,jint height,
-jfloatArray flow) {
+jlong frameSequenceNumber,jfloatArray flow) {
     if(!input||!flow||width<6||height<6||rowStride<width||offset<0||limit<offset||
        env->GetArrayLength(flow)<2000)return -1;
     auto* source=static_cast<const uint8_t*>(env->GetDirectBufferAddress(input));
@@ -3605,7 +3831,7 @@ jfloatArray flow) {
     std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
     int selectedCount=0;
     if(!runGmcCornerPipeline(r,source+offset,static_cast<size_t>(limit-offset),
-        width,height,rowStride,1,env,&selectedCount,flow)) {
+        width,height,rowStride,1,static_cast<int64_t>(frameSequenceNumber),env,&selectedCount,flow)) {
         r->gmcPreviousSlot=-1; r->gmcPointCounts[0]=r->gmcPointCounts[1]=0;
         r->gmcLevelCounts[0]=r->gmcLevelCounts[1]=0;
         r->lastGmcGpuTimings="gpuTimestamp=failed";
@@ -3617,7 +3843,7 @@ jfloatArray flow) {
 extern "C" JNIEXPORT jint JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeProcessGmcFrameYuyvDirect(
 JNIEnv* env,jobject,jobject input,jint offset,jint limit,jint rowStride,jint width,jint height,
-jfloatArray flow) {
+jlong frameSequenceNumber,jfloatArray flow) {
     if(!input||!flow||width<6||height<6||(width&1)||width>INT32_MAX/2||
        rowStride<width*2||offset<0||limit<offset||env->GetArrayLength(flow)<2000)return -1;
     auto* source=static_cast<const uint8_t*>(env->GetDirectBufferAddress(input));
@@ -3634,7 +3860,7 @@ jfloatArray flow) {
     std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
     int selectedCount=0;
     if(!runGmcCornerPipeline(r,source+offset,static_cast<size_t>(limit-offset),
-        width,height,rowStride,2,env,&selectedCount,flow)) {
+        width,height,rowStride,2,static_cast<int64_t>(frameSequenceNumber),env,&selectedCount,flow)) {
         r->gmcPreviousSlot=-1; r->gmcPointCounts[0]=r->gmcPointCounts[1]=0;
         r->gmcLevelCounts[0]=r->gmcLevelCounts[1]=0;
         r->lastGmcGpuTimings="gpuTimestamp=failed";
@@ -3655,6 +3881,10 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeResetGmcHistory(JNIEn
     r->gmcPointCounts[1]=0;
     r->gmcLevelCounts[0]=0;
     r->gmcLevelCounts[1]=0;
+    {
+        std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
+        r->gpuIntervalHistory.clear();
+    }
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -3767,6 +3997,58 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeSetGmcLkEarlyExit(JNI
 }
 
 extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGpuWorkDurationForFrame(
+JNIEnv* env,jobject,jlong frameSequenceNumber,jboolean requireYolo) {
+    if(frameSequenceNumber<0)
+        return env->NewStringUTF("GPU_TIMING_UNAVAILABLE:INVALID_FRAME_SEQUENCE");
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* r=nullptr;
+    { std::lock_guard<std::mutex> runtimeLock(gMutex); r=gRuntime; }
+    if(!r)return env->NewStringUTF("GPU_TIMING_UNAVAILABLE:RUNTIME_NOT_CREATED");
+    std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
+    if(!r->crossQueueTimestampsEnabled)
+        return env->NewStringUTF("GPU_TIMING_UNAVAILABLE:CROSS_QUEUE_CLOCK_NOT_CALIBRATED");
+    const GpuIntervalRecord* gmc=nullptr;
+    const GpuIntervalRecord* yolo=nullptr;
+    for(const auto& event:r->gpuIntervalHistory) {
+        if(event.frameSequenceNumber!=static_cast<int64_t>(frameSequenceNumber)) continue;
+        auto*& selected=event.gmc?gmc:yolo;
+        if(!selected || event.dispatchId>selected->dispatchId) selected=&event;
+    }
+    if(!gmc)return env->NewStringUTF("GPU_TIMING_UNAVAILABLE:GMC_INTERVAL_MISSING");
+    if(requireYolo && !yolo)return env->NewStringUTF("GPU_TIMING_UNAVAILABLE:YOLO_INTERVAL_MISSING");
+    auto durationNs=[](const GpuIntervalRecord* event)->double {
+        if(!event || event->validBits==0 || event->timestampPeriodNs<=0.0)return 0.0;
+        const uint64_t mask=event->validBits==64?UINT64_MAX:((uint64_t(1)<<event->validBits)-1u);
+        return double((event->endTick-event->startTick)&mask)*event->timestampPeriodNs;
+    };
+    const double gmcNs=durationNs(gmc);
+    const double yoloNs=durationNs(yolo);
+    if(gmcNs<=0.0 || (requireYolo && yoloNs<=0.0))
+        return env->NewStringUTF("GPU_TIMING_UNAVAILABLE:INVALID_INTERVAL");
+    double overlapNs=0.0;
+    if(yolo) {
+        if(gmc->validBits!=yolo->validBits ||
+           std::abs(gmc->timestampPeriodNs-yolo->timestampPeriodNs)>1.0e-6)
+            return env->NewStringUTF("GPU_TIMING_UNAVAILABLE:INCOMPATIBLE_TIMESTAMP_DOMAINS");
+        uint64_t overlapTicks=0;
+        if(!timestampIntervalsOverlapTicks(gmc->startTick,gmc->endTick,
+            yolo->startTick,yolo->endTick,gmc->validBits,&overlapTicks))
+            return env->NewStringUTF("GPU_TIMING_UNAVAILABLE:INTERVAL_UNION_FAILED");
+        overlapNs=double(overlapTicks)*gmc->timestampPeriodNs;
+    }
+    const double unionNs=gmcNs+yoloNs-overlapNs;
+    if(!std::isfinite(unionNs) || unionNs<=0.0)
+        return env->NewStringUTF("GPU_TIMING_UNAVAILABLE:INVALID_UNION");
+    std::ostringstream out;
+    out.setf(std::ios::fixed); out.precision(0);
+    out<<"GPU_TIMING_FRAME;sequence="<<frameSequenceNumber
+       <<";gpuNs="<<unionNs<<";gmcNs="<<gmcNs<<";yoloNs="<<yoloNs
+       <<";overlapNs="<<overlapNs<<";correlation=EXACT_FRAME_SEQUENCE";
+    return env->NewStringUTF(out.str().c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv* env,jobject) {
     std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
     Runtime* r=nullptr;
@@ -3775,13 +4057,18 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
     std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
     uint64_t gmcStart=0,gmcEnd=0,yoloStart=0,yoloEnd=0;
     bool gmcTimestampsValid=false,yoloTimestampsValid=false;
+    double presentGpuMs=-1.0;
     std::vector<GpuIntervalRecord> intervalHistory;
+    uint32_t yoloTimestampValidBits=0,lastYoloQueueFamily=UINT32_MAX;
     {
         std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
         gmcStart=r->lastGmcGpuStartTick; gmcEnd=r->lastGmcGpuEndTick;
         yoloStart=r->lastYoloGpuStartTick; yoloEnd=r->lastYoloGpuEndTick;
         gmcTimestampsValid=r->lastGmcGpuTimestampsValid;
         yoloTimestampsValid=r->lastYoloGpuTimestampsValid;
+        presentGpuMs=r->lastPresentationGpuIntervalMs;
+        yoloTimestampValidBits=r->lastYoloTimestampValidBits;
+        lastYoloQueueFamily=r->lastYoloQueueFamily;
         r->lastGmcGpuStartTick=0; r->lastGmcGpuEndTick=0;
         r->lastYoloGpuStartTick=0; r->lastYoloGpuEndTick=0;
         r->lastGmcGpuTimestampsValid=false; r->lastYoloGpuTimestampsValid=false;
@@ -3795,9 +4082,9 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
         if(r->gmcTimestampValidBits<64)delta&=((uint64_t(1)<<r->gmcTimestampValidBits)-1u);
         gmcMs=double(delta)*r->gmcTimestampPeriodNs/1.0e6;
     }
-    if(yoloTimestampsValid && r->computeTimestampPeriodNs>0.0) {
+    if(yoloTimestampsValid && r->computeTimestampPeriodNs>0.0 && yoloTimestampValidBits>0) {
         uint64_t delta=yoloEnd-yoloStart;
-        if(r->computeTimestampValidBits<64)delta&=((uint64_t(1)<<r->computeTimestampValidBits)-1u);
+        if(yoloTimestampValidBits<64)delta&=((uint64_t(1)<<yoloTimestampValidBits)-1u);
         yoloMs=double(delta)*r->computeTimestampPeriodNs/1.0e6;
     }
     {
@@ -3893,13 +4180,21 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
     std::ostringstream trace;
     trace.setf(std::ios::fixed); trace.precision(3);
     trace << r->lastGmcGpuTimings
-          << ";computeQueueCount=2"
-          << ";computeQueueFamily=" << r->queueFamily
-          << ";family0AvailableQueueCount=" << r->queueFamilyAvailableCount
-          << ";gmcQueueIndex=0;yoloQueueIndex=1"
+          // GMC uses qf1/queue0; YOLO uses qf0/queue0; Present uses qf0/queue1.
+          << ";gmcQueueFamily=" << r->queueFamily
+          << ";gmcFamilyAvailableQueueCount=" << r->queueFamilyAvailableCount
+          << ";gmcQueueIndex=0;yoloQueueIndex=0"
+          << ";presentationQueueFamily=" << r->presentationQueueFamily
+          << ";presentationQueueIndex=" << r->presentationQueueIndex
           << ";gmcYoloSeparateVkQueues=yes"
+          << ";yoloQueueFamily=" << r->isolatedPreprocessQueueFamily
+          << ";lastYoloQueueFamily=" << lastYoloQueueFamily
+          << ";yoloQueueIndex=0"
+          << ";yoloBufferSharing=CONCURRENT(qf" << r->queueFamily << ",qf0)"
+          << ";queueFamilyIsolation=ACTIVE_GMC_DEDICATED_COMPUTE_QF1_YOLO_QF0_PRESENT_QF0_QUEUE1"
           << ";gmcGpuIntervalMs=" << gmcMs
           << ";yoloGpuIntervalMs=" << yoloMs
+          << ";presentGpuIntervalMs=" << (presentGpuMs>=0.0?std::to_string(presentGpuMs):"unavailable")
           << ";gmcGpuHistoryEvents=" << gmcEvents.size()
           << ";yoloGpuHistoryEvents=" << yoloEvents.size()
           << ";gmcYoloGpuComparedPairs=" << comparedPairs
@@ -3973,6 +4268,70 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeValidationReport(JNIE
 }
 
 extern "C" JNIEXPORT jstring JNICALL
+Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGpuSchedulingProbe(JNIEnv* env,jobject) {
+    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
+    Runtime* active=nullptr;
+    {
+        std::lock_guard<std::mutex> lock(gMutex);
+        active=gRuntime;
+    }
+    if(active && active->physical) {
+        uint32_t familyCount=0;
+        vkGetPhysicalDeviceQueueFamilyProperties(active->physical,&familyCount,nullptr);
+        std::vector<VkQueueFamilyProperties> families(familyCount);
+        if(familyCount) vkGetPhysicalDeviceQueueFamilyProperties(active->physical,&familyCount,families.data());
+        const std::string report="GPU_SCHEDULING_PROBE | source=active_runtime;surface="+
+            std::string(active->presentationSurface?"attached":"not_attached")+";"+
+            buildGpuSchedulingProbe(active->physical,families,active->presentationSurface)+
+            ";lpacRuntimeStatus=not_exposed_by_public_android_vulkan_api";
+        return env->NewStringUTF(report.c_str());
+    }
+
+    VkApplicationInfo appInfo{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    appInfo.pApplicationName="DroneGCS Test Lab GPU probe";
+    appInfo.applicationVersion=1;
+    appInfo.pEngineName="DroneGCS";
+    appInfo.engineVersion=1;
+    appInfo.apiVersion=VK_API_VERSION_1_1;
+    VkInstanceCreateInfo instanceInfo{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    instanceInfo.pApplicationInfo=&appInfo;
+    VkInstance instance=VK_NULL_HANDLE;
+    VkResult result=vkCreateInstance(&instanceInfo,nullptr,&instance);
+    if(result!=VK_SUCCESS) {
+        const std::string report="GPU_SCHEDULING_PROBE_UNAVAILABLE | vkCreateInstance="+std::to_string(result);
+        return env->NewStringUTF(report.c_str());
+    }
+    uint32_t deviceCount=0;
+    result=vkEnumeratePhysicalDevices(instance,&deviceCount,nullptr);
+    if(result!=VK_SUCCESS || deviceCount==0) {
+        vkDestroyInstance(instance,nullptr);
+        const std::string report="GPU_SCHEDULING_PROBE_UNAVAILABLE | vkEnumeratePhysicalDevices="+
+            std::to_string(result)+";deviceCount="+std::to_string(deviceCount);
+        return env->NewStringUTF(report.c_str());
+    }
+    std::vector<VkPhysicalDevice> devices(deviceCount);
+    result=vkEnumeratePhysicalDevices(instance,&deviceCount,devices.data());
+    if(result!=VK_SUCCESS) {
+        vkDestroyInstance(instance,nullptr);
+        const std::string report="GPU_SCHEDULING_PROBE_UNAVAILABLE | physical-device enumeration failed="+std::to_string(result);
+        return env->NewStringUTF(report.c_str());
+    }
+    std::ostringstream report;
+    report << "GPU_SCHEDULING_PROBE | source=temporary_instance;surface=not_attached;physicalDevices=" << deviceCount;
+    for(uint32_t i=0;i<deviceCount;i++) {
+        uint32_t familyCount=0;
+        vkGetPhysicalDeviceQueueFamilyProperties(devices[i],&familyCount,nullptr);
+        std::vector<VkQueueFamilyProperties> families(familyCount);
+        if(familyCount) vkGetPhysicalDeviceQueueFamilyProperties(devices[i],&familyCount,families.data());
+        report << ";gpu" << i << "{" << buildGpuSchedulingProbe(devices[i],families,VK_NULL_HANDLE) << "}";
+    }
+    report << ";lpacRuntimeStatus=not_exposed_by_public_android_vulkan_api";
+    vkDestroyInstance(instance,nullptr);
+    const std::string output=report.str();
+    return env->NewStringUTF(output.c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInfo(JNIEnv* env,jobject) {
     std::lock_guard<std::mutex> lock(gMutex);Runtime* r=runtime();
     std::string s;
@@ -4033,10 +4392,11 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAttachPresentationSur
             std::to_string(r->presentationExtent.height)+" | images="+
             std::to_string(r->presentationImages.size())+" | format="+
             std::to_string(static_cast<int>(r->presentationFormat))+
-            " | computeQueueFamily="+std::to_string(r->queueFamily)+
-            " | family0AvailableQueueCount="+std::to_string(r->queueFamilyAvailableCount)+
-            " | family0RequestedQueueCount="+std::to_string(r->queueCount)+
-            " | gmcQueueIndex=0 | yoloQueueIndex=1 | presentationQueueFamily="+std::to_string(r->presentationQueueFamily)+
+            " | gmcQueueFamily="+std::to_string(r->queueFamily)+
+        " | gmc_global_priority="+r->gmcGlobalPriority+
+            " | gmcFamilyAvailableQueueCount="+std::to_string(r->queueFamilyAvailableCount)+
+            " | gmcFamilyRequestedQueueCount="+std::to_string(r->queueCount)+
+            " | gmcQueueIndex=0 | yoloQueueFamily="+std::to_string(r->isolatedPreprocessQueueFamily)+" | yoloQueueIndex=0 | presentationQueueFamily="+std::to_string(r->presentationQueueFamily)+
             " | presentationQueueIndex="+std::to_string(r->presentationQueueIndex)+
             " | surfaceAwarePhysicalSelection="+(r->physicalDeviceSelectedWithSurface?"yes":"no")+
             " | sameProductionVkDevice=yes | surfaceReused=yes | framePresentation=video-draw-path-ready";
@@ -4068,10 +4428,10 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAttachPresentationSur
         std::to_string(r->presentationExtent.height)+" | images="+
         std::to_string(r->presentationImages.size())+" | format="+
         std::to_string(static_cast<int>(r->presentationFormat))+
-        " | computeQueueFamily="+std::to_string(r->queueFamily)+
-        " | family0AvailableQueueCount="+std::to_string(r->queueFamilyAvailableCount)+
-        " | family0RequestedQueueCount="+std::to_string(r->queueCount)+
-        " | gmcQueueIndex=0 | yoloQueueIndex=1 | presentationQueueFamily="+std::to_string(r->presentationQueueFamily)+
+        " | gmcQueueFamily="+std::to_string(r->queueFamily)+
+        " | gmcFamilyAvailableQueueCount="+std::to_string(r->queueFamilyAvailableCount)+
+        " | gmcFamilyRequestedQueueCount="+std::to_string(r->queueCount)+
+        " | gmcQueueIndex=0 | yoloQueueFamily="+std::to_string(r->isolatedPreprocessQueueFamily)+" | yoloQueueIndex=0 | presentationQueueFamily="+std::to_string(r->presentationQueueFamily)+
         " | presentationQueueIndex="+std::to_string(r->presentationQueueIndex)+
         " | surfaceAwarePhysicalSelection="+(r->physicalDeviceSelectedWithSurface?"yes":"no")+
         " | sameProductionVkDevice=yes | framePresentation=video-draw-path-ready";
@@ -4123,6 +4483,9 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
     // Allow full-resolution 4K/8K YUV presentation; the actual Vulkan storage-buffer limit is checked below.
     constexpr VkDeviceSize kMaxVideoUploadBytes=64u*1024u*1024u;
     if(!r) return "NOT_READY | Vulkan runtime is not initialized";
+    if(!r->presentationQueue || r->presentationQueue==r->queue ||
+       r->presentationQueue==r->isolatedPreprocessQueue)
+        return "FAIL | Dedicated Vulkan presentation queue is unavailable";
     if(width<=0 || height<=0 || width>8192 || height>8192 ||
        (colorStandard!=0 && colorStandard!=1) || (fullRange!=0 && fullRange!=1) ||
        (rotationDegrees!=0 && rotationDegrees!=90 && rotationDegrees!=180 && rotationDegrees!=270)) {
@@ -4181,6 +4544,24 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
     if(vr!=VK_SUCCESS) {
         const std::string report="FAIL | "+vkError("vkWaitForFences(video)",vr);
         invalidatePresentationSwapchain(r); return report;
+    }
+    if(r->presentationTimestampPending && r->presentationTimestampPool && r->presentationTimestampValidBits>0) {
+        uint64_t presentTicks[2]{};
+        const VkResult queryResult=vkGetQueryPoolResults(r->device,r->presentationTimestampPool,0,2,
+            sizeof(presentTicks),presentTicks,sizeof(uint64_t),VK_QUERY_RESULT_64_BIT);
+        double measuredPresentMs=-1.0;
+        if(queryResult==VK_SUCCESS) {
+            uint64_t delta=presentTicks[1]-presentTicks[0];
+            if(r->presentationTimestampValidBits<64) delta&=((uint64_t(1)<<r->presentationTimestampValidBits)-1u);
+            VkPhysicalDeviceProperties presentProperties{};
+            vkGetPhysicalDeviceProperties(r->physical,&presentProperties);
+            measuredPresentMs=double(delta)*presentProperties.limits.timestampPeriod/1.0e6;
+        }
+        {
+            std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
+            r->lastPresentationGpuIntervalMs=measuredPresentMs;
+        }
+        r->presentationTimestampPending=false;
     }
     const VkBuffer previousBuffer=r->presentationSource.handle;
     if(!ensureBuffer(r,&r->presentationSource,static_cast<VkDeviceSize>(totalBytes),0))
@@ -4245,6 +4626,8 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
         const std::string report="FAIL | "+vkError("begin video command buffer",vr);
         invalidatePresentationSwapchain(r); return report;
     }
+    if(r->presentationTimestampPool && r->presentationTimestampValidBits>0)
+        vkCmdResetQueryPool(frame.command,r->presentationTimestampPool,0,2);
     VkBufferMemoryBarrier sourceReady{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
     sourceReady.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT;
     sourceReady.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
@@ -4262,6 +4645,8 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
     renderInfo.renderPass=r->presentationRenderPass; renderInfo.framebuffer=frame.framebuffer;
     renderInfo.renderArea.offset={0,0}; renderInfo.renderArea.extent=r->presentationExtent;
     renderInfo.clearValueCount=1; renderInfo.pClearValues=&clear;
+    if(r->presentationTimestampPool && r->presentationTimestampValidBits>0)
+        vkCmdWriteTimestamp(frame.command,VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,r->presentationTimestampPool,0);
     vkCmdBeginRenderPass(frame.command,&renderInfo,VK_SUBPASS_CONTENTS_INLINE);
     vkCmdBindPipeline(frame.command,VK_PIPELINE_BIND_POINT_GRAPHICS,r->presentationPipeline);
     vkCmdBindDescriptorSets(frame.command,VK_PIPELINE_BIND_POINT_GRAPHICS,r->presentationPipelineLayout,
@@ -4305,6 +4690,8 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
     vkCmdSetScissor(frame.command,0,1,&scissor);
     vkCmdDraw(frame.command,3,1,0,0);
     vkCmdEndRenderPass(frame.command);
+    if(r->presentationTimestampPool && r->presentationTimestampValidBits>0)
+        vkCmdWriteTimestamp(frame.command,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,r->presentationTimestampPool,1);
     vr=vkEndCommandBuffer(frame.command);
     if(vr!=VK_SUCCESS) {
         const std::string report="FAIL | "+vkError("vkEndCommandBuffer(video)",vr);
@@ -4316,7 +4703,7 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
     submit.pWaitDstStageMask=&waitStage; submit.commandBufferCount=1;
     submit.pCommandBuffers=&frame.command; submit.signalSemaphoreCount=1;
     submit.pSignalSemaphores=&frame.renderFinished;
-    VkQueue presentQueue=r->presentationQueue?r->presentationQueue:r->queue;
+    VkQueue presentQueue=r->presentationQueue;
     vr=vkResetFences(r->device,1,&r->presentationFence);
     if(vr!=VK_SUCCESS) {
         const std::string report="FAIL | "+vkError("vkResetFences(video)",vr);
@@ -4330,6 +4717,7 @@ std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStr
         const std::string report="FAIL | "+vkError("vkQueueSubmit(video)",vr);
         invalidatePresentationSwapchain(r); return report;
     }
+    r->presentationTimestampPending=(r->presentationTimestampPool!=VK_NULL_HANDLE && r->presentationTimestampValidBits>0);
     VkPresentInfoKHR presentInfo{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
     presentInfo.waitSemaphoreCount=1; presentInfo.pWaitSemaphores=&frame.renderFinished;
     presentInfo.swapchainCount=1; presentInfo.pSwapchains=&r->presentationSwapchain;
@@ -4444,6 +4832,9 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePresentClearFrame(JNI
     { std::lock_guard<std::mutex> runtimeLock(gMutex); r=gRuntime; }
     if(!r) return env->NewStringUTF("NOT_READY | Vulkan runtime is not initialized");
     std::lock_guard<std::mutex> presentationLock(r->presentationMutex);
+    if(!r->presentationQueue || r->presentationQueue==r->queue ||
+       r->presentationQueue==r->isolatedPreprocessQueue)
+        return env->NewStringUTF("FAIL | Dedicated Vulkan presentation queue is unavailable");
     if(!r->presentationSwapchain || r->presentationFrames.empty() ||
        !r->presentationImageAvailable || !r->presentationFence) {
         return env->NewStringUTF("NOT_READY | Presentation swapchain/resources are not ready");
@@ -4518,7 +4909,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePresentClearFrame(JNI
     submit.pCommandBuffers=&frame.command;
     submit.signalSemaphoreCount=1;
     submit.pSignalSemaphores=&frame.renderFinished;
-    VkQueue presentQueue=r->presentationQueue?r->presentationQueue:r->queue;
+    VkQueue presentQueue=r->presentationQueue;
     vr=vkResetFences(r->device,1,&r->presentationFence);
     if(vr!=VK_SUCCESS) {
         const std::string report="FAIL | "+vkError("vkResetFences(presentation)",vr);

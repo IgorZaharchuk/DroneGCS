@@ -9,6 +9,7 @@
 
     <application
         android:allowBackup="false"
+        android:appCategory="game"
         android:label="DroneGCS Test Lab"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"

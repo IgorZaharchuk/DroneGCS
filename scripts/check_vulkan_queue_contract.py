@@ -8,25 +8,41 @@ SOURCE = Path("ai-preprocess/src/main/cpp/vulkan_yuv_preprocessor.cpp")
 source = SOURCE.read_text(encoding="utf-8")
 
 required = {
-    "queue family 0 is mandatory": "r->queueFamily=0;",
-    "family 0 must expose two compute queues": "q[0].queueCount<2",
-    "family 0 must support compute": "(q[0].queueFlags&VK_QUEUE_COMPUTE_BIT)==0",
+    "qf0 is the graphics/compute family": "(q[0].queueFlags&VK_QUEUE_GRAPHICS_BIT)==0",
+    "qf0 has separate YOLO and Present queues": "familyProperties[0].queueCount<2",
+    "qf0 must support compute": "(familyProperties[0].queueFlags&VK_QUEUE_COMPUTE_BIT)==0",
     "GMC receives queue 0": "vkGetDeviceQueue(r->device,r->queueFamily,0,&r->queue);",
-    "YOLO receives queue 1": "vkGetDeviceQueue(r->device,r->queueFamily,1,&r->preprocessQueue);",
-    "YOLO submits only to queue 1": "vkQueueSubmit(r->preprocessQueue,1,&submit,fence);",
+    "YOLO receives qf0 queue 0": "vkGetDeviceQueue(r->device,r->isolatedPreprocessQueueFamily,0,&r->isolatedPreprocessQueue);",
+    "direct and prepared YOLO submit on qf0": "VkQueue yoloSubmitQueue=r->isolatedPreprocessQueue;",
+    "prepared YOLO submits on the dedicated compute-only family": "vkQueueSubmit(yoloSubmitQueue,1,&submit,fence);",
+    "GMC requires a dedicated compute-only family": "GMC requires a dedicated COMPUTE-only family",
+    "prepared YOLO command pools belong to qf0": "slotPoolInfo.queueFamilyIndex=r->isolatedPreprocessQueueFamily;",
+    "prepared buffers are concurrent across qf0 and qf1": "bi.sharingMode=VK_SHARING_MODE_CONCURRENT;",
+    "YOLO qf0 queue has its own host submit mutex": "std::mutex isolatedPreprocessQueueSubmitMutex;",
+    "actual last YOLO family is recorded": "lastYoloQueueFamily=",
+    "queue-family route is reported": "yoloQueueFamily=",
     "GMC submits only to queue 0": "vkQueueSubmit(r->queue,1,&submit,r->gmcFence);",
     "GMC has a dedicated queue submit mutex": "std::mutex gmcQueueSubmitMutex;",
-    "YOLO has a dedicated queue submit mutex": "std::mutex preprocessQueueSubmitMutex;",
+    "YOLO has a dedicated queue submit mutex": "std::mutex isolatedPreprocessQueueSubmitMutex;",
     "presentation has a dedicated queue submit mutex": "std::mutex presentationQueueSubmitMutex;",
     "submit mutex is selected by actual queue handle": "queueSubmitMutexFor(Runtime* r,VkQueue queue)",
     "device idle waits lock all queue submit mutexes": "struct QueueSubmitLocks",
+    "GPU scheduling capability probe is implemented": "buildGpuSchedulingProbe",
+    "GPU probe is callable on demand through JNI": "nativeGpuSchedulingProbe",
+    "LPAC control is not falsely claimed through Vulkan": "lpacControl=not-exposed-by-vulkan-api",
+    "full device extension inventory is captured": "deviceExtensions=",
+    "ARM Mali scheduling extension is only probed, not assumed": "VK_ARM_scheduling_controls",
+    "Qualcomm queue performance hint is distinguished from partitioning": "VK_QCOM_queue_perf_hint",
+    "probe explicitly avoids claiming physical partition assignment": "physicalPartitionAssignment=not-exposed-by-core-vulkan",
+    "probe reports actual queue-family topology": "queueFamilies=",
     "GPU overlap comparability is explicitly reported": "crossQueueTimestampsComparable",
     "GPU overlap measurement status is explicitly reported": "gmcYoloGpuOverlapMeasured",
     "GPU overlap unavailable reason is dynamic": "overlapReason",
     "queue lock and fence timings are reported": "yoloFenceWaitMs",
-    "distinct queue handles are checked": "r->queue==r->preprocessQueue",
-    "presentation prefers family-0 queue 2": "addPresentationCandidate(r->queueFamily,2u)",
-    "available queue count is diagnosed": "family0AvailableQueueCount",
+    "GMC and YOLO queue handles are distinct": "r->queue==r->isolatedPreprocessQueue",
+    "presentation owns qf0 queue 1": "addPresentationCandidate(r->isolatedPreprocessQueueFamily,1u)",
+    "presentation support is verified on qf0 only": "i==0 && vkGetPhysicalDeviceSurfaceSupportKHR",
+    "GMC family available queue count is diagnosed": "gmcFamilyAvailableQueueCount",
     "swapchain uses identity preTransform": "ci.preTransform=VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;",
     "shader rotation uses source rotation only": "const int composedDisplayRotationDegrees=rotationDegrees;",
     "unsupported identity preTransform fails explicitly": "Android Surface does not support identity preTransform; refusing ambiguous video orientation",
@@ -40,12 +56,44 @@ required = {
 }
 
 missing = [label for label, token in required.items() if token not in source]
+test_lab = Path("testlab/src/main/java/ru/dronegcs/testlab/TestLabActivity.kt").read_text(encoding="utf-8")
+test_lab_required = {
+    "GPU probe button is in Test Lab": "Снять GPU / KGSL / LPAC probe",
+    "button invokes explicit probe action": "runGpuSchedulingProbe()",
+    "probe result is persisted in report preferences": "last_gpu_scheduling_probe",
+    "probe is forwarded to the live app log": 'AppFileLogger.log(',
+    "button triggers the read-only RootCore KGSL audit": "rootTelemetry.gpuDriverAudit()",
+    "GMC/YOLO/Present route is persisted in trace": "gmcRoute=qf1/queue0;yoloRoute=qf0/queue0;presentRoute=qf0/queue1",
+    "queue topology trace button shows swapped roles": "GPU queue topology · qf1 GMC / qf0 YOLO",
+    "queue topology trace action is wired": "runGpuQueueIsolationTrace()",
+    "queue topology trace is persisted": "last_gpu_queue_isolation_trace",
+    "Vulkan and KGSL outputs are combined": "KGSL_DRIVER_AUDIT |",
+}
+root_core = Path("testlab/src/main/java/ru/dronegcs/testlab/RootCoreTelemetry.kt").read_text(encoding="utf-8")
+root_probe = Path("testlab/src/main/java/ru/dronegcs/testlab/RootTelemetryProbe.java").read_text(encoding="utf-8")
+missing.extend(label for label, token in {
+    "KGSL clock statistics are sampled": "gpu_clock_stats",
+    "GPU busy is sampled": "gpu_busy_percentage",
+}.items() if token not in root_probe)
+missing.extend(
+    label for label, token in {
+        "RootCore audit invokes the read-only audit method": 'activeProbe.invoke("audit"',
+        "KGSL sysfs nodes are enumerated": 'addChildren(paths, "/sys/class/kgsl/kgsl-3d0"',
+        "KGSL debugfs nodes are enumerated": 'addChildren(paths, "/sys/kernel/debug/kgsl"',
+        "no kernel write tests are performed": "writeTestsPerformed",
+    }.items() if token not in (root_core if "RootCore" in label else root_probe)
+)
+missing.extend(label for label, token in test_lab_required.items() if token not in test_lab)
 forbidden = {
     "preprocess queue must never alias GMC queue": "r->preprocessQueue=r->queue",
+    "prepared YOLO must not silently fall back to qf0": "slot?r->preprocessQueue:r->queue",
     "no conditional shared-queue submit": "slot?r->preprocessQueue:r->queue",
     "no queue-index fallback in diagnostics": 'yoloQueueIndex=" << (r->queueCount>1?1:0)',
     "no shared-queue separation status": 'gmcYoloSeparateVkQueues=" << (r->queueCount>1?"yes":"no")',
+    "no qf0 preprocessing queue remains": "preprocessQueue",
+    "no stale qf0 YOLO queue index in diagnostics": "yoloQueueIndex=1",
     "no global queue submit mutex remains": "r->queueSubmitMutex",
+    "GPU probe is not run automatically during Vulkan initialization": "r->gpuSchedulingProbe=buildGpuSchedulingProbe",
 }
 present = [label for label, token in forbidden.items() if token in source]
 
@@ -56,5 +104,5 @@ if missing or present:
         print(f"FAIL: forbidden fallback: {label}", file=sys.stderr)
     raise SystemExit(1)
 
-print("PASS: family 0 queue 0=GMC; family 0 queue 1=YOLO; no shared compute-queue fallback")
-print("PASS: family 0 queue 2 is preferred for presentation when available")
+print("PASS: GMC=dedicated compute-only family/queue0; YOLO=qf0/queue0")
+print("PASS: presentation=qf0/queue1; no queue-role fallback")

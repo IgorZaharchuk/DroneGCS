@@ -16,20 +16,33 @@ class SharedAiPipeline(
     stopOnError: Boolean = false,
     onDetectorGate: (Boolean) -> Unit = {},
 ) : AutoCloseable {
+    private val lifecycleClassifier = TrackLifecycleClassifier()
     private val processor = LatestFrameProcessor(
         detector = detector,
         onResult = { result ->
+            val lifecycle = lifecycleClassifier.update(
+                timestampNs = result.frameTimestampNs,
+                detections = result.detections,
+                sourceWidth = result.sourceWidth,
+                sourceHeight = result.sourceHeight,
+                cameraMotionMagnitudePx = result.gmcMotionMagnitudePx,
+            )
             cadence.onTrackingResult(
                 timestampNs = result.frameTimestampNs,
-                trackIdsByClass = result.detections.groupBy { it.canonicalClassId ?: it.classId }.mapValues { (_, items) ->
-                    items.mapNotNull { it.trackId }.toSet()
-                },
-                motionMagnitudePx = result.gmcMotionMagnitudePx,
+                trackIdsByClass = lifecycle.effectiveTrackIdsByClass,
+                trackDetections = result.detections,
                 detectorExecuted = result.detectorExecuted,
                 yoloCandidateClassIds = result.yoloCandidates.map { it.canonicalClassId ?: it.classId }.toSet(),
+                exitedTrackIds = lifecycle.exitedTrackIds,
+                reassignedTrackIds = lifecycle.reassignedTrackIds,
             )
             val cadenceDetails = cadence.diagnosticsSnapshot(result.frameTimestampNs)
-            onResult(result.copy(diagnostics = result.diagnostics + "; " + cadenceDetails))
+            val lifecycleDetails = lifecycle.events.joinToString("|") {
+                "${it.kind}(id=${it.trackId},class=${it.classId},${it.detail})"
+            }.ifBlank { "none" }
+            val combinedDiagnostics = listOfNotNull(result.diagnostics, cadenceDetails, "track_lifecycle=$lifecycleDetails")
+                .joinToString("; ")
+            onResult(result.copy(diagnostics = combinedDiagnostics))
         },
         onError = onError,
         stopOnError = stopOnError,
