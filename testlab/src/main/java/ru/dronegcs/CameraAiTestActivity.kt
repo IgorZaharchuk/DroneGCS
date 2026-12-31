@@ -886,6 +886,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 val backendTiming = result.diagnostics.orEmpty().replace('\n', ' ').replace('\r', ' ').take(4096)
                 fun backendMetric(name: String): String =
                     Regex("(?:^|;)" + Regex.escape(name) + "=([^;]+)").find(backendTiming)?.groupValues?.get(1) ?: "UNAVAILABLE"
+                val gpuStageTiming = backendMetric("gpuTimestampMs")
+                val lkGpuMs = Regex("(?:^|,)lk:([0-9.]+)").find(gpuStageTiming)?.groupValues?.get(1) ?: "UNAVAILABLE"
                 AppFileLogger.log(
                     this@CameraAiTestActivity,
                     "cv_stage_timing",
@@ -897,7 +899,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                         "detector_executed=${result.detectorExecuted};inference_start_ns=${result.inferenceStartedNs};inference_end_ns=${result.inferenceCompletedNs};" +
                         "inference_stage_wall_ms=${if (yoloMs.isFinite()) "%.3f".format(Locale.US, yoloMs) else "UNAVAILABLE"};" +
                         "gmc_wall_ms=${backendMetric("gmcWallMs")};htp_wall_ms=${backendMetric("htpWallMs")};tracker_wall_ms=${backendMetric("trackerWallMs")};" +
-                        "result_map_ms=${backendMetric("resultMapMs")};gmc_gpu_stages=${backendMetric("gmcGpuStages")};" +
+                        "result_map_ms=${backendMetric("resultMapMs")};gmc_gpu_stage_timestamps_ms=$gpuStageTiming;lk_gpu_ms=$lkGpuMs;" +
+                        "lk_executed=${backendMetric("lkExecuted")};lk_points=${backendMetric("lkPoints")};previous_point_count=${backendMetric("previousPointCount")};" +
                         "gmc_valid_pairs=${backendMetric("gmcNativeReturnedPairs")};gmc_finite_pairs=${backendMetric("gmcFinitePairs")};" +
                         "frame_age_ms=${if (frameAgeMs.isFinite()) "%.3f".format(Locale.US, frameAgeMs) else "UNAVAILABLE"};" +
                         "tracks=${result.detections.size};yolo_candidates=${result.yoloCandidates.size};backend_diagnostics=$backendTiming"
