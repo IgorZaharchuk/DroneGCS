@@ -5804,3 +5804,13 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - **Changes:** `CameraAiTestActivity.kt`, `SurfaceControlVideoOutput.kt`, `RootTelemetryReader.kt`, `DeviceTelemetryManager.kt`.
 - **Validation status:** source edits committed on `feature/testlab-buffer-output-experimental`; no Gradle/NDK build or CI run has yet validated these latest commits. No new Fold 7 archive is available, so no physical-device verification is claimed. PR #43 remains Draft; `main` untouched.
 - **Follow-up acceptance:** verify the parser no longer emits `presentation_geometry_missing` on valid SurfaceControl reports; visually confirm existing detection boxes are unchanged, selected-object highlight follows the selected track, and ROI exactly overlays the active 1024×1024 crop; inspect one-second GPU time series and per-frame GMC/LK/YOLO/display timings in a new Fold 7 archive.
+
+
+### 2027-01-01 — CI #1815 compile feedback and source corrections
+
+- Android CI run #1815 (`53054556272`) checked out the earlier implementation snapshot at temporary push-trigger commit `27690a4d248959b5f79f76b1aa518b8194da1107`.
+- Python contract checks and Rust tracker tests passed (28 passed, 5 ignored). The run failed in `:testlab:compileDebugKotlin` before APK assembly.
+- Compiler findings: invalid Kotlin newline escape literals in the new timing logger; tap hit-testing assumed the mapper's `PresentationOverlayRect` had `contains/width/height`; ROI/selected drawing passed `PresentationOverlayRect` where Canvas requires `RectF`.
+- Corrections committed on the branch: use valid Kotlin newline/carriage-return character literals; calculate hit containment/area from the mapped rectangle's edges; explicitly convert mapped ROI and selected rectangles to `RectF`.
+- Additional latest-source telemetry now includes raw GPU devfreq busy/total counters and deltas, available frequency table, throttle/power-level fields and GPU-typed thermal zones. SurfaceControl geometry parser also accepts the initial `PRESENTED |` prefix as well as semicolon field separators.
+- **Current status:** source corrections committed; a fresh Android/NDK CI run against the latest branch head is required. No APK or device verification is claimed from failed run #1815.
