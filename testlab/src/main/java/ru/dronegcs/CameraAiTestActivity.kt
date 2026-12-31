@@ -2132,7 +2132,7 @@ private class DetectionOverlayView(context: Context) : View(context) {
         }
 
         var mappedCount = 0
-        var selectedMapped: PresentationOverlayRect? = null
+        var selectedMapped: RectF? = null
         detections.forEach { detection ->
             val mapped = mapDetectionBoxToPresentationViewport(
                 box = detection.box,
@@ -2144,7 +2144,7 @@ private class DetectionOverlayView(context: Context) : View(context) {
             ) ?: return@forEach
             mappedCount++
             if (detection.trackId != null && detection.trackId == selectedTrackId) {
-                selectedMapped = mapped
+                selectedMapped = RectF(mapped.left, mapped.top, mapped.right, mapped.bottom)
             }
             val left = mapped.left
             val top = mapped.top
@@ -2166,7 +2166,7 @@ private class DetectionOverlayView(context: Context) : View(context) {
             canvas.drawRoundRect(badge, 5f, 5f, labelBackgroundPaint)
             canvas.drawText(label, badgeLeft + 5f, badgeTop + textHeight + 1f, labelPaint)
         }
-        selectedMapped?.let { canvas.drawRect(RectF(it.left, it.top, it.right, it.bottom), selectedBoxPaint) }
+        selectedMapped?.let { canvas.drawRect(it, selectedBoxPaint) }
         recordOverlayDiagnostics("draw_complete", mappedCount)
     }
 }
