@@ -883,7 +883,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     (result.inferenceCompletedNs - result.inferenceStartedNs) / 1_000_000.0 else Double.NaN
                 val frameAgeMs = if (result.frameReceivedNs > 0L && result.inferenceCompletedNs >= result.frameReceivedNs)
                     (result.inferenceCompletedNs - result.frameReceivedNs) / 1_000_000.0 else Double.NaN
-                val backendTiming = result.diagnostics.orEmpty().replace('\\n', ' ').replace('\\r', ' ').take(4096)
+                val backendTiming = result.diagnostics.orEmpty().replace('\n', ' ').replace('\r', ' ').take(4096)
                 fun backendMetric(name: String): String =
                     Regex("(?:^|;)" + Regex.escape(name) + "=([^;]+)").find(backendTiming)?.groupValues?.get(1) ?: "UNAVAILABLE"
                 AppFileLogger.log(
