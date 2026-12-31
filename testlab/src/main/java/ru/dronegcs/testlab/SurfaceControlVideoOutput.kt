@@ -140,7 +140,7 @@ class SurfaceControlVideoOutput(
             try {
                 SurfaceControl.Transaction()
                     .setPosition(layer, x, yPosition)
-                    .setMatrix(layer, scale, 0f, 0f, scale)
+                    .setScale(layer, scale, scale)
                     .setBuffer(layer, buffer, null, callback)
                     .apply()
             } catch (error: Throwable) {
