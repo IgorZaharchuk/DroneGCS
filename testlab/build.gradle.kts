@@ -26,7 +26,7 @@ androidExtension.apply {
     }
 
     defaultConfig {
-        applicationId = "ru.dronegcs.testlab"
+        applicationId = "com.dronegcs.testlab"
         buildConfigField("String", "GIT_SHA", "\"$droneGcsGitSha\"")
         minSdk = 29
         targetSdk = 35
