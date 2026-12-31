@@ -5528,3 +5528,18 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - CI-passed: pending.
 - Physical-device-verified: pending. On Fold 7, confirm video `presented` increases, `dropped` no longer accumulates continuously, and inspect `gmc_global_priority`. If HIGH is rejected, the status must explicitly show the medium-default priority state; do not treat it as HIGH.
 - main untouched; no PR or merge created.
+
+
+## 2026-12-31 — Set permanent Android application IDs
+
+### Implemented
+- Production `applicationId` is now `com.dronegcs`.
+- Test Lab `applicationId` is now `com.dronegcs.testlab`, preserving side-by-side installation.
+- Kept the existing Kotlin/Android `namespace` values (`ru.dronegcs` and `ru.dronegcs.testlab`) unchanged. These are source/resource namespaces, not the installed package IDs; keeping them avoids an unrelated R/BuildConfig/source-package migration.
+- No manifest component class names or source package declarations were changed.
+
+### Verification
+- Implemented: commits `ddc98dcbb32a5f7e6170590006a4320e746f2a18` (Production) and `1ce9cef59ca2c2bd6180213832bbbccbdd9a89ef` (Test Lab) on `feature/adaptive-tracking-lk-quarantine`.
+- CI-passed: pending; no build result is claimed for these application ID changes.
+- Physical-device-verified: pending; install/upgrade behavior has not been tested on Galaxy Z Fold 7.
+- `main` untouched; no PR or merge created.
