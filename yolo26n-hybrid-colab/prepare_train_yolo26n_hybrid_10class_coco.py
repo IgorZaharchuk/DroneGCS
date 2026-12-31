@@ -395,7 +395,19 @@ def expand_checkpoint(source_checkpoint: Path, data_yaml: Path) -> Path:
     CHECKPOINTS.mkdir(parents=True, exist_ok=True)
     output = CHECKPOINTS / f"yolo26n_10class_from_{source_sha[:12]}.pt"
     if output.exists():
-        print("EXPANDED_CHECKPOINT_ALREADY_EXISTS", output)
+        from ultralytics import YOLO
+        existing = YOLO(str(output))
+        existing_names = list(existing.model.names.values())
+        existing_transition = torch.load(
+            output, map_location="cpu", weights_only=False
+        ).get("dronegcs_transition", {})
+        if (
+            existing_names != CLASSES
+            or int(existing.model.model[-1].nc) != len(CLASSES)
+            or existing_transition.get("source_checkpoint_sha256") != source_sha
+        ):
+            raise RuntimeError("Existing expanded checkpoint failed provenance/class validation")
+        print("EXPANDED_CHECKPOINT_ALREADY_VERIFIED", output)
         return output
 
     expanded_model = copy.deepcopy(new_model).cpu().float()
