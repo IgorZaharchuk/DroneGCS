@@ -2175,7 +2175,7 @@ bool runGmcCornerPipeline(Runtime* r,const uint8_t* luma,size_t inputBytes,
             };
             std::ostringstream timing;
             timing.setf(std::ios::fixed); timing.precision(3);
-            timing << "gpuSubmit=ok;gpuFence=signaled;gpuTimestampMs=half:" << elapsedMs(0,1)
+            timing << "gpuSubmit=ok;gpuFence=signaled;gpuTimestampMs=total:" << elapsedMs(0,8) << ",half:" << elapsedMs(0,1)
                    << ",cornerResponse:" << elapsedMs(1,2)
                    << ",compact:" << elapsedMs(2,3)
                    << ",sorting:" << elapsedMs(3,4)
