@@ -1,13 +1,9 @@
 package ru.dronegcs.testlab
 
 import android.app.Activity
-import android.graphics.Canvas
-import android.graphics.Paint
 import android.graphics.PixelFormat
 import android.hardware.HardwareBuffer
 import android.hardware.SyncFence
-import android.media.Image
-import android.media.ImageReader
 import android.os.Build
 import android.os.SystemClock
 import android.view.SurfaceControl
@@ -26,7 +22,17 @@ import java.util.function.Consumer
  * / Perfetto on the target device.
  */
 object HwcOutputDiagnostics {
+    init {
+        System.loadLibrary("dronegcs_testlab_hwc")
+    }
+
     private data class FormatCase(val name: String, val format: Int)
+
+    private external fun nativeFillHardwareBuffer(
+        buffer: HardwareBuffer,
+        width: Int,
+        height: Int,
+    ): String
 
     fun run(context: Activity): String {
         val formats = buildList {
@@ -70,16 +76,16 @@ object HwcOutputDiagnostics {
             }
         }
         lines += "LIMITATION | HardwareBuffer support/allocation does not prove HWC DEVICE composition."
-        lines += "LIMITATION | Java HardwareBuffer API does not expose vendor allocation stride; collect SurfaceFlinger/Perfetto evidence."
+        lines += "LIMITATION | Java HardwareBuffer API does not expose vendor allocation stride; the SurfaceControl probe reports NDK stride."
         lines += "DISPLAY | ${context.resources.displayMetrics.widthPixels}x${context.resources.displayMetrics.heightPixels};density=${String.format(Locale.US, "%.2f", context.resources.displayMetrics.density)}"
         return lines.joinToString("\n")
     }
 
     /**
-     * Submit one CPU-painted RGBA test frame to an isolated child SurfaceControl.
-     * API 33's release callback is used; the Image is retained until its release
-     * fence signals. If release is delayed, the callback retains the resources
-     * rather than freeing a buffer still owned by the compositor.
+     * Allocate an RGBA buffer with the exact composer/GPU/CPU-write usage,
+     * fill it through public AHardwareBuffer_lock(), and submit it to a child
+     * SurfaceControl. The CPU unlock fence is waited before submission. The
+     * compositor release callback then gates closing the HardwareBuffer.
      */
     fun runSurfaceControlSubmission(activity: Activity): String {
         if (Build.VERSION.SDK_INT < 33) {
@@ -96,8 +102,7 @@ object HwcOutputDiagnostics {
             HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or
             HardwareBuffer.USAGE_COMPOSER_OVERLAY
         val layerName = "DroneGCS-HWC-Probe-${SystemClock.elapsedRealtime()}"
-        var reader: ImageReader? = null
-        var image: Image? = null
+        var buffer: HardwareBuffer? = null
         var child: SurfaceControl? = null
         var submitted = false
         val releaseDone = CountDownLatch(1)
@@ -107,37 +112,16 @@ object HwcOutputDiagnostics {
         try {
             val parent = decor.rootSurfaceControl
                 ?: return "HWC_SURFACECONTROL_PROBE | failed;reason=rootSurfaceControl-null"
-            val activeReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2, usage)
-            reader = activeReader
-            val producerSurface = activeReader.surface
-            val canvas: Canvas = producerSurface.lockCanvas(null)
-            try {
-                val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-                canvas.drawColor(0xFF202830.toInt())
-                paint.color = 0xFFE53935.toInt()
-                canvas.drawRect(0f, 0f, width / 2f, height / 2f, paint)
-                paint.color = 0xFF43A047.toInt()
-                canvas.drawRect(width / 2f, 0f, width.toFloat(), height / 2f, paint)
-                paint.color = 0xFF1E88E5.toInt()
-                canvas.drawRect(0f, height / 2f, width / 2f, height.toFloat(), paint)
-                paint.color = 0xFFFFC107.toInt()
-                canvas.drawRect(width / 2f, height / 2f, width.toFloat(), height.toFloat(), paint)
-                paint.color = 0xFFFFFFFF.toInt()
-                paint.textSize = 26f
-                canvas.drawText("DroneGCS HWC probe", 18f, height / 2f + 18f, paint)
-            } finally {
-                producerSurface.unlockCanvasAndPost(canvas)
+            val supported = HardwareBuffer.isSupported(width, height, HardwareBuffer.RGBA_8888, 1, usage)
+            if (!supported) {
+                return "HWC_SURFACECONTROL_PROBE | unsupported-buffer-combination;size=${width}x${height};format=RGBA_8888;usage=CPU_WRITE_OFTEN+GPU_SAMPLED_IMAGE+COMPOSER_OVERLAY"
             }
 
-            val deadline = SystemClock.elapsedRealtime() + 1500L
-            while (image == null && SystemClock.elapsedRealtime() < deadline) {
-                image = activeReader.acquireLatestImage()
-                if (image == null) SystemClock.sleep(10L)
-            }
-            val submittedImage = image
-                ?: error("ImageReader did not produce a frame")
-            val buffer = submittedImage.hardwareBuffer
-                ?: error("Image.hardwareBuffer unavailable")
+            val allocatedBuffer = HardwareBuffer.create(width, height, HardwareBuffer.RGBA_8888, 1, usage)
+            buffer = allocatedBuffer
+            val fillReport = nativeFillHardwareBuffer(allocatedBuffer, width, height)
+            if (!fillReport.startsWith("fill=RGBA8;")) error(fillReport)
+
             val probeLayer = SurfaceControl.Builder()
                 .setName(layerName)
                 .setParent(parent)
@@ -145,8 +129,6 @@ object HwcOutputDiagnostics {
                 .build()
             child = probeLayer
 
-            val retainedImage = submittedImage
-            val retainedReader = activeReader
             val releaseCallback = Consumer<SyncFence> { fence ->
                 if (callbackStarted.compareAndSet(false, true)) {
                     Thread({
@@ -157,8 +139,7 @@ object HwcOutputDiagnostics {
                             releaseState.set("release-fence-error:${error.javaClass.simpleName}:${error.message}")
                         } finally {
                             runCatching { fence?.close() }
-                            runCatching { retainedImage.close() }
-                            runCatching { retainedReader.close() }
+                            runCatching { allocatedBuffer.close() }
                             releaseDone.countDown()
                         }
                     }, "DroneGCS-HWC-release-fence").start()
@@ -171,36 +152,34 @@ object HwcOutputDiagnostics {
                 .setLayer(probeLayer, 10_000)
                 .setPosition(probeLayer, 16f, 120f)
                 .show(probeLayer)
-                .setBuffer(probeLayer, buffer, null, releaseCallback)
+                .setBuffer(probeLayer, allocatedBuffer, null, releaseCallback)
                 .apply()
             submitted = true
             SystemClock.sleep(1500L)
 
-            // Replacing the buffer with null asks SurfaceFlinger to release the
-            // submitted buffer. Reuse/close is still gated by the release callback.
+            // Replacing the buffer with null asks SurfaceFlinger to release it.
+            // The release callback waits its fence before closing the buffer.
             SurfaceControl.Transaction().setBuffer(probeLayer, null, null).apply()
             val callbackArrived = releaseDone.await(8L, TimeUnit.SECONDS)
             SurfaceControl.Transaction().remove(probeLayer).apply()
             probeLayer.release()
             child = null
+            buffer = null
 
             return buildString {
                 append("HWC_SURFACECONTROL_PROBE | ")
                 append("layer=$layerName;api=${Build.VERSION.SDK_INT};")
                 append("buffer=${width}x${height}/RGBA_8888;usage=CPU_WRITE_OFTEN+GPU_SAMPLED_IMAGE+COMPOSER_OVERLAY;")
-                append("submitted=yes;releaseCallback=${if (callbackArrived) "received" else "timeout"};")
+                append("fill=$fillReport;submitted=yes;")
+                append("releaseCallback=${if (callbackArrived) "received" else "timeout"};")
                 append("releaseState=${releaseState.get()};")
                 append("composition=not-readable-from-app-api;inspect=SurfaceFlinger+Perfetto")
             }
         } catch (error: Throwable) {
             return "HWC_SURFACECONTROL_PROBE | failed;layer=$layerName;submitted=$submitted;error=${error.javaClass.simpleName}:${error.message}"
         } finally {
-            // Before submission, the producer still owns the Image and can close it.
-            // After submission, only the release callback may close it.
-            if (!submitted) {
-                runCatching { image?.close() }
-                runCatching { reader?.close() }
-            }
+            // After submission, only the release callback may close the buffer.
+            if (!submitted) runCatching { buffer?.close() }
             child?.let { runCatching { SurfaceControl.Transaction().remove(it).apply() }; runCatching { it.release() } }
         }
     }
