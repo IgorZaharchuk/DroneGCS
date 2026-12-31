@@ -9,16 +9,21 @@ source = SOURCE.read_text(encoding="utf-8")
 
 required = {
     "qf0 is the graphics/compute family": "(q[0].queueFlags&VK_QUEUE_GRAPHICS_BIT)==0",
-    "qf0 has separate YOLO and Present queues": "familyProperties[0].queueCount<2",
+    "qf0 exposes three queues for reserved/Present/GMC": "familyProperties[0].queueCount<3",
     "qf0 must support compute": "(familyProperties[0].queueFlags&VK_QUEUE_COMPUTE_BIT)==0",
-    "GMC receives queue 0": "vkGetDeviceQueue(r->device,r->queueFamily,0,&r->queue);",
-    "YOLO receives qf0 queue 0": "vkGetDeviceQueue(r->device,r->isolatedPreprocessQueueFamily,0,&r->isolatedPreprocessQueue);",
-    "direct and prepared YOLO submit on qf0": "VkQueue yoloSubmitQueue=r->isolatedPreprocessQueue;",
+    "QF0 queue index is explicitly GMC queue 2": "r->queueIndex=2u;",
+    "QF1 queue index is explicitly YOLO queue 0": "r->isolatedPreprocessQueueIndex=0u;",
+    "device requests three QF0 queues and one QF1 queue": "std::vector<uint32_t> requestedCounts{3u,1u};",
+    "HIGH priority is resolved for QF0": "resolveGmcGlobalPriority(r->instance,r->physical,r->queueFamily,",
+    "priority pNext is attached only to QF0": "requestedFamilies[i]==r->queueFamily && gmcPriorityPNext",
+    "GMC receives qf0/queue2": "vkGetDeviceQueue(r->device,r->queueFamily,r->queueIndex,&r->queue);",
+    "YOLO receives qf1/queue0": "vkGetDeviceQueue(r->device,r->isolatedPreprocessQueueFamily,r->isolatedPreprocessQueueIndex,&r->isolatedPreprocessQueue);",
+    "direct and prepared YOLO submit on qf1": "VkQueue yoloSubmitQueue=r->isolatedPreprocessQueue;",
     "prepared YOLO submits on the dedicated compute-only family": "vkQueueSubmit(yoloSubmitQueue,1,&submit,fence);",
-    "GMC requires a dedicated compute-only family": "GMC requires a dedicated COMPUTE-only family",
-    "prepared YOLO command pools belong to qf0": "slotPoolInfo.queueFamilyIndex=r->isolatedPreprocessQueueFamily;",
+    "YOLO requires qf1 while GMC and Present remain on qf0": "YOLO requires qf1/queue0; Present requires qf0/queue1; GMC requires qf0/queue2",
+    "prepared YOLO command pools belong to qf1": "slotPoolInfo.queueFamilyIndex=r->isolatedPreprocessQueueFamily;",
     "prepared buffers are concurrent across qf0 and qf1": "bi.sharingMode=VK_SHARING_MODE_CONCURRENT;",
-    "YOLO qf0 queue has its own host submit mutex": "std::mutex isolatedPreprocessQueueSubmitMutex;",
+    "YOLO qf1 queue has its own host submit mutex": "std::mutex isolatedPreprocessQueueSubmitMutex;",
     "actual last YOLO family is recorded": "lastYoloQueueFamily=",
     "queue-family route is reported": "yoloQueueFamily=",
     "GMC submits only to queue 0": "vkQueueSubmit(r->queue,1,&submit,r->gmcFence);",
@@ -40,7 +45,7 @@ required = {
     "GPU overlap unavailable reason is dynamic": "overlapReason",
     "queue lock and fence timings are reported": "yoloFenceWaitMs",
     "GMC and YOLO queue handles are distinct": "r->queue==r->isolatedPreprocessQueue",
-    "presentation owns qf0 queue 1": "addPresentationCandidate(r->isolatedPreprocessQueueFamily,1u)",
+    "presentation owns qf0 queue 1": "addPresentationCandidate(r->queueFamily,1u)",
     "presentation support is verified on qf0 only": "i==0 && vkGetPhysicalDeviceSurfaceSupportKHR",
     "GMC family available queue count is diagnosed": "gmcFamilyAvailableQueueCount",
     "swapchain uses identity preTransform": "ci.preTransform=VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;",
@@ -63,8 +68,8 @@ test_lab_required = {
     "probe result is persisted in report preferences": "last_gpu_scheduling_probe",
     "probe is forwarded to the live app log": 'AppFileLogger.log(',
     "button triggers the read-only RootCore KGSL audit": "rootTelemetry.gpuDriverAudit()",
-    "GMC/YOLO/Present route is persisted in trace": "gmcRoute=qf1/queue0;yoloRoute=qf0/queue0;presentRoute=qf0/queue1",
-    "queue topology trace button shows swapped roles": "GPU queue topology · qf1 GMC / qf0 YOLO",
+    "GMC/YOLO/Present route is persisted in trace": "gmcRoute=qf0/queue2;yoloRoute=qf1/queue0;presentRoute=qf0/queue1;gmcPriorityScope=qf0-family",
+    "queue topology trace button shows GMC QF0 / YOLO QF1": "GPU queue topology · GMC QF0 / YOLO QF1",
     "queue topology trace action is wired": "runGpuQueueIsolationTrace()",
     "queue topology trace is persisted": "last_gpu_queue_isolation_trace",
     "Vulkan and KGSL outputs are combined": "KGSL_DRIVER_AUDIT |",
@@ -104,5 +109,5 @@ if missing or present:
         print(f"FAIL: forbidden fallback: {label}", file=sys.stderr)
     raise SystemExit(1)
 
-print("PASS: GMC=dedicated compute-only family/queue0; YOLO=qf0/queue0")
-print("PASS: presentation=qf0/queue1; no queue-role fallback")
+print("PASS: GMC=qf0/queue2; YOLO=qf1/queue0; Present=qf0/queue1")
+print("PASS: QF0 family HIGH request is scoped to GMC/Present family; no queue-role fallback")
