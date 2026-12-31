@@ -1359,7 +1359,7 @@ bool init(Runtime* r) {
     if(vr!=VK_SUCCESS) {
         r->gmcGlobalPriority="FAILED";
         r->error=vr==VK_ERROR_NOT_PERMITTED_EXT
-            ? "Vulkan driver rejected elevated and default GMC-family global priority"
+            ? "Vulkan driver rejected required GMC qf1 HIGH global priority"
             : vkError("vkCreateDevice(GMC qf1 global priority "+gmcGlobalPriorityLabel+")",vr);
         return false;
     }
