@@ -5642,3 +5642,22 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - If the SurfaceControl release callback's SyncFence wait returns false or throws, the probe now retains the HardwareBuffer in a process-lifetime guarded collection instead of closing/recycling it without proof of safe release.
 - Normal release closes the buffer only after the release fence signals (or is invalid, which Android treats as already signaled).
 - This is intentionally a bounded one-buffer diagnostic leak only on a fence-error path; it favors memory safety over reclaiming a buffer whose compositor ownership is uncertain.
+
+## 2026-12-31 — Repair stale Vulkan queue-contract CI gate after run #1806
+
+### Finding
+- Android CI run #1806 (53026095345) failed in step Enforce mandatory Vulkan compute queue separation, before Gradle/Android compilation. The step reported seven missing invariants.
+- The checker still encoded the previous topology (GMC on a dedicated compute-only family and YOLO on QF0/queue0), while the source and Test Lab trace had already been updated to the approved topology: GMC QF0/queue2, YOLO QF1/queue0, Present QF0/queue1.
+- The failed run therefore exposed a stale CI contract, not a compiler error. All later build/test/artifact steps were skipped; no APKs were produced by run #1806.
+
+### Implemented
+- Updated scripts/check_vulkan_queue_contract.py to assert the current queue roles, queue indices, QF0 three-queue/QF1 one-queue request, QF1 compute-only capability, and QF0 family-scoped priority request.
+- Updated Test Lab trace assertions to require GMC QF0/queue2, YOLO QF1/queue0, Present QF0/queue1 and the QF0 family priority scope.
+- Preserved fail-closed queue selection and all existing queue ownership, mutex, buffer-sharing, timestamp, and presentation checks. No runtime queue assignment or priority behavior was changed by this CI repair.
+
+### Verification
+- Implemented: checker updates committed as 5deca19 and 23c64be on feature/testlab-hwc-output-diagnostics.
+- CI-passed: pending rerun; the revised checker has not yet been executed by CI.
+- Physical-device-verified: not verified. Queue routing and actual QF0 HIGH application still require Fold 7 runtime evidence.
+- Run #1806: failed at the stale static contract check; Android compilation and APK packaging did not run.
+- main untouched; PR #42 remains draft and PR #40 remains unmerged.
