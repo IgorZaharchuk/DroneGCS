@@ -5786,3 +5786,21 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - **Not tested by this archive:** USB device count was 0; there is no UVC session. CameraX is also not exercised. Do not generalize this result to all sources.
 - The separate synthetic HWC probe succeeded (640×360 RGBA_8888 submitted; release callback and fence signaled), but its composition field remains `not-readable-from-app-api`. No SurfaceFlinger/Perfetto trace was included, so HWC DEVICE vs CLIENT/MIXED is still unverified.
 - Status: live file-source BUFFER/SurfaceControl output is physically verified; overlay geometry is failing; UVC/CameraX and actual HWC composition remain unverified. No Production migration or `main` change.
+
+
+### 2027-01-01 — Selected-object / YOLO ROI overlays and read-only performance telemetry (PR #43)
+
+- **Scope authorized by user:** Test Lab only. Preserve the existing green detection-box styling and labels. Add a distinct selected-object highlight and a thin square outline for the exact 1024×1024 VisDrone preprocessing crop. Keep AI input, detector cadence, GMC/LK algorithms and scheduling, tracker behavior, Production, and `main` unchanged.
+- **Overlay implementation (source):**
+  - Added tap hit-testing against the same source-to-SurfaceControl presentation transform used for drawing. Tapping a tracked detection selects its Rust track ID; tapping empty video clears selection.
+  - Selected track receives a separate amber outline while the existing green detection box and label rendering remain unchanged. Selection persists by track ID as the existing tracker updates detections.
+  - Added a thin dashed blue ROI outline derived from `SourcePixelCrop.bottomCenteredSquare(sourceWidth, sourceHeight, 1024)`, the same crop policy used by `VisDroneDetector`; mapping applies presentation rotation and CENTER_CROP geometry.
+  - Added `video_selected_object_event`, `video_selected_object_tracking`, and `video_detection_roi` events with IDs, source-normalized box coordinates, confidence, crop bounds, display mapping and presence state.
+  - Fixed SurfaceControl geometry parser delimiter handling: native renderer reports semicolon-separated fields without spaces, so the prior parser pattern requiring `"; "` returned null geometry. Parser now accepts semicolon with optional whitespace.
+- **Performance telemetry (source):**
+  - Reused the existing one-second `DeviceTelemetryManager` / RootCore `RootTelemetryReader` read-only path. Added GPU target/min/max clocks, governor, raw KGSL busy counters and deltas, raw busy percentage and GPU clock stats; added CPU policy min/max/governor. Missing values are emitted as `UNAVAILABLE`. No sysfs/debugfs writes or frequency/governor control were added.
+  - Added per-result `cv_stage_timing` records with frame identity/timestamps, preprocessing duration, HTP inference duration, frame age, detector cadence state, track/candidate counts, and backend GMC/LK/tracker diagnostics.
+  - Added SurfaceControl RGBA conversion, submission and total present-call timings to renderer reports. Existing presentation latency window remains in place.
+- **Changes:** `CameraAiTestActivity.kt`, `SurfaceControlVideoOutput.kt`, `RootTelemetryReader.kt`, `DeviceTelemetryManager.kt`.
+- **Validation status:** source edits committed on `feature/testlab-buffer-output-experimental`; no Gradle/NDK build or CI run has yet validated these latest commits. No new Fold 7 archive is available, so no physical-device verification is claimed. PR #43 remains Draft; `main` untouched.
+- **Follow-up acceptance:** verify the parser no longer emits `presentation_geometry_missing` on valid SurfaceControl reports; visually confirm existing detection boxes are unchanged, selected-object highlight follows the selected track, and ROI exactly overlays the active 1024×1024 crop; inspect one-second GPU time series and per-frame GMC/LK/YOLO/display timings in a new Fold 7 archive.
