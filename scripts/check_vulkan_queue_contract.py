@@ -11,6 +11,8 @@ required = {
     "qf0 is the graphics/compute family": "(q[0].queueFlags&VK_QUEUE_GRAPHICS_BIT)==0",
     "qf0 exposes three queues for reserved/Present/GMC": "familyProperties[0].queueCount<3",
     "qf0 must support compute": "(familyProperties[0].queueFlags&VK_QUEUE_COMPUTE_BIT)==0",
+    "qf1 must support compute": "(familyProperties[1].queueFlags&VK_QUEUE_COMPUTE_BIT)",
+    "qf1 must be compute-only": "!(familyProperties[1].queueFlags&VK_QUEUE_GRAPHICS_BIT)",
     "QF0 queue index is explicitly GMC queue 2": "r->queueIndex=2u;",
     "QF1 queue index is explicitly YOLO queue 0": "r->isolatedPreprocessQueueIndex=0u;",
     "device requests three QF0 queues and one QF1 queue": "std::vector<uint32_t> requestedCounts{3u,1u};",
