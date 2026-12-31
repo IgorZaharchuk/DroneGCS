@@ -5701,3 +5701,26 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Physical-device-verified: not verified; HWC composition and release-fence behavior still require Fold 7 testing.
 - Run #1808: failed at Test Lab Kotlin compilation; no APKs produced.
 - `main` untouched; PR #42 remains draft.
+
+
+## 2027-01-01 — CG-008: CI and first Fold 7 HWC buffer submission evidence
+
+### CI-passed
+- Android CI run #1809 (`53034432490`) completed with conclusion `success` on trigger commit `61eec0af64f45d6a5af070eb94410fa6dc04d95c`.
+- The single Android job, “Build Production and Test Lab release APKs”, concluded success.
+- Both release artifacts were produced: `DroneGCS-LiteRT-QNN-release` and `DroneGCS-Test-Lab-release`. Native compile-commands artifact was also produced.
+- The workflow trigger was restored to `workflow_dispatch` in commit `6082bc2`; current feature branch head is `6082bc2da09011d9072da55f5334253d9841ec7d`.
+- This establishes CI/build success for the tested source snapshot. It does not establish HWC DEVICE composition.
+
+### Physical-device-verified
+- Inspected user-provided Test Lab archive `DroneGCS-TestLab-20261231-235527.zip`.
+- Report identifies app version `0.1.1809`, build type `release`, trigger commit `61eec0af64f45d6a5af070eb94410fa6dc04d95c`, device `samsung SM-F966B`, Android 17 / API 37.
+- Public HardwareBuffer support checks and actual allocations succeeded for RGBA_8888, RGBX_8888, YCBCR_420_888 and YCBCR_P010 at 1920×1080 and 1280×720, for the reported GPU-sampled + composer-overlay usage combinations, including the CPU-write variant. YCBCR_P210 was reported unsupported.
+- SurfaceControl probe submitted a 640×360 RGBA_8888 buffer with CPU_WRITE_OFTEN + GPU_SAMPLED_IMAGE + COMPOSER_OVERLAY. CPU unlock fence signaled; submission succeeded; release callback arrived; release fence signaled before the buffer was released. The report and live log each contain two successful submissions.
+- Exact reported layer for the later submission: `DroneGCS-HWC-Probe-895721416`.
+
+### Still unverified / next gate
+- HWC composition type for the probe layer is not readable through the app API. DEVICE vs CLIENT/MIXED remains unverified; allocation and successful submission are not proof of hardware overlay composition.
+- Capture `dumpsys SurfaceFlinger` and Perfetto while the probe layer is visible, and inspect this exact layer. Repeat separately on cover and inner displays.
+- UVC source-to-HWC buffer production, sustained video cadence, coexistence with UI overlays, and any GPU/AI/GMC performance gain remain unverified.
+- No Production renderer migration or UVC/AI frame-path change is included. PR #42 remains draft; `main` untouched.
