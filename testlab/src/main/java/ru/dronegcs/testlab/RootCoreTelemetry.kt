@@ -146,6 +146,25 @@ internal class RootCoreTelemetry(context: Context) : AutoCloseable {
         }
     }
 
+    /** One bounded SurfaceFlinger snapshot through the existing UID-0 RootCore session. */
+    fun surfaceFlingerSnapshot(): String {
+        val future = executor.submit<String> {
+            if (closed) return@submit "ROOTCORE_SURFACEFLINGER_UNAVAILABLE | telemetry closed"
+            if (session == null || probe == null || probe?.isClosed == true) {
+                var connectStatus = "RootCore: соединение не установлено"
+                val connected = connect { status, _ -> connectStatus = status }
+                if (!connected) return@submit "ROOTCORE_SURFACEFLINGER_UNAVAILABLE | $connectStatus"
+            }
+            val activeProbe = probe ?: return@submit "ROOTCORE_SURFACEFLINGER_UNAVAILABLE | probe unavailable"
+            activeProbe.invoke("surfaceFlingerSnapshot", String::class.java, RootCoreArguments.empty())
+        }
+        return try {
+            future.get(12L, TimeUnit.SECONDS)
+        } catch (error: Throwable) {
+            "ROOTCORE_SURFACEFLINGER_ERROR | ${error.javaClass.simpleName}: ${error.message}"
+        }
+    }
+
     private fun invalidateSession() {
         val oldProbe = probe
         val oldSession = session
