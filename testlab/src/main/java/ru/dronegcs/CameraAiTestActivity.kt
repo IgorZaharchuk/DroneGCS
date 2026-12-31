@@ -888,6 +888,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     Regex("(?:^|;)" + Regex.escape(name) + "=([^;]+)").find(backendTiming)?.groupValues?.get(1) ?: "UNAVAILABLE"
                 val gpuStageTiming = backendMetric("gpuTimestampMs")
                 val lkGpuMs = Regex("(?:^|,)lk:([0-9.]+)").find(gpuStageTiming)?.groupValues?.get(1) ?: "UNAVAILABLE"
+                val gmcGpuStageSumMs = Regex("[A-Za-z]+:([0-9.]+)").findAll(gpuStageTiming)
+                    .mapNotNull { it.groupValues.getOrNull(1)?.toDoubleOrNull() }.sum()
                 AppFileLogger.log(
                     this@CameraAiTestActivity,
                     "cv_stage_timing",
@@ -899,7 +901,9 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                         "detector_executed=${result.detectorExecuted};inference_start_ns=${result.inferenceStartedNs};inference_end_ns=${result.inferenceCompletedNs};" +
                         "inference_stage_wall_ms=${if (yoloMs.isFinite()) "%.3f".format(Locale.US, yoloMs) else "UNAVAILABLE"};" +
                         "gmc_wall_ms=${backendMetric("gmcWallMs")};gmc_gpu_interval_ms=${backendMetric("gmcGpuIntervalMs")};htp_wall_ms=${backendMetric("htpWallMs")};tracker_wall_ms=${backendMetric("trackerWallMs")};" +
-                        "result_map_ms=${backendMetric("resultMapMs")};gmc_gpu_stage_timestamps_ms=$gpuStageTiming;lk_gpu_ms=$lkGpuMs;" +
+                        "result_map_ms=${backendMetric("resultMapMs")};gmc_gpu_interval_ms=${backendMetric("gmcGpuIntervalMs")};" +
+                        "gmc_gpu_stage_sum_ms=${if (gmcGpuStageSumMs > 0.0) "%.3f".format(Locale.US, gmcGpuStageSumMs) else "UNAVAILABLE"};" +
+                        "gmc_gpu_stage_timestamps_ms=$gpuStageTiming;lk_gpu_ms=$lkGpuMs;" +
                         "lk_executed=${backendMetric("lkExecuted")};lk_points=${backendMetric("lkPoints")};previous_point_count=${backendMetric("previousPointCount")};" +
                         "gmc_valid_pairs=${backendMetric("gmcNativeReturnedPairs")};gmc_finite_pairs=${backendMetric("gmcFinitePairs")};" +
                         "frame_age_ms=${if (frameAgeMs.isFinite()) "%.3f".format(Locale.US, frameAgeMs) else "UNAVAILABLE"};" +
