@@ -26,8 +26,9 @@ object HwcOutputDiagnostics {
     private val buffersAwaitingSafeRelease =
         Collections.synchronizedList(mutableListOf<HardwareBuffer>())
 
-    init {
+    private val nativeLibraryLoaded by lazy {
         System.loadLibrary("dronegcs_testlab_hwc")
+        true
     }
 
     private data class FormatCase(val name: String, val format: Int)
@@ -123,6 +124,7 @@ object HwcOutputDiagnostics {
 
             val allocatedBuffer = HardwareBuffer.create(width, height, HardwareBuffer.RGBA_8888, 1, usage)
             buffer = allocatedBuffer
+            check(nativeLibraryLoaded) { "Test Lab HWC JNI library unavailable" }
             val fillReport = nativeFillHardwareBuffer(allocatedBuffer, width, height)
             if (!fillReport.startsWith("fill=RGBA8;")) error(fillReport)
 
