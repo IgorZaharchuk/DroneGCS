@@ -24,24 +24,28 @@ const uint8_t* DirectBytes(JNIEnv* env, jobject buffer, jint position, jint limi
     return base + position;
 }
 
-inline uint8_t Clamp(float value) {
-    return static_cast<uint8_t>(std::clamp(std::lround(value), 0l, 255l));
+inline uint8_t ClampInt(int value) {
+    return static_cast<uint8_t>(std::clamp(value, 0, 255));
 }
 
 void ConvertPixel(int y, int u, int v, bool bt709, bool fullRange,
                   uint8_t* out) {
-    const float yy = fullRange ? static_cast<float>(y) : std::max(0.0f, (y - 16.0f) * (255.0f / 219.0f));
-    const float cb = (u - 128.0f) * (fullRange ? 1.0f : 255.0f / 224.0f);
-    const float cr = (v - 128.0f) * (fullRange ? 1.0f : 255.0f / 224.0f);
-    if (bt709) {
-        out[0] = Clamp(yy + 1.5748f * cr);
-        out[1] = Clamp(yy - 0.187324f * cb - 0.468124f * cr);
-        out[2] = Clamp(yy + 1.8556f * cb);
+    const int yy = fullRange ? y * 256 : std::max(0, y - 16) * 298;
+    const int cb = u - 128;
+    const int cr = v - 128;
+    int red, green, blue;
+    if (fullRange && bt709) {
+        red = yy + 403 * cr; green = yy - 48 * cb - 120 * cr; blue = yy + 475 * cb;
+    } else if (fullRange) {
+        red = yy + 359 * cr; green = yy - 88 * cb - 183 * cr; blue = yy + 454 * cb;
+    } else if (bt709) {
+        red = yy + 459 * cr; green = yy - 55 * cb - 136 * cr; blue = yy + 541 * cb;
     } else {
-        out[0] = Clamp(yy + 1.402f * cr);
-        out[1] = Clamp(yy - 0.344136f * cb - 0.714136f * cr);
-        out[2] = Clamp(yy + 1.772f * cb);
+        red = yy + 409 * cr; green = yy - 100 * cb - 208 * cr; blue = yy + 516 * cb;
     }
+    out[0] = ClampInt((red + 128) >> 8);
+    out[1] = ClampInt((green + 128) >> 8);
+    out[2] = ClampInt((blue + 128) >> 8);
     out[3] = 255;
 }
 
