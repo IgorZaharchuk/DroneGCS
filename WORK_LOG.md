@@ -5497,3 +5497,19 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Physical-device-verified: not yet verified. After installing the build, check whether Android/Game Booster recognizes the package as a game and whether the selected Game Booster performance profile changes GPU behavior under Present ON.
 - qf1 global-priority runtime result remains unverified on Galaxy Z Fold 7; verify the live `gmc_global_priority` diagnostic reports the actual applied priority (not merely requested) and compare GMC latency.
 - `main` untouched; no PR or merge created.
+
+
+## 2026-12-31 — Require HIGH global priority for GMC qf1
+
+### Implemented
+- GMC's dedicated qf1 now selects only `VK_QUEUE_GLOBAL_PRIORITY_HIGH_EXT` from the queue family's advertised priorities.
+- Removed the REALTIME-first selection and the silent retry that removed the priority request and created a default/MEDIUM device.
+- If qf1 does not advertise HIGH, or `vkCreateDevice` rejects the HIGH request, Vulkan initialization now fails with an explicit diagnostic. `HIGH_APPLIED` is emitted only after successful device creation with the HIGH queue-create pNext.
+- Existing queue topology is unchanged: GMC qf1/queue0, YOLO qf0/queue0, Present qf0/queue1.
+- No root access, KGSL sysfs writes, or GPU frequency locks added.
+
+### Verification
+- Implemented: commit `a87cf2ead1c60d463b89196736922d94b5a37626`.
+- CI-passed: not yet. The Android workflow on this branch is `workflow_dispatch` only; no dispatch action is available in this session.
+- Physical-device-verified: not yet. Fold 7 must report `gmc_global_priority=HIGH_APPLIED`; otherwise capture the explicit init error and driver-advertised priorities.
+- `main` untouched; no merge created.
