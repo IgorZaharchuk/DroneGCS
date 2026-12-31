@@ -49,6 +49,7 @@ class RootTelemetryReader {
                 emit("${policy.name}_scaling_cur_freq", File(policy, "scaling_cur_freq"))
                 emit("${policy.name}_scaling_max_freq", File(policy, "scaling_max_freq"))
                 emit("${policy.name}_scaling_min_freq", File(policy, "scaling_min_freq"))
+                emit("${policy.name}_scaling_governor", File(policy, "scaling_governor"))
             }
 
         val kgsl = File("/sys/class/kgsl/kgsl-3d0")
@@ -57,13 +58,13 @@ class RootTelemetryReader {
             kgsl,
             listOf(
                 "gpu_busy_percentage", "gpuclk", "max_gpuclk",
-                "gpubusy", "gpu_model", "min_clock", "max_clock",
+                "gpubusy", "gpu_model", "min_clock", "max_clock", "gpu_clock_stats",
             ),
         )
         emitDirectory(
             "kgsl_devfreq",
             File(kgsl, "devfreq"),
-            listOf("cur_freq", "min_freq", "max_freq", "busy_time", "total_time", "available_frequencies", "governor"),
+            listOf("cur_freq", "target_freq", "min_freq", "max_freq", "busy_time", "total_time", "available_frequencies", "governor"),
         )
 
         val devfreqRoot = File("/sys/class/devfreq")
@@ -74,6 +75,7 @@ class RootTelemetryReader {
             ?.forEach { device ->
                 val prefix = "devfreq_${safeKey(device.name)}"
                 emit("${prefix}_cur_freq", File(device, "cur_freq"))
+                emit("${prefix}_target_freq", File(device, "target_freq"))
                 emit("${prefix}_min_freq", File(device, "min_freq"))
                 emit("${prefix}_max_freq", File(device, "max_freq"))
                 emit("${prefix}_busy_time", File(device, "busy_time"))
