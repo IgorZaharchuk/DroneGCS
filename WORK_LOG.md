@@ -5636,3 +5636,9 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - The Test Lab module now builds a separate `libdronegcs_testlab_hwc.so`; this native helper is not added to the Production module. The SurfaceControl release callback waits for the compositor release SyncFence before closing the Java HardwareBuffer.
 - Implemented source files: `testlab/src/main/cpp/CMakeLists.txt`, `testlab/src/main/cpp/HwcBufferWriter.cpp`, updated `testlab/build.gradle.kts` and `HwcOutputDiagnostics.kt`.
 - **Verification:** source-only. No Android/NDK build, CI run, or Fold 7 test has been performed. The exact usage combination may be unsupported by the device; in that case the probe reports the capability/allocation failure without falling back to an incompatible buffer.
+
+
+### CG-008 release-error safety addendum
+- If the SurfaceControl release callback's SyncFence wait returns false or throws, the probe now retains the HardwareBuffer in a process-lifetime guarded collection instead of closing/recycling it without proof of safe release.
+- Normal release closes the buffer only after the release fence signals (or is invalid, which Android treats as already signaled).
+- This is intentionally a bounded one-buffer diagnostic leak only on a fence-error path; it favors memory safety over reclaiming a buffer whose compositor ownership is uncertain.
