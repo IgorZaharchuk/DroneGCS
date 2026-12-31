@@ -5774,3 +5774,15 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Physical-device verification of live UVC/CameraX/file output remains pending. HWC DEVICE vs CLIENT/MIXED composition remains unverified; requires SurfaceFlinger/Perfetto capture.
 - PR #43 remains draft and unmerged; `main` is untouched. Workflow is restored to manual-only `workflow_dispatch`.
 - Artifact retention expires 2027-01-14. Download from https://github.com/IgorZaharchuk/DroneGCS/actions/runs/53044205584.
+
+
+### Fold 7 live Test Lab archive — build 0.1.1814 (2027-01-01)
+
+- Inspected user-provided archive `DroneGCS-TestLab-20270101-013708.zip`; report confirms appVersion `0.1.1814`, release, commit `1b7b5261d526a5b4b52a1096b2d739a8d6a5281c`, Samsung SM-F966B / Android 17 API 37.
+- **Live output verified for a video-file source only:** 1920×1080 `YUV_420_888` was converted to `RGBA_8888` and submitted through `backend=SurfaceControl`. End-of-session lifecycle reports `display_presented=1790`, `display_dropped=0`; source reports 1791 decoded, 1790 published, 0 stale drops and 0 processing failures over ~59.7 s. Intermediate renderer snapshots also report 0 dropped / 0 failed and signaled CPU-write fences.
+- Source cadence averaged ~30.0 FPS; AI cadence averaged ~27.8 FPS with mean reported inference ~6.16 ms and mean frame age ~36.4 ms. Device telemetry during the run: system CPU mean ~19.1%, app CPU mean ~15.2%, app PSS ~327–367 MB; thermal status stayed NONE and battery temperature was 26.0–26.8°C. These are whole-app measurements; the renderer's own CPU conversion duration is not separately instrumented.
+- File-source YUV plane-copy average was ~7.85 ms; this is source plane-copy telemetry, not a direct measurement of SurfaceControl RGBA conversion time.
+- **Overlay integration defect found:** all 761 `video_overlay_mapping` events report `reason=presentation_geometry_missing`, with `swapchain=0x0` and `boxesMapped=0`. Although the SurfaceControl renderer reports valid source/viewport geometry in `buffer_video_flow`, that geometry is not reaching the overlay mapping contract. Thus live buffer presentation works, but AI boxes are not being mapped/rendered correctly in this run. Fix this before treating the experiment as functionally complete.
+- **Not tested by this archive:** USB device count was 0; there is no UVC session. CameraX is also not exercised. Do not generalize this result to all sources.
+- The separate synthetic HWC probe succeeded (640×360 RGBA_8888 submitted; release callback and fence signaled), but its composition field remains `not-readable-from-app-api`. No SurfaceFlinger/Perfetto trace was included, so HWC DEVICE vs CLIENT/MIXED is still unverified.
+- Status: live file-source BUFFER/SurfaceControl output is physically verified; overlay geometry is failing; UVC/CameraX and actual HWC composition remain unverified. No Production migration or `main` change.
