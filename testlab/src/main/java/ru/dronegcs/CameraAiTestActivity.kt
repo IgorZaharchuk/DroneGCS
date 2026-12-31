@@ -62,6 +62,7 @@ import ru.dronegcs.ai.core.PixelFormat
 import ru.dronegcs.ai.core.VideoFrame
 import ru.dronegcs.ai.core.VideoFrameRouter
 import ru.dronegcs.ai.core.VideoColorMetadata
+import ru.dronegcs.testlab.RootCoreTelemetry
 import ru.dronegcs.testlab.VirtualVideoSource
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -143,6 +144,11 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private lateinit var collapseButton: Button
     private lateinit var expandDiagnosticsButton: Button
     private var diagnosticsCollapsed = false
+    private val surfaceFlingerExecutor = Executors.newSingleThreadScheduledExecutor { runnable ->
+        Thread(runnable, "surfaceflinger-diagnostics").apply { isDaemon = true }
+    }
+    private val surfaceFlingerCaptureStarted = AtomicBoolean(false)
+    private lateinit var surfaceFlingerRoot: RootCoreTelemetry
     private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var frameProcessor: SharedAiPipeline? = null
     @Volatile private var uvcPipelineClosePending = false
@@ -170,6 +176,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
 
         override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
             if (width <= 0 || height <= 0) return
+            startSurfaceFlingerDiagnostics()
             val surface = holder.surface
             activePresentationSurface = surface
             activePresentationWidth = width
@@ -213,6 +220,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     "; captured_frames=" + captureFrameCount.get() +
                     "; display_presented=" + displayPresentedFrames.get() +
                     "; display_dropped=" + displayDroppedFrames.get())
+            surfaceFlingerExecutor.shutdownNow()
             activePresentationSurface = null
             activePresentationWidth = 0
             activePresentationHeight = 0
@@ -222,6 +230,27 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             }
         }
     }
+    private fun startSurfaceFlingerDiagnostics() {
+        if (!surfaceFlingerCaptureStarted.compareAndSet(false, true)) return
+        surfaceFlingerExecutor.scheduleWithFixedDelay({
+            if (isFinishing || isDestroyed || activePresentationSurface?.isValid != true) return@scheduleWithFixedDelay
+            if (!AppFileLogger.isEnabled(this)) return@scheduleWithFixedDelay
+            val source = activeSourceId()
+            val capturedAtMs = SystemClock.elapsedRealtime()
+            val snapshot = surfaceFlingerRoot.surfaceFlingerSnapshot()
+            AppFileLogger.log(
+                this,
+                "surfaceflinger_hwc_snapshot",
+                "elapsed_ms=$capturedAtMs;source=$source;viewport=${activePresentationWidth}x${activePresentationHeight};data=$snapshot",
+            )
+        }, 0L, 5L, TimeUnit.SECONDS)
+    }
+
+    private fun stopSurfaceFlingerDiagnostics() {
+        surfaceFlingerCaptureStarted.set(false)
+        surfaceFlingerExecutor.shutdownNow()
+    }
+
     private fun startPendingCaptureSource() {
         val start = pendingSourceStart ?: return
         pendingSourceStart = null
@@ -278,6 +307,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        surfaceFlingerRoot = RootCoreTelemetry(this)
         // This Activity is the video-viewing mode for CameraX, UVC and files.
         // Lock the device display to either landscape direction; do not let a
         // portrait sensor reading rotate the phone while video is on screen.
@@ -1041,6 +1071,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         phase: String = "single_test",
     ) {
         videoViewingTimeout?.let(videoViewingHandler::removeCallbacks)
+        surfaceFlingerExecutor.shutdownNow()
+        surfaceFlingerRoot.close()
         videoViewingTimeout = null
         videoViewingPhase = phase
         val now = SystemClock.elapsedRealtime()
