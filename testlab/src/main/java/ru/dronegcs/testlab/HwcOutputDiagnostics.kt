@@ -171,7 +171,9 @@ object HwcOutputDiagnostics {
                 .setBuffer(probeLayer, allocatedBuffer, null, releaseCallback)
                 .apply()
             submitted = true
-            SystemClock.sleep(1500L)
+            // Keep the layer visible long enough for an external adb/Perfetto capture.
+            // The test is diagnostic-only; the buffer is still released through the fence callback below.
+            SystemClock.sleep(10_000L)
 
             // Replacing the buffer with null asks SurfaceFlinger to release it.
             // The release callback waits its fence before closing the buffer.
@@ -205,9 +207,10 @@ object HwcOutputDiagnostics {
         adb shell dumpsys SurfaceFlinger --list
         adb shell dumpsys SurfaceFlinger > surfaceflinger.txt
 
-        # Find the exact layer name reported by HWC_SURFACECONTROL_PROBE.
-        # Inspect its composition type (DEVICE vs CLIENT/MIXED), format, crop,
-        # transform, z-order, and any reported buffer/plane details.
+        # Start a capture immediately before tapping the SurfaceControl submission test.
+        # The probe keeps its layer visible for 10 seconds; copy the exact layer name
+        # from HWC_SURFACECONTROL_PROBE and inspect composition type (DEVICE vs
+        # CLIENT/MIXED), format, crop, transform, z-order and buffer/plane details.
 
         # Perfetto: record a system trace from the Perfetto UI on the phone.
         # Enable SurfaceFlinger, FrameTimeline, GPU, HWC and scheduling/frequency tracks.
