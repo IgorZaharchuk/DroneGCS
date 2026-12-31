@@ -59,6 +59,7 @@ class RootTelemetryReader {
             listOf(
                 "gpu_busy_percentage", "gpuclk", "max_gpuclk",
                 "gpubusy", "gpu_model", "min_clock", "max_clock", "gpu_clock_stats",
+                "gpu_throttling", "throttling", "gpu_pwrlevel", "num_pwrlevels", "thermal_pwrlevel",
             ),
         )
         emitDirectory(
