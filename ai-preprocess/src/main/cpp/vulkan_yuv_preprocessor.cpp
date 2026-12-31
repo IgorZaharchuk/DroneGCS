@@ -476,23 +476,16 @@ bool resolveGmcGlobalPriority(VkInstance instance,VkPhysicalDevice physical,uint
     const auto& available=priorities[family];
     for(uint32_t i=0;i<available.priorityCount;i++)
         if(available.priorities[i]==VK_QUEUE_GLOBAL_PRIORITY_HIGH_EXT) *highSupported=true;
-    const VkQueueGlobalPriorityEXT preference[]={
-        VK_QUEUE_GLOBAL_PRIORITY_REALTIME_EXT,
-        VK_QUEUE_GLOBAL_PRIORITY_HIGH_EXT,
-        VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_EXT,
-        VK_QUEUE_GLOBAL_PRIORITY_LOW_EXT
-    };
-    const char* names[]={"REALTIME","HIGH","MEDIUM","LOW"};
-    for(size_t p=0;p<sizeof(preference)/sizeof(preference[0]);p++) {
-        for(uint32_t i=0;i<available.priorityCount;i++) {
-            if(available.priorities[i]==preference[p]) {
-                *selected=preference[p];
-                *label=names[p];
-                return true;
-            }
+    // GMC must request HIGH explicitly. Do not silently select REALTIME or
+    // downgrade to MEDIUM/LOW: the runtime contract requires HIGH or a clear failure.
+    for(uint32_t i=0;i<available.priorityCount;i++) {
+        if(available.priorities[i]==VK_QUEUE_GLOBAL_PRIORITY_HIGH_EXT) {
+            *selected=VK_QUEUE_GLOBAL_PRIORITY_HIGH_EXT;
+            *label="HIGH";
+            return true;
         }
     }
-    *error="GMC queue family exposes no usable global priority";
+    *error="GMC qf1 does not advertise VK_QUEUE_GLOBAL_PRIORITY_HIGH_EXT";
     return false;
 }
 
@@ -1360,20 +1353,9 @@ bool init(Runtime* r) {
     di.enabledExtensionCount=static_cast<uint32_t>(deviceExtensions.size());
     di.ppEnabledExtensionNames=deviceExtensions.data();
     vr=vkCreateDevice(r->physical,&di,nullptr,&r->device);
-    if(vr==VK_ERROR_NOT_PERMITTED_EXT && gmcGlobalPriorityValue==VK_QUEUE_GLOBAL_PRIORITY_REALTIME_EXT &&
-       gmcHighPrioritySupported) {
-        gmcGlobalPriorityInfo.globalPriority=VK_QUEUE_GLOBAL_PRIORITY_HIGH_EXT;
-        gmcGlobalPriorityLabel="HIGH";
-        r->gmcGlobalPriority="REALTIME_REJECTED_HIGH_RETRY";
-        vr=vkCreateDevice(r->physical,&di,nullptr,&r->device);
-    }
-    if(vr==VK_ERROR_NOT_PERMITTED_EXT && gmcPriorityPNext) {
-        for(auto& queueInfo:queueCreateInfos)
-            if(queueInfo.queueFamilyIndex==r->queueFamily) queueInfo.pNext=nullptr;
-        gmcGlobalPriorityLabel="MEDIUM_DEFAULT";
-        r->gmcGlobalPriority="ELEVATED_PRIORITY_REJECTED_MEDIUM_DEFAULT_RETRY";
-        vr=vkCreateDevice(r->physical,&di,nullptr,&r->device);
-    }
+    // HIGH is a hard requirement for this experiment. If the driver or
+    // Android policy rejects it, fail initialization rather than silently
+    // creating a MEDIUM/default-priority device and reporting success.
     if(vr!=VK_SUCCESS) {
         r->gmcGlobalPriority="FAILED";
         r->error=vr==VK_ERROR_NOT_PERMITTED_EXT
@@ -1381,9 +1363,7 @@ bool init(Runtime* r) {
             : vkError("vkCreateDevice(GMC qf1 global priority "+gmcGlobalPriorityLabel+")",vr);
         return false;
     }
-    if(r->gmcGlobalPriority=="REALTIME_REJECTED_HIGH_RETRY") r->gmcGlobalPriority="HIGH_APPLIED";
-    else if(r->gmcGlobalPriority=="ELEVATED_PRIORITY_REJECTED_MEDIUM_DEFAULT_RETRY") r->gmcGlobalPriority="MEDIUM_DEFAULT_APPLIED";
-    else if(gmcPriorityPNext) r->gmcGlobalPriority=gmcGlobalPriorityLabel+"_APPLIED";
+    if(gmcPriorityPNext) r->gmcGlobalPriority="HIGH_APPLIED";
     vkGetDeviceQueue(r->device,r->queueFamily,0,&r->queue);
     vkGetDeviceQueue(r->device,r->isolatedPreprocessQueueFamily,0,&r->isolatedPreprocessQueue);
     if(!r->queue || !r->isolatedPreprocessQueue || r->queue==r->isolatedPreprocessQueue) {
