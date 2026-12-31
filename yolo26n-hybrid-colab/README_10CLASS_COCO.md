@@ -1,0 +1,108 @@
+# YOLO26n Hybrid 10-class + COCO transition
+
+This is an isolated successor to the 5-class BDD + VisDrone A10 run. It does
+not edit or overwrite the active 5-class launcher, its prepared dataset, run
+directory, or checkpoint. It lives on
+`feature/yolo26n-10class-coco-training`.
+
+## Sources and class contract
+
+Class IDs are fixed:
+
+| ID | Class |
+|---:|---|
+| 0 | person |
+| 1 | car |
+| 2 | bus |
+| 3 | truck |
+| 4 | two_three_wheeler |
+| 5 | airplane |
+| 6 | bird |
+| 7 | train |
+| 8 | boat |
+| 9 | animal |
+
+The launcher reads existing prepared BDD and VisDrone data from
+`/home/ubuntu/dronegcs-work/yolo26n_hybrid_1088/prepared` and the already
+prepared COCO subset from
+`/home/ubuntu/dronegcs-work/coco_obstacles/prepared`. It validates every
+image/label pair and all YOLO rows. Images are not copied or reprocessed.
+
+Training samples are balanced by source (one third each); only the smaller
+sources are deterministically repeated to match the largest source. All
+available validation images are retained, and final validation is reported
+separately for BDD, VisDrone, and COCO.
+
+**Annotation caveat:** the existing BDD/VisDrone prepared labels contain only
+the original five classes. COCO supplies all ten classes. Consequently, classes
+5–9 are supervised only by COCO, and BDD/VisDrone images may contain instances
+of those new classes without labels. The generated dataset report makes this
+limitation explicit; this pipeline does not pretend those labels exist.
+
+## Safe sequence
+
+Activate the existing environment:
+
+```bash
+source /home/ubuntu/dronegcs-work/activate.sh
+```
+
+While the old 5-class process is still running, only build/validate the new
+manifests. This does not read or modify its checkpoint:
+
+```bash
+python /home/ubuntu/DroneGCS/yolo26n-hybrid-colab/prepare_train_yolo26n_hybrid_10class_coco.py --data-only
+```
+
+After the 5-class training process has exited and its `last.pt` is final,
+build the isolated 10-class initialization checkpoint (no training starts):
+
+```bash
+python /home/ubuntu/DroneGCS/yolo26n-hybrid-colab/prepare_train_yolo26n_hybrid_10class_coco.py
+```
+
+Review `/home/ubuntu/dronegcs-work/yolo26n_hybrid_10class_coco/prepared/dataset_10class_report.json`
+and the expanded checkpoint under `checkpoints/`. Then start the new A10 run:
+
+```bash
+python /home/ubuntu/DroneGCS/yolo26n-hybrid-colab/prepare_train_yolo26n_hybrid_10class_coco.py --train
+```
+
+If the new 10-class run is interrupted, resume that run (not the old 5-class
+checkpoint) with:
+
+```bash
+python /home/ubuntu/DroneGCS/yolo26n-hybrid-colab/prepare_train_yolo26n_hybrid_10class_coco.py --resume
+```
+
+## Checkpoint transition
+
+The transition uses the source checkpoint's EMA weights. It constructs a
+YOLO26n Detect head with `nc=10`, copies all same-shaped tensors, and copies
+the original five class channels into the first five outputs of all six
+classification projections: three `cv3` and three `one2one_cv3` layers.
+The five new class channels retain the new head's initialization. The script
+asserts that exactly 12 classifier tensors were expanded and reloads the
+result through Ultralytics before accepting it.
+
+The old AdamW optimizer state is intentionally not transferred because the
+classification parameter shapes changed. The 10-class run starts a fresh
+AdamW optimizer with the learned model weights; its own later resumes preserve
+the new optimizer state normally.
+
+Training is restricted to Ultralytics 8.4.90 and a Tesla A10. CPU training is
+disabled. Checkpoints are saved every epoch and the latest/best files are
+backed up to the configured VDS recovery host. The launcher checks
+`/proc` and refuses checkpoint expansion/training while the old 5-class
+launcher process is still alive. It never stops that process.
+
+## Verification status
+
+- Implemented in this branch: isolated dataset-manifest builder, label validation,
+  source-balanced sampling, 5-to-10-class EMA transfer, fresh-optimizer training,
+  separate-source final validation, and 10-class resume mode.
+- Static review performed: classifier state-dict key matching checked against the
+  observed YOLO26 names (`cv3.0.2.weight`, `one2one_cv3.0.2.weight`, etc.).
+- Not yet run on the A10: Python compile, data-only preflight, actual checkpoint
+  expansion/reload, training smoke test, CI, or full training.
+- No training was started and no existing checkpoint was changed by this branch.
