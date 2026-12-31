@@ -174,7 +174,9 @@ struct Runtime {
     double lastPresentationGpuIntervalMs=-1.0;
     std::vector<PresentationImageResources> presentationFrames;
     uint32_t queueFamily=0;
-    uint32_t queueCount=2;
+    uint32_t queueIndex=2; // GMC uses qf0/queue2
+    uint32_t queueCount=3; // requested queues in the GMC/Present family
+    uint32_t isolatedPreprocessQueueIndex=0; // YOLO uses qf1/queue0
     uint32_t queueFamilyAvailableCount=0;
     uint32_t apiVersion=VK_API_VERSION_1_0;
     std::string gmcGlobalPriority="UNAVAILABLE";
@@ -1260,9 +1262,9 @@ bool init(Runtime* r) {
             }
             if(!hasSurfacePresentGraphics) continue;
         }
-        // qf0/queue0 is YOLO and qf0/queue1 is Present. GMC must use a
-        // separate compute-only family; the queue roles are intentionally fixed.
-        if(qc==0 || q[0].queueCount<2 ||
+        // qf0/queue1 is Present and qf0/queue2 is GMC; qf1/queue0 is YOLO.
+        // Keep the universal family at three queues so GMC has its own queue handle.
+        if(qc==0 || q[0].queueCount<3 ||
            (q[0].queueFlags&VK_QUEUE_COMPUTE_BIT)==0 ||
            (q[0].queueFlags&VK_QUEUE_GRAPHICS_BIT)==0) continue;
         r->physical=d;
@@ -1273,8 +1275,8 @@ bool init(Runtime* r) {
     }
     if(!r->physical){
         r->error=r->presentationSurface
-            ? "Vulkan queue-family contract failed: qf0 must expose two GRAPHICS+COMPUTE queues and qf1 must expose COMPUTE-only"
-            : "Vulkan queue-family contract failed: qf0 must expose two GRAPHICS+COMPUTE queues and qf1 must expose COMPUTE-only";
+            ? "Vulkan queue-family contract failed: qf0 must expose three GRAPHICS+COMPUTE queues and qf1 must expose COMPUTE-only"
+            : "Vulkan queue-family contract failed: qf0 must expose three GRAPHICS+COMPUTE queues and qf1 must expose COMPUTE-only";
         return false;
     }
     vkGetPhysicalDeviceMemoryProperties(r->physical,&r->memory);
@@ -1286,8 +1288,9 @@ bool init(Runtime* r) {
     std::vector<VkQueueFamilyProperties> familyProperties(familyCount);
     vkGetPhysicalDeviceQueueFamilyProperties(r->physical,&familyCount,familyProperties.data());
     if(r->queueFamily<familyProperties.size())r->computeTimestampValidBits=familyProperties[r->queueFamily].timestampValidBits;
-    // GMC uses a dedicated COMPUTE-only family. YOLO uses qf0/queue0;
-    // Present uses qf0/queue1. No queue-family fallback is permitted.
+    // YOLO uses qf1/queue0; Present uses qf0/queue1; GMC uses qf0/queue2.
+    // QF0 is the HIGH-priority universal family; QF1 remains MEDIUM/default.
+    // No queue-family fallback is permitted.
     r->isolatedPreprocessQueueFamily=UINT32_MAX;
     if(familyCount>1 && familyProperties[1].queueCount>0 &&
        (familyProperties[1].queueFlags&VK_QUEUE_COMPUTE_BIT) &&
@@ -1295,20 +1298,22 @@ bool init(Runtime* r) {
         r->isolatedPreprocessQueueFamily=1u;
     }
     if(r->isolatedPreprocessQueueFamily==UINT32_MAX || r->isolatedPreprocessQueueFamily>=familyProperties.size() ||
-       familyProperties[0].queueCount<2 ||
+       familyProperties[0].queueCount<3 ||
        (familyProperties[0].queueFlags&VK_QUEUE_GRAPHICS_BIT)==0 ||
        (familyProperties[0].queueFlags&VK_QUEUE_COMPUTE_BIT)==0) {
-        r->error="GPU queue topology unsupported: GMC requires a dedicated COMPUTE-only family; YOLO/Present require qf0/queue0 and qf0/queue1";
+        r->error="GPU queue topology unsupported: YOLO requires qf1/queue0; Present requires qf0/queue1; GMC requires qf0/queue2";
         return false;
     }
-    r->queueFamily=r->isolatedPreprocessQueueFamily;
-    r->isolatedPreprocessQueueFamily=0;
+    r->queueFamily=0u; // GMC and Present share the universal graphics+compute family.
+    r->isolatedPreprocessQueueFamily=1u; // YOLO remains on the compute-only family.
+    r->queueIndex=2u;
+    r->isolatedPreprocessQueueIndex=0u;
     r->queueFamilyAvailableCount=familyProperties[r->queueFamily].queueCount;
-    r->queueCount=1u;
-    r->isolatedPreprocessTimestampValidBits=familyProperties[0].timestampValidBits;
+    r->queueCount=3u;
+    r->isolatedPreprocessTimestampValidBits=familyProperties[r->isolatedPreprocessQueueFamily].timestampValidBits;
     r->computeTimestampValidBits=familyProperties[r->queueFamily].timestampValidBits;
-    std::vector<uint32_t> requestedFamilies{r->queueFamily,0u};
-    std::vector<uint32_t> requestedCounts{1u,2u};
+    std::vector<uint32_t> requestedFamilies{r->queueFamily,r->isolatedPreprocessQueueFamily};
+    std::vector<uint32_t> requestedCounts{3u,1u};
     std::vector<std::vector<float>> prioritiesByFamily;
     prioritiesByFamily.reserve(requestedFamilies.size());
     for(uint32_t requested:requestedCounts) prioritiesByFamily.emplace_back(requested,1.0f);
@@ -1383,10 +1388,10 @@ bool init(Runtime* r) {
         r->gmcGlobalPriority="HIGH_APPLIED";
     else if(!gmcPriorityPNext)
         r->gmcGlobalPriority=gmcGlobalPriorityLabel+"_APPLIED";
-    vkGetDeviceQueue(r->device,r->queueFamily,0,&r->queue);
-    vkGetDeviceQueue(r->device,r->isolatedPreprocessQueueFamily,0,&r->isolatedPreprocessQueue);
+    vkGetDeviceQueue(r->device,r->queueFamily,r->queueIndex,&r->queue);
+    vkGetDeviceQueue(r->device,r->isolatedPreprocessQueueFamily,r->isolatedPreprocessQueueIndex,&r->isolatedPreprocessQueue);
     if(!r->queue || !r->isolatedPreprocessQueue || r->queue==r->isolatedPreprocessQueue) {
-        r->error="GPU queue topology failed: GMC qf1/queue0 and YOLO qf0/queue0 must be distinct";
+        r->error="GPU queue topology failed: GMC qf0/queue2 and YOLO qf1/queue0 must be distinct";
         return false;
     }
     // Presentation must use a queue distinct from both compute queues.
@@ -1398,10 +1403,10 @@ bool init(Runtime* r) {
         if(candidateQueue && candidateQueue!=r->queue && candidateQueue!=r->isolatedPreprocessQueue)
             r->presentationQueueCandidates.push_back({family,index,candidateQueue});
     };
-    if(familyProperties[r->isolatedPreprocessQueueFamily].queueCount>=2 &&
-       (familyProperties[r->isolatedPreprocessQueueFamily].queueFlags&VK_QUEUE_GRAPHICS_BIT))
-        addPresentationCandidate(r->isolatedPreprocessQueueFamily,1u);
-    // No queue fallback: Present is fixed to qf0/queue1 and cannot alias GMC or YOLO.
+    if(familyProperties[r->queueFamily].queueCount>=2 &&
+       (familyProperties[r->queueFamily].queueFlags&VK_QUEUE_GRAPHICS_BIT))
+        addPresentationCandidate(r->queueFamily,1u);
+    // No queue fallback: Present is fixed to qf0/queue1 and cannot alias GMC qf0/queue2 or YOLO qf1/queue0.
     r->presentationQueue=VK_NULL_HANDLE;
     r->presentationQueueFamily=UINT32_MAX;
     r->presentationQueueIndex=UINT32_MAX;
@@ -4180,18 +4185,18 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
     std::ostringstream trace;
     trace.setf(std::ios::fixed); trace.precision(3);
     trace << r->lastGmcGpuTimings
-          // GMC uses qf1/queue0; YOLO uses qf0/queue0; Present uses qf0/queue1.
+          // YOLO uses qf1/queue0; Present uses qf0/queue1; GMC uses qf0/queue2.
           << ";gmcQueueFamily=" << r->queueFamily
           << ";gmcFamilyAvailableQueueCount=" << r->queueFamilyAvailableCount
-          << ";gmcQueueIndex=0;yoloQueueIndex=0"
+          << ";gmcQueueIndex=" << r->queueIndex << ";yoloQueueIndex=" << r->isolatedPreprocessQueueIndex
           << ";presentationQueueFamily=" << r->presentationQueueFamily
           << ";presentationQueueIndex=" << r->presentationQueueIndex
           << ";gmcYoloSeparateVkQueues=yes"
           << ";yoloQueueFamily=" << r->isolatedPreprocessQueueFamily
           << ";lastYoloQueueFamily=" << lastYoloQueueFamily
           << ";yoloQueueIndex=0"
-          << ";yoloBufferSharing=CONCURRENT(qf" << r->queueFamily << ",qf0)"
-          << ";queueFamilyIsolation=ACTIVE_GMC_DEDICATED_COMPUTE_QF1_YOLO_QF0_PRESENT_QF0_QUEUE1"
+          << ";yoloBufferSharing=CONCURRENT(qf" << r->queueFamily << ",qf" << r->isolatedPreprocessQueueFamily << ")"
+          << ";queueFamilyIsolation=ACTIVE_YOLO_QF1_QUEUE0_PRESENT_QF0_QUEUE1_GMC_QF0_QUEUE2"
           << ";gmcGpuIntervalMs=" << gmcMs
           << ";yoloGpuIntervalMs=" << yoloMs
           << ";presentGpuIntervalMs=" << (presentGpuMs>=0.0?std::to_string(presentGpuMs):"unavailable")
@@ -4396,7 +4401,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAttachPresentationSur
         " | gmc_global_priority="+r->gmcGlobalPriority+
             " | gmcFamilyAvailableQueueCount="+std::to_string(r->queueFamilyAvailableCount)+
             " | gmcFamilyRequestedQueueCount="+std::to_string(r->queueCount)+
-            " | gmcQueueIndex=0 | yoloQueueFamily="+std::to_string(r->isolatedPreprocessQueueFamily)+" | yoloQueueIndex=0 | presentationQueueFamily="+std::to_string(r->presentationQueueFamily)+
+            " | gmcQueueIndex="+std::to_string(r->queueIndex)+" | yoloQueueFamily="+std::to_string(r->isolatedPreprocessQueueFamily)+" | yoloQueueIndex="+std::to_string(r->isolatedPreprocessQueueIndex)+" | presentationQueueFamily="+std::to_string(r->presentationQueueFamily)+
             " | presentationQueueIndex="+std::to_string(r->presentationQueueIndex)+
             " | surfaceAwarePhysicalSelection="+(r->physicalDeviceSelectedWithSurface?"yes":"no")+
             " | sameProductionVkDevice=yes | surfaceReused=yes | framePresentation=video-draw-path-ready";
@@ -4431,7 +4436,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAttachPresentationSur
         " | gmcQueueFamily="+std::to_string(r->queueFamily)+
         " | gmcFamilyAvailableQueueCount="+std::to_string(r->queueFamilyAvailableCount)+
         " | gmcFamilyRequestedQueueCount="+std::to_string(r->queueCount)+
-        " | gmcQueueIndex=0 | yoloQueueFamily="+std::to_string(r->isolatedPreprocessQueueFamily)+" | yoloQueueIndex=0 | presentationQueueFamily="+std::to_string(r->presentationQueueFamily)+
+        " | gmcQueueIndex="+std::to_string(r->queueIndex)+" | yoloQueueFamily="+std::to_string(r->isolatedPreprocessQueueFamily)+" | yoloQueueIndex="+std::to_string(r->isolatedPreprocessQueueIndex)+" | presentationQueueFamily="+std::to_string(r->presentationQueueFamily)+
         " | presentationQueueIndex="+std::to_string(r->presentationQueueIndex)+
         " | surfaceAwarePhysicalSelection="+(r->physicalDeviceSelectedWithSurface?"yes":"no")+
         " | sameProductionVkDevice=yes | framePresentation=video-draw-path-ready";

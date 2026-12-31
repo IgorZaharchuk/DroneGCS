@@ -5576,3 +5576,19 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - The persistent keystore has **not** been provisioned and the four GitHub Actions secrets have **not** been configured in this session. Release CI is intentionally blocked until the same long-lived keystore is supplied.
 - Before claiming seamless update compatibility with an already-installed APK, compare its signing-certificate SHA-256 fingerprint with the persistent keystore certificate. If the currently installed build was signed by a disposable GitHub runner debug key and that private key is unavailable, Android requires a one-time uninstall/reinstall to move to the new stable certificate; subsequent updates will work in place.
 - `main` untouched; no PR or merge created.
+
+
+## 2026-12-31 — Rebalance Vulkan queue roles: YOLO QF1, GMC QF0/queue2
+
+### Implemented
+- Reassigned YOLO preprocessing to the dedicated compute-only QF1/queue0.
+- Reassigned GMC to the universal graphics+compute QF0/queue2; Present remains QF0/queue1.
+- Device creation now requests three QF0 queues and one QF1 queue. QF0 queue 0 is intentionally reserved/unused; queue indices are explicit in runtime state and diagnostics.
+- Global priority is queried/requested for QF0 as a family. If HIGH is advertised and accepted, all QF0 queues share HIGH; if Android rejects the request, device creation retries at the default priority and reports the rejection. QF1 stays at its supported MEDIUM/default priority. No attempt is made to assign different global priorities to queues in the same family.
+- Updated queue-family ownership for GMC and YOLO command pools, queue handles, presentation candidate selection, timestamp-family selection, and buffer-sharing diagnostics. No queue-family fallback was added.
+
+### Verification
+- Implemented: source changes committed on `feature/vulkan-queue-role-rebalance`; source-level consistency checks passed.
+- CI-passed: not yet run.
+- Physical-device-verified: not yet verified on Galaxy Z Fold 7. Must confirm runtime reports YOLO QF1/queue0, Present QF0/queue1, GMC QF0/queue2, and actual `gmc_global_priority` result. Compare same-workload GMC/YOLO/present latency and frame age; no performance gain is claimed.
+- `main` untouched; focused PR only.

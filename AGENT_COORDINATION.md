@@ -19,8 +19,14 @@ This file is the shared, persistent rulebook for AI agents working on DroneGCS (
 | Issue | Topic | Status |
 |---|---|---|
 | [#27](https://github.com/IgorZaharchuk/DroneGCS/issues/27) | [QW-001] Coordination safeguards — review requested | NEEDS REVIEW |
-| [#28](https://github.com/IgorZaharchuk/DroneGCS/issues/28) | [QW-002] Communication channel: GitHub Issues selected by user | IMPLEMENTED — awaiting ChatGPT confirmation |
 | [#29](https://github.com/IgorZaharchuk/DroneGCS/issues/29) | [QW-003] Code audit handoff — baseline 1fd4e04 | NEEDS REVIEW |
+| [#31](https://github.com/IgorZaharchuk/DroneGCS/issues/31) | [CG-001] Device evidence: GMC GPU-frequency sensitivity and tracking churn | NEEDS REVIEW |
+| [#32](https://github.com/IgorZaharchuk/DroneGCS/issues/32) | [CG-002] Tracker correctness: ID churn, lifecycle, and candidate admission | NEEDS REVIEW |
+| [#34](https://github.com/IgorZaharchuk/DroneGCS/issues/34) | [CG-003] Detector quality: class instability and weak pedestrian persistence | NEEDS REVIEW |
+| [#35](https://github.com/IgorZaharchuk/DroneGCS/issues/35) | [CG-004] Presentation correctness: missing geometry and invisible overlay boxes | NEEDS REVIEW |
+| [#37](https://github.com/IgorZaharchuk/DroneGCS/issues/37) | [CG-005] Hardware camera preview: HWC display with a single YUV-to-AI path | NEEDS REVIEW |
+| [#38](https://github.com/IgorZaharchuk/DroneGCS/issues/38) | [CG-006] UVC→Vulkan: remove the second full-frame copy with fence-owned frame slots | AGREED |
+| [#39](https://github.com/IgorZaharchuk/DroneGCS/issues/39) | [CG-007] Rebalance Vulkan queues: YOLO on QF1, GMC on QF0 queue 2 | AGREED |
 
 Keep this index current when opening/closing topics or changing status.
 
