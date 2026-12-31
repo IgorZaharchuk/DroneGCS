@@ -5592,3 +5592,20 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - CI-passed: not yet run.
 - Physical-device-verified: not yet verified on Galaxy Z Fold 7. Must confirm runtime reports YOLO QF1/queue0, Present QF0/queue1, GMC QF0/queue2, and actual `gmc_global_priority` result. Compare same-workload GMC/YOLO/present latency and frame age; no performance gain is claimed.
 - `main` untouched; focused PR only.
+
+
+## 2026-12-31 — Test Lab HWC output diagnostics (CG-008)
+
+### Implemented
+- Added a Test Lab entry point for public AHardwareBuffer format/usage qualification at 1920×1080 and 1280×720, covering RGBA/RGBX, YUV420, P010 and P210 where the Android API level exposes them.
+- Probe checks both `HardwareBuffer.isSupported` and an actual allocation/release attempt for GPU-sampled + composer-overlay usage, with and without CPU_WRITE_OFTEN.
+- Added SurfaceFlinger layer-inventory and Perfetto capture instructions to the Test Lab copy/report flow.
+- Corrected the Test Lab GPU queue trace labels and expected routing to GMC QF0/queue2, YOLO QF1/queue0, Present QF0/queue1, with QF0 family priority scope.
+- Diagnostics explicitly state that allocation support is not proof of HWC DEVICE composition; Java probe does not expose vendor stride and does not submit a SurfaceControl buffer.
+
+### Verification
+- Implemented: source changes committed on `feature/testlab-hwc-output-diagnostics`.
+- CI-passed: not run.
+- Physical-device-verified: not run.
+- Remaining CG-008 work: add a native SurfaceControl child-layer buffer submission probe with acquire/release-fence ownership, then capture actual DEVICE/CLIENT composition on Fold 7 inner and cover displays. No production renderer or UVC/AI frame path changed.
+- Queue-role implementation remains in draft PR #40; this branch is stacked on that queue branch.
