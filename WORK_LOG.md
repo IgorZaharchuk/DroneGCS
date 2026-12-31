@@ -4916,3 +4916,14 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Source commit: c8da2106bd99008bbfe3a0916c07922f725e6e0c в `feature/colab-training-auto-recovery`.
 - Статус: исправление опубликовано в GitHub; pull, Python compile, dashboard-only restart и локальный authenticated API smoke test на A10 ожидаются. CI не запускался.
 - Training PID 10909 не останавливался и не перезапускался. `main` не изменялся.
+
+## 2026-12-31 — Изолированный переход YOLO26n Hybrid с 5 на 10 классов + COCO
+
+- Создана отдельная ветка `feature/yolo26n-10class-coco-training` от `feature/colab-training-auto-recovery`; `main` и исходная ветка не изменялись.
+- Добавлен отдельный launcher `yolo26n-hybrid-colab/prepare_train_yolo26n_hybrid_10class_coco.py`. Он использует существующие подготовленные BDD/VisDrone и COCO-наборы, проверяет image/label пары и YOLO-строки, создаёт отдельные манифесты/YAML и балансирует источники до одинакового числа train samples. Исходные данные и 5-классовый run не перезаписываются.
+- Переход checkpoint использует EMA из финального 5-классового `last.pt`, строит Detect nc=10, переносит все совместимые тензоры и старые 5 каналов во все 6 классификационных проекций (`cv3` + `one2one_cv3`), проверяет 12 расширенных тензоров и повторную загрузку через Ultralytics. AdamW state не переносится; новый запуск получает свежий AdamW. Для 10-классового запуска добавлен отдельный `--resume`.
+- Учтена частичная разметка BDD/VisDrone: custom YOLO26 E2E loss маскирует classification gradients классов 5–9 на этих источниках, сохраняя box loss и классы 0–4. Epoch validation выполняется на полноразмеченном COCO val; финальная BDD/VisDrone validation ограничена классами 0–4.
+- Добавлена защита: `--data-only` можно использовать во время старого обучения; переход checkpoint и обучение блокируются, пока в `/proc` обнаружен старый 5-классовый launcher. Старый процесс автоматически не останавливается.
+- Добавлена документация `yolo26n-hybrid-colab/README_10CLASS_COCO.md`.
+- Статус: implementation committed to isolated GitHub branch. Проверена логика классификационных ключей по наблюдаемой структуре YOLO26; отдельным tensor smoke test подтверждено, что маска даёт нулевой градиент для классов 5–9 на legacy-source batch и сохраняет градиенты для COCO batch.
+- Не выполнены: Python compile на A10, полный data-only preflight, checkpoint expansion/reload на A10, training smoke test, CI и фактическое обучение. Никакой запуск обучения не выполнялся; текущий 5-классовый PID не останавливался и не перезапускался. Physical-device verification не относится к этому этапу.
