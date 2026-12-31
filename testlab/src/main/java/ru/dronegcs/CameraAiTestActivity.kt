@@ -876,6 +876,24 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     receivedFrames,
                     result,
                 )
+                val preprocessMs = if (result.preprocessStartedNs > 0L && result.preprocessCompletedNs >= result.preprocessStartedNs)
+                    (result.preprocessCompletedNs - result.preprocessStartedNs) / 1_000_000.0 else Double.NaN
+                val yoloMs = if (result.inferenceStartedNs > 0L && result.inferenceCompletedNs >= result.inferenceStartedNs)
+                    (result.inferenceCompletedNs - result.inferenceStartedNs) / 1_000_000.0 else Double.NaN
+                val frameAgeMs = if (result.frameReceivedNs > 0L && result.inferenceCompletedNs >= result.frameReceivedNs)
+                    (result.inferenceCompletedNs - result.frameReceivedNs) / 1_000_000.0 else Double.NaN
+                val backendTiming = result.diagnostics.orEmpty().replace('\\n', ' ').replace('\\r', ' ').take(4096)
+                AppFileLogger.log(
+                    this@CameraAiTestActivity,
+                    "cv_stage_timing",
+                    "seq=$receivedFrames;frame_seq=${result.frameSequenceNumber};pts_ns=${result.frameTimestampNs};received_ns=${result.frameReceivedNs};" +
+                        "preprocess_start_ns=${result.preprocessStartedNs};preprocess_end_ns=${result.preprocessCompletedNs};" +
+                        "preprocess_ms=${if (preprocessMs.isFinite()) "%.3f".format(Locale.US, preprocessMs) else "UNAVAILABLE"};" +
+                        "detector_executed=${result.detectorExecuted};inference_start_ns=${result.inferenceStartedNs};inference_end_ns=${result.inferenceCompletedNs};" +
+                        "yolo_htp_ms=${if (yoloMs.isFinite()) "%.3f".format(Locale.US, yoloMs) else "UNAVAILABLE"};" +
+                        "frame_age_ms=${if (frameAgeMs.isFinite()) "%.3f".format(Locale.US, frameAgeMs) else "UNAVAILABLE"};" +
+                        "tracks=${result.detections.size};yolo_candidates=${result.yoloCandidates.size};gmc_lk_tracker_diagnostics=$backendTiming"
+                )
                 // Only Rust-confirmed tracks reach the overlay and tap-to-follow.
                 // Raw YOLO candidates remain diagnostics and stay invisible throughout quarantine.
                 val detections = result.detections
