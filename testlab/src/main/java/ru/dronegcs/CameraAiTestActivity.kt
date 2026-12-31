@@ -1494,8 +1494,15 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             it.width > 0 && it.height > 0 &&
                 it.width.toLong() * it.height.toLong() <= maxArea
         }
-        val candidates = valid.ifEmpty {
+        val candidates = if (valid.isNotEmpty()) {
+            valid
+        } else {
+            // If no advertised stream fits the cap, choose the smallest one;
+            // never fall back to the camera's largest sensor-sized mode.
             outputSizes.filter { it.width > 0 && it.height > 0 }
+                .minByOrNull { it.width.toLong() * it.height.toLong() }
+                ?.let(::listOf)
+                ?: error("Camera advertises no valid YUV_420_888 output size")
         }
         return candidates.minWithOrNull(
             compareBy<Size> {
