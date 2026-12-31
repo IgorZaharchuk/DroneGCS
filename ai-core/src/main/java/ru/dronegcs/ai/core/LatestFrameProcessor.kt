@@ -4,6 +4,7 @@ import android.os.Process
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import java.util.ArrayDeque
 import java.util.Locale
 
@@ -61,8 +62,8 @@ class LatestFrameProcessor(
         private set
     @Volatile var processedFrames: Long = 0
         private set
-    @Volatile var failedFrames: Long = 0
-        private set
+    private val failedFramesCounter = AtomicLong(0)
+    val failedFrames: Long get() = failedFramesCounter.get()
     @Volatile var droppedFrames: Long = 0
         private set
 
@@ -215,7 +216,7 @@ class LatestFrameProcessor(
                     onErrorSafely(callbackError)
                 }
             } catch (error: Throwable) {
-                failedFrames++
+                failedFramesCounter.incrementAndGet()
                 onErrorSafely(error)
                 if (stopOnError) closeAsync()
             } finally {
@@ -260,7 +261,7 @@ class LatestFrameProcessor(
                     ?.let { SequencedPreparedAiFrame(it, frame.sequenceNumber) }
                 if (prepared == null) droppedFrames++
             } catch (error: Throwable) {
-                failedFrames++
+                failedFramesCounter.incrementAndGet()
                 onErrorSafely(error)
             } finally {
                 pipelineMetrics.recordPreprocess(preprocessStageStartedNs,System.nanoTime())
@@ -330,7 +331,7 @@ class LatestFrameProcessor(
                     onErrorSafely(callbackError)
                 }
             } catch (error: Throwable) {
-                failedFrames++
+                failedFramesCounter.incrementAndGet()
                 onErrorSafely(error)
             } finally {
                 try {
