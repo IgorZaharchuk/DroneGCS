@@ -14,6 +14,15 @@ val droneGcsGitSha = providers.gradleProperty("dronegcs.gitSha")
     .getOrElse("unknown")
 val qnnStage = layout.buildDirectory.dir("qnnJniLibs")
 
+val releaseStorePath = System.getenv("ANDROID_KEYSTORE_PATH")
+val releaseStorePassword = System.getenv("KEYSTORE_PASSWORD")
+val releaseKeyAlias = System.getenv("KEY_ALIAS")
+val releaseKeyPassword = System.getenv("KEY_PASSWORD")
+val hasReleaseSigning = !releaseStorePath.isNullOrBlank() &&
+    !releaseStorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank()
+
 val androidExtension = extensions.getByType<ApplicationExtension>()
 androidExtension.apply {
     namespace = "ru.dronegcs.testlab"
