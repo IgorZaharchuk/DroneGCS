@@ -7,6 +7,7 @@ import android.hardware.SyncFence
 import android.os.Build
 import android.os.SystemClock
 import android.view.SurfaceControl
+import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -22,6 +23,9 @@ import java.util.function.Consumer
  * / Perfetto on the target device.
  */
 object HwcOutputDiagnostics {
+    private val buffersAwaitingSafeRelease =
+        Collections.synchronizedList(mutableListOf<HardwareBuffer>())
+
     init {
         System.loadLibrary("dronegcs_testlab_hwc")
     }
@@ -132,14 +136,20 @@ object HwcOutputDiagnostics {
             val releaseCallback = Consumer<SyncFence> { fence ->
                 if (callbackStarted.compareAndSet(false, true)) {
                     Thread({
+                        var safeToClose = false
                         try {
-                            val signaled = fence?.let { it.awaitForever() } ?: true
-                            releaseState.set(if (signaled) "released-and-fence-signaled" else "release-fence-error")
+                            safeToClose = fence?.let { it.awaitForever() } ?: true
+                            releaseState.set(if (safeToClose) "released-and-fence-signaled" else "release-fence-error-buffer-retained")
                         } catch (error: Throwable) {
                             releaseState.set("release-fence-error:${error.javaClass.simpleName}:${error.message}")
                         } finally {
                             runCatching { fence?.close() }
-                            runCatching { allocatedBuffer.close() }
+                            if (safeToClose) {
+                                runCatching { allocatedBuffer.close() }
+                            } else {
+                                // A failed wait is not permission to recycle the buffer.
+                                buffersAwaitingSafeRelease.add(allocatedBuffer)
+                            }
                             releaseDone.countDown()
                         }
                     }, "DroneGCS-HWC-release-fence").start()
