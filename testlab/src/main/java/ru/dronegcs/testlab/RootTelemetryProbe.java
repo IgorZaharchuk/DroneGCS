@@ -16,7 +16,7 @@ public final class RootTelemetryProbe {
     /** Bounded read-only SurfaceFlinger snapshot for active Test Lab presentation. */
     public String surfaceFlingerSnapshot() {
         JSONObject out = new JSONObject();
-        Process process = null;
+        java.lang.Process process = null;
         java.util.concurrent.FutureTask<String> reader = null;
         try {
             out.put("uid", Process.myUid());
