@@ -194,16 +194,22 @@ def build_dataset():
 
     # Keep every validation image. Source-specific validation manifests are
     # also written so final metrics can be reported independently.
-    val_manifest = [
+    val_all_manifest = [
         str(p.resolve()) for source in SOURCES for p in val_by[source]
     ]
-    rng.shuffle(val_manifest)
+    rng.shuffle(val_all_manifest)
+    # Epoch fitness is measured on COCO only because it is the only validation
+    # source with complete annotations for all ten classes. BDD/VisDrone
+    # validation is evaluated separately with classes 0..4 only.
+    val_manifest = [str(p.resolve()) for p in val_by["coco"]]
 
     PREPARED.mkdir(parents=True, exist_ok=True)
     train_txt = PREPARED / "train_10class_balanced.txt"
-    val_txt = PREPARED / "val_10class_all_sources.txt"
+    val_txt = PREPARED / "val_10class_coco_full.txt"
+    val_all_txt = PREPARED / "val_10class_all_sources_report_only.txt"
     atomic_text(train_txt, "\n".join(train_manifest) + "\n")
     atomic_text(val_txt, "\n".join(val_manifest) + "\n")
+    atomic_text(val_all_txt, "\n".join(val_all_manifest) + "\n")
 
     def write_yaml(path: Path, val_path: Path):
         data = {
@@ -252,6 +258,8 @@ def build_dataset():
         "train_sampling": train_sampling,
         "train_manifest_samples": len(train_manifest),
         "val_manifest_images": len(val_manifest),
+        "all_source_validation_inventory_images": len(val_all_manifest),
+        "epoch_validation_policy": "COCO full 10-class validation only",
         "data_yaml": str(data_yaml),
         "source_validation_yaml": source_val_yaml,
         "label_policy": (
@@ -499,6 +507,71 @@ def train_model(checkpoint_path: Path, data_yaml: Path, source_val_yaml: dict, r
     import torch
     import ultralytics
     from ultralytics import YOLO
+    from ultralytics.models.yolo.detect import DetectionTrainer
+    from ultralytics.utils.loss import E2ELoss, v8DetectionLoss
+    from ultralytics.utils.torch_utils import unwrap_model
+
+    class PartialLabelDetectionLoss(v8DetectionLoss):
+        def get_assigned_targets_and_loss(self, preds, batch):
+            class_mask = batch.get("class_loss_mask")
+            if class_mask is None:
+                return super().get_assigned_targets_and_loss(preds, batch)
+            original_bce = self.bce
+
+            def masked_bce(pred_scores, target_scores):
+                loss = original_bce(pred_scores, target_scores)
+                return loss * class_mask.to(device=loss.device, dtype=loss.dtype)
+
+            self.bce = masked_bce
+            try:
+                return super().get_assigned_targets_and_loss(preds, batch)
+            finally:
+                self.bce = original_bce
+
+    class PartialLabelE2ELoss(E2ELoss):
+        def __init__(self, model):
+            super().__init__(model, loss_fn=PartialLabelDetectionLoss)
+
+    class PartialLabelTrainer(DetectionTrainer):
+        def preprocess_batch(self, batch):
+            batch = super().preprocess_batch(batch)
+            image_files = batch.get("im_file")
+            if not image_files or len(image_files) != int(batch["img"].shape[0]):
+                raise RuntimeError("Cannot map training batch images to their annotation source")
+            mask = torch.ones(
+                (len(image_files), 1, len(CLASSES)),
+                device=batch["img"].device,
+                dtype=batch["img"].dtype,
+            )
+            for index, image_file in enumerate(image_files):
+                image_path = str(image_file)
+                if image_path.startswith(str(HYBRID_PREPARED)):
+                    if "/bdd/images/" not in image_path and "/visdrone/images/" not in image_path:
+                        raise RuntimeError("Unknown legacy training source: " + image_path)
+                    # These two sources have exhaustive labels only for IDs 0..4.
+                    # Suppress negative classification gradients for classes 5..9.
+                    mask[index, :, len(OLD_CLASSES):] = 0
+                elif image_path.startswith(str(COCO_PREPARED)):
+                    # COCO preparation retained only images without non-target objects;
+                    # all ten target classes have complete labels in this source.
+                    pass
+                else:
+                    raise RuntimeError("Unrecognized training image source: " + image_path)
+            batch["class_loss_mask"] = mask
+            return batch
+
+        def _setup_train(self):
+            super()._setup_train()
+            core_model = unwrap_model(self.model)
+            core_model.criterion = PartialLabelE2ELoss(core_model)
+            print(
+                "PARTIAL_LABEL_LOSS_READY",
+                json.dumps({
+                    "legacy_sources_masked_classes": list(range(len(OLD_CLASSES), len(CLASSES))),
+                    "fully_annotated_source": "coco",
+                    "criterion": "YOLO26 E2ELoss with per-image class-loss mask",
+                }, sort_keys=True),
+            )
 
     if ultralytics.__version__ != "8.4.90":
         raise RuntimeError(
@@ -577,6 +650,7 @@ def train_model(checkpoint_path: Path, data_yaml: Path, source_val_yaml: dict, r
         exist_ok=bool(resume),
         pretrained=False,
         resume=bool(resume),
+        trainer=PartialLabelTrainer,
         verbose=True,
     )
 
@@ -597,11 +671,13 @@ def train_model(checkpoint_path: Path, data_yaml: Path, source_val_yaml: dict, r
         "sources": {},
     }
     for source, yaml_path in source_val_yaml.items():
+        validation_classes = list(range(len(OLD_CLASSES))) if source in ("bdd", "visdrone") else None
         metrics = final_model.val(
             data=yaml_path,
             imgsz=IMGSZ,
             batch=BATCH,
             device=0,
+            classes=validation_classes,
             plots=False,
             verbose=False,
         )
