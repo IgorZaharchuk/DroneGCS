@@ -1326,7 +1326,7 @@ bool init(Runtime* r) {
         VK_STRUCTURE_TYPE_DEVICE_QUEUE_GLOBAL_PRIORITY_CREATE_INFO_EXT};
     gmcGlobalPriorityInfo.globalPriority=gmcGlobalPriorityValue;
     const bool gmcPriorityPNext=gmcGlobalPriorityValue!=VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_EXT;
-    r->gmcGlobalPriority=gmcPriorityPNext?gmcGlobalPriorityLabel+"_REQUESTED":gmcGlobalPriorityLabel+"_REQUESTED";
+    r->gmcGlobalPriority=gmcGlobalPriorityLabel+"_REQUESTED";
 
     std::vector<VkDeviceQueueCreateInfo> queueCreateInfos;
     queueCreateInfos.reserve(requestedFamilies.size());
