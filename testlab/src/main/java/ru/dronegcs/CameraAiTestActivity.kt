@@ -174,20 +174,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             activePresentationSurface = surface
             activePresentationWidth = width
             activePresentationHeight = height
-            val configuredViewport = cameraConfiguredViewportSize
-            if (configuredViewport != null && configuredViewport != Size(width, height) &&
-                cameraProvider != null && selectedVideoUri == null
-            ) {
-                AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_adaptive_reconfigure",
-                    "reason=surface_viewport_changed; previous=$configuredViewport; current=${width}x${height}; action=restart_camera_session")
-                // Recreate ImageAnalysis only after the new Surface has its final
-                // pixel extent; CameraX will then select the matching advertised YUV mode.
-                videoSurfaceView?.post {
-                    if (!isFinishing && !isDestroyed && selectedVideoUri == null && cameraProvider != null) {
-                        replaceCaptureSource(null, useUsb = false)
-                    }
-                }
-            }
             @Suppress("DEPRECATION")
             val displayRotation = videoSurfaceView?.display?.rotation ?: windowManager.defaultDisplay.rotation
             landscapeVideoTargetRotationDegrees = resolveLandscapeVideoTargetRotationDegrees(
@@ -244,7 +230,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
 
     private var cameraProvider: ProcessCameraProvider? = null
     private var cameraAnalysisUseCase: ImageAnalysis? = null
-    @Volatile private var cameraConfiguredViewportSize: Size? = null
     private var cameraSensorOrientation = 0
     private var receivedFrames = 0L
     private var lastUpdateMs = 0L
@@ -1700,7 +1685,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     check(actualAnalysisSize == selectedYuvSize) {
                         "CameraX did not honor selected bounded YUV_420_888 size $selectedYuvSize; negotiated $actualAnalysisSize"
                     }
-                    cameraConfiguredViewportSize = targetViewportSize
                     cameraModeDiagnostics = "Analysis=$actualAnalysisSize (cap=1920x1080) | AE FPS=$requestedFpsRange | rotation=$cameraDisplayRotationDegrees°"
                     AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_mode",
                         "analysis=$actualAnalysisSize; requested_analysis=bounded_max_1920x1080; " +
@@ -1709,7 +1693,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                             "preferred_camera_x_aspect=$preferredAspectRatio; aspect_fallback=AUTO; ae_fps=$requestedFpsRange; " +
                             "timestamp_source=$cameraTimestampSource; sensor_orientation=$sensorOrientation; target_rotation=$targetRotationDegrees; " +
                             "surface_rotation=${currentVideoSurfaceRotationDegrees()}; presentation_offset=${landscapePresentationRotationOffsetDegrees()}; rotation=$cameraDisplayRotationDegrees")
-                    statusView.text = "Phone camera AI test\nViewport-adaptive YUV source: $actualAnalysisSize for $targetViewportSize; AI crop remains independent; AE FPS range=$requestedFpsRange."
+                    statusView.text = "Phone camera AI test\nBounded YUV Analysis: $actualAnalysisSize (max 1920x1080); AI crop remains independent; AE FPS range=$requestedFpsRange."
                 } catch (error: Exception) {
                     AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_bind_failed", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
                     statusView.text = "Camera bind failed: ${error.message}"
