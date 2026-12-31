@@ -141,7 +141,7 @@ object HwcOutputDiagnostics {
                             safeToClose = fence?.let { it.awaitForever() } ?: true
                             releaseState.set(if (safeToClose) "released-and-fence-signaled" else "release-fence-error-buffer-retained")
                         } catch (error: Throwable) {
-                            releaseState.set("release-fence-error:${error.javaClass.simpleName}:${error.message}")
+                            releaseState.set("release-fence-error-buffer-retained:${error.javaClass.simpleName}:${error.message}")
                         } finally {
                             runCatching { fence?.close() }
                             if (safeToClose) {
