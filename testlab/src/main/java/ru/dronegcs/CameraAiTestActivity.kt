@@ -2037,8 +2037,8 @@ private class DetectionOverlayView(context: Context) : View(context) {
                     val mapped = mapDetectionBoxToPresentationViewport(
                         detection.box, geometry, sourceWidth, sourceHeight, width, height,
                     ) ?: return@mapNotNull null
-                    if (!mapped.contains(event.x, event.y)) return@mapNotNull null
-                    val area = (mapped.width() * mapped.height()).toDouble()
+                    if (event.x < mapped.left || event.x > mapped.right || event.y < mapped.top || event.y > mapped.bottom) return@mapNotNull null
+                    val area = ((mapped.right - mapped.left).coerceAtLeast(0f) * (mapped.bottom - mapped.top).coerceAtLeast(0f)).toDouble()
                     Triple(detection, mapped, area).takeIf { area > 0.0 }
                 }.minByOrNull { it.third }
                 val previous = selectedTrackId
@@ -2122,7 +2122,7 @@ private class DetectionOverlayView(context: Context) : View(context) {
                 lastRoiSignature = roiSignature
                 AppFileLogger.log(appContext, "video_detection_roi", "enabled=true;input=1024x1024;$roiSignature")
             }
-            if (mappedRoi != null) canvas.drawRect(mappedRoi, roiPaint)
+            if (mappedRoi != null) canvas.drawRect(RectF(mappedRoi.left, mappedRoi.top, mappedRoi.right, mappedRoi.bottom), roiPaint)
         } else {
             if (lastRoiSignature != "unavailable:${sourceWidth}x${sourceHeight}") {
                 lastRoiSignature = "unavailable:${sourceWidth}x${sourceHeight}"
@@ -2132,7 +2132,7 @@ private class DetectionOverlayView(context: Context) : View(context) {
         }
 
         var mappedCount = 0
-        var selectedMapped: RectF? = null
+        var selectedMapped: PresentationOverlayRect? = null
         detections.forEach { detection ->
             val mapped = mapDetectionBoxToPresentationViewport(
                 box = detection.box,
@@ -2166,7 +2166,7 @@ private class DetectionOverlayView(context: Context) : View(context) {
             canvas.drawRoundRect(badge, 5f, 5f, labelBackgroundPaint)
             canvas.drawText(label, badgeLeft + 5f, badgeTop + textHeight + 1f, labelPaint)
         }
-        selectedMapped?.let { canvas.drawRect(it, selectedBoxPaint) }
+        selectedMapped?.let { canvas.drawRect(RectF(it.left, it.top, it.right, it.bottom), selectedBoxPaint) }
         recordOverlayDiagnostics("draw_complete", mappedCount)
     }
 }
