@@ -5814,3 +5814,13 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Corrections committed on the branch: use valid Kotlin newline/carriage-return character literals; calculate hit containment/area from the mapped rectangle's edges; explicitly convert mapped ROI and selected rectangles to `RectF`.
 - Additional latest-source telemetry now includes raw GPU devfreq busy/total counters and deltas, available frequency table, throttle/power-level fields and GPU-typed thermal zones. SurfaceControl geometry parser also accepts the initial `PRESENTED |` prefix as well as semicolon field separators.
 - **Current status:** source corrections committed; a fresh Android/NDK CI run against the latest branch head is required. No APK or device verification is claimed from failed run #1815.
+
+
+### 2027-01-01 — Final timing and selection lifecycle details; CI #1817 queued
+
+- Added explicit `lk_gpu_ms`, `lk_executed`, `lk_points`, previous LK point count, GMC GPU stage timestamps, and a clearly labelled sum of GPU stage durations to each `cv_stage_timing` record. The raw backend diagnostics remain attached so individual `gpuTimestampMs` stages and host/fence timings are retained without lossy parsing.
+- Added `gmc_gpu_interval_ms` as an explicit field when the backend exposes it; if absent, it is `UNAVAILABLE` and the raw per-stage timestamp series remains available. The stage sum is not mislabeled as the full wall interval.
+- Selected-object state is cleared and logged when the UVC source stops, the AI pipeline errors/stops, or the capture source changes, preventing a reused Rust track ID from highlighting an unrelated object after source reset.
+- Root telemetry logs UID 0 only when RootCore data is actually returned; otherwise it logs `UNAVAILABLE`. It remains one-second, RootCore/KernelSU read-only sampling.
+- No net diff remains in shared `ai-preprocess` native source; Production and AI/GMC/LK execution paths remain unchanged. PR #43 changed files remain Test Lab plus coordination/work log only.
+- CI #1816 (`53055091416`) passed unit-test phase and is building release APKs from a slightly earlier source snapshot. CI #1817 (`53055885260`) is queued for the latest source after the final timing/selection changes. No latest-source APK or Fold 7 verification is claimed until #1817 finishes.
