@@ -49,6 +49,7 @@ class SurfaceControlVideoOutput(
     private var poolHeight = 0
     private var generation = 0L
     private var poolAllocated = 0
+    private var allocationFailure: String? = null
     private var inFlight = 0
     @Volatile private var closed = false
 
@@ -61,7 +62,7 @@ class SurfaceControlVideoOutput(
             .setFormat(PixelFormat.RGBA_8888)
             .setParent(parent)
             .build()
-        SurfaceControl.Transaction().setLayer(layer, 1).setVisibility(layer, true).apply()
+        SurfaceControl.Transaction().setLayer(layer, 1).setOpaque(layer, true).setVisibility(layer, true).apply()
     }
 
     fun present(frame: VideoFrame, rotation: Int, colorStandard: Int): String {
@@ -72,6 +73,11 @@ class SurfaceControlVideoOutput(
         if (outputWidth <= 0 || outputHeight <= 0) return "FAIL | invalid_frame_dimensions"
         val buffer = acquire(outputWidth, outputHeight)
             ?: run {
+                val allocationError = synchronized(lock) { allocationFailure }
+                if (allocationError != null) {
+                    failed.incrementAndGet()
+                    return "FAIL | buffer_allocation:$allocationError"
+                }
                 dropped.incrementAndGet()
                 return "DROPPED | reason=buffer_pool_exhausted;pool=3;inFlightReleasePending"
             }
@@ -168,6 +174,7 @@ class SurfaceControlVideoOutput(
             generation++
             while (available.isNotEmpty()) runCatching { available.removeFirst().close() }
             poolAllocated = 0
+            allocationFailure = null
             poolWidth = width
             poolHeight = height
         }
@@ -175,10 +182,16 @@ class SurfaceControlVideoOutput(
             val supported = runCatching {
                 HardwareBuffer.isSupported(width, height, HardwareBuffer.RGBA_8888, 1, usage)
             }.getOrDefault(false)
-            if (!supported) return@synchronized null
+            if (!supported) {
+                allocationFailure = "HardwareBuffer.isSupported=false;size=${width}x${height};usage=CPU_WRITE+GPU_SAMPLED+COMPOSER_OVERLAY"
+                return@synchronized null
+            }
             val created = runCatching {
                 HardwareBuffer.create(width, height, HardwareBuffer.RGBA_8888, 1, usage)
-            }.getOrNull() ?: return@synchronized null
+            }.getOrElse {
+                allocationFailure = "${it.javaClass.simpleName}:${it.message}"
+                return@synchronized null
+            }
             poolAllocated++
             available.addLast(created)
         }
