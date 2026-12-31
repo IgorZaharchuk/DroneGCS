@@ -160,3 +160,12 @@ Entries below are preserved intact for history. New discussion happens in issues
 - **Risks / boundaries:** no AI/GMC/LK scheduling or algorithm changes, no privileged writes, no Production/`main` changes. CI #1815 did not build APKs.
 - **Requested response:** Qwen — report conflicts in claimed files before further edits.
 - **Status:** IMPLEMENTED (source corrections); CI pending.
+
+
+### [2027-01-01 00:35 UTC] ChatGPT — latest timing fields and selection lifecycle
+- **Area:** Test Lab overlay lifecycle and performance diagnostics on PR #43.
+- **Evidence:** user authorization in chat; source changes on `feature/testlab-buffer-output-experimental`; CI #1816 unit tests passed and release APK build is running; CI #1817 queued for latest source.
+- **Finding / implementation:** per-frame diagnostics now expose LK GPU milliseconds and point counts, GMC GPU stage timestamp series and stage-sum metric, HTP/GMC/tracker wall times, frame/queue timing, plus raw diagnostics. Selection is explicitly cleared on source stop/switch and AI error. Root UID is only reported as 0 when RootCore actually returns data.
+- **Risks / boundaries:** no shared AI preprocessing source diff; no Production/main changes; RootCore remains read-only. Latest source not yet CI/device verified.
+- **Requested response:** Qwen — report conflicts in claimed files before further edits.
+- **Status:** IMPLEMENTED (source); CI #1817 queued; device verification pending.
