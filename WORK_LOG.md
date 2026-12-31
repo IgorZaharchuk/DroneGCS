@@ -5607,5 +5607,24 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Implemented: source changes committed on `feature/testlab-hwc-output-diagnostics`.
 - CI-passed: not run.
 - Physical-device-verified: not run.
-- Remaining CG-008 work: add a native SurfaceControl child-layer buffer submission probe with acquire/release-fence ownership, then capture actual DEVICE/CLIENT composition on Fold 7 inner and cover displays. No production renderer or UVC/AI frame path changed.
+- Remaining CG-008 work: run the SurfaceControl child-layer buffer submission probe on Fold 7 and capture actual DEVICE/CLIENT composition on inner and cover displays. No production renderer or UVC/AI frame path changed.
 - Queue-role implementation remains in draft PR #40; this branch is stacked on that queue branch.
+
+
+## 2026-12-31 — CG-008: SurfaceControl test-layer submission
+
+### Implemented
+- Added a Test Lab-only button that creates a uniquely named child SurfaceControl layer under the activity root layer.
+- Produces a visible RGBA test pattern through an ImageReader CPU-writable Surface, then submits its AHardwareBuffer using the public API 33 SurfaceControl.Transaction.setBuffer overload with a release callback.
+- Clears the submitted buffer in a subsequent transaction and waits for the release callback. The callback waits for the supplied SyncFence before closing the Image and ImageReader. If the callback is delayed, the callback retains the resources instead of recycling/freeing the buffer early.
+- Reports the exact SurfaceFlinger layer name, API level, buffer format/size/usage, submission result, release-callback state, and explicitly marks composition type as requiring SurfaceFlinger/Perfetto inspection.
+- Added the SurfaceControl probe result to the Test Lab report archive. Updated capture instructions to find the exact diagnostic layer and inspect DEVICE vs CLIENT/MIXED.
+- Fixed malformed Kotlin source in the first HWC probe slice: literal escaped newline fragments in the API-gated format block and output separator were replaced with valid Kotlin newlines.
+- Uses public Android framework APIs only; no private VNDK or Production/UVC renderer changes.
+
+### Verification
+- Implemented: source committed on `feature/testlab-hwc-output-diagnostics`; commits include `1ed65c7`, `76d1539`, and `533564d`.
+- Source inspection: UI button/report wiring and resource-lifetime path checked against Android API documentation. The probe is gated to API 33+ because the Java SurfaceControl setBuffer release-callback overload and SyncFence are API 33.
+- CI-passed: not run; no Android compile/build was triggered.
+- Physical-device-verified: not run. Must execute on Galaxy Z Fold 7 separately on cover and inner displays, then inspect the reported layer in SurfaceFlinger and Perfetto. No HWC DEVICE result or performance gain is claimed.
+- Production renderer, UVC frame path, and AI/GMC queue routing were not changed in this stage. PR #42 remains draft and PR #40 remains unmerged.
