@@ -199,7 +199,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 detectionOverlay.setPresentationGeometry(null)
                 detectionOverlay.postInvalidate()
             }
-            AppFileLogger.log(this@CameraAiTestActivity, "vulkan_video_viewport",
+            AppFileLogger.log(this@CameraAiTestActivity, "buffer_video_viewport",
                 "event=surface_changed; viewport=${width}x${height}; aspect=${"%.4f".format(Locale.US, width.toDouble() / height)}; " +
                     "configuration_orientation=${resources.configuration.orientation}; fit=CENTER_CROP")
             val renderer = runCatching {
@@ -315,7 +315,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             if(validationRequest.startsWith("REQUESTED |") || validationRequest.contains("ACTIVE_SYNC")) "INFO" else "WARN")
         AppFileLogger.log(this, "capture_ai_lifecycle", "state=created; source=${if (startWithUsb) "usb_uvc" else if (selectedVideoUri == null) "phone_camera" else "video_file"}; model=VisDrone-10-class")
 
-        // One Vulkan SurfaceView receives the newest shared source frame; AI keeps its independent cadence.
+        // One SurfaceView hosts the SurfaceControl child layer; AI keeps its independent cadence.
         statusView = TextView(this).apply {
             text = "Phone camera AI test\nImport the verified VisDrone model from the Test Lab home screen…"
             setTextColor(Color.WHITE)
@@ -477,7 +477,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         pendingSourceStart = {
             if (startWithUsb) {
                 cameraTimestampSource = "UVC_CALLBACK"
-                cameraModeDiagnostics = "USB UVC · shared frame router · Vulkan presentation"
+                cameraModeDiagnostics = "USB UVC · shared frame router · BUFFER/SurfaceControl"
                 createAiProcessor()
                 startUvcCapture()
             } else if (videoUri != null) {
@@ -497,8 +497,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         if (isPresentEnabledForCurrentPass()) {
             displayFrameSubscription = sharedVideoFrameRouter.subscribe { frame -> offerDisplayFrame(frame) }
         } else {
-            AppFileLogger.log(this, "vulkan_video_present",
-                "disabled=true;reason=cadence_comparison_pass_5;display_subscription=not_created;vkQueuePresentKHR=not_called")
+            AppFileLogger.log(this, "buffer_video_present",
+                "disabled=true;reason=cadence_comparison_pass_5;display_subscription=not_created;SurfaceControl_submit=not_called")
         }
     }
 
@@ -718,7 +718,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         )
     }
 
-    /** Publishes shared Vulkan presentation diagnostics for file, CameraX and UVC sources. */
+    /** Publishes shared SurfaceControl presentation diagnostics for all routed sources. */
     private fun publishPresentationDiagnostics(frame: VideoFrame, rotation: Int, nativeReport: String) {
         val now = SystemClock.elapsedRealtime()
         val previous = lastPresentationDiagnosticsAtMs.get()
@@ -726,7 +726,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         if (!lastPresentationDiagnosticsAtMs.compareAndSet(previous, now)) return
 
         val report = buildString {
-            append("Vulkan source: ").append(cameraTimestampSource)
+            append("BUFFER source: ").append(cameraTimestampSource)
             append(" · ").append(frame.pixelFormat)
             append("\nFrame: ").append(frame.width).append('×').append(frame.height)
             append(" · source rotation=").append(frame.rotationDegrees).append("°")
@@ -998,7 +998,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                             "Frame: ${result.sourceWidth}×${result.sourceHeight} | rotation=${result.sourceRotationDegrees}°\n" +
                             "Presentation: rotation=${presentationRotationDegrees(result.sourceRotationDegrees)}° | target=${landscapeVideoTargetRotationDegrees}° | surface=${currentVideoSurfaceRotationDegrees()}°\n" +
                             "$cameraModeDiagnostics\n" +
-                            "Vulkan display: presented=${displayPresentedFrames.get()} | dropped=${displayDroppedFrames.get()} | failed=${displayFailedFrames.get()}\n" +
+                            "BUFFER display: presented=${displayPresentedFrames.get()} | dropped=${displayDroppedFrames.get()} | failed=${displayFailedFrames.get()}\n" +
                             "Display latency (received→present submit): ${presentationLatency.snapshot()}\n" +
                             "VisDrone / HTP: %.1f ms\n".format(inferenceMs) +
                             "Tracks: ${detections.size} | YOLO boxes: ${result.yoloCandidates.size}\n" +
@@ -1012,7 +1012,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 AppFileLogger.log(this@CameraAiTestActivity, "${activeSourceId()}_ai_stopped", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
                 runOnUiThread {
                     detectionOverlay.setDetections(emptyList(), 0, 0)
-                    statusView.text = "${activeSourceLabel()} VisDrone / HTP / Vulkan stopped: ${error.message}\nRestart the capture source to reinitialize the same hardware path."
+                    statusView.text = "${activeSourceLabel()} VisDrone / HTP / BUFFER output stopped: ${error.message}\nRestart the capture source to reinitialize the same hardware path."
                 }
             },
             stopOnError = true,
@@ -1149,7 +1149,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             statusView.text = "Post-comparison preview · no AI pipeline · 60 seconds"
             beginVideoPlayback(uri)
         } else {
-            statusView.text = "Video file AI test\nInitializing VisDrone / Vulkan / HTP before playback…"
+            statusView.text = "Video file AI test\nInitializing VisDrone / BUFFER / HTP before playback…"
             createAiProcessor()
             beginVideoPlayback(uri)
         }
@@ -1350,7 +1350,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             return
         }
         AppFileLogger.log(this, "video_file_common_capture_start",
-            "source=${uri.lastPathSegment}; display=${if (isPresentEnabledForCurrentPass()) "VulkanLatestFrameSlot" else "disabled_no_present"};" +
+            "source=${uri.lastPathSegment}; display=${if (isPresentEnabledForCurrentPass()) "SurfaceControlBufferPool" else "disabled_no_present"};" +
                 "ai_processor=independent_when_ready;present_enabled=${isPresentEnabledForCurrentPass()};" +
                 "cadence=${if (cadenceComparisonEnabled) cadenceComparisonConfigs[cadenceComparisonPass].label else "adaptive"}")
         fileSourceExecutor.execute {
@@ -1400,9 +1400,9 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                         if (selected == 1L || progressNowMs - lastUiProgressAtMs >= 500L) {
                             lastUiProgressAtMs = progressNowMs
                             val progressText =
-                                "Video file · MediaCodec → ${if (isPresentEnabledForCurrentPass()) "Vulkan Present" else "AI-only · Present OFF"}\n" +
+                                "Video file · MediaCodec → ${if (isPresentEnabledForCurrentPass()) "BUFFER / SurfaceControl" else "AI-only · Present OFF"}\n" +
                                 "Decode: ${source.decodedFrames} frames | selected: $selected | published: $submitted\n" +
-                                "Present: ${if (isPresentEnabledForCurrentPass()) "presented=${displayPresentedFrames.get()} | dropped=${displayDroppedFrames.get()} | failed=${displayFailedFrames.get()}" else "DISABLED (no display subscriber / no vkQueuePresentKHR)"}\n" +
+                                "Present: ${if (isPresentEnabledForCurrentPass()) "presented=${displayPresentedFrames.get()} | dropped=${displayDroppedFrames.get()} | failed=${displayFailedFrames.get()}" else "DISABLED (no display subscriber / no SurfaceControl submission)"}\n" +
                                 "AI: ${if (detectorReady) "ready" else detectorInitializationStage} | results=$receivedFrames\n" +
                                 "Frame: ${frame.width}×${frame.height} | PTS=${ptsNs / 1_000_000L} ms"
                             runOnUiThread {
@@ -1920,7 +1920,7 @@ private fun Double.formatOrNA(): String =
     if (isNaN()) "n/a" else "%.1f".format(Locale.US, this)
 
 
-/** Maps source-space detections through the exact native Vulkan CENTER_CROP viewport. */
+/** Maps source-space detections through the SurfaceControl CENTER_CROP viewport. */
 private class DetectionOverlayView(context: Context) : View(context) {
     private val appContext = context.applicationContext
     private var lastGeometrySignature = ""
