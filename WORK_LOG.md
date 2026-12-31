@@ -5543,3 +5543,20 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - CI-passed: pending; no build result is claimed for these application ID changes.
 - Physical-device-verified: pending; install/upgrade behavior has not been tested on Galaxy Z Fold 7.
 - `main` untouched; no PR or merge created.
+
+
+## 2026-12-31 — Restore legacy package IDs and enforce stable release signing
+
+### Implemented
+- Restored Production `applicationId = ru.dronegcs` and Test Lab `applicationId = ru.dronegcs.testlab`; Kotlin namespaces remain unchanged.
+- Both APKs now derive monotonically increasing CI version codes from GitHub Actions run number and attempt, so later builds can be installed as updates rather than being rejected as older versions.
+- Added a dedicated `stableRelease` signing configuration in both application modules, sourced only from the Android keystore path/password/alias environment variables. Local builds without these values retain the existing debug-signing behavior.
+- Android CI now requires the repository Actions secrets `ANDROID_KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD`; it decodes the single persistent keystore into the runner temp directory and signs both Release APKs with it. CI fails before Release assembly if any secret is missing; it no longer silently emits a CI Release APK under an ephemeral runner debug certificate.
+
+### Verification and remaining signing prerequisite
+- Implemented: Production ID/version/signing commits `7e262d2`, `ed6a440`; Test Lab ID/version/signing commits `cfc2fac`, `552665a`; workflow commits `0296d50`, `9a9f932`.
+- CI-passed: pending. No new build was started for this change.
+- Physical-device-verified: pending.
+- The persistent keystore has **not** been provisioned and the four GitHub Actions secrets have **not** been configured in this session. Release CI is intentionally blocked until the same long-lived keystore is supplied.
+- Before claiming seamless update compatibility with an already-installed APK, compare its signing-certificate SHA-256 fingerprint with the persistent keystore certificate. If the currently installed build was signed by a disposable GitHub runner debug key and that private key is unavailable, Android requires a one-time uninstall/reinstall to move to the new stable certificate; subsequent updates will work in place.
+- `main` untouched; no PR or merge created.
