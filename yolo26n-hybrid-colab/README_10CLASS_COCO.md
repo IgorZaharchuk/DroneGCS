@@ -45,9 +45,14 @@ IDs 0–4, and COCO validation covers all ten classes.
 
 ## Safe sequence
 
-Activate the existing environment:
+The local worktree currently contains unrelated staged/unstaged changes.
+Fetch this branch without checking it out, and place the launcher outside the
+repository so no local tracked or staged files are changed:
 
 ```bash
+cd /home/ubuntu/DroneGCS
+git fetch origin refs/heads/feature/yolo26n-10class-coco-training:refs/remotes/origin/feature/yolo26n-10class-coco-training
+git show origin/feature/yolo26n-10class-coco-training:yolo26n-hybrid-colab/prepare_train_yolo26n_hybrid_10class_coco.py > /home/ubuntu/dronegcs-work/prepare_train_yolo26n_hybrid_10class_coco.py
 source /home/ubuntu/dronegcs-work/activate.sh
 ```
 
@@ -55,28 +60,28 @@ While the old 5-class process is still running, only build/validate the new
 manifests. This does not read or modify its checkpoint:
 
 ```bash
-python /home/ubuntu/DroneGCS/yolo26n-hybrid-colab/prepare_train_yolo26n_hybrid_10class_coco.py --data-only
+python /home/ubuntu/dronegcs-work/prepare_train_yolo26n_hybrid_10class_coco.py --data-only
 ```
 
 After the 5-class training process has exited and its `last.pt` is final,
 build the isolated 10-class initialization checkpoint (no training starts):
 
 ```bash
-python /home/ubuntu/DroneGCS/yolo26n-hybrid-colab/prepare_train_yolo26n_hybrid_10class_coco.py
+python /home/ubuntu/dronegcs-work/prepare_train_yolo26n_hybrid_10class_coco.py
 ```
 
 Review `/home/ubuntu/dronegcs-work/yolo26n_hybrid_10class_coco/prepared/dataset_10class_report.json`
 and the expanded checkpoint under `checkpoints/`. Then start the new A10 run:
 
 ```bash
-python /home/ubuntu/DroneGCS/yolo26n-hybrid-colab/prepare_train_yolo26n_hybrid_10class_coco.py --train
+python /home/ubuntu/dronegcs-work/prepare_train_yolo26n_hybrid_10class_coco.py --train
 ```
 
 If the new 10-class run is interrupted, resume that run (not the old 5-class
 checkpoint) with:
 
 ```bash
-python /home/ubuntu/DroneGCS/yolo26n-hybrid-colab/prepare_train_yolo26n_hybrid_10class_coco.py --resume
+python /home/ubuntu/dronegcs-work/prepare_train_yolo26n_hybrid_10class_coco.py --resume
 ```
 
 ## Checkpoint transition
