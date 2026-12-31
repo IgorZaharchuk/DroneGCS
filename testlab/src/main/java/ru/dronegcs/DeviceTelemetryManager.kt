@@ -220,17 +220,25 @@ object DeviceTelemetryManager {
                     (entry.key.startsWith("devfreq_") &&
                         (entry.key.contains("gpu") || entry.key.contains("kgsl") || entry.key.contains("adreno"))))
         }
-        val gpuDevfreq = gpuDevfreqEntry?.let { entry ->
-            val device = entry.key.removeSuffix("_busy_time")
-            val busy = entry.value.toLongOrNull()
-            val total = data["${device}_total_time"]?.toLongOrNull()
-            if (busy != null && total != null) counterUtil(device, busy to total) else null
-        }
+        val gpuDevfreqDevice = gpuDevfreqEntry?.key?.removeSuffix("_busy_time")
+        val gpuDevfreqBusy = gpuDevfreqEntry?.value?.toLongOrNull()
+        val gpuDevfreqTotal = gpuDevfreqDevice?.let { data["${it}_total_time"]?.toLongOrNull() }
+        val gpuDevfreqPair = if (gpuDevfreqBusy != null && gpuDevfreqTotal != null)
+            gpuDevfreqBusy to gpuDevfreqTotal else null
+        val previousGpuDevfreqPair = gpuDevfreqDevice?.let { previousDevfreqCounters[it] }
+        val gpuDevfreqDelta = if (gpuDevfreqPair != null && previousGpuDevfreqPair != null) {
+            "${(gpuDevfreqPair.first - previousGpuDevfreqPair.first).coerceAtLeast(0L)},${(gpuDevfreqPair.second - previousGpuDevfreqPair.second).coerceAtLeast(0L)}"
+        } else if (gpuDevfreqPair == null) "UNAVAILABLE" else "WARMING_UP"
+        val gpuDevfreq = if (gpuDevfreqDevice != null && gpuDevfreqPair != null)
+            counterUtil(gpuDevfreqDevice, gpuDevfreqPair) else null
         val gpuUtil = gpuDirect?.let(::fmt) ?: gpuBusy ?: gpuDevfreq ?: "UNAVAILABLE"
         result += "gpu_util_pct=$gpuUtil"
         result += "gpu_busy_raw=${data["kgsl_gpubusy"]?.let(::clean) ?: "UNAVAILABLE"}"
         result += "gpu_busy_delta=$gpuBusyDelta"
         result += "gpu_busy_percentage_raw=${gpuDirectRaw?.let(::clean) ?: "UNAVAILABLE"}"
+        result += "gpu_devfreq_busy_raw=${gpuDevfreqBusy?.toString() ?: "UNAVAILABLE"}"
+        result += "gpu_devfreq_total_raw=${gpuDevfreqTotal?.toString() ?: "UNAVAILABLE"}"
+        result += "gpu_devfreq_delta=$gpuDevfreqDelta"
         result += "gpu_util_source=${when {
             gpuDirect != null -> "kgsl_gpu_busy_percentage"
             gpuBusy != null -> "kgsl_gpubusy_delta"
