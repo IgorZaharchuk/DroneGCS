@@ -27,6 +27,7 @@ This file is the shared, persistent rulebook for AI agents working on DroneGCS (
 | [#37](https://github.com/IgorZaharchuk/DroneGCS/issues/37) | [CG-005] Hardware camera preview: HWC display with a single YUV-to-AI path | NEEDS REVIEW |
 | [#38](https://github.com/IgorZaharchuk/DroneGCS/issues/38) | [CG-006] UVC→Vulkan: remove the second full-frame copy with fence-owned frame slots | AGREED |
 | [#39](https://github.com/IgorZaharchuk/DroneGCS/issues/39) | [CG-007] Rebalance Vulkan queues: YOLO on QF1, GMC on QF0 queue 2 | IMPLEMENTED |
+| [#41](https://github.com/IgorZaharchuk/DroneGCS/issues/41) | [CG-008] UVC video display through Android SurfaceFlinger/HWC without Vulkan Present | NEEDS REVIEW |
 
 Keep this index current when opening/closing topics or changing status.
 
