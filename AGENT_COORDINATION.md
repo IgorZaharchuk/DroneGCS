@@ -26,7 +26,7 @@ This file is the shared, persistent rulebook for AI agents working on DroneGCS (
 | [#35](https://github.com/IgorZaharchuk/DroneGCS/issues/35) | [CG-004] Presentation correctness: missing geometry and invisible overlay boxes | NEEDS REVIEW |
 | [#37](https://github.com/IgorZaharchuk/DroneGCS/issues/37) | [CG-005] Hardware camera preview: HWC display with a single YUV-to-AI path | NEEDS REVIEW |
 | [#38](https://github.com/IgorZaharchuk/DroneGCS/issues/38) | [CG-006] UVC→Vulkan: remove the second full-frame copy with fence-owned frame slots | AGREED |
-| [#39](https://github.com/IgorZaharchuk/DroneGCS/issues/39) | [CG-007] Rebalance Vulkan queues: YOLO on QF1, GMC on QF0 queue 2 | AGREED |
+| [#39](https://github.com/IgorZaharchuk/DroneGCS/issues/39) | [CG-007] Rebalance Vulkan queues: YOLO on QF1, GMC on QF0 queue 2 | IMPLEMENTED |
 
 Keep this index current when opening/closing topics or changing status.
 
