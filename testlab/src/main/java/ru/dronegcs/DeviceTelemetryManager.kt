@@ -284,6 +284,8 @@ object DeviceTelemetryManager {
         }?.value
         val gpuThrottle = data["kgsl_gpu_throttling"] ?: data["kgsl_throttling"]
         val gpuPowerLevel = data["kgsl_gpu_pwrlevel"] ?: data["kgsl_pwrlevel"]
+        val gpuThermalPowerLevel = data["kgsl_thermal_pwrlevel"]
+        val gpuNumPowerLevels = data["kgsl_num_pwrlevels"]
         val gpuThermalZones = data.keys.filter { it.startsWith("thermal_zone") && it.endsWith("_type") }
             .mapNotNull { typeKey ->
                 val type = data[typeKey].orEmpty()
@@ -301,6 +303,8 @@ object DeviceTelemetryManager {
         result += "gpu_available_frequencies=${gpuAvailableFreq?.let(::clean) ?: "UNAVAILABLE"}"
         result += "gpu_throttling=${gpuThrottle?.let(::clean) ?: "UNAVAILABLE"}"
         result += "gpu_power_level=${gpuPowerLevel?.let(::clean) ?: "UNAVAILABLE"}"
+        result += "gpu_thermal_power_level=${gpuThermalPowerLevel?.let(::clean) ?: "UNAVAILABLE"}"
+        result += "gpu_num_power_levels=${gpuNumPowerLevels?.let(::clean) ?: "UNAVAILABLE"}"
         result += "gpu_thermal_zones=${gpuThermalZones.ifBlank { "UNAVAILABLE" }}"
         result += "gpu_clock_stats=${data["kgsl_gpu_clock_stats"]?.let(::clean) ?: "UNAVAILABLE"}"
         result += "gpu_freq_pct_of_max=${if (currentHz != null && maxHz != null) fmt(currentHz.toDouble() * 100.0 / maxHz) else "UNAVAILABLE"}"
