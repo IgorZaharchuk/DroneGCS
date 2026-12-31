@@ -148,6 +148,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         Thread(runnable, "surfaceflinger-diagnostics").apply { isDaemon = true }
     }
     private val surfaceFlingerCaptureStarted = AtomicBoolean(false)
+    @Volatile private var surfaceFlingerTask: java.util.concurrent.ScheduledFuture<*>? = null
     private lateinit var surfaceFlingerRoot: RootCoreTelemetry
     private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var frameProcessor: SharedAiPipeline? = null
@@ -220,7 +221,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     "; captured_frames=" + captureFrameCount.get() +
                     "; display_presented=" + displayPresentedFrames.get() +
                     "; display_dropped=" + displayDroppedFrames.get())
-            surfaceFlingerExecutor.shutdownNow()
+            stopSurfaceFlingerDiagnostics()
             activePresentationSurface = null
             activePresentationWidth = 0
             activePresentationHeight = 0
@@ -232,7 +233,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     }
     private fun startSurfaceFlingerDiagnostics() {
         if (!surfaceFlingerCaptureStarted.compareAndSet(false, true)) return
-        surfaceFlingerExecutor.scheduleWithFixedDelay({
+        surfaceFlingerTask = surfaceFlingerExecutor.scheduleWithFixedDelay({
             if (isFinishing || isDestroyed || activePresentationSurface?.isValid != true) return@scheduleWithFixedDelay
             if (!AppFileLogger.isEnabled(this)) return@scheduleWithFixedDelay
             val source = activeSourceId()
@@ -247,8 +248,9 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     }
 
     private fun stopSurfaceFlingerDiagnostics() {
+        surfaceFlingerTask?.cancel(false)
+        surfaceFlingerTask = null
         surfaceFlingerCaptureStarted.set(false)
-        surfaceFlingerExecutor.shutdownNow()
     }
 
     private fun startPendingCaptureSource() {
