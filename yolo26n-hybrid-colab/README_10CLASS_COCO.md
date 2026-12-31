@@ -33,11 +33,15 @@ sources are deterministically repeated to match the largest source. All
 available validation images are retained, and final validation is reported
 separately for BDD, VisDrone, and COCO.
 
-**Annotation caveat:** the existing BDD/VisDrone prepared labels contain only
-the original five classes. COCO supplies all ten classes. Consequently, classes
-5–9 are supervised only by COCO, and BDD/VisDrone images may contain instances
-of those new classes without labels. The generated dataset report makes this
-limitation explicit; this pipeline does not pretend those labels exist.
+**Partial-label handling:** the existing BDD/VisDrone prepared labels contain
+only the original five classes. COCO supplies all ten classes. The custom
+YOLO26 end-to-end loss applies a per-image class mask: for BDD/VisDrone it
+suppresses classification loss for IDs 5–9, while retaining box and
+classification losses for IDs 0–4. COCO contributes all ten classes with the
+normal loss. This prevents unlabelled new classes in legacy-source images from
+being treated as negative examples. Epoch-by-epoch validation uses the fully
+annotated COCO validation set; final BDD/VisDrone validation is restricted to
+IDs 0–4, and COCO validation covers all ten classes.
 
 ## Safe sequence
 
@@ -102,7 +106,8 @@ launcher process is still alive. It never stops that process.
   source-balanced sampling, 5-to-10-class EMA transfer, fresh-optimizer training,
   separate-source final validation, and 10-class resume mode.
 - Static review performed: classifier state-dict key matching checked against the
-  observed YOLO26 names (`cv3.0.2.weight`, `one2one_cv3.0.2.weight`, etc.).
+  observed YOLO26 names (`cv3.0.2.weight`, `one2one_cv3.0.2.weight`, etc.); the
+  partial-label mask follows the Ultralytics 8.4.90 E2E loss entry points.
 - Not yet run on the A10: Python compile, data-only preflight, actual checkpoint
   expansion/reload, training smoke test, CI, or full training.
 - No training was started and no existing checkpoint was changed by this branch.
