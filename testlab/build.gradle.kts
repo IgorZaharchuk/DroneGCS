@@ -28,6 +28,7 @@ androidExtension.apply {
     namespace = "ru.dronegcs.testlab"
     compileSdk = 37
     compileSdkMinor = 2
+    ndkVersion = "28.1.13356709"
 
     buildFeatures {
         buildConfig = true
@@ -39,6 +40,11 @@ androidExtension.apply {
         buildConfigField("String", "GIT_SHA", "\"$droneGcsGitSha\"")
         minSdk = 29
         targetSdk = 35
+        externalNativeBuild {
+            cmake {
+                cppFlags += listOf("-std=c++20")
+            }
+        }
         versionCode = (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()?.let { it * 100 + (System.getenv("GITHUB_RUN_ATTEMPT")?.toIntOrNull() ?: 1) } ?: 1)
         versionName = "0.1.${System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1}"
     }
@@ -61,6 +67,13 @@ androidExtension.apply {
             }
             isMinifyEnabled = false
             isShrinkResources = false
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.31.6"
         }
     }
 

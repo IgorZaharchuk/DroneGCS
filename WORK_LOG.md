@@ -5592,3 +5592,150 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - CI-passed: not yet run.
 - Physical-device-verified: not yet verified on Galaxy Z Fold 7. Must confirm runtime reports YOLO QF1/queue0, Present QF0/queue1, GMC QF0/queue2, and actual `gmc_global_priority` result. Compare same-workload GMC/YOLO/present latency and frame age; no performance gain is claimed.
 - `main` untouched; focused PR only.
+
+
+## 2026-12-31 — Test Lab HWC output diagnostics (CG-008)
+
+### Implemented
+- Added a Test Lab entry point for public AHardwareBuffer format/usage qualification at 1920×1080 and 1280×720, covering RGBA/RGBX, YUV420, P010 and P210 where the Android API level exposes them.
+- Probe checks both `HardwareBuffer.isSupported` and an actual allocation/release attempt for GPU-sampled + composer-overlay usage, with and without CPU_WRITE_OFTEN.
+- Added SurfaceFlinger layer-inventory and Perfetto capture instructions to the Test Lab copy/report flow.
+- Corrected the Test Lab GPU queue trace labels and expected routing to GMC QF0/queue2, YOLO QF1/queue0, Present QF0/queue1, with QF0 family priority scope.
+- Diagnostics explicitly state that allocation support is not proof of HWC DEVICE composition; Java probe does not expose vendor stride and does not submit a SurfaceControl buffer.
+
+### Verification
+- Implemented: source changes committed on `feature/testlab-hwc-output-diagnostics`.
+- CI-passed: not run.
+- Physical-device-verified: not run.
+- Remaining CG-008 work: run the SurfaceControl child-layer buffer submission probe on Fold 7 and capture actual DEVICE/CLIENT composition on inner and cover displays. No production renderer or UVC/AI frame path changed.
+- Queue-role implementation remains in draft PR #40; this branch is stacked on that queue branch.
+
+
+## 2026-12-31 — CG-008: SurfaceControl test-layer submission
+
+### Implemented
+- Added a Test Lab-only button that creates a uniquely named child SurfaceControl layer under the activity root layer.
+- Produces a visible RGBA test pattern through an ImageReader CPU-writable Surface, then submits its AHardwareBuffer using the public API 33 SurfaceControl.Transaction.setBuffer overload with a release callback.
+- Clears the submitted buffer in a subsequent transaction and waits for the release callback. The callback waits for the supplied SyncFence before closing the Image and ImageReader. If the callback is delayed, the callback retains the resources instead of recycling/freeing the buffer early.
+- Reports the exact SurfaceFlinger layer name, API level, buffer format/size/usage, submission result, release-callback state, and explicitly marks composition type as requiring SurfaceFlinger/Perfetto inspection.
+- Added the SurfaceControl probe result to the Test Lab report archive. Updated capture instructions to find the exact diagnostic layer and inspect DEVICE vs CLIENT/MIXED.
+- Fixed malformed Kotlin source in the first HWC probe slice: literal escaped newline fragments in the API-gated format block and output separator were replaced with valid Kotlin newlines.
+- Uses public Android framework APIs only; no private VNDK or Production/UVC renderer changes.
+
+### Verification
+- Implemented: source committed on `feature/testlab-hwc-output-diagnostics`; commits include `1ed65c7`, `76d1539`, and `533564d`.
+- Source inspection: UI button/report wiring and resource-lifetime path checked against Android API documentation. The probe is gated to API 33+ because the Java SurfaceControl setBuffer release-callback overload and SyncFence are API 33.
+- CI-passed: not run; no Android compile/build was triggered.
+- Physical-device-verified: not run. Must execute on Galaxy Z Fold 7 separately on cover and inner displays, then inspect the reported layer in SurfaceFlinger and Perfetto. No HWC DEVICE result or performance gain is claimed.
+- Production renderer, UVC frame path, and AI/GMC queue routing were not changed in this stage. PR #42 remains draft and PR #40 remains unmerged.
+
+
+### CG-008 implementation correction — direct HardwareBuffer producer
+- **Correction:** the initial Java ImageReader-based producer sketch was not retained. Android's ImageReader documentation limits non-PRIVATE image formats to CPU_READ usage combinations and warns that CPU_WRITE usage can violate producer assumptions; therefore it is not a valid general producer for the requested CPU_WRITE + GPU_SAMPLED_IMAGE + COMPOSER_OVERLAY allocation.
+- Replaced it with a Test Lab-only NDK helper: allocate the exact public RGBA HardwareBuffer usage combination in Java, fill the buffer with `AHardwareBuffer_lock/unlock`, and wait for the CPU unlock fence before SurfaceControl submission.
+- The Test Lab module now builds a separate `libdronegcs_testlab_hwc.so`; this native helper is not added to the Production module. The SurfaceControl release callback waits for the compositor release SyncFence before closing the Java HardwareBuffer.
+- Implemented source files: `testlab/src/main/cpp/CMakeLists.txt`, `testlab/src/main/cpp/HwcBufferWriter.cpp`, updated `testlab/build.gradle.kts` and `HwcOutputDiagnostics.kt`.
+- **Verification:** source-only. No Android/NDK build, CI run, or Fold 7 test has been performed. The exact usage combination may be unsupported by the device; in that case the probe reports the capability/allocation failure without falling back to an incompatible buffer.
+
+
+### CG-008 release-error safety addendum
+- If the SurfaceControl release callback's SyncFence wait returns false or throws, the probe now retains the HardwareBuffer in a process-lifetime guarded collection instead of closing/recycling it without proof of safe release.
+- Normal release closes the buffer only after the release fence signals (or is invalid, which Android treats as already signaled).
+- This is intentionally a bounded one-buffer diagnostic leak only on a fence-error path; it favors memory safety over reclaiming a buffer whose compositor ownership is uncertain.
+
+## 2026-12-31 — Repair stale Vulkan queue-contract CI gate after run #1806
+
+### Finding
+- Android CI run #1806 (53026095345) failed in step Enforce mandatory Vulkan compute queue separation, before Gradle/Android compilation. The step reported seven missing invariants.
+- The checker still encoded the previous topology (GMC on a dedicated compute-only family and YOLO on QF0/queue0), while the source and Test Lab trace had already been updated to the approved topology: GMC QF0/queue2, YOLO QF1/queue0, Present QF0/queue1.
+- The failed run therefore exposed a stale CI contract, not a compiler error. All later build/test/artifact steps were skipped; no APKs were produced by run #1806.
+
+### Implemented
+- Updated scripts/check_vulkan_queue_contract.py to assert the current queue roles, queue indices, QF0 three-queue/QF1 one-queue request, QF1 compute-only capability, and QF0 family-scoped priority request.
+- Updated Test Lab trace assertions to require GMC QF0/queue2, YOLO QF1/queue0, Present QF0/queue1 and the QF0 family priority scope.
+- Preserved fail-closed queue selection and all existing queue ownership, mutex, buffer-sharing, timestamp, and presentation checks. No runtime queue assignment or priority behavior was changed by this CI repair.
+
+### Verification
+- Implemented: checker updates committed as 5deca19 and 23c64be on feature/testlab-hwc-output-diagnostics.
+- CI-passed: pending rerun; the revised checker has not yet been executed by CI.
+- Physical-device-verified: not verified. Queue routing and actual QF0 HIGH application still require Fold 7 runtime evidence.
+- Run #1806: failed at the stale static contract check; Android compilation and APK packaging did not run.
+- main untouched; PR #42 remains draft and PR #40 remains unmerged.
+
+## 2026-12-31 — Android CI #1807: SurfaceControl Kotlin compile failure
+
+### Finding
+- Android CI run #1807 (`53027001222`) passed the revised Vulkan queue-contract gate and all preceding static/source checks.
+- It failed in `:testlab:compileDebugKotlin` in `HwcOutputDiagnostics.kt`: `decor.rootSurfaceControl` is an `AttachedSurfaceControl`, not a `SurfaceControl`; `Transaction.show()` and `Transaction.remove()` are not available in the compile SDK public API. The associated type-inference errors were cascades from those unresolved calls.
+- Unit-test and APK/signing/package steps after Test Lab compilation were skipped; no APK artifacts were produced.
+
+### Implemented
+- Updated the Test Lab probe to create the child `SurfaceControl` without an invalid parent argument and attach it through `AttachedSurfaceControl.buildReparentTransaction(child)`.
+- Replaced `Transaction.show()` with public `setVisibility(child, true)`.
+- Replaced `Transaction.remove()` with `setVisibility(child, false)` followed by `reparent(child, null)` before releasing the layer.
+- The diagnostic remains Test Lab-only; no Production renderer, AI input path, or runtime Vulkan queue assignment was changed.
+
+### Verification
+- Implemented: Kotlin source fix committed as `0f48d5d` on `feature/testlab-hwc-output-diagnostics`.
+- CI-passed: pending a fresh Actions run; the fix has not yet been compiled by CI.
+- Physical-device-verified: not verified. HWC composition and release-fence behavior still require Fold 7 testing.
+- Run #1807: failed at Test Lab Kotlin compilation; no APKs produced.
+- `main` untouched; PR #42 remains draft.
+
+
+## 2026-12-31 — Android CI #1808: nullable SurfaceControl transaction
+
+### Finding
+- Android CI run #1808 (`53033510333`) passed all static/source gates, Rust tracker tests (28 passed, 5 ignored), and reached `:testlab:compileDebugKotlin`.
+- Kotlin compilation failed at `HwcOutputDiagnostics.kt:138`: `AttachedSurfaceControl.buildReparentTransaction(child)` returns a nullable `SurfaceControl.Transaction?`; the code invoked `.apply()` without handling null.
+- The Android unit-test task and all APK/signing/artifact steps were skipped. No APKs were produced.
+
+### Implemented
+- Changed the probe to require a non-null reparent transaction with `checkNotNull(...)` and a diagnostic error message before applying it.
+- This is fail-closed: if Android cannot create the transaction, the probe reports failure instead of continuing with an unattached diagnostic layer.
+- No Production renderer, UVC/AI frame path, or Vulkan queue routing changed.
+
+### Verification
+- Implemented: source fix committed as `4797043` on `feature/testlab-hwc-output-diagnostics`.
+- CI-passed: pending a new Android CI run.
+- Physical-device-verified: not verified; HWC composition and release-fence behavior still require Fold 7 testing.
+- Run #1808: failed at Test Lab Kotlin compilation; no APKs produced.
+- `main` untouched; PR #42 remains draft.
+
+
+## 2027-01-01 — CG-008: CI and first Fold 7 HWC buffer submission evidence
+
+### CI-passed
+- Android CI run #1809 (`53034432490`) completed with conclusion `success` on trigger commit `61eec0af64f45d6a5af070eb94410fa6dc04d95c`.
+- The single Android job, “Build Production and Test Lab release APKs”, concluded success.
+- Both release artifacts were produced: `DroneGCS-LiteRT-QNN-release` and `DroneGCS-Test-Lab-release`. Native compile-commands artifact was also produced.
+- The workflow trigger was restored to `workflow_dispatch` in commit `6082bc2`; current feature branch head is `6082bc2da09011d9072da55f5334253d9841ec7d`.
+- This establishes CI/build success for the tested source snapshot. It does not establish HWC DEVICE composition.
+
+### Physical-device-verified
+- Inspected user-provided Test Lab archive `DroneGCS-TestLab-20261231-235527.zip`.
+- Report identifies app version `0.1.1809`, build type `release`, trigger commit `61eec0af64f45d6a5af070eb94410fa6dc04d95c`, device `samsung SM-F966B`, Android 17 / API 37.
+- Public HardwareBuffer support checks and actual allocations succeeded for RGBA_8888, RGBX_8888, YCBCR_420_888 and YCBCR_P010 at 1920×1080 and 1280×720, for the reported GPU-sampled + composer-overlay usage combinations, including the CPU-write variant. YCBCR_P210 was reported unsupported.
+- SurfaceControl probe submitted a 640×360 RGBA_8888 buffer with CPU_WRITE_OFTEN + GPU_SAMPLED_IMAGE + COMPOSER_OVERLAY. CPU unlock fence signaled; submission succeeded; release callback arrived; release fence signaled before the buffer was released. The report and live log each contain two successful submissions.
+- Exact reported layer for the later submission: `DroneGCS-HWC-Probe-895721416`.
+
+### Still unverified / next gate
+- HWC composition type for the probe layer is not readable through the app API. DEVICE vs CLIENT/MIXED remains unverified; allocation and successful submission are not proof of hardware overlay composition.
+- Capture `dumpsys SurfaceFlinger` and Perfetto while the probe layer is visible, and inspect this exact layer. Repeat separately on cover and inner displays.
+- UVC source-to-HWC buffer production, sustained video cadence, coexistence with UI overlays, and any GPU/AI/GMC performance gain remain unverified.
+- No Production renderer migration or UVC/AI frame-path change is included. PR #42 remains draft; `main` untouched.
+
+
+## 2027-01-01 — CG-008: extend HWC composition capture window
+
+### Implemented
+- Extended the Test Lab SurfaceControl probe's visible-buffer window from 1.5 s to 10 s so an external adb/Perfetto capture can inspect the named layer while it is actually present.
+- Updated the in-app capture instructions to start capture immediately before tapping the submission test and inspect the exact layer name reported by the probe.
+- The buffer is still cleared only after the capture window, and its lifetime remains gated by the compositor release callback/fence. This changes only the Test Lab diagnostic probe; no Production renderer or UVC/AI frame path is modified.
+
+### Verification
+- Implemented: commit `a35e35b` on `feature/testlab-hwc-output-diagnostics`.
+- CI-passed: pending a fresh Android CI run for this change.
+- Physical-device-verified: the earlier 1.5 s probe's buffer submission/release path was verified on SM-F966B / Android 17 API 37. The new 10 s capture window has not yet been device-tested.
+- Acceptance still requires SurfaceFlinger/Perfetto proof of DEVICE vs CLIENT/MIXED composition for the exact probe layer, separately on cover and inner displays.
+- `main` untouched; PR #42 remains draft.

@@ -123,10 +123,27 @@ class TestLabActivity : Activity() {
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ))
 
-        gpuQueueIsolationButton = button("GPU queue topology · qf1 GMC / qf0 YOLO") {
+        gpuQueueIsolationButton = button("GPU queue topology · GMC QF0 / YOLO QF1") {
             runGpuQueueIsolationTrace()
         }
         content.addView(gpuQueueIsolationButton, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+
+        content.addView(button("HWC / SurfaceFlinger · проверить HardwareBuffer") {
+            runHwcBufferCapabilityProbe()
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+        content.addView(button("Скопировать команды SurfaceFlinger / Perfetto") {
+            copyToClipboard("HWC capture commands", HwcOutputDiagnostics.captureInstructions())
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+
+        content.addView(button("HWC / SurfaceControl · отправить тестовый буфер") {
+            runHwcSurfaceControlProbe()
+        }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ))
 
@@ -185,10 +202,10 @@ class TestLabActivity : Activity() {
     private fun runGpuQueueIsolationTrace() {
         if (!gpuQueueIsolationButton.isEnabled) return
         gpuQueueIsolationButton.isEnabled = false
-        statusView.text = "Снимаю GMC/qf1 и YOLO/qf0 execution trace…"
+        statusView.text = "Снимаю GMC/QF0 и YOLO/QF1 execution trace…"
         gpuProbeExecutor.execute {
             val report = runCatching {
-                "GPU_QUEUE_ISOLATION_TRACE | requiresLiveCvHtp=true;gmcRoute=qf1/queue0;yoloRoute=qf0/queue0;presentRoute=qf0/queue1\n" +
+                "GPU_QUEUE_ISOLATION_TRACE | requiresLiveCvHtp=true;gmcRoute=qf0/queue2;yoloRoute=qf1/queue0;presentRoute=qf0/queue1;gmcPriorityScope=qf0-family\n" +
                     "GMC_STATUS | " + VulkanYuvPreprocessor.gmcStatus() + "\n" +
                     "GPU_TIMING | " + VulkanYuvPreprocessor.gmcTimingInfo()
             }.getOrElse { "GPU_QUEUE_ISOLATION_TRACE_ERROR | ${it.javaClass.simpleName}: ${it.message}" }
@@ -201,6 +218,53 @@ class TestLabActivity : Activity() {
                 statusView.text = if (report.startsWith("GPU_QUEUE_ISOLATION_TRACE |"))
                     "Queue topology trace сохранён; проверьте gmcQueueFamily, lastYoloQueueFamily и overlap"
                 else "Queue isolation trace failed; см. журнал"
+            }
+        }
+    }
+
+
+    private fun runHwcBufferCapabilityProbe() {
+        statusView.text = "Проверяю публичные AHardwareBuffer форматы и usage…"
+        gpuProbeExecutor.execute {
+            val report = runCatching { HwcOutputDiagnostics.run(this) }
+                .getOrElse { "HWC_BUFFER_PROBE_ERROR | ${it.javaClass.simpleName}: ${it.message}" }
+            prefs.edit().putString("last_hwc_buffer_probe", report).apply()
+            appendLog(if (report.startsWith("HWC_BUFFER_PROBE |")) "INFO" else "WARN", report)
+            AppFileLogger.log(this, "hwc_buffer_capability_probe", report.take(4000),
+                if (report.startsWith("HWC_BUFFER_PROBE |")) "INFO" else "WARN")
+            runOnUiThread {
+                statusView.text = if (report.startsWith("HWC_BUFFER_PROBE |"))
+                    "HardwareBuffer capability matrix сохранена; allocation ≠ HWC DEVICE"
+                else "HWC buffer probe failed; см. журнал"
+            }
+        }
+    }
+
+    private fun runHwcSurfaceControlProbe() {
+        if (Build.VERSION.SDK_INT < 33) {
+            val report = "HWC_SURFACECONTROL_PROBE | unsupported;requiresApi=33;api=${Build.VERSION.SDK_INT}"
+            prefs.edit().putString("last_hwc_surfacecontrol_probe", report).apply()
+            appendLog("WARN", report)
+            statusView.text = "SurfaceControl setBuffer с release callback требует Android 13+"
+            return
+        }
+        statusView.text = "Создаю отдельный HWC diagnostic layer и ожидаю release fence…"
+        gpuProbeExecutor.execute {
+            val report = runCatching { HwcOutputDiagnostics.runSurfaceControlSubmission(this) }
+                .getOrElse { "HWC_SURFACECONTROL_PROBE_ERROR | ${it.javaClass.simpleName}:${it.message}" }
+            prefs.edit().putString("last_hwc_surfacecontrol_probe", report).apply()
+            val successful = report.startsWith("HWC_SURFACECONTROL_PROBE |") &&
+                report.contains("submitted=yes")
+            appendLog(if (successful) "INFO" else "WARN", report)
+            AppFileLogger.log(this, "hwc_surfacecontrol_probe", report.take(4000),
+                if (successful) "INFO" else "WARN")
+            runOnUiThread {
+                statusView.text = when {
+                    report.contains("releaseCallback=received") ->
+                        "Тестовый слой отправлен и безопасно освобождён; проверь DEVICE/CLIENT в SurfaceFlinger"
+                    successful -> "Буфер отправлен, но release callback задержан; см. журнал"
+                    else -> "SurfaceControl probe не выполнен; см. журнал"
+                }
             }
         }
     }
@@ -349,6 +413,12 @@ class TestLabActivity : Activity() {
             appendLine(prefs.getString("last_gpu_scheduling_probe", "not-run").orEmpty())
             appendLine("gpuQueueIsolationTrace:")
             appendLine(prefs.getString("last_gpu_queue_isolation_trace", "not-run").orEmpty())
+            appendLine("hwcBufferCapabilityProbe:")
+            appendLine(prefs.getString("last_hwc_buffer_probe", "not-run").orEmpty())
+            appendLine("hwcSurfaceControlSubmissionProbe:")
+            appendLine(prefs.getString("last_hwc_surfacecontrol_probe", "not-run").orEmpty())
+            appendLine("hwcCaptureInstructions:")
+            appendLine(HwcOutputDiagnostics.captureInstructions())
             appendLine("deviceTelemetry:")
             appendLine(deviceTelemetry.render(rootTelemetrySnapshot))
             appendLine("timestamp=${Date()}")
