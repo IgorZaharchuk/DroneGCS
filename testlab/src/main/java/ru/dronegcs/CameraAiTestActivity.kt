@@ -2051,7 +2051,7 @@ private class DetectionOverlayView(context: Context) : View(context) {
                     if (detection == null) {
                         "event=${if (previous == null) "tap_empty" else "selection_cleared"};previous_track_id=${previous ?: "none"};tap=${event.x},${event.y};view=${width}x${height}"
                     } else {
-                        "event=selected;previous_track_id=${previous ?: "none"};track_id=${detection.trackId};class_id=${detection.classId};label=${detection.label};confidence=${detection.confidence};box=${detection.box.left},${detection.box.top},${detection.box.right},${detection.box.bottom};tap=${event.x},${event.y};view=${width}x${height}"
+                        "event=selected;previous_track_id=${previous ?: "none"};track_id=${detection.trackId};class_id=${detection.classId};label=${detection.label};confidence=${detection.confidence};box=${detection.box.left},${detection.box.top},${detection.box.right},${detection.box.bottom};mapped_box=${hit?.second?.let { "${it.left},${it.top},${it.right},${it.bottom}" } ?: "UNAVAILABLE"};tap=${event.x},${event.y};view=${width}x${height}"
                     },
                 )
                 invalidate()
