@@ -1073,8 +1073,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         phase: String = "single_test",
     ) {
         videoViewingTimeout?.let(videoViewingHandler::removeCallbacks)
-        surfaceFlingerExecutor.shutdownNow()
-        surfaceFlingerRoot.close()
         videoViewingTimeout = null
         videoViewingPhase = phase
         val now = SystemClock.elapsedRealtime()
@@ -1847,6 +1845,9 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
 
     override fun onDestroy() {
         videoViewingTimeout?.let(videoViewingHandler::removeCallbacks)
+        surfaceFlingerTask?.cancel(false)
+        surfaceFlingerExecutor.shutdownNow()
+        surfaceFlingerRoot.close()
         videoViewingTimeout = null
         AppFileLogger.log(this, "video_file_lifecycle",
             "state=onDestroy; source=" + activeSourceId() +
