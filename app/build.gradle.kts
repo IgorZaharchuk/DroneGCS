@@ -22,10 +22,10 @@ androidExtension.apply {
     compileSdkMinor = 2
 
     defaultConfig {
-        applicationId = "com.dronegcs"
+        applicationId = "ru.dronegcs"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
+        versionCode = (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()?.let { it * 100 + (System.getenv("GITHUB_RUN_ATTEMPT")?.toIntOrNull() ?: 1) } ?: 1)
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
