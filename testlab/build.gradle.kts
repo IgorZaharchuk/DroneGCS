@@ -26,11 +26,11 @@ androidExtension.apply {
     }
 
     defaultConfig {
-        applicationId = "com.dronegcs.testlab"
+        applicationId = "ru.dronegcs.testlab"
         buildConfigField("String", "GIT_SHA", "\"$droneGcsGitSha\"")
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
+        versionCode = (System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()?.let { it * 100 + (System.getenv("GITHUB_RUN_ATTEMPT")?.toIntOrNull() ?: 1) } ?: 1)
         versionName = "0.1.0-testlab"
     }
 
