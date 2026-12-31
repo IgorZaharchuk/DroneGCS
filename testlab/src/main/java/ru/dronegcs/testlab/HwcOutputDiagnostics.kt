@@ -135,7 +135,9 @@ object HwcOutputDiagnostics {
             child = probeLayer
             // AttachedSurfaceControl is not itself a SurfaceControl parent.
             // Use its public reparent transaction to attach the new child layer.
-            parent.buildReparentTransaction(probeLayer).apply()
+            checkNotNull(parent.buildReparentTransaction(probeLayer)) {
+                "Unable to create SurfaceControl reparent transaction"
+            }.apply()
 
             val releaseCallback = Consumer<SyncFence> { fence ->
                 if (callbackStarted.compareAndSet(false, true)) {
