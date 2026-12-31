@@ -68,7 +68,7 @@ jobs:
       - name: Enforce adaptive high-resolution GMC analysis contract
         run: python scripts/check_gmc_large_frame_support.py
 
-      - name: Enforce viewport-adaptive CameraX YUV resolution
+      - name: Enforce bounded CameraX YUV analysis resolution
         run: python scripts/check_camerax_viewport_resolution.py
 
       - name: Test read-only segmentation dataset audit
