@@ -5482,3 +5482,18 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Implemented: 58f56a74e04f91b6c45adea9da44992affdf55bb.
 - CI-passed: pending; the earlier Android CI #1795 was queued before this follow-up commit and does not validate it.
 - Physical-device-verified: not yet verified.
+
+
+## 2026-12-31 — Declare DroneGCS as a game
+
+### Implemented
+- Added `android:appCategory="game"` to the Production app manifest and the Test Lab manifest so both installed variants declare the game category to Android.
+- Kept the change limited to manifest metadata. No root-dependent controls, KGSL sysfs writes, governor changes, or frequency locks were added.
+- GMC Global Priority on the dedicated qf1 remains part of the existing Vulkan queue-role implementation (see commits `c03abc2a408da7a9d2d70b32ba2366f4e3c61f89` and `c648c03341c4f332d86b24315d298e2482ece068`); this was not duplicated or changed in this manifest-only update.
+
+### Verification
+- Implemented: Production manifest commit `b2b45596768d2c67fbc2540dc81bcff474303e19`; Test Lab manifest commit `77228cdc1145f0591383774cc09d26c6e1ffaec6`.
+- CI-passed: not yet verified for these manifest changes.
+- Physical-device-verified: not yet verified. After installing the build, check whether Android/Game Booster recognizes the package as a game and whether the selected Game Booster performance profile changes GPU behavior under Present ON.
+- qf1 global-priority runtime result remains unverified on Galaxy Z Fold 7; verify the live `gmc_global_priority` diagnostic reports the actual applied priority (not merely requested) and compare GMC latency.
+- `main` untouched; no PR or merge created.
