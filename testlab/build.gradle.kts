@@ -43,12 +43,24 @@ androidExtension.apply {
         versionName = "0.1.0-testlab"
     }
 
+    if (hasReleaseSigning) {
+        signingConfigs.create("stableRelease") {
+            storeFile = file(releaseStorePath!!)
+            storePassword = releaseStorePassword
+            keyAlias = releaseKeyAlias
+            keyPassword = releaseKeyPassword
+        }
+    }
+
     buildTypes {
         getByName("release") {
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("stableRelease")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             isMinifyEnabled = false
             isShrinkResources = false
-            // Field-test signing only; replace with the production keystore for distribution.
-            signingConfig = signingConfigs.getByName("debug")
         }
     }
 
