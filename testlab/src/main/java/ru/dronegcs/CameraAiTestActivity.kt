@@ -63,6 +63,7 @@ import ru.dronegcs.ai.core.VideoFrame
 import ru.dronegcs.ai.core.VideoFrameRouter
 import ru.dronegcs.ai.core.VideoColorMetadata
 import ru.dronegcs.testlab.VirtualVideoSource
+import ru.dronegcs.testlab.SurfaceControlVideoOutput
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -159,6 +160,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private val unsupportedDisplayColorLogged = AtomicBoolean(false)
     private var aiFrameSubscription: AutoCloseable? = null
     private var videoSurfaceView: SurfaceView? = null
+    @Volatile private var bufferVideoOutput: SurfaceControlVideoOutput? = null
     @Volatile private var activePresentationSurface: Surface? = null
     @Volatile private var activePresentationWidth = 0
     @Volatile private var activePresentationHeight = 0
@@ -200,22 +202,19 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             AppFileLogger.log(this@CameraAiTestActivity, "vulkan_video_viewport",
                 "event=surface_changed; viewport=${width}x${height}; aspect=${"%.4f".format(Locale.US, width.toDouble() / height)}; " +
                     "configuration_orientation=${resources.configuration.orientation}; fit=CENTER_CROP")
-            if (!isPresentEnabledForCurrentPass()) {
-                AppFileLogger.log(this@CameraAiTestActivity, "vulkan_surface_attach",
-                    "SKIPPED | present_disabled_for_ab_test; ai_compute_remains_enabled", "INFO")
-                startPendingCaptureSource()
-            } else {
-                cameraExecutor.execute {
-                    val report = runCatching {
-                        VulkanYuvPreprocessor.attachPresentationSurface(surface, width, height)
-                    }.getOrElse { "FAIL | ${it.javaClass.simpleName}: ${it.message}" }
-                    AppFileLogger.log(this@CameraAiTestActivity, "vulkan_surface_attach", report,
-                        if (report.startsWith("SWAPCHAIN_READY")) "INFO" else "ERROR")
-                    // The native runtime must see the real Surface before any
-                    // source/AI call can lazily create a headless VkDevice.
-                    runOnUiThread { startPendingCaptureSource() }
-                }
-            }
+            val renderer = runCatching {
+                SurfaceControlVideoOutput(this@CameraAiTestActivity, videoSurfaceView
+                    ?: error("Video SurfaceView is unavailable"))
+            }.onFailure { error ->
+                AppFileLogger.log(this@CameraAiTestActivity, "buffer_surface_attach",
+                    "FAIL | ${error.javaClass.simpleName}:${error.message}", "ERROR")
+            }.getOrNull()
+            bufferVideoOutput?.close()
+            bufferVideoOutput = renderer
+            AppFileLogger.log(this@CameraAiTestActivity, "buffer_surface_attach",
+                if (renderer != null) "READY | backend=SurfaceControl;format=RGBA_8888;source=shared_video_router"
+                else "FAIL | renderer_unavailable;gpu_fallback=disabled", if (renderer != null) "INFO" else "ERROR")
+            startPendingCaptureSource()
         }
 
         override fun surfaceDestroyed(holder: SurfaceHolder) {
@@ -230,10 +229,9 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             activePresentationSurface = null
             activePresentationWidth = 0
             activePresentationHeight = 0
-            cameraExecutor.execute {
-                runCatching { VulkanYuvPreprocessor.detachPresentationSurface() }
-                AppFileLogger.log(this@CameraAiTestActivity, "vulkan_surface_detach", "surfaceDestroyed")
-            }
+            bufferVideoOutput?.close()
+            bufferVideoOutput = null
+            AppFileLogger.log(this@CameraAiTestActivity, "buffer_surface_detach", "surfaceDestroyed")
         }
     }
     private fun startPendingCaptureSource() {
@@ -593,28 +591,9 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                         "frame=${frame.width}x${frame.height}; metadata_source=${frame.colorMetadataSource}; " +
                                         "policy=BT709_for_HD_BT601_for_SD; ai_metadata_unchanged", "WARN")
                             }
-                            val report = when (frame.pixelFormat) {
-                                PixelFormat.YUV_420_888 -> if (planes.size == 3) {
-                                    val y = planes[0]
-                                    val u = planes[1]
-                                    val v = planes[2]
-                                    VulkanYuvPreprocessor.presentYuv420Frame(
-                                        y.buffer,y.buffer.position(),y.buffer.limit(),y.rowStride,y.pixelStride,
-                                        u.buffer,u.buffer.position(),u.buffer.limit(),u.rowStride,u.pixelStride,
-                                        v.buffer,v.buffer.position(),v.buffer.limit(),v.rowStride,v.pixelStride,
-                                        frame.width,frame.height,presentationRotation,
-                                        presentationColorStandard,frame.fullRange,
-                                    )
-                                } else "FAIL | YUV420 frame must contain three planes"
-                                PixelFormat.YUYV -> if (planes.size == 1) {
-                                    val packed = planes[0]
-                                    VulkanYuvPreprocessor.presentYuyvFrame(
-                                        packed.buffer,packed.buffer.position(),packed.buffer.limit(),packed.rowStride,
-                                        frame.width,frame.height,presentationRotation,
-                                        presentationColorStandard,frame.fullRange,
-                                    )
-                                } else "FAIL | YUYV frame must contain one packed plane"
-                            }
+                            val report = bufferVideoOutput?.present(
+                                frame, presentationRotation, presentationColorStandard,
+                            ) ?: "FAIL | buffer_output_unavailable;gpu_fallback=disabled"
                             val presentCompletedNs = SystemClock.elapsedRealtimeNanos()
                             when {
 
@@ -654,7 +633,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                 else -> {
                                     val failures = displayFailedFrames.incrementAndGet()
                                     if (failures == 1L || failures % 120L == 0L) {
-                                        AppFileLogger.log(this@CameraAiTestActivity,"vulkan_video_present",report,"ERROR")
+                                        AppFileLogger.log(this@CameraAiTestActivity,"buffer_video_present",report,"ERROR")
                                     }
                                 }
                             }
@@ -669,12 +648,12 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                             publishPresentationDiagnostics(frame, presentationRotation, report)
                             val total = displayPresentedFrames.get() + displayDroppedFrames.get() + displayFailedFrames.get() + displayAbSkippedFrames.get()
                             if (total == 1L || total % 120L == 0L) {
-                                AppFileLogger.log(this@CameraAiTestActivity,"vulkan_video_flow",
+                                AppFileLogger.log(this@CameraAiTestActivity,"buffer_video_flow",
                                     "presented=${displayPresentedFrames.get()}; dropped=${displayDroppedFrames.get()}; failed=${displayFailedFrames.get()}; ab_skipped=${displayAbSkippedFrames.get()}; pending=${displayFrameSlot.hasPending}; offered=${displayFrameSlot.offeredFrames.get()}; taken=${displayFrameSlot.takenFrames.get()}; replaced=${displayFrameSlot.replacedFrames.get()}; format=${frame.pixelFormat}; source_rotation=${frame.rotationDegrees}; presentation_rotation=$presentationRotation; source_color_standard=${frame.colorStandard}; presentation_color_standard=$presentationColorStandard; color_metadata=${frame.colorMetadataSource}; frame=${frame.width}x${frame.height}; native_geometry=$report")
                             }
                         } catch (error: Throwable) {
                             displayFailedFrames.incrementAndGet()
-                            AppFileLogger.log(this@CameraAiTestActivity,"vulkan_video_present_exception",
+                            AppFileLogger.log(this@CameraAiTestActivity,"buffer_video_present_exception",
                                 "${error.javaClass.simpleName}: ${error.message}","ERROR")
                         } finally {
                             frame.close()
@@ -1850,8 +1829,9 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         videoSurfaceView = null
         runCatching {
             cameraExecutor.submit {
-                VulkanYuvPreprocessor.detachPresentationSurface()
-                AppFileLogger.log(this, "vulkan_surface_detach", "activityDestroyed")
+                bufferVideoOutput?.close()
+                bufferVideoOutput = null
+                AppFileLogger.log(this, "buffer_surface_detach", "activityDestroyed")
             }.get(2, TimeUnit.SECONDS)
         }
         displayFrameSubscription?.close()
