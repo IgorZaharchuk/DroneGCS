@@ -5661,3 +5661,23 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Physical-device-verified: not verified. Queue routing and actual QF0 HIGH application still require Fold 7 runtime evidence.
 - Run #1806: failed at the stale static contract check; Android compilation and APK packaging did not run.
 - main untouched; PR #42 remains draft and PR #40 remains unmerged.
+
+## 2026-12-31 — Android CI #1807: SurfaceControl Kotlin compile failure
+
+### Finding
+- Android CI run #1807 (`53027001222`) passed the revised Vulkan queue-contract gate and all preceding static/source checks.
+- It failed in `:testlab:compileDebugKotlin` in `HwcOutputDiagnostics.kt`: `decor.rootSurfaceControl` is an `AttachedSurfaceControl`, not a `SurfaceControl`; `Transaction.show()` and `Transaction.remove()` are not available in the compile SDK public API. The associated type-inference errors were cascades from those unresolved calls.
+- Unit-test and APK/signing/package steps after Test Lab compilation were skipped; no APK artifacts were produced.
+
+### Implemented
+- Updated the Test Lab probe to create the child `SurfaceControl` without an invalid parent argument and attach it through `AttachedSurfaceControl.buildReparentTransaction(child)`.
+- Replaced `Transaction.show()` with public `setVisibility(child, true)`.
+- Replaced `Transaction.remove()` with `setVisibility(child, false)` followed by `reparent(child, null)` before releasing the layer.
+- The diagnostic remains Test Lab-only; no Production renderer, AI input path, or runtime Vulkan queue assignment was changed.
+
+### Verification
+- Implemented: Kotlin source fix committed as `0f48d5d` on `feature/testlab-hwc-output-diagnostics`.
+- CI-passed: pending a fresh Actions run; the fix has not yet been compiled by CI.
+- Physical-device-verified: not verified. HWC composition and release-fence behavior still require Fold 7 testing.
+- Run #1807: failed at Test Lab Kotlin compilation; no APKs produced.
+- `main` untouched; PR #42 remains draft.
