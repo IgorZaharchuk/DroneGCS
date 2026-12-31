@@ -267,10 +267,10 @@ def build_dataset():
             "(IDs 0..4); COCO contributes all ten classes (IDs 0..9)."
         ),
         "known_annotation_limit": (
-            "New classes 5..9 are supervised by COCO. BDD/VisDrone prepared labels "
-            "do not contain those classes; images in those sources may contain "
-            "unannotated instances of the new classes. Review this partial-label "
-            "risk before treating the combined model as fully supervised."
+            "New classes 5..9 receive positive supervision from COCO only. The "
+            "custom E2E training loss masks classification gradients for classes "
+            "5..9 on BDD/VisDrone images, so missing labels in those sources are "
+            "not treated as negative examples. BDD/VisDrone still supervise IDs 0..4."
         ),
     }
     atomic_text(PREPARED / "dataset_10class_report.json", json.dumps(report, indent=2))
