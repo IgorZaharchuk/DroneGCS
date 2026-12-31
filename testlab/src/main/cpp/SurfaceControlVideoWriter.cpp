@@ -71,6 +71,24 @@ Java_ru_dronegcs_testlab_SurfaceControlVideoOutput_nativeConvertHardwareBuffer(
         (pixel_format == 0 && (u_row_stride <= 0 || v_row_stride <= 0 || u_pixel_stride <= 0 || v_pixel_stride <= 0))) {
         return ToJavaString(env, "FAIL | invalid_plane_stride");
     }
+    const size_t y_required = static_cast<size_t>(height - 1) * static_cast<size_t>(y_row_stride) +
+        (pixel_format == 1 ? static_cast<size_t>((width + 1) / 2) * 4u
+                           : static_cast<size_t>(width - 1) * static_cast<size_t>(y_pixel_stride) + 1u);
+    if (static_cast<size_t>(y_limit - y_position) < y_required) {
+        return ToJavaString(env, "FAIL | luma_plane_too_small");
+    }
+    if (pixel_format == 0) {
+        const size_t chroma_width = static_cast<size_t>((width + 1) / 2);
+        const size_t chroma_height = static_cast<size_t>((height + 1) / 2);
+        const size_t u_required = (chroma_height - 1u) * static_cast<size_t>(u_row_stride) +
+            (chroma_width - 1u) * static_cast<size_t>(u_pixel_stride) + 1u;
+        const size_t v_required = (chroma_height - 1u) * static_cast<size_t>(v_row_stride) +
+            (chroma_width - 1u) * static_cast<size_t>(v_pixel_stride) + 1u;
+        if (static_cast<size_t>(u_limit - u_position) < u_required ||
+            static_cast<size_t>(v_limit - v_position) < v_required) {
+            return ToJavaString(env, "FAIL | chroma_plane_too_small");
+        }
+    }
 
     AHardwareBuffer_Desc desc{};
     AHardwareBuffer_describe(buffer, &desc);
