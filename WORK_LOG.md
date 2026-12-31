@@ -5513,3 +5513,18 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - CI-passed: not yet. The Android workflow on this branch is `workflow_dispatch` only; no dispatch action is available in this session.
 - Physical-device-verified: not yet. Fold 7 must report `gmc_global_priority=HIGH_APPLIED`; otherwise capture the explicit init error and driver-advertised priorities.
 - `main` untouched; no merge created.
+
+
+## 2026-12-31 — Keep Vulkan video presentation alive when GMC HIGH priority is unavailable
+
+### Implemented
+- Corrected the strict GMC HIGH-priority initialization change after build 1799 showed decoded/published video frames but zero presented frames and a Vulkan runtime that had not been created.
+- GMC HIGH remains requested when the driver advertises it. If the priority extensions/query are unavailable, HIGH is not advertised, or Android policy rejects the HIGH queue-create request, initialization now preserves the shared Vulkan device and records an explicit non-HIGH diagnostic state.
+- A rejected HIGH request retries device creation without the optional priority pNext; it never reports `HIGH_APPLIED` unless device creation succeeded with HIGH.
+- Video presentation, YOLO, and GMC continue to use the same Vulkan device and the existing queue topology. No CPU GMC fallback, root access, KGSL sysfs writes, or GPU frequency locks were added.
+
+### Verification
+- Implemented: commit `d6815c1be22e5dcbf5ae12d0d7699757c593642c`.
+- CI-passed: pending.
+- Physical-device-verified: pending. On Fold 7, confirm video `presented` increases, `dropped` no longer accumulates continuously, and inspect `gmc_global_priority`. If HIGH is rejected, the status must explicitly show the medium-default priority state; do not treat it as HIGH.
+- main untouched; no PR or merge created.
