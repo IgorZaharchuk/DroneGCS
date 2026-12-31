@@ -483,7 +483,7 @@ def sync_to_vds(path: Path):
     )
 
 
-def train_model(checkpoint_path: Path, data_yaml: Path, source_val_yaml: dict):
+def train_model(checkpoint_path: Path, data_yaml: Path, source_val_yaml: dict, resume: bool = False):
     import torch
     import ultralytics
     from ultralytics import YOLO
@@ -500,8 +500,17 @@ def train_model(checkpoint_path: Path, data_yaml: Path, source_val_yaml: dict):
     if not VDS_KEY.is_file() or shutil.which("rsync") is None:
         raise RuntimeError("Training blocked: VDS recovery backup channel is unavailable")
 
-    sync_to_vds(checkpoint_path)
-    model = YOLO(str(checkpoint_path))
+    if not checkpoint_path.is_file():
+        raise FileNotFoundError(f"Training checkpoint missing: {checkpoint_path}")
+    if resume:
+        model = YOLO(str(checkpoint_path))
+        if list(model.model.names.values()) != CLASSES:
+            raise RuntimeError("10-class resume checkpoint has a class-name mismatch")
+        if int(model.model.model[-1].nc) != len(CLASSES):
+            raise RuntimeError("10-class resume checkpoint has an invalid Detect head")
+    else:
+        sync_to_vds(checkpoint_path)
+        model = YOLO(str(checkpoint_path))
 
     def backup_after_save(trainer):
         last_path = Path(trainer.last)
@@ -526,7 +535,7 @@ def train_model(checkpoint_path: Path, data_yaml: Path, source_val_yaml: dict):
             "imgsz": IMGSZ,
             "optimizer": "AdamW (fresh state)",
             "lr0": 0.0015,
-            "resume": False,
+            "resume": bool(resume),
         }, sort_keys=True),
     )
     model.train(
@@ -553,9 +562,9 @@ def train_model(checkpoint_path: Path, data_yaml: Path, source_val_yaml: dict):
         deterministic=True,
         project=str(RUNS),
         name="yolo26n_hybrid_10class_coco",
-        exist_ok=False,
+        exist_ok=bool(resume),
         pretrained=False,
-        resume=False,
+        resume=bool(resume),
         verbose=True,
     )
 
@@ -615,9 +624,14 @@ def main():
         action="store_true",
         help="Expand the final 5-class checkpoint and start the isolated A10 training run.",
     )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Resume the separate 10-class run from its own last.pt and optimizer state.",
+    )
     args = parser.parse_args()
-    if args.data_only and args.train:
-        parser.error("--data-only and --train cannot be used together")
+    if sum((args.data_only, args.train, args.resume)) > 1:
+        parser.error("Choose only one of --data-only, --train, or --resume")
 
     data_yaml, source_val_yaml, report = build_dataset()
     if args.data_only:
@@ -625,10 +639,18 @@ def main():
         return
 
     assert_legacy_training_stopped()
+    if args.resume:
+        resume_checkpoint = RUNS / "yolo26n_hybrid_10class_coco" / "weights" / "last.pt"
+        if not resume_checkpoint.is_file():
+            raise FileNotFoundError(f"10-class resume checkpoint missing: {resume_checkpoint}")
+        print("RESUMING_10CLASS_RUN", resume_checkpoint)
+        train_model(resume_checkpoint, data_yaml, source_val_yaml, resume=True)
+        return
+
     checkpoint_path = expand_checkpoint(args.source_checkpoint, data_yaml)
     print("PREPARED_10CLASS_CHECKPOINT", checkpoint_path)
     if args.train:
-        train_model(checkpoint_path, data_yaml, source_val_yaml)
+        train_model(checkpoint_path, data_yaml, source_val_yaml, resume=False)
     else:
         print("PREPARATION_COMPLETE; training was not started. Use --train after reviewing the report.")
 
