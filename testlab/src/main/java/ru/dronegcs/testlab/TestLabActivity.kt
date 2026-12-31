@@ -141,6 +141,12 @@ class TestLabActivity : Activity() {
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ))
 
+        content.addView(button("HWC / SurfaceControl · отправить тестовый буфер") {
+            runHwcSurfaceControlProbe()
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+
         content.addView(button("A/B: T15/D10 против адаптивного · выбрать видео") {
             val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
@@ -230,6 +236,35 @@ class TestLabActivity : Activity() {
                 statusView.text = if (report.startsWith("HWC_BUFFER_PROBE |"))
                     "HardwareBuffer capability matrix сохранена; allocation ≠ HWC DEVICE"
                 else "HWC buffer probe failed; см. журнал"
+            }
+        }
+    }
+
+    private fun runHwcSurfaceControlProbe() {
+        if (Build.VERSION.SDK_INT < 33) {
+            val report = "HWC_SURFACECONTROL_PROBE | unsupported;requiresApi=33;api=${Build.VERSION.SDK_INT}"
+            prefs.edit().putString("last_hwc_surfacecontrol_probe", report).apply()
+            appendLog("WARN", report)
+            statusView.text = "SurfaceControl setBuffer с release callback требует Android 13+"
+            return
+        }
+        statusView.text = "Создаю отдельный HWC diagnostic layer и ожидаю release fence…"
+        gpuProbeExecutor.execute {
+            val report = runCatching { HwcOutputDiagnostics.runSurfaceControlSubmission(this) }
+                .getOrElse { "HWC_SURFACECONTROL_PROBE_ERROR | ${it.javaClass.simpleName}:${it.message}" }
+            prefs.edit().putString("last_hwc_surfacecontrol_probe", report).apply()
+            val successful = report.startsWith("HWC_SURFACECONTROL_PROBE |") &&
+                report.contains("submitted=yes")
+            appendLog(if (successful) "INFO" else "WARN", report)
+            AppFileLogger.log(this, "hwc_surfacecontrol_probe", report.take(4000),
+                if (successful) "INFO" else "WARN")
+            runOnUiThread {
+                statusView.text = when {
+                    report.contains("releaseCallback=received") ->
+                        "Тестовый слой отправлен и безопасно освобождён; проверь DEVICE/CLIENT в SurfaceFlinger"
+                    successful -> "Буфер отправлен, но release callback задержан; см. журнал"
+                    else -> "SurfaceControl probe не выполнен; см. журнал"
+                }
             }
         }
     }
@@ -380,6 +415,8 @@ class TestLabActivity : Activity() {
             appendLine(prefs.getString("last_gpu_queue_isolation_trace", "not-run").orEmpty())
             appendLine("hwcBufferCapabilityProbe:")
             appendLine(prefs.getString("last_hwc_buffer_probe", "not-run").orEmpty())
+            appendLine("hwcSurfaceControlSubmissionProbe:")
+            appendLine(prefs.getString("last_hwc_surfacecontrol_probe", "not-run").orEmpty())
             appendLine("hwcCaptureInstructions:")
             appendLine(HwcOutputDiagnostics.captureInstructions())
             appendLine("deviceTelemetry:")
