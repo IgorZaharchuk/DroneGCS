@@ -1,3 +1,21 @@
+## 2026-12-31 — Fix Vulkan GMC candidate overflow
+
+### Implemented
+- Candidate compaction remains bounded to the allocated 32768-record buffer: atomic counter records the raw number of thresholded local maxima, while writes occur only for slots below 32768.
+- Candidate sort continues to operate on the full fixed 32768-record array; the command buffer zero-fills that array before compaction, so unused entries remain deterministic and cannot expose stale frame data.
+- Candidate-select now computes `clampedCount = min(rawCount, 32768)`. It selects from the bounded sorted list even when the raw counter exceeds capacity; NaN padding is emitted only for indices beyond the clamped count.
+- Host LK point count is derived from the exact select contract, `min(clampedCount, 128)`, rather than treating overflow as zero. The 128 × 5-float Rust flow ABI and existing GPU LK stage are unchanged.
+- GMC trace now reports `rawCandidateCount`, `clampedCandidateCount`, and `finiteSelectedPoints` separately.
+
+### Verification
+- Implemented: candidate-select shader, native host count/trace.
+- Static source review: candidate buffer is zero-filled before compact, fixed 32768 sort remains safe, select clamps before indexing, and only the selected 128 XY slots feed existing LK.
+- CI-passed: pending.
+- Physical-device-verified: not yet verified on Galaxy Z Fold 7.
+- `main` untouched; no PR or merge created.
+
+---
+
 ## 2026-12-30 — Adaptive tracking / LK quarantine: source audit
 
 ### CI baseline
