@@ -883,16 +883,23 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 val frameAgeMs = if (result.frameReceivedNs > 0L && result.inferenceCompletedNs >= result.frameReceivedNs)
                     (result.inferenceCompletedNs - result.frameReceivedNs) / 1_000_000.0 else Double.NaN
                 val backendTiming = result.diagnostics.orEmpty().replace('\\n', ' ').replace('\\r', ' ').take(4096)
+                fun backendMetric(name: String): String =
+                    Regex("(?:^|;)" + Regex.escape(name) + "=([^;]+)").find(backendTiming)?.groupValues?.get(1) ?: "UNAVAILABLE"
                 AppFileLogger.log(
                     this@CameraAiTestActivity,
                     "cv_stage_timing",
                     "seq=$receivedFrames;frame_seq=${result.frameSequenceNumber};pts_ns=${result.frameTimestampNs};received_ns=${result.frameReceivedNs};" +
                         "preprocess_start_ns=${result.preprocessStartedNs};preprocess_end_ns=${result.preprocessCompletedNs};" +
                         "preprocess_ms=${if (preprocessMs.isFinite()) "%.3f".format(Locale.US, preprocessMs) else "UNAVAILABLE"};" +
+                        "pipeline_ms=${backendMetric("pipelineMs")};capture_to_result_ms=${backendMetric("captureToResultMs")};" +
+                        "preprocess_queue_wait_ms=${backendMetric("preprocessQueueWaitMs")};inference_queue_wait_ms=${backendMetric("inferenceQueueWaitMs")};" +
                         "detector_executed=${result.detectorExecuted};inference_start_ns=${result.inferenceStartedNs};inference_end_ns=${result.inferenceCompletedNs};" +
-                        "yolo_htp_ms=${if (yoloMs.isFinite()) "%.3f".format(Locale.US, yoloMs) else "UNAVAILABLE"};" +
+                        "inference_stage_wall_ms=${if (yoloMs.isFinite()) "%.3f".format(Locale.US, yoloMs) else "UNAVAILABLE"};" +
+                        "gmc_wall_ms=${backendMetric("gmcWallMs")};htp_wall_ms=${backendMetric("htpWallMs")};tracker_wall_ms=${backendMetric("trackerWallMs")};" +
+                        "result_map_ms=${backendMetric("resultMapMs")};gmc_gpu_stages=${backendMetric("gmcGpuStages")};" +
+                        "gmc_valid_pairs=${backendMetric("gmcNativeReturnedPairs")};gmc_finite_pairs=${backendMetric("gmcFinitePairs")};" +
                         "frame_age_ms=${if (frameAgeMs.isFinite()) "%.3f".format(Locale.US, frameAgeMs) else "UNAVAILABLE"};" +
-                        "tracks=${result.detections.size};yolo_candidates=${result.yoloCandidates.size};gmc_lk_tracker_diagnostics=$backendTiming"
+                        "tracks=${result.detections.size};yolo_candidates=${result.yoloCandidates.size};backend_diagnostics=$backendTiming"
                 )
                 // Only Rust-confirmed tracks reach the overlay and tap-to-follow.
                 // Raw YOLO candidates remain diagnostics and stay invisible throughout quarantine.
