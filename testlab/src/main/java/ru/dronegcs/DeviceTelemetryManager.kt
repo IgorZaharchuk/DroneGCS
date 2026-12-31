@@ -202,15 +202,16 @@ object DeviceTelemetryManager {
         result += "cpu_freq_khz=${cpuFrequencies.ifBlank { "UNAVAILABLE" }}"
         result += "cpu_policy=${cpuPolicies.ifBlank { "UNAVAILABLE" }}"
 
-        result += "gpu_model=${data["kgsl_gpu_model"]?.let(::clean) ?: "unavailable"}"
-        val gpuDirect = data.entries.firstOrNull {
+        result += "gpu_model=${data["kgsl_gpu_model"]?.let(::clean) ?: "UNAVAILABLE"}"
+        val gpuDirectRaw = data.entries.firstOrNull {
             it.key == "kgsl_gpu_busy_percentage" || it.key.endsWith("_gpu_busy_percentage")
-        }?.value?.toDoubleOrNull()?.takeIf { it in 0.0..100.0 }
+        }?.value
+        val gpuDirect = gpuDirectRaw?.toDoubleOrNull()?.takeIf { it in 0.0..100.0 }
         val gpuBusyPair = parseCounterPair(data["kgsl_gpubusy"])
         val previousGpuBusyPair = gpuBusyPair?.let { previousDevfreqCounters["kgsl_gpubusy"] }
         val gpuBusyDelta = if (gpuBusyPair != null && previousGpuBusyPair != null) {
             "${(gpuBusyPair.first - previousGpuBusyPair.first).coerceAtLeast(0L)},${(gpuBusyPair.second - previousGpuBusyPair.second).coerceAtLeast(0L)}"
-        } else "warming_up"
+        } else if (gpuBusyPair == null) "UNAVAILABLE" else "WARMING_UP"
         val gpuBusy = counterUtil("kgsl_gpubusy", gpuBusyPair)
         val gpuDevfreqEntry = data.entries.firstOrNull { entry ->
             entry.key.endsWith("_busy_time") &&
@@ -224,16 +225,16 @@ object DeviceTelemetryManager {
             val total = data["${device}_total_time"]?.toLongOrNull()
             if (busy != null && total != null) counterUtil(device, busy to total) else null
         }
-        val gpuUtil = gpuDirect?.let(::fmt) ?: gpuBusy ?: gpuDevfreq ?: "unavailable"
+        val gpuUtil = gpuDirect?.let(::fmt) ?: gpuBusy ?: gpuDevfreq ?: "UNAVAILABLE"
         result += "gpu_util_pct=$gpuUtil"
         result += "gpu_busy_raw=${data["kgsl_gpubusy"]?.let(::clean) ?: "UNAVAILABLE"}"
         result += "gpu_busy_delta=$gpuBusyDelta"
-        result += "gpu_busy_percentage_raw=${data["kgsl_gpu_busy_percentage"]?.let(::clean) ?: "UNAVAILABLE"}"
+        result += "gpu_busy_percentage_raw=${gpuDirectRaw?.let(::clean) ?: "UNAVAILABLE"}"
         result += "gpu_util_source=${when {
             gpuDirect != null -> "kgsl_gpu_busy_percentage"
             gpuBusy != null -> "kgsl_gpubusy_delta"
             gpuDevfreq != null -> "kgsl_devfreq_busy_time_delta"
-            else -> "unavailable"
+            else -> "UNAVAILABLE"
         }}"
         val gpuFreq = data["kgsl_gpuclk"] ?: data["kgsl_devfreq_cur_freq"]
             ?: data.entries.firstOrNull {
