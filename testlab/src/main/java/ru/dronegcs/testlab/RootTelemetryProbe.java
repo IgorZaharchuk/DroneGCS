@@ -30,7 +30,7 @@ public final class RootTelemetryProbe {
                 int count;
                 boolean truncated = false;
                 while ((count = stream.read(buffer)) != -1) {
-                    int remaining = (128 * 1024) - captured.size();
+                    int remaining = (64 * 1024) - captured.size();
                     if (remaining > 0) captured.write(buffer, 0, Math.min(count, remaining));
                     if (count > remaining) truncated = true;
                 }
