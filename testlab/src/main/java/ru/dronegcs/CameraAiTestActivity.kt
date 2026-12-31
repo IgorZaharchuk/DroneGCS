@@ -1102,7 +1102,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     }
 
     /**
-     * Recreate the decoder from the beginning and explicitly reattach the Vulkan
+     * Recreate the decoder from the beginning and explicitly reattach the SurfaceControl buffer output
      * presentation surface after a completed file pass.
      */
     private fun restartVideoFilePlayback(uri: Uri, reason: String) {
@@ -1714,7 +1714,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         val viewportHeight = videoSurfaceView?.height ?: 0
         val aspect = if (viewportWidth > 0 && viewportHeight > 0)
             "%.4f".format(Locale.US, viewportWidth.toDouble() / viewportHeight) else "pending"
-        AppFileLogger.log(this, "vulkan_video_viewport",
+        AppFileLogger.log(this, "buffer_video_viewport",
             "event=configuration_changed; configuration_orientation=${newConfig.orientation}; " +
                 "viewport=${viewportWidth}x${viewportHeight}; aspect=${aspect}; " +
                 "fit=CENTER_CROP; fixed_aspect_ratio=none")
@@ -2046,7 +2046,7 @@ private class DetectionOverlayView(context: Context) : View(context) {
  *
  * The presentation worker performs only primitive writes; sorting and percentile
  * calculation happen when the diagnostics UI requests a snapshot. "Present" is
- * the successful vkQueuePresentKHR submission/return boundary, not photon time.
+ * the successful SurfaceControl buffer submission boundary, not photon time.
  */
 private class PresentationLatencyWindow(private val capacity: Int = 512) {
     private val sequence = LongArray(capacity)
