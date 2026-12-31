@@ -5764,3 +5764,13 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Updated the Test Lab display labels and viewport diagnostics to identify BUFFER/SurfaceControl rather than Vulkan Present.
 - Additional source commits: `950bd08`, `faf2be8`, `a014ab8`, `cb19fb4`, `c002b85`, `4fbb239`, `3cf1890`, `0b9ff5d`, `ddcd154`.
 - CI run #1811 failed at Kotlin compilation because the first implementation called non-public `setMatrix`; corrected to public `setScale`. Run #1812 tests the intermediate fix; run #1814 is queued for the final buffer allocation/fence implementation. CI-passed remains pending.
+
+
+### CI result — Android CI #1814 (2027-01-01)
+- Run #1814 (`53044205584`) completed with conclusion `success`; job “Build Production and Test Lab release APKs” succeeded.
+- Both release APK artifact bundles were uploaded: `DroneGCS-LiteRT-QNN-release` and `DroneGCS-Test-Lab-release`. Native compile-commands artifact was also uploaded.
+- The successful run built the source snapshot at `1b7b5261d526a5b4b52a1096b2d739a8d6a5281c`; the current PR head differs only by subsequent documentation updates.
+- CI gates, unit tests, Kotlin/NDK compilation, release assembly, native packaging checks and artifact uploads all completed successfully.
+- Physical-device verification of live UVC/CameraX/file output remains pending. HWC DEVICE vs CLIENT/MIXED composition remains unverified; requires SurfaceFlinger/Perfetto capture.
+- PR #43 remains draft and unmerged; `main` is untouched. Workflow is restored to manual-only `workflow_dispatch`.
+- Artifact retention expires 2027-01-14. Download from https://github.com/IgorZaharchuk/DroneGCS/actions/runs/53044205584.
