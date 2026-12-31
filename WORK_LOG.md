@@ -11,7 +11,7 @@
 - Implemented: workflow and Gradle source changes committed.
 - CI-passed: pending; the one-time key-generation workflow has not yet been dispatched, and Android release build has not been run with the new key.
 - Physical-device-verified: not verified.
-- `main` untouched; no PR or merge created.
+- This change is included in PR #25; merge is pending review and CI.
 - Next: manually run `Create permanent Android signing key` on this branch, download the one-day artifact securely, add its four values as Actions secrets, then run Android CI. Preserve an offline backup of the keystore and credentials before artifact expiry.
 
 ## 2026-12-31 — Fix Vulkan GMC candidate overflow
