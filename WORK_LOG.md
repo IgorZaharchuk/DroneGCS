@@ -5757,3 +5757,10 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Physical-device-verified: pending; no claim for live output on SM-F966B.
 - SurfaceFlinger/Perfetto DEVICE vs CLIENT/MIXED composition: pending.
 - `main` untouched; PR #42 remains draft.
+
+### Follow-up hardening — 2027-01-01
+- Replaced hidden/non-SDK `SurfaceControl.Transaction.setMatrix` with public API `setScale` (API 33), preserving the calculated CENTER_CROP position/scale.
+- Added fixed-point YUV conversion to reduce CPU cost, explicit AHardwareBuffer allocation failures, source-plane bounds validation, and release-worker shutdown only after compositor callbacks drain.
+- Updated the Test Lab display labels and viewport diagnostics to identify BUFFER/SurfaceControl rather than Vulkan Present.
+- Additional source commits: `950bd08`, `faf2be8`, `a014ab8`, `cb19fb4`, `c002b85`, `4fbb239`, `3cf1890`, `0b9ff5d`, `ddcd154`.
+- CI run #1811 failed at Kotlin compilation because the first implementation called non-public `setMatrix`; corrected to public `setScale`. Run #1812 tests the intermediate fix; run #1814 is queued for the final buffer allocation/fence implementation. CI-passed remains pending.
