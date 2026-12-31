@@ -1847,6 +1847,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         videoViewingTimeout?.let(videoViewingHandler::removeCallbacks)
         surfaceFlingerTask?.cancel(false)
         surfaceFlingerExecutor.shutdownNow()
+        runCatching { surfaceFlingerExecutor.awaitTermination(2, TimeUnit.SECONDS) }
         surfaceFlingerRoot.close()
         videoViewingTimeout = null
         AppFileLogger.log(this, "video_file_lifecycle",
