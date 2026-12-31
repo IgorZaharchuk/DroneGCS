@@ -1,0 +1,197 @@
+package ru.dronegcs.testlab
+
+import android.app.Activity
+import android.graphics.PixelFormat
+import android.hardware.HardwareBuffer
+import android.hardware.SyncFence
+import android.os.Build
+import android.view.SurfaceControl
+import android.view.SurfaceView
+import ru.dronegcs.ai.core.PixelFormat as VideoPixelFormat
+import ru.dronegcs.ai.core.VideoFrame
+import java.util.ArrayDeque
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
+import java.util.function.Consumer
+import kotlin.math.max
+
+/** Experimental Test Lab renderer backed by pooled public RGBA AHardwareBuffers. */
+class SurfaceControlVideoOutput(
+    activity: Activity,
+    private val surfaceView: SurfaceView,
+) : AutoCloseable {
+    companion object {
+        private const val POOL_SIZE = 3
+        private const val FORMAT_YUV420 = 0
+        private const val FORMAT_YUYV = 1
+        private val nativeLoaded by lazy { System.loadLibrary("dronegcs_testlab_hwc"); true }
+    }
+
+    private external fun nativeConvertHardwareBuffer(
+        buffer: HardwareBuffer,
+        y: java.nio.ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
+        u: java.nio.ByteBuffer?, uPosition: Int, uLimit: Int, uRowStride: Int, uPixelStride: Int,
+        v: java.nio.ByteBuffer?, vPosition: Int, vLimit: Int, vRowStride: Int, vPixelStride: Int,
+        pixelFormat: Int, width: Int, height: Int, rotation: Int,
+        colorStandard: Int, fullRange: Boolean,
+    ): String
+
+    private val lock = Any()
+    private val available = ArrayDeque<HardwareBuffer>()
+    private val releaseExecutor = Executors.newSingleThreadExecutor()
+    private val presented = AtomicLong(0L)
+    private val dropped = AtomicLong(0L)
+    private val failed = AtomicLong(0L)
+    private val released = AtomicLong(0L)
+    private val usage = HardwareBuffer.USAGE_CPU_WRITE_OFTEN or
+        HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or HardwareBuffer.USAGE_COMPOSER_OVERLAY
+    private val parent = surfaceView.surfaceControl
+    private val layer: SurfaceControl
+    private var poolWidth = 0
+    private var poolHeight = 0
+    private var generation = 0L
+    @Volatile private var closed = false
+
+    init {
+        check(Build.VERSION.SDK_INT >= 33) { "SurfaceControl.Transaction.setBuffer requires API 33" }
+        check(surfaceView.isAttachedToWindow && parent.isValid) { "SurfaceView SurfaceControl is not attached" }
+        check(nativeLoaded)
+        layer = SurfaceControl.Builder()
+            .setName("DroneGCS-TestLab-BufferVideo")
+            .setFormat(PixelFormat.RGBA_8888)
+            .setParent(parent)
+            .build()
+        SurfaceControl.Transaction().setLayer(layer, 1).setVisibility(layer, true).apply()
+    }
+
+    fun present(frame: VideoFrame, rotation: Int, colorStandard: Int): String {
+        if (closed || !layer.isValid) return "FAIL | buffer_renderer_closed"
+        if (Build.VERSION.SDK_INT < 33) return "FAIL | requires_api_33"
+        val outputWidth = if (rotation == 90 || rotation == 270) frame.height else frame.width
+        val outputHeight = if (rotation == 90 || rotation == 270) frame.width else frame.height
+        if (outputWidth <= 0 || outputHeight <= 0) return "FAIL | invalid_frame_dimensions"
+        val buffer = acquire(outputWidth, outputHeight)
+            ?: return "DROPPED | reason=buffer_pool_exhausted;pool=3;inFlightReleasePending"
+        try {
+            val planes = frame.planes
+            val format = when (frame.pixelFormat) {
+                VideoPixelFormat.YUYV -> FORMAT_YUYV
+                VideoPixelFormat.YUV_420_888 -> FORMAT_YUV420
+                else -> {
+                    returnBuffer(buffer)
+                    return "FAIL | unsupported_pixel_format"
+                }
+            }
+            if ((format == FORMAT_YUYV && planes.size != 1) ||
+                (format == FORMAT_YUV420 && planes.size != 3)) {
+                returnBuffer(buffer)
+                return "FAIL | invalid_plane_count;format=${frame.pixelFormat};planes=${planes.size}"
+            }
+            val y = planes[0]
+            val u = if (format == FORMAT_YUV420) planes[1] else null
+            val v = if (format == FORMAT_YUV420) planes[2] else null
+            val conversion = nativeConvertHardwareBuffer(
+                buffer,
+                y.buffer, y.buffer.position(), y.buffer.limit(), y.rowStride, y.pixelStride,
+                u?.buffer, u?.buffer?.position() ?: 0, u?.buffer?.limit() ?: 0,
+                u?.rowStride ?: 0, u?.pixelStride ?: 0,
+                v?.buffer, v?.buffer?.position() ?: 0, v?.buffer?.limit() ?: 0,
+                v?.rowStride ?: 0, v?.pixelStride ?: 0,
+                format, frame.width, frame.height, rotation, colorStandard, frame.fullRange,
+            )
+            if (!conversion.startsWith("CONVERTED")) {
+                failed.incrementAndGet()
+                returnBuffer(buffer)
+                return conversion
+            }
+
+            val viewportWidth = surfaceView.width.coerceAtLeast(1)
+            val viewportHeight = surfaceView.height.coerceAtLeast(1)
+            val scale = max(viewportWidth.toFloat() / outputWidth, viewportHeight.toFloat() / outputHeight)
+            val scaledWidth = outputWidth * scale
+            val scaledHeight = outputHeight * scale
+            val x = (viewportWidth - scaledWidth) * 0.5f
+            val yPosition = (viewportHeight - scaledHeight) * 0.5f
+            val callbackGeneration = synchronized(lock) { generation }
+            val callback = Consumer<SyncFence> { fence ->
+                releaseExecutor.execute {
+                    var safe = false
+                    try { safe = fence?.awaitForever() ?: true } catch (_: Throwable) { safe = false }
+                    finally {
+                        runCatching { fence?.close() }
+                        released.incrementAndGet()
+                        synchronized(lock) {
+                            if (safe && !closed && callbackGeneration == generation) available.addLast(buffer)
+                            else runCatching { buffer.close() }
+                        }
+                    }
+                }
+            }
+            try {
+                SurfaceControl.Transaction()
+                    .setPosition(layer, x, yPosition)
+                    .setMatrix(layer, scale, 0f, 0f, scale)
+                    .setBuffer(layer, buffer, null, callback)
+                    .apply()
+            } catch (error: Throwable) {
+                returnBuffer(buffer)
+                failed.incrementAndGet()
+                return "FAIL | SurfaceControl_submit:${error.javaClass.simpleName}:${error.message}"
+            }
+
+            val count = presented.incrementAndGet()
+            return "PRESENTED | source=${frame.width}x${frame.height};swapchain=${viewportWidth}x${viewportHeight};" +
+                "viewport=${scaledWidth}x${scaledHeight};viewport_origin=${x},${yPosition};" +
+                "composed_display_rotation=${rotation};fit=CENTER_CROP;backend=SurfaceControl;buffer=RGBA_8888;" +
+                "converted=${conversion};frames=${count};dropped=${dropped.get()};released=${released.get()}"
+        } catch (error: Throwable) {
+            failed.incrementAndGet()
+            returnBuffer(buffer)
+            return "FAIL | buffer_output_exception:${error.javaClass.simpleName}:${error.message}"
+        }
+    }
+
+    private fun acquire(width: Int, height: Int): HardwareBuffer? = synchronized(lock) {
+        if (closed) return@synchronized null
+        if (poolWidth != width || poolHeight != height) {
+            generation++
+            while (available.isNotEmpty()) runCatching { available.removeFirst().close() }
+            poolWidth = width
+            poolHeight = height
+        }
+        if (available.isEmpty()) {
+            repeat(POOL_SIZE) {
+                if (available.size < POOL_SIZE) {
+                    val supported = runCatching {
+                        HardwareBuffer.isSupported(width, height, HardwareBuffer.RGBA_8888, 1, usage)
+                    }.getOrDefault(false)
+                    if (!supported) return@synchronized null
+                    available.addLast(runCatching {
+                        HardwareBuffer.create(width, height, HardwareBuffer.RGBA_8888, 1, usage)
+                    }.getOrNull() ?: return@synchronized null)
+                }
+            }
+        }
+        if (available.isEmpty()) null else available.removeFirst()
+    }
+
+    private fun returnBuffer(buffer: HardwareBuffer) {
+        synchronized(lock) {
+            if (closed) runCatching { buffer.close() } else available.addLast(buffer)
+        }
+    }
+
+    fun diagnostics(): String =
+        "backend=SurfaceControl;presented=${presented.get()};dropped=${dropped.get()};failed=${failed.get()};released=${released.get()};pool=3"
+
+    override fun close() {
+        synchronized(lock) {
+            if (closed) return
+            closed = true
+            while (available.isNotEmpty()) runCatching { available.removeFirst().close() }
+        }
+        runCatching { SurfaceControl.Transaction().setBuffer(layer, null, null).setVisibility(layer, false).reparent(layer, null).apply() }
+        runCatching { layer.release() }
+        releaseExecutor.shutdown()
+    }
+}
