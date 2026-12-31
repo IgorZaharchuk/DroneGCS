@@ -5724,3 +5724,18 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Capture `dumpsys SurfaceFlinger` and Perfetto while the probe layer is visible, and inspect this exact layer. Repeat separately on cover and inner displays.
 - UVC source-to-HWC buffer production, sustained video cadence, coexistence with UI overlays, and any GPU/AI/GMC performance gain remain unverified.
 - No Production renderer migration or UVC/AI frame-path change is included. PR #42 remains draft; `main` untouched.
+
+
+## 2027-01-01 — CG-008: extend HWC composition capture window
+
+### Implemented
+- Extended the Test Lab SurfaceControl probe's visible-buffer window from 1.5 s to 10 s so an external adb/Perfetto capture can inspect the named layer while it is actually present.
+- Updated the in-app capture instructions to start capture immediately before tapping the submission test and inspect the exact layer name reported by the probe.
+- The buffer is still cleared only after the capture window, and its lifetime remains gated by the compositor release callback/fence. This changes only the Test Lab diagnostic probe; no Production renderer or UVC/AI frame path is modified.
+
+### Verification
+- Implemented: commit `a35e35b` on `feature/testlab-hwc-output-diagnostics`.
+- CI-passed: pending a fresh Android CI run for this change.
+- Physical-device-verified: the earlier 1.5 s probe's buffer submission/release path was verified on SM-F966B / Android 17 API 37. The new 10 s capture window has not yet been device-tested.
+- Acceptance still requires SurfaceFlinger/Perfetto proof of DEVICE vs CLIENT/MIXED composition for the exact probe layer, separately on cover and inner displays.
+- `main` untouched; PR #42 remains draft.
