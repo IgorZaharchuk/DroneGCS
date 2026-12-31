@@ -67,6 +67,7 @@ class SurfaceControlVideoOutput(
     }
 
     fun present(frame: VideoFrame, rotation: Int, colorStandard: Int): String {
+        val presentStartedNs = SystemClock.elapsedRealtimeNanos()
         if (closed || !layer.isValid) return "FAIL | buffer_renderer_closed"
         if (Build.VERSION.SDK_INT < 33) return "FAIL | requires_api_33"
         val outputWidth = if (rotation == 90 || rotation == 270) frame.height else frame.width
