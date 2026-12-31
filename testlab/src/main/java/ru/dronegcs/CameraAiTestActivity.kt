@@ -1698,7 +1698,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     val actualAnalysisSize = analysis.resolutionInfo?.resolution
                         ?: error("CameraX did not report the negotiated Analysis resolution")
                     check(actualAnalysisSize == selectedYuvSize) {
-                        "CameraX did not honor selected viewport-adaptive YUV_420_888 size $selectedYuvSize; negotiated $actualAnalysisSize"
+                        "CameraX did not honor selected bounded YUV_420_888 size $selectedYuvSize; negotiated $actualAnalysisSize"
                     }
                     cameraConfiguredViewportSize = targetViewportSize
                     cameraModeDiagnostics = "Analysis=$actualAnalysisSize (cap=1920x1080) | AE FPS=$requestedFpsRange | rotation=$cameraDisplayRotationDegrees°"
