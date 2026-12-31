@@ -22,7 +22,7 @@ androidExtension.apply {
     compileSdkMinor = 2
 
     defaultConfig {
-        applicationId = "ru.dronegcs"
+        applicationId = "com.dronegcs"
         minSdk = 29
         targetSdk = 35
         versionCode = 1
