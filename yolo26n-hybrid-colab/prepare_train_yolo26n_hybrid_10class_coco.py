@@ -32,7 +32,7 @@ HYBRID_PREPARED = ROOT / "yolo26n_hybrid_1088" / "prepared"
 COCO_PREPARED = ROOT / "coco_obstacles" / "prepared"
 SOURCE_CHECKPOINT_DEFAULT = (
     ROOT / "yolo26n_hybrid_1088" / "runs" / "yolo26n_hybrid_1088"
-    / "weights" / "last.pt"
+    / "weights" / "epoch18.pt"
 )
 WORK = ROOT / "yolo26n_hybrid_10class_coco"
 PREPARED = WORK / "prepared"
@@ -259,7 +259,10 @@ def build_dataset():
         "train_manifest_samples": len(train_manifest),
         "val_manifest_images": len(val_manifest),
         "all_source_validation_inventory_images": len(val_all_manifest),
-        "epoch_validation_policy": "COCO full 10-class validation only",
+        "epoch_validation_policy": (
+            "Every epoch: COCO full 10-class validation plus BDD and VisDrone "
+            "validation restricted to classes 0..4."
+        ),
         "data_yaml": str(data_yaml),
         "source_validation_yaml": source_val_yaml,
         "label_policy": (
@@ -311,9 +314,13 @@ def assert_legacy_training_stopped():
 
 def classifier_output_key(key: str) -> bool:
     parts = key.split(".")
+    # YOLO26 state-dict keys are rooted at "model.<layer>":
+    # e.g. model.23.cv3.0.2.weight and
+    # model.23.one2one_cv3.0.2.weight. The classifier family is an
+    # interior path component, not parts[0].
     return (
-        len(parts) >= 4
-        and parts[0] in ("cv3", "one2one_cv3")
+        len(parts) >= 6
+        and any(part in ("cv3", "one2one_cv3") for part in parts[:-2])
         and parts[-2] == "2"
         and parts[-1] in ("weight", "bias")
     )
@@ -597,13 +604,63 @@ def train_model(checkpoint_path: Path, data_yaml: Path, source_val_yaml: dict, r
         sync_to_vds(checkpoint_path)
         model = YOLO(str(checkpoint_path))
 
+    epoch_validation_path = METRICS / "epoch_source_validation.json"
+
+    def metric_values(values):
+        return {
+            "map50": float(values.get("metrics/mAP50(B)", 0.0)),
+            "map5095": float(values.get("metrics/mAP50-95(B)", 0.0)),
+            "precision": float(values.get("metrics/precision(B)", 0.0)),
+            "recall": float(values.get("metrics/recall(B)", 0.0)),
+        }
+
     def backup_after_save(trainer):
         last_path = Path(trainer.last)
-        if last_path.is_file():
-            sync_to_vds(last_path)
+        if not last_path.is_file():
+            raise RuntimeError("Epoch checkpoint last.pt is missing")
+        sync_to_vds(last_path)
         best_path = Path(trainer.best)
         if best_path.is_file():
             sync_to_vds(best_path)
+
+        # on_model_save runs after this epoch's checkpoint is written. Validate
+        # that exact checkpoint on the two partially-labelled sources, while
+        # the standard trainer validation above evaluates all 10 COCO classes.
+        epoch_number = int(trainer.epoch) + 1
+        from ultralytics import YOLO
+        epoch_model = YOLO(str(last_path))
+        epoch_result = {
+            "epoch": epoch_number,
+            "completed_utc": now_utc(),
+            "sources": {"coco": metric_values(trainer.metrics)},
+        }
+        for source in ("bdd", "visdrone"):
+            metrics = epoch_model.val(
+                data=source_val_yaml[source],
+                imgsz=IMGSZ,
+                batch=BATCH,
+                workers=WORKERS,
+                device=0,
+                classes=list(range(len(OLD_CLASSES))),
+                plots=False,
+                verbose=False,
+                project=str(METRICS / "epoch_validation"),
+                name=f"epoch_{epoch_number:03d}_{source}",
+                exist_ok=True,
+            )
+            epoch_result["sources"][source] = metric_values(metrics.results_dict)
+
+        history = []
+        if epoch_validation_path.is_file():
+            history = json.loads(epoch_validation_path.read_text())
+            if not isinstance(history, list):
+                raise RuntimeError("Epoch validation history is not a JSON list")
+        history = [row for row in history if int(row.get("epoch", -1)) != epoch_number]
+        history.append(epoch_result)
+        history.sort(key=lambda row: int(row["epoch"]))
+        atomic_text(epoch_validation_path, json.dumps(history, indent=2))
+        sync_to_vds(epoch_validation_path)
+        print("EPOCH_SOURCE_VALIDATION_COMPLETE", json.dumps(epoch_result, sort_keys=True))
 
     model.add_callback("on_model_save", backup_after_save)
     print(
@@ -621,6 +678,12 @@ def train_model(checkpoint_path: Path, data_yaml: Path, source_val_yaml: dict, r
             "optimizer": "AdamW (fresh state)",
             "lr0": 0.0015,
             "resume": bool(resume),
+            "epoch_validation": [
+                "coco: all 10 classes",
+                "bdd: classes 0..4",
+                "visdrone: classes 0..4",
+            ],
+            "epoch_validation_history": str(epoch_validation_path),
         }, sort_keys=True),
     )
     model.train(
