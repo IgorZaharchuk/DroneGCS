@@ -446,14 +446,18 @@ bool resolveGmcGlobalPriority(VkInstance instance,VkPhysicalDevice physical,uint
     *highSupported=false;
     if(!hasDeviceExtension(physical,"VK_EXT_global_priority") ||
        !hasDeviceExtension(physical,"VK_EXT_global_priority_query")) {
-        *error="VK_EXT_global_priority and VK_EXT_global_priority_query are required for GMC priority experiment";
-        return false;
+        // Queue priority is an optional scheduling enhancement, not a prerequisite
+        // for creating the shared Vulkan device used by video presentation.
+        *selected=VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_EXT;
+        *label="HIGH_UNAVAILABLE_PRIORITY_EXTENSIONS";
+        return true;
     }
     auto getProperties2=reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties2>(
         vkGetInstanceProcAddr(instance,"vkGetPhysicalDeviceQueueFamilyProperties2"));
     if(!getProperties2) {
-        *error="vkGetPhysicalDeviceQueueFamilyProperties2 is unavailable for global-priority query";
-        return false;
+        *selected=VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_EXT;
+        *label="HIGH_UNAVAILABLE_QUERY_ENTRYPOINT";
+        return true;
     }
     uint32_t count=0;
     getProperties2(physical,&count,nullptr);
@@ -476,8 +480,9 @@ bool resolveGmcGlobalPriority(VkInstance instance,VkPhysicalDevice physical,uint
     const auto& available=priorities[family];
     for(uint32_t i=0;i<available.priorityCount;i++)
         if(available.priorities[i]==VK_QUEUE_GLOBAL_PRIORITY_HIGH_EXT) *highSupported=true;
-    // GMC must request HIGH explicitly. Do not silently select REALTIME or
-    // downgrade to MEDIUM/LOW: the runtime contract requires HIGH or a clear failure.
+    // Request HIGH when the driver advertises it. If it does not, preserve
+    // the shared Vulkan device so video presentation remains available; report
+    // the exact non-HIGH state rather than claiming HIGH was applied.
     for(uint32_t i=0;i<available.priorityCount;i++) {
         if(available.priorities[i]==VK_QUEUE_GLOBAL_PRIORITY_HIGH_EXT) {
             *selected=VK_QUEUE_GLOBAL_PRIORITY_HIGH_EXT;
@@ -485,8 +490,9 @@ bool resolveGmcGlobalPriority(VkInstance instance,VkPhysicalDevice physical,uint
             return true;
         }
     }
-    *error="GMC qf1 does not advertise VK_QUEUE_GLOBAL_PRIORITY_HIGH_EXT";
-    return false;
+    *selected=VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_EXT;
+    *label="HIGH_UNAVAILABLE_MEDIUM_DEFAULT";
+    return true;
 }
 
 
@@ -1320,7 +1326,7 @@ bool init(Runtime* r) {
         VK_STRUCTURE_TYPE_DEVICE_QUEUE_GLOBAL_PRIORITY_CREATE_INFO_EXT};
     gmcGlobalPriorityInfo.globalPriority=gmcGlobalPriorityValue;
     const bool gmcPriorityPNext=gmcGlobalPriorityValue!=VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_EXT;
-    r->gmcGlobalPriority=gmcPriorityPNext?gmcGlobalPriorityLabel+"_REQUESTED":"MEDIUM_DEFAULT";
+    r->gmcGlobalPriority=gmcPriorityPNext?gmcGlobalPriorityLabel+"_REQUESTED":gmcGlobalPriorityLabel+"_REQUESTED";
 
     std::vector<VkDeviceQueueCreateInfo> queueCreateInfos;
     queueCreateInfos.reserve(requestedFamilies.size());
@@ -1335,8 +1341,13 @@ bool init(Runtime* r) {
     VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     di.queueCreateInfoCount=static_cast<uint32_t>(queueCreateInfos.size());
     di.pQueueCreateInfos=queueCreateInfos.data();
-    std::vector<const char*> deviceExtensions{VK_KHR_SWAPCHAIN_EXTENSION_NAME,
-        "VK_EXT_global_priority","VK_EXT_global_priority_query"};
+    std::vector<const char*> deviceExtensions{VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    // Enable the priority extensions only when both are advertised and the
+    // HIGH queue-create request will actually be used.
+    if(gmcPriorityPNext) {
+        deviceExtensions.push_back("VK_EXT_global_priority");
+        deviceExtensions.push_back("VK_EXT_global_priority_query");
+    }
     // Optional diagnostics capability only: accelerated execution remains mandatory and
     // never changes backend/queue selection when cross-queue timestamp comparison is absent.
     if(r->apiVersion>=VK_API_VERSION_1_1 && timestampDeviceProperties.apiVersion>=VK_API_VERSION_1_1) {
@@ -1353,17 +1364,25 @@ bool init(Runtime* r) {
     di.enabledExtensionCount=static_cast<uint32_t>(deviceExtensions.size());
     di.ppEnabledExtensionNames=deviceExtensions.data();
     vr=vkCreateDevice(r->physical,&di,nullptr,&r->device);
-    // HIGH is a hard requirement for this experiment. If the driver or
-    // Android policy rejects it, fail initialization rather than silently
-    // creating a MEDIUM/default-priority device and reporting success.
+    // Some Android drivers advertise HIGH but reject it under device policy.
+    // Retry device creation without the optional priority pNext so the shared
+    // Vulkan device (and therefore video presentation) is not lost. The
+    // diagnostic remains explicit: this is not reported as HIGH_APPLIED.
+    if(vr==VK_ERROR_NOT_PERMITTED_EXT && gmcPriorityPNext) {
+        for(auto& queueInfo:queueCreateInfos)
+            if(queueInfo.queueFamilyIndex==r->queueFamily) queueInfo.pNext=nullptr;
+        vr=vkCreateDevice(r->physical,&di,nullptr,&r->device);
+        if(vr==VK_SUCCESS) r->gmcGlobalPriority="HIGH_REJECTED_MEDIUM_DEFAULT_APPLIED";
+    }
     if(vr!=VK_SUCCESS) {
         r->gmcGlobalPriority="FAILED";
-        r->error=vr==VK_ERROR_NOT_PERMITTED_EXT
-            ? "Vulkan driver rejected required GMC qf1 HIGH global priority"
-            : vkError("vkCreateDevice(GMC qf1 global priority "+gmcGlobalPriorityLabel+")",vr);
+        r->error=vkError("vkCreateDevice(shared video/AI Vulkan device)",vr);
         return false;
     }
-    if(gmcPriorityPNext) r->gmcGlobalPriority="HIGH_APPLIED";
+    if(gmcPriorityPNext && r->gmcGlobalPriority!="HIGH_REJECTED_MEDIUM_DEFAULT_APPLIED")
+        r->gmcGlobalPriority="HIGH_APPLIED";
+    else if(!gmcPriorityPNext)
+        r->gmcGlobalPriority=gmcGlobalPriorityLabel+"_APPLIED";
     vkGetDeviceQueue(r->device,r->queueFamily,0,&r->queue);
     vkGetDeviceQueue(r->device,r->isolatedPreprocessQueueFamily,0,&r->isolatedPreprocessQueue);
     if(!r->queue || !r->isolatedPreprocessQueue || r->queue==r->isolatedPreprocessQueue) {
