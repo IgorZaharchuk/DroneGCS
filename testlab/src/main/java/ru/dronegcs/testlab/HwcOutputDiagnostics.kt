@@ -107,8 +107,9 @@ object HwcOutputDiagnostics {
         try {
             val parent = decor.rootSurfaceControl
                 ?: return "HWC_SURFACECONTROL_PROBE | failed;reason=rootSurfaceControl-null"
-            reader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2, usage)
-            val producerSurface = reader.surface
+            val activeReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2, usage)
+            reader = activeReader
+            val producerSurface = activeReader.surface
             val canvas: Canvas = producerSurface.lockCanvas(null)
             try {
                 val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -130,21 +131,22 @@ object HwcOutputDiagnostics {
 
             val deadline = SystemClock.elapsedRealtime() + 1500L
             while (image == null && SystemClock.elapsedRealtime() < deadline) {
-                image = reader.acquireLatestImage()
+                image = activeReader.acquireLatestImage()
                 if (image == null) SystemClock.sleep(10L)
             }
             val submittedImage = image
                 ?: error("ImageReader did not produce a frame")
             val buffer = submittedImage.hardwareBuffer
                 ?: error("Image.hardwareBuffer unavailable")
-            child = SurfaceControl.Builder()
+            val probeLayer = SurfaceControl.Builder()
                 .setName(layerName)
                 .setParent(parent)
                 .setFormat(PixelFormat.RGBA_8888)
                 .build()
+            child = probeLayer
 
             val retainedImage = submittedImage
-            val retainedReader = reader
+            val retainedReader = activeReader
             val releaseCallback = Consumer<SyncFence> { fence ->
                 if (callbackStarted.compareAndSet(false, true)) {
                     Thread({
@@ -166,20 +168,20 @@ object HwcOutputDiagnostics {
             }
 
             SurfaceControl.Transaction()
-                .setLayer(child, 10_000)
-                .setPosition(child, 16f, 120f)
-                .show(child)
-                .setBuffer(child, buffer, null, releaseCallback)
+                .setLayer(probeLayer, 10_000)
+                .setPosition(probeLayer, 16f, 120f)
+                .show(probeLayer)
+                .setBuffer(probeLayer, buffer, null, releaseCallback)
                 .apply()
             submitted = true
             SystemClock.sleep(1500L)
 
             // Replacing the buffer with null asks SurfaceFlinger to release the
             // submitted buffer. Reuse/close is still gated by the release callback.
-            SurfaceControl.Transaction().setBuffer(child, null, null).apply()
+            SurfaceControl.Transaction().setBuffer(probeLayer, null, null).apply()
             val callbackArrived = releaseDone.await(8L, TimeUnit.SECONDS)
-            SurfaceControl.Transaction().remove(child).apply()
-            child.release()
+            SurfaceControl.Transaction().remove(probeLayer).apply()
+            probeLayer.release()
             child = null
 
             return buildString {
