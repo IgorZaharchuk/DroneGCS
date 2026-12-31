@@ -26,6 +26,7 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -54,6 +55,8 @@ import androidx.core.content.ContextCompat
 import ru.dronegcs.ai.backend.litert.VisDroneDetector
 import ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor
 import ru.dronegcs.ai.core.Detection
+import ru.dronegcs.ai.core.NormalizedBox
+import ru.dronegcs.ai.preprocess.SourcePixelCrop
 import ru.dronegcs.ai.core.AdaptiveCvCadenceController
 import ru.dronegcs.ai.core.FramePlane
 import ru.dronegcs.ai.core.LatestVideoFrameSlot
@@ -675,7 +678,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         sourceHeight: Int,
     ): PresentationViewportGeometry? {
         fun field(name: String): String? =
-            Regex("(?:^|; )" + Regex.escape(name) + "=([^;]+)").find(nativeReport)?.groupValues?.get(1)
+            Regex("(?:^|;)\\\\s*" + Regex.escape(name) + "=([^;]+)").find(nativeReport)?.groupValues?.get(1)
         fun dimensions(name: String): Pair<Int, Int>? {
             val parts = field(name)?.split('x') ?: return null
             if (parts.size != 2) return null
@@ -1929,6 +1932,17 @@ private class DetectionOverlayView(context: Context) : View(context) {
         style = Paint.Style.STROKE
         strokeWidth = 3f * resources.displayMetrics.density
     }
+    private val selectedBoxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFFFFB300.toInt()
+        style = Paint.Style.STROKE
+        strokeWidth = 5f * resources.displayMetrics.density
+    }
+    private val roiPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xFF29B6F6.toInt()
+        style = Paint.Style.STROKE
+        strokeWidth = 1.5f * resources.displayMetrics.density
+        pathEffect = android.graphics.DashPathEffect(floatArrayOf(8f, 5f), 0f)
+    }
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         textSize = 12f * resources.displayMetrics.density
@@ -1943,11 +1957,28 @@ private class DetectionOverlayView(context: Context) : View(context) {
     private var sourceHeight = 0
     private var presentationGeometry: PresentationViewportGeometry? = null
     private var lastOverlayStatsSignature = ""
+    private var selectedTrackId: Long? = null
+    private var selectedTrackPresent = false
+    private var lastRoiSignature = ""
+
+    init {
+        isClickable = true
+    }
 
     fun setDetections(detections: List<Detection>, sourceWidth: Int, sourceHeight: Int) {
         this.detections = detections
         this.sourceWidth = sourceWidth
         this.sourceHeight = sourceHeight
+        val nowPresent = selectedTrackId != null && detections.any { it.trackId == selectedTrackId }
+        if (nowPresent != selectedTrackPresent) {
+            selectedTrackPresent = nowPresent
+            AppFileLogger.log(
+                appContext,
+                "video_selected_object_tracking",
+                "track_id=${selectedTrackId ?: "none"};present=$nowPresent;detections=${detections.size};source=${sourceWidth}x${sourceHeight}",
+                if (nowPresent) "INFO" else "WARN",
+            )
+        }
         invalidate()
     }
 
@@ -1965,12 +1996,52 @@ private class DetectionOverlayView(context: Context) : View(context) {
         recordOverlayDiagnostics("view_size_changed", 0)
     }
 
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> return true
+            MotionEvent.ACTION_UP -> {
+                val geometry = presentationGeometry
+                if (geometry == null || sourceWidth <= 0 || sourceHeight <= 0) {
+                    AppFileLogger.log(appContext, "video_selected_object_event",
+                        "event=tap_ignored;reason=geometry_unavailable;view=${width}x${height};source=${sourceWidth}x${sourceHeight}", "WARN")
+                    return true
+                }
+                val hit = detections.mapNotNull { detection ->
+                    val trackId = detection.trackId ?: return@mapNotNull null
+                    val mapped = mapDetectionBoxToPresentationViewport(
+                        detection.box, geometry, sourceWidth, sourceHeight, width, height,
+                    ) ?: return@mapNotNull null
+                    if (!mapped.contains(event.x, event.y)) return@mapNotNull null
+                    val area = (mapped.width() * mapped.height()).toDouble()
+                    Triple(detection, mapped, area).takeIf { area > 0.0 }
+                }.minByOrNull { it.third }
+                val previous = selectedTrackId
+                selectedTrackId = hit?.first?.trackId
+                selectedTrackPresent = hit != null
+                val detection = hit?.first
+                AppFileLogger.log(
+                    appContext,
+                    "video_selected_object_event",
+                    if (detection == null) {
+                        "event=${if (previous == null) "tap_empty" else "selection_cleared"};previous_track_id=${previous ?: "none"};tap=${event.x},${event.y};view=${width}x${height}"
+                    } else {
+                        "event=selected;previous_track_id=${previous ?: "none"};track_id=${detection.trackId};class_id=${detection.classId};label=${detection.label};confidence=${detection.confidence};box=${detection.box.left},${detection.box.top},${detection.box.right},${detection.box.bottom};tap=${event.x},${event.y};view=${width}x${height}"
+                    },
+                )
+                invalidate()
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> return true
+        }
+        return true
+    }
+
     private fun recordOverlayDiagnostics(reason: String, mappedCount: Int) {
         val geometry = presentationGeometry
         val signature = "reason=$reason;view=${width}x${height};source=${sourceWidth}x${sourceHeight};" +
             "swapchain=${geometry?.swapchainWidth ?: 0}x${geometry?.swapchainHeight ?: 0};" +
             "boxesReceived=${detections.size};boxesMapped=$mappedCount;boxesVisible=$mappedCount;" +
-            "boxesNotVisible=${(detections.size - mappedCount).coerceAtLeast(0)}"
+            "boxesNotVisible=${(detections.size - mappedCount).coerceAtLeast(0)};selectedTrackId=${selectedTrackId ?: "none"}"
         if (signature != lastOverlayStatsSignature) {
             lastOverlayStatsSignature = signature
             AppFileLogger.log(appContext, "video_overlay_mapping", signature)
@@ -1996,16 +2067,46 @@ private class DetectionOverlayView(context: Context) : View(context) {
         val rotationDegrees = geometry.composedRotationDegrees
         val viewScaleX = width.toFloat() / geometry.swapchainWidth
         val viewScaleY = height.toFloat() / geometry.swapchainHeight
-        val signature = "view=${width}x${height};source=${sourceWidth}x${sourceHeight};rotation=${rotationDegrees};" +
+        val signature = "view=${width}x${height};source=${sourceWidth}x${sourceHeight};rotation=$rotationDegrees;" +
             "swapchain=${geometry.swapchainWidth}x${geometry.swapchainHeight};" +
             "viewport=${geometry.viewportX},${geometry.viewportY},${geometry.viewportWidth},${geometry.viewportHeight};" +
-            "view_scale=${viewScaleX},${viewScaleY};fit=CENTER_CROP"
+            "view_scale=$viewScaleX,$viewScaleY;fit=CENTER_CROP"
         if (signature != lastGeometrySignature) {
             lastGeometrySignature = signature
             AppFileLogger.log(appContext, "video_overlay_geometry", signature)
         }
 
+        // Match the exact same bottom-centred crop policy and model input size used by VisDroneDetector.
+        val crop = runCatching {
+            SourcePixelCrop.bottomCenteredSquare(sourceWidth, sourceHeight, 1024)
+        }.getOrNull()
+        if (crop != null) {
+            val roiBox = NormalizedBox(
+                crop.left / sourceWidth.toFloat(),
+                crop.top / sourceHeight.toFloat(),
+                (crop.left + crop.width) / sourceWidth.toFloat(),
+                (crop.top + crop.height) / sourceHeight.toFloat(),
+            )
+            val mappedRoi = mapDetectionBoxToPresentationViewport(
+                roiBox, geometry, sourceWidth, sourceHeight, width, height,
+            )
+            val roiSignature = "source=${sourceWidth}x${sourceHeight};crop=${crop.left},${crop.top},${crop.width},${crop.height};" +
+                "rotation=$rotationDegrees;view=${width}x${height};mapped=${mappedRoi?.let { "${it.left},${it.top},${it.right},${it.bottom}" } ?: "unavailable"}"
+            if (roiSignature != lastRoiSignature) {
+                lastRoiSignature = roiSignature
+                AppFileLogger.log(appContext, "video_detection_roi", "enabled=true;input=1024x1024;$roiSignature")
+            }
+            if (mappedRoi != null) canvas.drawRect(mappedRoi, roiPaint)
+        } else {
+            if (lastRoiSignature != "unavailable:${sourceWidth}x${sourceHeight}") {
+                lastRoiSignature = "unavailable:${sourceWidth}x${sourceHeight}"
+                AppFileLogger.log(appContext, "video_detection_roi",
+                    "enabled=false;reason=crop_does_not_fit_source;input=1024x1024;source=${sourceWidth}x${sourceHeight}", "WARN")
+            }
+        }
+
         var mappedCount = 0
+        var selectedMapped: RectF? = null
         detections.forEach { detection ->
             val mapped = mapDetectionBoxToPresentationViewport(
                 box = detection.box,
@@ -2016,6 +2117,9 @@ private class DetectionOverlayView(context: Context) : View(context) {
                 viewHeight = height,
             ) ?: return@forEach
             mappedCount++
+            if (detection.trackId != null && detection.trackId == selectedTrackId) {
+                selectedMapped = mapped
+            }
             val left = mapped.left
             val top = mapped.top
             val right = mapped.right
@@ -2036,6 +2140,7 @@ private class DetectionOverlayView(context: Context) : View(context) {
             canvas.drawRoundRect(badge, 5f, 5f, labelBackgroundPaint)
             canvas.drawText(label, badgeLeft + 5f, badgeTop + textHeight + 1f, labelPaint)
         }
+        selectedMapped?.let { canvas.drawRect(it, selectedBoxPaint) }
         recordOverlayDiagnostics("draw_complete", mappedCount)
     }
 }
