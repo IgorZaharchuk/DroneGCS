@@ -193,6 +193,7 @@ class SurfaceControlVideoOutput(
                 return@synchronized null
             }
             poolAllocated++
+            allocationFailure = null
             available.addLast(created)
         }
         if (available.isEmpty()) null else available.removeFirst()
