@@ -1,6 +1,5 @@
 package ru.dronegcs.testlab
 
-import android.app.Activity
 import android.graphics.PixelFormat
 import android.hardware.HardwareBuffer
 import android.hardware.SyncFence
@@ -17,7 +16,6 @@ import kotlin.math.max
 
 /** Experimental Test Lab renderer backed by pooled public RGBA AHardwareBuffers. */
 class SurfaceControlVideoOutput(
-    activity: Activity,
     private val surfaceView: SurfaceView,
 ) : AutoCloseable {
     companion object {
@@ -50,6 +48,7 @@ class SurfaceControlVideoOutput(
     private var poolWidth = 0
     private var poolHeight = 0
     private var generation = 0L
+    private var poolAllocated = 0
     @Volatile private var closed = false
 
     init {
@@ -71,7 +70,10 @@ class SurfaceControlVideoOutput(
         val outputHeight = if (rotation == 90 || rotation == 270) frame.width else frame.height
         if (outputWidth <= 0 || outputHeight <= 0) return "FAIL | invalid_frame_dimensions"
         val buffer = acquire(outputWidth, outputHeight)
-            ?: return "DROPPED | reason=buffer_pool_exhausted;pool=3;inFlightReleasePending"
+            ?: run {
+                dropped.incrementAndGet()
+                return "DROPPED | reason=buffer_pool_exhausted;pool=3;inFlightReleasePending"
+            }
         try {
             val planes = frame.planes
             val format = when (frame.pixelFormat) {
@@ -121,8 +123,12 @@ class SurfaceControlVideoOutput(
                         runCatching { fence?.close() }
                         released.incrementAndGet()
                         synchronized(lock) {
-                            if (safe && !closed && callbackGeneration == generation) available.addLast(buffer)
-                            else runCatching { buffer.close() }
+                            if (safe && !closed && callbackGeneration == generation) {
+                                available.addLast(buffer)
+                            } else {
+                                runCatching { buffer.close() }
+                                if (callbackGeneration == generation) poolAllocated = (poolAllocated - 1).coerceAtLeast(0)
+                            }
                         }
                     }
                 }
@@ -156,21 +162,20 @@ class SurfaceControlVideoOutput(
         if (poolWidth != width || poolHeight != height) {
             generation++
             while (available.isNotEmpty()) runCatching { available.removeFirst().close() }
+            poolAllocated = 0
             poolWidth = width
             poolHeight = height
         }
-        if (available.isEmpty()) {
-            repeat(POOL_SIZE) {
-                if (available.size < POOL_SIZE) {
-                    val supported = runCatching {
-                        HardwareBuffer.isSupported(width, height, HardwareBuffer.RGBA_8888, 1, usage)
-                    }.getOrDefault(false)
-                    if (!supported) return@synchronized null
-                    available.addLast(runCatching {
-                        HardwareBuffer.create(width, height, HardwareBuffer.RGBA_8888, 1, usage)
-                    }.getOrNull() ?: return@synchronized null)
-                }
-            }
+        if (available.isEmpty() && poolAllocated < POOL_SIZE) {
+            val supported = runCatching {
+                HardwareBuffer.isSupported(width, height, HardwareBuffer.RGBA_8888, 1, usage)
+            }.getOrDefault(false)
+            if (!supported) return@synchronized null
+            val created = runCatching {
+                HardwareBuffer.create(width, height, HardwareBuffer.RGBA_8888, 1, usage)
+            }.getOrNull() ?: return@synchronized null
+            poolAllocated++
+            available.addLast(created)
         }
         if (available.isEmpty()) null else available.removeFirst()
     }
@@ -189,6 +194,7 @@ class SurfaceControlVideoOutput(
             if (closed) return
             closed = true
             while (available.isNotEmpty()) runCatching { available.removeFirst().close() }
+            poolAllocated = 0
         }
         runCatching { SurfaceControl.Transaction().setBuffer(layer, null, null).setVisibility(layer, false).reparent(layer, null).apply() }
         runCatching { layer.release() }
