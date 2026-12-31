@@ -1,9 +1,7 @@
 name: Android CI
 
 on:
-  push:
-    branches:
-      - feature/testlab-hwc-output-diagnostics
+  workflow_dispatch:
 permissions:
   contents: read
 
