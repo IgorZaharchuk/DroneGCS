@@ -15,6 +15,15 @@ val trackerRustDir = rootProject.layout.projectDirectory.dir("testlab/tracker-ru
 val trackerRustTarget = layout.buildDirectory.dir("trackerRustTarget")
 val trackerJniStage = layout.buildDirectory.dir("trackerRustJniLibs")
 
+val releaseStorePath = System.getenv("ANDROID_KEYSTORE_PATH")
+val releaseStorePassword = System.getenv("KEYSTORE_PASSWORD")
+val releaseKeyAlias = System.getenv("KEY_ALIAS")
+val releaseKeyPassword = System.getenv("KEY_PASSWORD")
+val hasReleaseSigning = !releaseStorePath.isNullOrBlank() &&
+    !releaseStorePassword.isNullOrBlank() &&
+    !releaseKeyAlias.isNullOrBlank() &&
+    !releaseKeyPassword.isNullOrBlank()
+
 val androidExtension = extensions.getByType<ApplicationExtension>()
 androidExtension.apply {
     namespace = "ru.dronegcs"
