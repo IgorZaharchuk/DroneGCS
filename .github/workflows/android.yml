@@ -1,6 +1,11 @@
 name: Android CI
 
 on:
+  push:
+    branches:
+      - feature/adaptive-tracking-lk-quarantine
+    paths-ignore:
+      - '.github/**'
   workflow_dispatch:
 permissions:
   contents: read
