@@ -4,6 +4,7 @@ import android.graphics.PixelFormat
 import android.hardware.HardwareBuffer
 import android.hardware.SyncFence
 import android.os.Build
+import android.os.SystemClock
 import android.view.SurfaceControl
 import android.view.SurfaceView
 import ru.dronegcs.ai.core.PixelFormat as VideoPixelFormat
@@ -99,6 +100,7 @@ class SurfaceControlVideoOutput(
             val y = planes[0]
             val u = if (format == FORMAT_YUV420) planes[1] else null
             val v = if (format == FORMAT_YUV420) planes[2] else null
+            val conversionStartedNs = SystemClock.elapsedRealtimeNanos()
             val conversion = nativeConvertHardwareBuffer(
                 buffer,
                 y.buffer, y.buffer.position(), y.buffer.limit(), y.rowStride, y.pixelStride,
@@ -108,10 +110,11 @@ class SurfaceControlVideoOutput(
                 v?.rowStride ?: 0, v?.pixelStride ?: 0,
                 format, frame.width, frame.height, rotation, colorStandard, frame.fullRange,
             )
+            val conversionCompletedNs = SystemClock.elapsedRealtimeNanos()
             if (!conversion.startsWith("CONVERTED")) {
                 failed.incrementAndGet()
                 returnBuffer(buffer)
-                return conversion
+                return "$conversion;convert_ms=${(conversionCompletedNs - conversionStartedNs).coerceAtLeast(0L) / 1_000_000.0}"
             }
 
             val viewportWidth = surfaceView.width.coerceAtLeast(1)
@@ -143,6 +146,7 @@ class SurfaceControlVideoOutput(
                     }
                 }
             }
+            val submitStartedNs = SystemClock.elapsedRealtimeNanos()
             try {
                 SurfaceControl.Transaction()
                     .setPosition(layer, x, yPosition)
@@ -156,10 +160,15 @@ class SurfaceControlVideoOutput(
                 return "FAIL | SurfaceControl_submit:${error.javaClass.simpleName}:${error.message}"
             }
 
+            val submitCompletedNs = SystemClock.elapsedRealtimeNanos()
             val count = presented.incrementAndGet()
+            val convertMs = (conversionCompletedNs - conversionStartedNs).coerceAtLeast(0L) / 1_000_000.0
+            val submitMs = (submitCompletedNs - submitStartedNs).coerceAtLeast(0L) / 1_000_000.0
+            val totalMs = (submitCompletedNs - presentStartedNs).coerceAtLeast(0L) / 1_000_000.0
             return "PRESENTED | source=${frame.width}x${frame.height};swapchain=${viewportWidth}x${viewportHeight};" +
                 "viewport=${scaledWidth}x${scaledHeight};viewport_origin=${x},${yPosition};" +
                 "composed_display_rotation=${rotation};fit=CENTER_CROP;backend=SurfaceControl;buffer=RGBA_8888;" +
+                "convert_ms=${"%.3f".format(java.util.Locale.US, convertMs)};submit_ms=${"%.3f".format(java.util.Locale.US, submitMs)};present_call_ms=${"%.3f".format(java.util.Locale.US, totalMs)};" +
                 "converted=${conversion};frames=${count};dropped=${dropped.get()};released=${released.get()}"
         } catch (error: Throwable) {
             failed.incrementAndGet()
