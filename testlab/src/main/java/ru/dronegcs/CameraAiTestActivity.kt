@@ -898,7 +898,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                         "preprocess_queue_wait_ms=${backendMetric("preprocessQueueWaitMs")};inference_queue_wait_ms=${backendMetric("inferenceQueueWaitMs")};" +
                         "detector_executed=${result.detectorExecuted};inference_start_ns=${result.inferenceStartedNs};inference_end_ns=${result.inferenceCompletedNs};" +
                         "inference_stage_wall_ms=${if (yoloMs.isFinite()) "%.3f".format(Locale.US, yoloMs) else "UNAVAILABLE"};" +
-                        "gmc_wall_ms=${backendMetric("gmcWallMs")};htp_wall_ms=${backendMetric("htpWallMs")};tracker_wall_ms=${backendMetric("trackerWallMs")};" +
+                        "gmc_wall_ms=${backendMetric("gmcWallMs")};gmc_gpu_interval_ms=${backendMetric("gmcGpuIntervalMs")};htp_wall_ms=${backendMetric("htpWallMs")};tracker_wall_ms=${backendMetric("trackerWallMs")};" +
                         "result_map_ms=${backendMetric("resultMapMs")};gmc_gpu_stage_timestamps_ms=$gpuStageTiming;lk_gpu_ms=$lkGpuMs;" +
                         "lk_executed=${backendMetric("lkExecuted")};lk_points=${backendMetric("lkPoints")};previous_point_count=${backendMetric("previousPointCount")};" +
                         "gmc_valid_pairs=${backendMetric("gmcNativeReturnedPairs")};gmc_finite_pairs=${backendMetric("gmcFinitePairs")};" +
