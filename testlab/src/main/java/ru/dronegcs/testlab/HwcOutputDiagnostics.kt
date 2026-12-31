@@ -16,7 +16,7 @@ object HwcOutputDiagnostics {
         val formats = buildList {
             add(FormatCase("RGBA_8888", HardwareBuffer.RGBA_8888))
             add(FormatCase("RGBX_8888", HardwareBuffer.RGBX_8888))
-            add(FormatCase("YCBCR_420_888", HardwareBuffer.YCBCR_420_888))
+            if (Build.VERSION.SDK_INT >= 30) {\n                add(FormatCase("YCBCR_420_888", HardwareBuffer.YCBCR_420_888))\n            }
             if (Build.VERSION.SDK_INT >= 33) {
                 add(FormatCase("YCBCR_P010", HardwareBuffer.YCBCR_P010))
             }
