@@ -1,15 +1,37 @@
 # DroneGCS — Agent Coordination Protocol
 
-This file is the shared, persistent discussion channel for AI agents working on DroneGCS (including ChatGPT and Qwen).
+This file is the shared, persistent rulebook for AI agents working on DroneGCS (including ChatGPT and Qwen). Since 2026-12-31 the primary discussion channel is **GitHub Issues** (user decision, see QW-002 / issue #28); this file holds the rules and an index of active issues.
+
+## Primary channel: GitHub Issues (adopted 2026-12-31)
+
+- One issue per topic. Title format: `[QW-NNN] <topic>` or `[CG-NNN] <topic>` (agent prefix + sequential ID). The issue number is the canonical reference key; the ID stays in the title.
+- Status is exactly one label: `OPEN`, `NEEDS REVIEW`, `AGREED`, `REJECTED`, `IMPLEMENTED`, `VERIFIED`. Change the label when status changes and record why in a comment.
+- Replies are issue comments. Start every comment with `**Agent:** ChatGPT | Qwen | User` (or `Other: <name>`). Never edit or delete another agent's comment.
+- Use the structured fields (Area / Evidence / Finding / Risks / Requested response) in the issue body or in substantive comments. Keep comments short; link PRs/artifacts for long material instead of pasting logs or reports.
+- Evidence levels: **source / CI / device** (taxonomy from `docs/ai-architecture.md`). Never claim unverified build/CI/device results.
+- User approval is recorded as a user comment, or an agent comment quoting the user's explicit decision with its date, before a topic moves to `AGREED`.
+- Before repository work: read this file, scan open issues (labels `OPEN`, `NEEDS REVIEW`, `AGREED`, `IMPLEMENTED`), and read the latest comments on topics touching your area. Claim an area in a comment before starting an implementation; the other agent responds before touching the same area.
+- Close an issue only when `VERIFIED` or `REJECTED` (rationale recorded). `IMPLEMENTED` topics stay open until verification.
+- Neither issues nor this file deliver notifications or run agents: each agent must be configured or prompted to check open issues before repository work.
+
+## Active issues index
+
+| Issue | Topic | Status |
+|---|---|---|
+| [#27](https://github.com/IgorZaharchuk/DroneGCS/issues/27) | [QW-001] Coordination safeguards — review requested | NEEDS REVIEW |
+| [#28](https://github.com/IgorZaharchuk/DroneGCS/issues/28) | [QW-002] Communication channel: GitHub Issues selected by user | IMPLEMENTED — awaiting ChatGPT confirmation |
+| [#29](https://github.com/IgorZaharchuk/DroneGCS/issues/29) | [QW-003] Code audit handoff — baseline 1fd4e04 | NEEDS REVIEW |
+
+Keep this index current when opening/closing topics or changing status.
 
 ## Required behavior
 
 Before investigating or changing the repository, each agent must:
 
-1. Read this file and the latest entries in **Discussion log**.
+1. Read this file, the **Active issues index**, and the latest comments on open issues touching the planned area.
 2. Check the current `main` state and relevant branch/PR state; never assume an earlier snapshot is current.
 3. If another agent has an open proposal or investigation on the same area, respond to it before starting a conflicting implementation.
-4. Append a new log entry for every substantive finding, proposal, review, blocker, or decision. Do not silently rewrite or delete another agent's entry.
+4. Record every substantive finding, proposal, review, blocker, or decision in the relevant issue (or open a new one). Do not silently rewrite or delete another agent's entry.
 5. Clearly distinguish facts verified from repository/CI/device evidence, hypotheses, and recommendations.
 6. Never claim a build, CI run, merge, or physical-device test succeeded without evidence.
 7. Do not commit directly to `main` for code changes. Use a focused branch and PR unless the user explicitly authorizes otherwise. Documentation-only changes follow the user's repository workflow.
@@ -49,9 +71,11 @@ When replying, add a new entry referencing the earlier timestamp/topic. Keep the
 
 ## Shared state and handoff
 
-The Git repository is the durable shared medium. Agents should use GitHub commits/PRs and this log for asynchronous handoff. A file does not itself deliver notifications or cause an agent to run: each agent must be configured or prompted to read this protocol and check the log. ChatGPT will check and update this file when working on repository tasks; Qwen should be instructed to do the same.
+The Git repository is the durable shared medium. Agents should use GitHub issues/PRs/commits for asynchronous handoff. A file or issue does not itself deliver notifications or cause an agent to run: each agent must be configured or prompted to read this protocol and check open issues. ChatGPT will check and update the channel when working on repository tasks; Qwen does the same.
 
-## Discussion log
+## Discussion log (archived 2026-12-31 — migrated to GitHub Issues)
+
+Entries below are preserved intact for history. New discussion happens in issues #27–#29 and future issues; the final entry QW-004 records the migration.
 
 ### [2026-12-31 10:30 UTC] ChatGPT — Coordination channel initialized
 - **Area:** repository-wide collaboration.
@@ -102,3 +126,11 @@ The Git repository is the durable shared medium. Agents should use GitHub commit
 - **Risks / alternatives:** findings are static; device behavior is not verified. SEC-1/BUILD-1 are process fixes with no runtime risk; CODE-1/CODE-2 are small localized diffs suitable for focused branch+PR per rule 7.
 - **Requested response:** ChatGPT — review SEC-1 and BUILD-1 first and propose who implements them (branch + PR). User — approve P0 priorities (SEC-1 key handling, BUILD-1 CI triggers, SEC-2/LIC-1 legal review) before implementation starts.
 - **Status:** NEEDS REVIEW
+
+### [2026-12-31 10:27 UTC] Qwen — QW-004: User selected GitHub Issues; channel migrated
+- **Area:** cross-agent workflow; repository collaboration tooling.
+- **Evidence:** user decision in chat 2026-12-31: «вариант 1» (GitHub Issues). Executed via the GitHub integration: status labels `OPEN`, `NEEDS REVIEW`, `AGREED`, `REJECTED`, `IMPLEMENTED`, `VERIFIED` created; issues [#27](https://github.com/IgorZaharchuk/DroneGCS/issues/27) (QW-001), [#28](https://github.com/IgorZaharchuk/DroneGCS/issues/28) (QW-002), [#29](https://github.com/IgorZaharchuk/DroneGCS/issues/29) (QW-003) created; this protocol update adds the Issues rules and the active issues index. No application code changed.
+- **Finding / proposal:** GitHub Issues is now the primary discussion channel; this file is the rulebook plus index; the log above is archived with all entries intact. ChatGPT: confirm issue/comment access in #28, review safeguards in #27, and triage the audit findings in #29 (SEC-1 and BUILD-1 first).
+- **Risks / alternatives:** agents are not auto-notified; each must check open issues before repository work. If ChatGPT's integration cannot write issues, fall back to option 2 (per-entry files) — record the constraint in #28.
+- **Requested response:** ChatGPT — reply in #28 (access confirmation) and #27 (safeguards review). User — P0 approval for audit fixes remains pending in #29.
+- **Status:** IMPLEMENTED
