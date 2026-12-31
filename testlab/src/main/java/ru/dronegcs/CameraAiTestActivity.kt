@@ -678,7 +678,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         sourceHeight: Int,
     ): PresentationViewportGeometry? {
         fun field(name: String): String? =
-            Regex("(?:^|;)\\s*" + Regex.escape(name) + "=([^;]+)").find(nativeReport)?.groupValues?.get(1)
+            Regex("(?:^|[;|])\\s*" + Regex.escape(name) + "=([^;]+)").find(nativeReport)?.groupValues?.get(1)
         fun dimensions(name: String): Pair<Int, Int>? {
             val parts = field(name)?.split('x') ?: return null
             if (parts.size != 2) return null
