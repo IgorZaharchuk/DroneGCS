@@ -116,7 +116,7 @@ object DeviceTelemetryManager {
                 "interval_s=$SAMPLE_INTERVAL_SECONDS",
                 "sample_elapsed_realtime_ms=$now",
                 "sample_uptime_ms=${SystemClock.uptimeMillis()}",
-                "root_uid=0;root_telemetry_access=READ_ONLY;sysfs_writes=NONE",
+                "root_uid=${if (rootData.isEmpty()) "UNAVAILABLE" else "0"};root_telemetry_access=READ_ONLY;sysfs_writes=NONE",
                 cpuText,
                 "app_cpu_pct_device=${fmt(appCpuPct)}",
                 "app_pss_kb=${processMemory.totalPss}",
