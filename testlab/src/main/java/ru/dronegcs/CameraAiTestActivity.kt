@@ -203,8 +203,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 "event=surface_changed; viewport=${width}x${height}; aspect=${"%.4f".format(Locale.US, width.toDouble() / height)}; " +
                     "configuration_orientation=${resources.configuration.orientation}; fit=CENTER_CROP")
             val renderer = runCatching {
-                SurfaceControlVideoOutput(this@CameraAiTestActivity, videoSurfaceView
-                    ?: error("Video SurfaceView is unavailable"))
+                SurfaceControlVideoOutput(videoSurfaceView ?: error("Video SurfaceView is unavailable"))
             }.onFailure { error ->
                 AppFileLogger.log(this@CameraAiTestActivity, "buffer_surface_attach",
                     "FAIL | ${error.javaClass.simpleName}:${error.message}", "ERROR")
