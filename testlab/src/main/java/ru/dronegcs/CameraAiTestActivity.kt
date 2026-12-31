@@ -244,7 +244,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 "surfaceflinger_hwc_snapshot",
                 "elapsed_ms=$capturedAtMs;source=$source;viewport=${activePresentationWidth}x${activePresentationHeight};data=$snapshot",
             )
-        }, 0L, 5L, TimeUnit.SECONDS)
+        }, 0L, 10L, TimeUnit.SECONDS)
     }
 
     private fun stopSurfaceFlingerDiagnostics() {
