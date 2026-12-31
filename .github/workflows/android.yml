@@ -1,7 +1,9 @@
 name: Android CI
 
 on:
-  workflow_dispatch:
+  push:
+    branches:
+      - feature/testlab-buffer-output-experimental
 permissions:
   contents: read
 
