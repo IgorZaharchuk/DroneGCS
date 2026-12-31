@@ -542,6 +542,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         aiFrameSubscription = null
         detectorReady = false
         uvcRestartPending = false
+        detectionOverlay.clearSelection("uvc_source_stopped")
         detectionOverlay.setDetections(emptyList(), 0, 0)
         uvcPipelineClosePending = true
         processor.closeAsync {
@@ -748,6 +749,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     }
 
     private fun replaceCaptureSource(uri: Uri?, useUsb: Boolean = false) {
+        if (::detectionOverlay.isInitialized) detectionOverlay.clearSelection("source_switch")
         cameraTimestampSource = "SOURCE_SWITCHING"
         uvcRestartPending = false
         fileSourceActive = false
@@ -1047,6 +1049,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             onError = { error ->
                 AppFileLogger.log(this@CameraAiTestActivity, "${activeSourceId()}_ai_stopped", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
                 runOnUiThread {
+                    detectionOverlay.clearSelection("ai_stopped")
                     detectionOverlay.setDetections(emptyList(), 0, 0)
                     statusView.text = "${activeSourceLabel()} VisDrone / HTP / BUFFER output stopped: ${error.message}\nRestart the capture source to reinitialize the same hardware path."
                 }
@@ -2012,6 +2015,18 @@ private class DetectionOverlayView(context: Context) : View(context) {
                 if (nowPresent) "INFO" else "WARN",
             )
         }
+        invalidate()
+    }
+
+    fun clearSelection(reason: String) {
+        val previous = selectedTrackId ?: return
+        selectedTrackId = null
+        selectedTrackPresent = false
+        AppFileLogger.log(
+            appContext,
+            "video_selected_object_event",
+            "event=selection_cleared;reason=$reason;previous_track_id=$previous",
+        )
         invalidate()
     }
 
