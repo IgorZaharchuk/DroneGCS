@@ -2033,7 +2033,7 @@ private class DetectionOverlayView(context: Context) : View(context) {
                     return true
                 }
                 val hit = detections.mapNotNull { detection ->
-                    val trackId = detection.trackId ?: return@mapNotNull null
+                    if (detection.trackId == null) return@mapNotNull null
                     val mapped = mapDetectionBoxToPresentationViewport(
                         detection.box, geometry, sourceWidth, sourceHeight, width, height,
                     ) ?: return@mapNotNull null
