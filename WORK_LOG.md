@@ -5739,3 +5739,21 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Physical-device-verified: the earlier 1.5 s probe's buffer submission/release path was verified on SM-F966B / Android 17 API 37. The new 10 s capture window has not yet been device-tested.
 - Acceptance still requires SurfaceFlinger/Perfetto proof of DEVICE vs CLIENT/MIXED composition for the exact probe layer, separately on cover and inner displays.
 - `main` untouched; PR #42 remains draft.
+
+
+## 2027-01-01 — Experimental Test Lab SurfaceControl live video output
+
+### Implemented (source-level; CI pending)
+- Created isolated branch `feature/testlab-buffer-output-experimental` from `50d3a020`; Production APK and `main` are unchanged.
+- Added a Test Lab SurfaceControl child-layer renderer consuming the existing shared `VideoFrameRouter` display subscription, so UVC YUYV, CameraX YUV_420_888 and routed file frames use the same output backend.
+- Added native YUYV/YUV420-to-RGBA_8888 conversion with source row/pixel strides, BT.601/BT.709 and full/limited range handling, plus source rotation.
+- Added a three-buffer RGBA AHardwareBuffer pool. A buffer is returned only after SurfaceControl's release callback and SyncFence wait; pool exhaustion is an explicit dropped-frame result.
+- Replaced the Test Lab Vulkan present call with SurfaceControl submission. Submission/conversion failures are reported; there is no silent GPU fallback. AI subscriptions, UVC capture, router, detector and GMC code were not changed.
+- This CPU conversion path is experimental and may increase CPU/memory bandwidth. SurfaceControl submission does not prove HWC DEVICE composition.
+
+### Verification
+- Implemented: source commits `3c41453`, `e65c230`, `14961a5`, `2494898`, `26f64a8`, `f56e70a` on `feature/testlab-buffer-output-experimental`.
+- CI-passed: pending.
+- Physical-device-verified: pending; no claim for live output on SM-F966B.
+- SurfaceFlinger/Perfetto DEVICE vs CLIENT/MIXED composition: pending.
+- `main` untouched; PR #42 remains draft.
