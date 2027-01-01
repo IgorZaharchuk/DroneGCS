@@ -642,7 +642,7 @@ bool init(Runtime* r) {
     if(vr!=VK_SUCCESS&&enableSyncValidation) {
         r->validationStatus="REQUESTED_CREATE_FAILED | validation instance creation failed; retrying without layer: "+vkError("vkCreateInstance(validation)",vr);
         ii.pNext=nullptr;ii.enabledLayerCount=0;ii.ppEnabledLayerNames=nullptr;
-        ii.enabledExtensionCount=2;ii.ppEnabledExtensionNames=baseInstanceExtensions;
+        ii.enabledExtensionCount=0;ii.ppEnabledExtensionNames=nullptr;
         vr=vkCreateInstance(&ii,nullptr,&r->instance);
         enableSyncValidation=false;
     }
@@ -688,7 +688,7 @@ bool init(Runtime* r) {
     vkGetPhysicalDeviceQueueFamilyProperties(r->physical,&familyCount,familyProperties.data());
     if(r->queueFamily<familyProperties.size())r->computeTimestampValidBits=familyProperties[r->queueFamily].timestampValidBits;
     // YOLO uses qf1/queue0; GMC uses qf0/queue2. QF0/queue1 is allocated but unused.
-    // QF0 is the HIGH-priority universal family; QF1 remains MEDIUM/default.
+    // QF0 is the GMC compute family; QF1 remains the dedicated YOLO compute family.
     // No queue-family fallback is permitted.
     r->isolatedPreprocessQueueFamily=UINT32_MAX;
     if(familyCount>1 && familyProperties[1].queueCount>0 &&
@@ -698,7 +698,6 @@ bool init(Runtime* r) {
     }
     if(r->isolatedPreprocessQueueFamily==UINT32_MAX || r->isolatedPreprocessQueueFamily>=familyProperties.size() ||
        familyProperties[0].queueCount<3 ||
-       (familyProperties[0].queueFlags&VK_QUEUE_GRAPHICS_BIT)==0 ||
        (familyProperties[0].queueFlags&VK_QUEUE_COMPUTE_BIT)==0) {
         r->error="GPU compute topology unsupported: YOLO requires qf1/queue0; GMC requires qf0/queue2";
         return false;
