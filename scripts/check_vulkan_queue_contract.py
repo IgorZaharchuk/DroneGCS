@@ -67,11 +67,11 @@ present.extend(label for label, token in forbidden_kotlin.items() if token in pr
 
 test_lab_required = {
     "HWC SurfaceControl output remains in Test Lab": "SurfaceControlVideoOutput",
-    "SurfaceControl recovery does not call Vulkan attach": "restoreSurfaceControlOutput",
-    "Vulkan presentation attach is absent from Test Lab": "restorePresentationSurface",
+    "SurfaceControl recovery is implemented": "restoreSurfaceControlOutput",
 }
-missing.extend(label for label, token in test_lab_required.items()
-               if (token in test_lab) != (label != "Vulkan presentation attach is absent from Test Lab"))
+missing.extend(label for label, token in test_lab_required.items() if token not in test_lab)
+if "restorePresentationSurface" in test_lab:
+    present.append("Vulkan presentation recovery remains in Test Lab")
 
 test_lab_activity_required = {
     "GPU probe button is in Test Lab": "Снять GPU / KGSL / LPAC probe",
