@@ -8,7 +8,7 @@
 - Removed the manual SurfaceFlinger/Perfetto paste field from Test Lab.
 - The SurfaceControl probe now exposes its exact generated layer name while the layer is still attached and visible.
 - Test Lab uses the existing RootCore/KernelSU privileged session to run the fixed, read-only `dumpsys SurfaceFlinger` command. It does not invoke a shell with user-provided input and does not write sysfs, change clocks, or alter display settings.
-- Root capture has an 18-second process timeout and a 768 KiB output cap for Binder safety. The raw output is saved as `surfaceflinger-dump.txt` and included in the Test Lab ZIP.
+- Root capture has an 18-second process timeout and a 768 KiB output cap of 300 KiB for Binder safety. The raw output is saved as `surfaceflinger-dump.txt` and included in the Test Lab ZIP.
 - The analyzer checks only the exact generated probe layer. It reports explicit DEVICE evidence only when the dump contains a matching composition token; missing or ambiguous output remains inconclusive.
 - Root unavailable/permission denied, command timeout, non-zero exit, truncated output, missing layer, and DEVICE-not-proven remain distinguishable in the log/capture metadata.
 
