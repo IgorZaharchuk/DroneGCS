@@ -17,6 +17,29 @@ class SourcePixelCropTest {
     }
 
     @Test
+    fun highResolutionCameraScalesCropToMatchCanonicalVideoFieldOfView() {
+        val crop = SourcePixelCrop.visDroneProfileCrop(3840, 2160)
+        assertEquals(896, crop.left)
+        assertEquals(112, crop.top)
+        assertEquals(2048, crop.width)
+        assertEquals(2048, crop.height)
+        assertEquals(2160, crop.top + crop.height)
+        assertEquals(448f / 1920f, crop.left / 3840f, 0.000001f)
+        assertEquals(56f / 1080f, crop.top / 2160f, 0.000001f)
+        assertEquals(1472f / 1920f, (crop.left + crop.width) / 3840f, 0.000001f)
+    }
+
+    @Test
+    fun lowerResolutionCameraScalesCropDownWithoutChangingFieldOfView() {
+        val crop = SourcePixelCrop.visDroneProfileCrop(1280, 720)
+        assertEquals(682, crop.width)
+        assertEquals(crop.width, crop.height)
+        assertEquals(720, crop.top + crop.height)
+        assertEquals(448f / 1920f, crop.left / 1280f, 0.002f)
+        assertEquals(56f / 1080f, crop.top / 720f, 0.002f)
+    }
+
+    @Test
     fun cropLocalDetectionMapsBackToFullSourceCoordinates() {
         val crop = SourcePixelCrop.bottomCenteredSquare(1920, 1080)
         val mapped = crop.toSource(NormalizedBox(0f, 0f, 1f, 1f))
