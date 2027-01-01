@@ -6018,3 +6018,12 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - CI/static contract and release APK build: pending.
 - Fold 7 runtime verification: pending. Confirm gmcQueueIndex=0, yoloQueueIndex=0 with different family IDs; compare GMC/LK GPU time, YOLO GPU time, queue wait and frame age. No device result or speedup is claimed.
 - PR #43 remains Draft and unmerged; main remains untouched.
+
+
+## 2027-01-01 — Test Lab obsolete benchmark removal (source changes)
+
+- Removed the obsolete Test Lab T15/D10-versus-adaptive video A/B entry and its three-pass implementation (legacy WG32/early-exit and display-off variants).
+- Removed the associated Activity relaunch chain, per-pass comparison counters and stale comparison report path. The ordinary video-file AI test remains a single adaptive VisDrone/HTP session with display enabled.
+- Renamed the Test Lab entry point to “Open Test Lab diagnostics”; no production AI/GMC/HTP pipeline or runtime cadence settings were changed.
+- Kept the GPU scheduling/KGSL read-only audit, live GMC/YOLO queue trace, HardwareBuffer capability probe and SurfaceControl submission probe: each still covers an unverified diagnostic contract (GPU/driver inventory, actual queue/timing snapshot, supported allocation matrix, and buffer submission/release respectively).
+- Source cleanup only. CI/build and Fold 7 runtime verification pending; no device result is claimed.
