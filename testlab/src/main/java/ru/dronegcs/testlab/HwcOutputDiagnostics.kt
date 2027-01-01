@@ -204,24 +204,15 @@ object HwcOutputDiagnostics {
     }
 
     fun captureInstructions(): String = """
-        # SurfaceFlinger layer inventory
-        adb shell dumpsys SurfaceFlinger --list
-        adb shell dumpsys SurfaceFlinger > surfaceflinger.txt
-
-        # Start a capture immediately before tapping the SurfaceControl submission test.
-        # The probe keeps its layer visible for 10 seconds; copy the exact layer name
-        # from HWC_SURFACECONTROL_PROBE and inspect composition type (DEVICE vs
-        # CLIENT/MIXED), format, crop, transform, z-order and buffer/plane details.
-
-        # Perfetto: record a system trace from the Perfetto UI on the phone.
-        # Enable SurfaceFlinger, FrameTimeline, GPU, HWC and scheduling/frequency tracks.
-        # Save the trace and attach it with the Test Lab ZIP.
-
-        # Repeat separately on the Fold 7 cover display and inner display.
-        # Keep the same 1920x1080 UVC source, scene, UI overlays, capture cadence,
-        # AI workload, and thermal starting point for each A/B run.
-
-        # A successful allocation/submission is not acceptance. Only actual DEVICE
-        # composition on the diagnostic layer demonstrates HWC offload.
+        HWC DEVICE evidence is captured automatically by Test Lab through the existing
+        RootCore/KernelSU privileged session while the generated probe layer is visible.
+        The raw read-only dumpsys SurfaceFlinger output is stored as surfaceflinger-dump.txt
+        in the Test Lab ZIP. No ADB copy/paste step is required.
+        
+        Optional: attach a Perfetto trace with SurfaceFlinger, FrameTimeline, GPU, HWC
+        and scheduling/frequency tracks for deeper per-frame correlation.
+        
+        HardwareBuffer allocation and SurfaceControl submission alone do not prove
+        DEVICE composition. Missing DEVICE tokens remain inconclusive.
     """.trimIndent()
 }
