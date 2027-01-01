@@ -4,6 +4,8 @@ import android.os.Process;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.File;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
@@ -186,25 +188,42 @@ public final class RootTelemetryProbe {
                 return result.toString();
             }
             long length = output.isFile() ? output.length() : 0L;
-            int maxBytes = 300 * 1024;
-            int count = (int) Math.min(length, maxBytes);
-            byte[] bytes = new byte[count];
-            if (count > 0) {
-                try (java.io.FileInputStream input = new java.io.FileInputStream(output)) {
-                    int offset = 0;
-                    while (offset < count) {
-                        int read = input.read(bytes, offset, count - offset);
-                        if (read < 0) break;
-                        offset += read;
+            // Do not return the full dumpsys payload through RootCore Binder.
+            // Keep only a bounded excerpt around the unique Test Lab probe layer.
+            final int maxReturnedChars = 12 * 1024;
+            final int contextLines = 64;
+            StringBuilder excerpt = new StringBuilder();
+            boolean layerFound = false;
+            boolean excerptTruncated = false;
+            int remainingLines = 0;
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(new java.io.FileInputStream(output), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (!layerFound && line.contains("DroneGCS-HWC-Probe-")) {
+                        layerFound = true;
+                        remainingLines = contextLines;
                     }
+                    if (!layerFound || remainingLines <= 0) continue;
+                    String safeLine = line.length() > 2048 ? line.substring(0, 2048) : line;
+                    int required = safeLine.length() + 1;
+                    if (excerpt.length() + required > maxReturnedChars) {
+                        excerptTruncated = true;
+                        break;
+                    }
+                    excerpt.append(safeLine).append('\n');
+                    remainingLines--;
                 }
             }
             result.put("status", "CAPTURED");
             result.put("uid", Process.myUid());
             result.put("exitCode", process.exitValue());
             result.put("outputBytes", length);
-            result.put("truncated", length > maxBytes);
-            result.put("text", new String(bytes, 0, count, StandardCharsets.UTF_8));
+            result.put("returnedBytes", excerpt.toString().getBytes(StandardCharsets.UTF_8).length);
+            result.put("filtered", true);
+            result.put("layerFound", layerFound);
+            result.put("truncated", excerptTruncated);
+            result.put("text", excerpt.toString());
         } catch (Throwable error) {
             try {
                 result.put("status", "ERROR");
@@ -217,7 +236,6 @@ public final class RootTelemetryProbe {
         }
         return result.toString();
     }
-
     public String gpuLoadSample() {
         JSONObject out = new JSONObject();
         try {
