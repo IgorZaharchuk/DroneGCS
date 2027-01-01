@@ -972,8 +972,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
      */
     private fun restartVideoFilePlayback(uri: Uri, reason: String) {
         if (!fileSourceActive || isFinishing || isDestroyed) return
-            return
-        }
         videoPlaybackStarted.set(false)
         cameraExecutor.execute {
             val report = runCatching { restoreSurfaceControlOutput() }
@@ -988,7 +986,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     AppFileLogger.log(this, "video_file_preview_restart_failed", "reason=$reason;$report", "ERROR")
                     return@runOnUiThread
                 }
-                statusView.text = "Video preview restarted from the beginning. Viewing limit: 60 seconds."
+                statusView.text = "Video preview restarted from the beginning."
                 beginVideoPlayback(uri)
             }
         }
@@ -1007,8 +1005,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     /** Start paced YUV decoding independently; AI joins the same router when HTP is ready. */
     private fun beginVideoPlayback(uri: Uri) {
         if (!fileSourceActive || !videoPlaybackStarted.compareAndSet(false, true)) return
-            return
-        }
         AppFileLogger.log(this, "video_file_common_capture_start",
             "source=${uri.lastPathSegment};display=SurfaceControlBufferPool;ai_processor=independent_when_ready;" +
                 "display_enabled=true;cadence=adaptive")
