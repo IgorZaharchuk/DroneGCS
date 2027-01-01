@@ -65,6 +65,7 @@ class AdaptiveWorkloadControllerTest {
 
         assertEquals("DEADLINE_MISSES", decision.urgency)
         assertEquals(1, stats.deadlineMisses)
+        assertEquals(1L, stats.totalDeadlineMisses)
         assertEquals(1.0, stats.deadlineMissRate, 0.0)
         assertEquals(16_000_000L, decision.targetWorkDurationNs)
     }
