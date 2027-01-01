@@ -14,7 +14,7 @@ required = {
     "QF0 exposes three contiguous queues for queue2": "familyProperties[0].queueCount<3",
     "QF0 must support compute": "(familyProperties[0].queueFlags&VK_QUEUE_COMPUTE_BIT)==0",
     "QF1 must support compute": "(familyProperties[1].queueFlags&VK_QUEUE_COMPUTE_BIT)",
-    "QF1 must be compute-only": "(familyProperties[1].queueFlags&VK_QUEUE_GRAPHICS_BIT)!=0",
+    "QF1 must be compute-only": "!(familyProperties[1].queueFlags&VK_QUEUE_GRAPHICS_BIT)",
     "GMC uses QF0/queue2": "r->queueIndex=2u;",
     "YOLO uses QF1/queue0": "r->isolatedPreprocessQueueIndex=0u;",
     "device requests three contiguous QF0 queues and one QF1 queue": "std::vector<uint32_t> requestedCounts{3u,1u};",
