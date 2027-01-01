@@ -5975,3 +5975,12 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Verified `app/src/main/java/ru/dronegcs/MainActivity.kt` is intentionally a minimal non-operational Production shell; its source comment explicitly gates Production integration on Test Lab validation. It is not dead code.
 - Production still depends on shared `:ai-core`, `:ai-preprocess`, `:ai-yolo` and `:ai-backend-litert`; Test Lab separately owns USB/UVC, CameraX diagnostics, RootCore and HWC/SurfaceFlinger tooling.
 - Preserve this boundary. The remaining cleanup audit must inspect actual release APK contents and ensure Test Lab-only diagnostics do not leak into Production; do not remove shared AI modules solely because the current shell does not invoke them.
+
+
+### 2027-01-01 — CI #1821 deadline-miss test feedback
+
+- Android CI run #1821 (`53118425096`) passed all static contract checks and compiled the updated Kotlin/Java sources.
+- The AI-core unit-test phase reported one failure: the old deadline-miss test still expected a single first-sample outlier to trigger `DEADLINE_MISSES`, while the controller now requires at least four samples for a 5% rate escalation (or three misses).
+- Updated the test to use a four-sample window with one miss (25% rate), and assert the rolling sample count, window miss count, cumulative miss count and rate.
+- This test correction is on the current branch; CI #1822 is required to validate the updated test and continue through native/release APK builds.
+- No APK from #1821 is considered validated; no physical-device verification is claimed.
