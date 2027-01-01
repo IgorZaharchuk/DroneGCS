@@ -1180,7 +1180,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
      * Select a CameraX YUV stream for the canonical landscape AI field of view.
      * Aspect ratio is prioritized over pixel area so a near-square Fold viewport
      * cannot silently make the AI source 4:3. Within the closest aspect ratio,
-     * choose the advertised size nearest the 1920x1080 reference area.
+     * choose the advertised size nearest the measured viewport area.
      */
     private fun selectAdaptiveCameraYuvSize(
         outputSizes: List<Size>,
@@ -1401,7 +1401,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                         "CameraX did not honor selected landscape AI-profile YUV_420_888 size $selectedYuvSize; negotiated $actualAnalysisSize"
                     }
                     cameraConfiguredViewportSize = displayViewportSize
-                    cameraModeDiagnostics = "Analysis=$actualAnalysisSize (AI target=$analysisTargetSize; display viewport=$displayViewportSize) | AE FPS=$requestedFpsRange | rotation=$cameraDisplayRotationDegrees°"
+                    cameraModeDiagnostics = "Analysis=$actualAnalysisSize (target viewport=$targetViewportSize; display viewport=$displayViewportSize) | AE FPS=$requestedFpsRange | rotation=$cameraDisplayRotationDegrees°"
                     AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_mode",
                         "analysis=$actualAnalysisSize; requested_analysis=viewport_adaptive; target_viewport=$targetViewportSize; display_viewport=$displayViewportSize; " +
                             "selected_yuv=$selectedYuvSize; selected_area=$selectedArea; target_area=$targetArea; area_below_reference=${selectedArea < targetArea}; " +
