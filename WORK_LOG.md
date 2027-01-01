@@ -6027,3 +6027,11 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Renamed the Test Lab entry point to “Open Test Lab diagnostics”; no production AI/GMC/HTP pipeline or runtime cadence settings were changed.
 - Kept the GPU scheduling/KGSL read-only audit, live GMC/YOLO queue trace, HardwareBuffer capability probe and SurfaceControl submission probe: each still covers an unverified diagnostic contract (GPU/driver inventory, actual queue/timing snapshot, supported allocation matrix, and buffer submission/release respectively).
 - Source cleanup only. CI/build and Fold 7 runtime verification pending; no device result is claimed.
+
+
+## 2027-01-01 — ADPF and HWC DEVICE diagnostics added (source changes)
+
+- Added a Test Lab ADPF `PerformanceHintManager` session probe (API 31+): creates a session on its worker thread, reports 30 measured work periods, exercises target-work-duration updates, respects the platform preferred update interval, records thermal state and API errors, and closes the session. The report explicitly distinguishes API acceptance from an observed Power HAL / CPU-GPU frequency response.
+- Added an HWC DEVICE evidence input/analyzer. It correlates pasted SurfaceFlinger/Perfetto text with the exact generated `DroneGCS-HWC-Probe-*` layer and only marks DEVICE evidence when an explicit composition-type field says `DEVICE`; CLIENT/MIXED or missing layer/type remain unproven/inconclusive.
+- Existing HardwareBuffer allocation and SurfaceControl submission probes remain separate prerequisites; neither is treated as proof of DEVICE composition. Evidence and reports are included in Test Lab logs/ZIP.
+- Source changes only; CI/build and Fold 7 runtime verification pending. No ADPF Power HAL response or HWC DEVICE composition is claimed yet.
