@@ -220,7 +220,6 @@ class TestLabActivity : Activity() {
         })
     }
 
-    /** Capture the actual last GMC/YOLO GPU intervals while live CV + HTP are running. */
     /**
      * Exercises the public ADPF PerformanceHintManager session on a dedicated worker.
      * This proves session creation, target updates and accepted work reports; it cannot
@@ -240,7 +239,8 @@ class TestLabActivity : Activity() {
                 val manager = getSystemService(PerformanceHintManager::class.java)
                     ?: error("PerformanceHintManager unavailable")
                 val tid = Process.myTid()
-                val preferredRate = runCatching { manager.preferredUpdateRateNanos }.getOrDefault(0L)
+                val preferredRate = runCatching { manager.getPreferredUpdateRateNanos() }.getOrDefault(0L)
+                val minReportIntervalNs = preferredRate.takeIf { it > 0L } ?: 16_000_000L
                 val initialTargetNs = 16_000_000L
                 val lines = mutableListOf<String>()
                 var reports = 0
@@ -251,8 +251,9 @@ class TestLabActivity : Activity() {
                 val session = manager.createHintSession(intArrayOf(tid), initialTargetNs)
                     ?: error("createHintSession returned null")
                 try {
-                    lines += "ADPF_SESSION_PROBE | api=${Build.VERSION.SDK_INT};tid=$tid;preferredUpdateRateNs=$preferredRate;initialTargetNs=$initialTargetNs;session=created"
+                    lines += "ADPF_SESSION_PROBE | api=${Build.VERSION.SDK_INT};tid=$tid;preferredUpdateRateNs=$preferredRate;minReportIntervalNs=$minReportIntervalNs;initialTargetNs=$initialTargetNs;session=created"
                     for (index in 0 until 30) {
+                        val samplePeriodStartNs = SystemClock.uptimeNanos()
                         val targetNs = if (index < 10) 16_000_000L else if (index < 20) 12_000_000L else 20_000_000L
                         if (index == 10 || index == 20) {
                             try {
@@ -292,6 +293,9 @@ class TestLabActivity : Activity() {
                         }
                         totalCpuNs += cpuNs
                         totalWallNs += wallNs
+                        while (SystemClock.uptimeNanos() - samplePeriodStartNs < minReportIntervalNs) {
+                            SystemClock.sleep(1L)
+                        }
                     }
                     lines += "ADPF_RESULT | sessionCreated=yes;reports=$reports;targetUpdates=$targetUpdates;failures=$failures;avgWallMs=${"%.3f".format(Locale.US, totalWallNs / 30_000_000.0)};avgThreadCpuMs=${"%.3f".format(Locale.US, totalCpuNs / 30_000_000.0)};thermal=${thermalName(currentThermalStatus())};sessionStatus=API_ACCEPTED_NOT_POWERHAL_VERIFIED"
                     lines += "LIMITATION | API acceptance does not prove Power HAL response, CPU/GPU frequency change, or improved frame latency."
@@ -396,8 +400,8 @@ class TestLabActivity : Activity() {
         val layer = Regex("layer=([^;\\s]+)").find(submission)?.groupValues?.getOrNull(1)
         val layerIndex = layer?.let { evidence.indexOf(it) } ?: -1
         val window = if (layerIndex >= 0) evidence.substring(layerIndex, (layerIndex + 12000).coerceAtMost(evidence.length)) else ""
-        val hasDevice = Regex("(?i)(composition[_ ]?type\\s*[:=]\\s*DEVICE|compositionType\\s+DEVICE|\\bDEVICE\\b)").containsMatchIn(window)
-        val hasClient = Regex("(?i)(composition[_ ]?type\\s*[:=]\\s*(CLIENT|MIXED)|\\b(CLIENT|MIXED)\\b)").containsMatchIn(window)
+        val hasDevice = Regex("(?i)(composition[_ ]?type|hwcCompositionType)\\s*[:=]\\s*DEVICE|compositionType\\s+DEVICE").containsMatchIn(window)
+        val hasClient = Regex("(?i)(composition[_ ]?type|hwcCompositionType)\\s*[:=]\\s*(CLIENT|MIXED)|compositionType\\s+(CLIENT|MIXED)").containsMatchIn(window)
         val result = when {
             layer == null -> "NOT_RUN"
             layerIndex < 0 -> "INCONCLUSIVE_LAYER_NOT_FOUND"
