@@ -65,3 +65,10 @@
 - Added a lifecycle diagnostic `surfacecontrol_display_subscription active=true` to make subscription activation explicit in the next archive.
 - Source commit: `bbb31c5` on `feature/testlab-buffer-output-experimental`. The temporary branch-scoped `push` trigger was used for this commit and then restored to `workflow_dispatch` only in `d9a3afc`.
 - Android CI was triggered by the source commit; result and APK artifacts must be checked before claiming build success. No physical Fold 7 playback verification yet. `main` and PR merge state unchanged.
+
+
+## Android CI 1858 failure and playback guard correction — 2027-01-01
+- CI run #1858 (`53148999976`) failed at `:testlab:compileDebugKotlin`; the first parser errors were at `CameraAiTestActivity.kt:977` and `:1012`. Root cause: orphaned `return` statements and closing braces remained in `restartVideoFilePlayback` and `beginVideoPlayback` after removal of the 60-second viewing policy. The many unresolved references below those lines were cascading parser errors, not independent missing members.
+- Removed the orphan statements/braces and stale “Viewing limit: 60 seconds” UI text. Correction commit: `4e3c4f3`.
+- Re-triggered the Android workflow using the branch-scoped temporary `push` trigger, then restored `workflow_dispatch` only in `1070fb3`. New CI run #1859 (`53150535443`) is in progress on the corrected source. APK build and tests are not yet confirmed.
+- Display subscription restoration remains in `bbb31c5`; no device playback validation yet. `main` unchanged; no PR merge.
