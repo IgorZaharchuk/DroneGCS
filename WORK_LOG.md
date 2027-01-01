@@ -5984,3 +5984,13 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Updated the test to use a four-sample window with one miss (25% rate), and assert the rolling sample count, window miss count, cumulative miss count and rate.
 - This test correction is on the current branch; CI #1822 is required to validate the updated test and continue through native/release APK builds.
 - No APK from #1821 is considered validated; no physical-device verification is claimed.
+
+
+### APM final contract refinements — current branch
+
+- Workload staleness now follows each profile's stable cadence: GMC/LK/tracker 66.7 ms (two-cadence expiry), YOLO 200 ms (two-cadence expiry). The manager does not use a fixed 500 ms stale timeout for both.
+- Deadline-miss escalation requires at least four samples with a 5% miss rate, or three misses in the rolling window. Single early outliers remain visible in rolling/cumulative counters.
+- Added per-frame `upstreamDelayEstimateNs = max(frameAge - processingTime, 0)` to help identify capture/queue/buffer delay when frame age is high but processing is cheap. This is diagnostic only and never feeds `targetWorkDuration`.
+- The manager continues to report total processing duration even when CPU/GPU components are unavailable. If ADPF session creation is unavailable, it still computes and logs workload telemetry with `NO_ADPF_SESSION`, without claiming a hint was applied.
+- For API 35 `WorkDuration`, report total processing wall time and exact-frame-correlated GPU duration. CPU thread-time is retained as diagnostic telemetry but not passed as CPU wall duration; the API CPU component remains unavailable (0) until actual CPU wall intervals are measured. API 31–34 receives total measured work duration.
+- Frame-age urgency is emitted as `PIPELINE_BACKLOG` with the upstream-delay estimate; it does not blindly tighten performance hints or claim to change OS thread priority.
