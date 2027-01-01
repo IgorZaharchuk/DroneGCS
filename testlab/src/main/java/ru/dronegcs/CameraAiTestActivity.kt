@@ -433,6 +433,10 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         // Keep the Activity-owned diagnostics panel common to CameraX, file and UVC.
 
         setContentView(root)
+        // The display path is an independent consumer of every published source frame.
+        // Keep this subscription unconditional; AI applies its own adaptive cadence separately.
+        displayFrameSubscription = sharedVideoFrameRouter.subscribe { frame -> offerDisplayFrame(frame) }
+        AppFileLogger.log(this, "surfacecontrol_display_subscription", "active=true;source=shared_video_router;cadence=source_rate")
     }
 
     /** Recreates the Test Lab SurfaceControl child layer after a buffer-output failure. */
