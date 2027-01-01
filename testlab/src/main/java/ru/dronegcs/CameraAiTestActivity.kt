@@ -13,8 +13,6 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.net.Uri
 import android.content.res.Configuration
 import android.os.SystemClock
@@ -81,20 +79,12 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class CameraAiTestActivity : UvcCaptureHostActivity() {
     companion object {
-        const val MAX_VIDEO_VIEWING_DURATION_MS = VideoViewingSessionPolicy.MAX_DURATION_MS
-        private const val STATE_VIDEO_VIEWING_STARTED_AT_MS = "video_viewing_started_at_elapsed_ms"
-        private const val STATE_VIDEO_VIEWING_PHASE = "video_viewing_phase"
     }
     private var selectedVideoUri: Uri? = null
     @Volatile private var fileSourceActive = false
     @Volatile private var detectorReady = false
     private val videoPlaybackStarted = AtomicBoolean(false)
-    private val videoViewingHandler = Handler(Looper.getMainLooper())
-    private val videoViewingStopRequested = AtomicBoolean(false)
     private val filePlaybackStopRequested = AtomicBoolean(false)
-    @Volatile private var videoViewingStartedAtMs = 0L
-    @Volatile private var videoViewingPhase = "single_test"
-    private var videoViewingTimeout: Runnable? = null
     private val fileSourceExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var cvCadence = AdaptiveCvCadenceController()
     private lateinit var statusView: TextView
@@ -256,9 +246,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         AppFileLogger.log(this, "video_activity_orientation",
             "requested=${ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE}; policy=FIXED_LANDSCAPE; sensor_auto_rotation=disabled; sources=camerax,uvc,file")
         selectedVideoUri = intent.data
-        val restoredViewingStartedAtMs = savedInstanceState?.getLong(STATE_VIDEO_VIEWING_STARTED_AT_MS) ?: 0L
-        val restoredViewingPhase = savedInstanceState?.getString(STATE_VIDEO_VIEWING_PHASE) ?: "single_test"
-        startVideoViewingLimit(restoredViewingStartedAtMs, restoredViewingPhase)
         val startWithUsb = intent.getBooleanExtra(UvcCaptureHostActivity.EXTRA_SOURCE_USB, false)
         AppFileLogger.beginTrackHistorySession(this)
         // Request before SurfaceView callbacks can lazily create VkInstance; keep the request in this session archive.
@@ -975,66 +962,12 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         }
     }
 
-    private fun startVideoViewingLimit(
-        restoredStartedAtMs: Long = 0L,
-        phase: String = "single_test",
-    ) {
-        videoViewingTimeout?.let(videoViewingHandler::removeCallbacks)
-        videoViewingTimeout = null
-        videoViewingPhase = phase
-        val now = SystemClock.elapsedRealtime()
-        videoViewingStartedAtMs = restoredStartedAtMs.takeIf { it > 0L } ?: now
-        val elapsed = (now - videoViewingStartedAtMs).coerceAtLeast(0L)
-        val remaining = (MAX_VIDEO_VIEWING_DURATION_MS - elapsed).coerceAtLeast(0L)
-        if (remaining == 0L) {
-            stopVideoViewingSession("max_viewing_duration_reached_after_restore")
-            return
-        }
-        videoViewingTimeout = Runnable {
-            videoViewingTimeout = null
-            stopVideoViewingSession("max_viewing_duration_reached")
-        }.also { videoViewingHandler.postDelayed(it, remaining) }
-        AppFileLogger.log(this, "video_viewing_limit",
-            "started=true;phase=$videoViewingPhase;max_duration_ms=$MAX_VIDEO_VIEWING_DURATION_MS;" +
-                "elapsed_ms=$elapsed;remaining_ms=$remaining;timeout_action=finish_activity")
-    }
-
-    private fun hasVideoViewingTimeRemaining(): Boolean =
-        VideoViewingSessionPolicy.hasTimeRemaining(
-            videoViewingStartedAtMs,
-            SystemClock.elapsedRealtime(),
-        )
-
-    private fun stopVideoViewingSession(reason: String) {
-        if (!videoViewingStopRequested.compareAndSet(false, true)) return
-        fileSourceActive = false
-        videoPlaybackStarted.set(false)
-        uvcRestartPending = false
-        videoViewingTimeout?.let(videoViewingHandler::removeCallbacks)
-        videoViewingTimeout = null
-        AppFileLogger.log(this, "video_viewing_limit",
-            "stopped=true;phase=$videoViewingPhase;reason=$reason;" +
-                "elapsed_ms=${(SystemClock.elapsedRealtime() - videoViewingStartedAtMs).coerceAtLeast(0L)}")
-        runOnUiThread {
-            if (!isFinishing && !isDestroyed) {
-                cameraProvider?.unbindAll()
-                stopUvcCapture()
-                if (::statusView.isInitialized) {
-                    statusView.text = "Video viewing stopped after 60 seconds. Return to Test Lab to start a new session."
-                }
-                finish()
-            }
-        }
-    }
-
     /**
      * Recreate the decoder from the beginning and explicitly reattach the SurfaceControl buffer output
      * presentation surface after a completed file pass.
      */
     private fun restartVideoFilePlayback(uri: Uri, reason: String) {
         if (!fileSourceActive || isFinishing || isDestroyed) return
-        if (!hasVideoViewingTimeRemaining()) {
-            stopVideoViewingSession("max_viewing_duration_reached_before_restart")
             return
         }
         videoPlaybackStarted.set(false)
@@ -1070,8 +1003,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     /** Start paced YUV decoding independently; AI joins the same router when HTP is ready. */
     private fun beginVideoPlayback(uri: Uri) {
         if (!fileSourceActive || !videoPlaybackStarted.compareAndSet(false, true)) return
-        if (!hasVideoViewingTimeRemaining()) {
-            stopVideoViewingSession("max_viewing_duration_reached_before_playback")
             return
         }
         AppFileLogger.log(this, "video_file_common_capture_start",
@@ -1494,8 +1425,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         resolveLandscapePresentationRotationDegrees(sourceRotationDegrees)
 
     override fun onSaveInstanceState(outState: Bundle) {
-        outState.putLong(STATE_VIDEO_VIEWING_STARTED_AT_MS, videoViewingStartedAtMs)
-        outState.putString(STATE_VIDEO_VIEWING_PHASE, videoViewingPhase)
         super.onSaveInstanceState(outState)
     }
 
@@ -1527,8 +1456,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     }
 
     override fun onDestroy() {
-        videoViewingTimeout?.let(videoViewingHandler::removeCallbacks)
-        videoViewingTimeout = null
         AppFileLogger.log(this, "video_file_lifecycle",
             "state=onDestroy; source=" + activeSourceId() +
                 "; file_source_active_before_stop=" + fileSourceActive +
