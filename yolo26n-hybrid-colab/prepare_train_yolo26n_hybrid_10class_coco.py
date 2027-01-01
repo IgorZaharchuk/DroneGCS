@@ -307,8 +307,8 @@ def assert_legacy_training_stopped():
     active = active_legacy_training_pids()
     if active:
         raise RuntimeError(
-            "10-class checkpoint transition blocked: the 5-class training "
-            f"process is still active: {active}. Do not stop it automatically."
+            "Training/checkpoint transition blocked: another training process "
+            f"is still active: {active}. Do not stop it automatically."
         )
 
 
@@ -817,13 +817,19 @@ def main():
 
     assert_legacy_training_stopped()
     if args.resume:
-        resume_checkpoint = RUNS / args.resume_run_name / "weights" / "last.pt"
+        resume_run_dir = RUNS / args.resume_run_name
+        resume_checkpoint = resume_run_dir / "weights" / "last.pt"
         if not resume_checkpoint.is_file():
             raise FileNotFoundError(f"10-class resume checkpoint missing: {resume_checkpoint}")
-        print("RESUMING_10CLASS_RUN", args.resume_run_name, resume_checkpoint)
+        resume_epochs = EPOCHS
+        args_yaml = resume_run_dir / "args.yaml"
+        if args_yaml.is_file():
+            saved_args = yaml.safe_load(args_yaml.read_text()) or {}
+            resume_epochs = int(saved_args.get("epochs", EPOCHS))
+        print("RESUMING_10CLASS_RUN", args.resume_run_name, resume_checkpoint, "epochs", resume_epochs)
         train_model(
             resume_checkpoint, data_yaml, source_val_yaml,
-            resume=True, run_name=args.resume_run_name, epochs=EPOCHS,
+            resume=True, run_name=args.resume_run_name, epochs=resume_epochs,
         )
         return
 
