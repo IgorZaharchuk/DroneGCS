@@ -4,7 +4,7 @@
 
 ### Implemented in source; CI/device evidence pending
 
-- Vulkan native runtime is compute-only: GMC QF0/queue2, YOLO QF1/queue0, Vulkan Present/swapchain removed. QF0/queue1 is allocated but unused because queue indices are contiguous.
+- Vulkan native runtime is compute-only: GMC QF0/queue2, YOLO QF1/queue0, Vulkan Present/swapchain removed. QF0/queue0 and queue1 are allocated but unused because queue indices are contiguous.
 - Test Lab display uses its separate SurfaceControl child layer; Production display routing has not been migrated to HWC.
 - One Adaptive Performance Manager / ADPF session coordinates GMC/LK/Rust tracker and YOLO. Processing time, frame age, CPU/GPU timings and deadline misses remain separate per-workload signals.
 - Read-only SurfaceFlinger context for `DroneGCS-TestLab-BufferVideo` is sampled every 10 seconds when device telemetry/logging is active.
