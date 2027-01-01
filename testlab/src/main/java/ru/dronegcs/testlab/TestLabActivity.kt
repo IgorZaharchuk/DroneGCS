@@ -390,7 +390,10 @@ class TestLabActivity : Activity() {
                         } else {
                             "HWC_PRODUCTION_LAYER_EVIDENCE | result=INCONCLUSIVE_PRODUCTION_LAYER_NOT_PRESENT;layer=$productionLayerName;probeLayerResult=$evidenceResult"
                         }
-                        prefs.edit().putString("last_hwc_production_layer_evidence", productionEvidence).apply()
+                        prefs.edit()
+                            .putString("last_hwc_production_layer_evidence", productionEvidence)
+                            .putString("last_hwc_device_evidence", evidence)
+                            .apply()
                         appendLog(if (productionEvidence.contains("COMPOSITION_CONFIRMED")) "INFO" else "WARN", productionEvidence)
                         AppFileLogger.log(this, "hwc_production_layer_evidence", productionEvidence.take(3000),
                             if (productionEvidence.contains("COMPOSITION_CONFIRMED")) "INFO" else "WARN")
