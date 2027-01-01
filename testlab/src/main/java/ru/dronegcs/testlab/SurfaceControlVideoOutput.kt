@@ -53,6 +53,12 @@ class SurfaceControlVideoOutput(
     private var allocationFailure: String? = null
     private var inFlight = 0
     @Volatile private var closed = false
+    @Volatile private var rawLandscapeOutput = false
+
+    /** Test-only geometry mode: preserve source pixel dimensions and skip display rotation/scaling. */
+    fun setRawLandscapeOutput(enabled: Boolean) {
+        rawLandscapeOutput = enabled
+    }
 
     init {
         check(Build.VERSION.SDK_INT >= 33) { "SurfaceControl.Transaction.setBuffer requires API 33" }
@@ -70,8 +76,10 @@ class SurfaceControlVideoOutput(
         val submitStartedNs = SystemClock.elapsedRealtimeNanos()
         if (closed || !layer.isValid) return "FAIL | buffer_renderer_closed"
         if (Build.VERSION.SDK_INT < 33) return "FAIL | requires_api_33"
-        val outputWidth = if (rotation == 90 || rotation == 270) frame.height else frame.width
-        val outputHeight = if (rotation == 90 || rotation == 270) frame.width else frame.height
+        val rawMode = rawLandscapeOutput
+        val effectiveRotation = if (rawMode) 0 else rotation
+        val outputWidth = if (effectiveRotation == 90 || effectiveRotation == 270) frame.height else frame.width
+        val outputHeight = if (effectiveRotation == 90 || effectiveRotation == 270) frame.width else frame.height
         if (outputWidth <= 0 || outputHeight <= 0) return "FAIL | invalid_frame_dimensions"
         val buffer = acquire(outputWidth, outputHeight)
             ?: run {
@@ -109,7 +117,7 @@ class SurfaceControlVideoOutput(
                 u?.rowStride ?: 0, u?.pixelStride ?: 0,
                 v?.buffer, v?.buffer?.position() ?: 0, v?.buffer?.limit() ?: 0,
                 v?.rowStride ?: 0, v?.pixelStride ?: 0,
-                format, frame.width, frame.height, rotation, colorStandard, frame.fullRange,
+                format, frame.width, frame.height, effectiveRotation, colorStandard, frame.fullRange,
             )
             val conversionCompletedNs = SystemClock.elapsedRealtimeNanos()
             if (!conversion.startsWith("CONVERTED")) {
@@ -120,7 +128,7 @@ class SurfaceControlVideoOutput(
 
             val viewportWidth = surfaceView.width.coerceAtLeast(1)
             val viewportHeight = surfaceView.height.coerceAtLeast(1)
-            val scale = max(viewportWidth.toFloat() / outputWidth, viewportHeight.toFloat() / outputHeight)
+            val scale = if (rawMode) 1f else max(viewportWidth.toFloat() / outputWidth, viewportHeight.toFloat() / outputHeight)
             val scaledWidth = outputWidth * scale
             val scaledHeight = outputHeight * scale
             val x = (viewportWidth - scaledWidth) * 0.5f
@@ -168,7 +176,7 @@ class SurfaceControlVideoOutput(
             val totalMs = (submitCompletedNs - submitStartedNs).coerceAtLeast(0L) / 1_000_000.0
             return "DISPLAY_SUBMITTED | source=${frame.width}x${frame.height};surfaceView=${viewportWidth}x${viewportHeight};" +
                 "viewport=${scaledWidth}x${scaledHeight};viewport_origin=${x},${yPosition};" +
-                "composed_display_rotation=${rotation};fit=CENTER_CROP;backend=SurfaceControl;buffer=RGBA_8888;" +
+                "composed_display_rotation=${effectiveRotation};fit=${if (rawMode) "RAW_1_TO_1" else "CENTER_CROP"};raw_landscape=${rawMode};backend=SurfaceControl;buffer=RGBA_8888;" +
                 "convert_ms=${"%.3f".format(java.util.Locale.US, convertMs)};submit_ms=${"%.3f".format(java.util.Locale.US, submitMs)};submit_call_ms=${"%.3f".format(java.util.Locale.US, totalMs)};" +
                 "converted=${conversion};frames=${count};dropped=${dropped.get()};released=${released.get()}"
         } catch (error: Throwable) {
