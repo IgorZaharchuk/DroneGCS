@@ -79,3 +79,12 @@
 - Removed the EOF auto-restart path. Playback now records `video_file_playback_eof`, updates the UI to “Video playback finished,” and releases the playback-start guard so the user can manually select/replay the file. Normal decoder EOF handling and the shared display/AI frame routing are unchanged.
 - Implemented on `fix/testlab-video-eof-stop-1859`, commit `f3508f5bba4c1a92df727d1a4c70181d07520105`.
 - **CI not run; APK not built; physical-device playback not verified.** Live logs were reported by the user to be writing two files, so no logging changes were made. `main` and PR #43 remain unchanged.
+
+
+## HWC DEVICE/CLIENT composition diagnostics — 2027-01-01
+- Replaced the previous 64-line filtered SurfaceFlinger excerpt with a complete, unfiltered `dumpsys SurfaceFlinger` capture. RootCore now gzip+Base64 encodes the dump for Binder transport (up to 4 MiB raw); the app decodes and stores the complete text as `surfaceflinger-dump.txt` in the Test Lab archive.
+- Removed the invalid `filtered=true` completeness condition. A capture is complete only when dumpsys exits successfully, the payload decodes, the dump is non-empty, and the raw output was not truncated.
+- Reworked per-layer analysis to match the unique generated probe layer, parse explicit composition fields and the HWC layer table, and report DEVICE, CLIENT, MIXED, OTHER, or INCONCLUSIVE separately. No inference is made from HardwareBuffer allocation or successful SurfaceControl submission.
+- Updated the Test Lab instructions to distinguish synthetic probe evidence from production video-layer evidence. Production HWC remains unproven until the same capture is performed while the actual 1920x1080 production layer is active.
+- Commits on `main`: `26a1f74` (full dump transport), `4e18311` (composition parser), `79b7b52` (diagnostic instructions).
+- **Implemented in source; CI/build not run; no physical-device capture performed.** The next device run must produce an unfiltered dump and a concrete per-layer result or an explicit inconclusive reason.
