@@ -14,9 +14,9 @@ PREP="$REPO/yolo26n-hybrid-colab/prepare_train_yolo26n_hybrid_10class_coco.py"
 MIN_RAM_GIB="${DRONEGCS_MIN_RAM_GIB:-14}"
 MIN_VRAM_MIB="${DRONEGCS_MIN_VRAM_MIB:-14336}"
 MIN_DISK_GIB="${DRONEGCS_MIN_DISK_GIB:-25}"
-TORCH_VERSION="${DRONEGCS_TORCH_VERSION:-2.6.0}"
-TORCHVISION_VERSION="${DRONEGCS_TORCHVISION_VERSION:-0.21.0}"
-TORCH_INDEX="${DRONEGCS_TORCH_INDEX_URL:-https://download.pytorch.org/whl/cu126}"
+TORCH_VERSION="${DRONEGCS_TORCH_VERSION:-}"
+TORCHVISION_VERSION="${DRONEGCS_TORCHVISION_VERSION:-}"
+TORCH_INDEX="${DRONEGCS_TORCH_INDEX_URL:-}"
 ACTION="${1:-install}"
 
 log(){ printf '\n[%s] %s\n' "$(date -u +%FT%TZ)" "$*"; }
@@ -83,11 +83,29 @@ else
 fi
 "$VENV/bin/python" -m pip install --upgrade pip setuptools wheel
 
-# Reuse a working CUDA-enabled PyTorch install. Install a known CUDA 12.6 wheel
-# only when PyTorch is absent; never silently replace an existing torch build.
+# Preserve an existing torch build. If absent, select a CUDA wheel channel from
+# the installed NVIDIA driver; record the exact resolved package versions below.
 if ! "$VENV/bin/python" -c 'import torch' >/dev/null 2>&1; then
-  log "Install pinned CUDA PyTorch $TORCH_VERSION (cu126)"
-  "$VENV/bin/python" -m pip install "torch==$TORCH_VERSION" "torchvision==$TORCHVISION_VERSION" --index-url "$TORCH_INDEX"
+  DRIVER_VERSION="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -n1 | tr -d '[:space:]')"
+  DRIVER_MAJOR="${DRIVER_VERSION%%.*}"
+  if [[ -z "$TORCH_INDEX" ]]; then
+    if (( DRIVER_MAJOR >= 580 )); then
+      TORCH_INDEX="https://download.pytorch.org/whl/cu130"
+    elif (( DRIVER_MAJOR >= 560 )); then
+      TORCH_INDEX="https://download.pytorch.org/whl/cu126"
+    elif (( DRIVER_MAJOR >= 550 )); then
+      TORCH_INDEX="https://download.pytorch.org/whl/cu124"
+    else
+      die "NVIDIA driver $DRIVER_VERSION is too old for the supported CUDA wheel profiles; update the provider driver or set a tested DRONEGCS_TORCH_INDEX_URL."
+    fi
+  fi
+  log "Install PyTorch from $TORCH_INDEX (driver $DRIVER_VERSION)"
+  if [[ -n "$TORCH_VERSION" ]]; then
+    [[ -n "$TORCHVISION_VERSION" ]] || die "Set DRONEGCS_TORCHVISION_VERSION when pinning DRONEGCS_TORCH_VERSION."
+    "$VENV/bin/python" -m pip install "torch==$TORCH_VERSION" "torchvision==$TORCHVISION_VERSION" --index-url "$TORCH_INDEX"
+  else
+    "$VENV/bin/python" -m pip install torch torchvision --index-url "$TORCH_INDEX"
+  fi
 else
   log "Existing PyTorch found; preserve its version and validate CUDA below"
 fi
@@ -134,6 +152,7 @@ DRONEGCS_MIN_DISK_GIB=$MIN_DISK_GIB
 EOF
 chmod 600 "$WORK/config/training-server.env"
 
+"$VENV/bin/python" -m pip freeze > "$WORK/config/python-environment.txt"
 log "Install complete. No training was started."
 echo "Activate: source $WORK/activate.sh"
 echo "Readiness check: $0 check"
