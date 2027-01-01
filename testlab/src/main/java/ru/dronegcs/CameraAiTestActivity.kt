@@ -81,6 +81,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class CameraAiTestActivity : UvcCaptureHostActivity() {
     companion object {
+        const val MAX_VIDEO_VIEWING_DURATION_MS = VideoViewingSessionPolicy.MAX_DURATION_MS
+        private const val STATE_VIDEO_VIEWING_STARTED_AT_MS = "video_viewing_started_at_elapsed_ms"
+        private const val STATE_VIDEO_VIEWING_PHASE = "video_viewing_phase"
     }
     private var selectedVideoUri: Uri? = null
     @Volatile private var fileSourceActive = false
