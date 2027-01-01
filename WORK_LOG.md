@@ -6090,3 +6090,25 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - CI-passed: pending.
 - Physical-device-verified: pending; confirm camera stream selection, full ROI coverage and detection response across the unfolded/cover displays on Galaxy Z Fold 7.
 - main untouched; PR #43 remains Draft and unmerged.
+
+
+## 2027-01-01 — Unified full-height square AI crop for all input sources
+
+### Implemented
+- Replaced the source-resolution-dependent VisDrone training-FOV crop with one canonical SourcePixelCrop.fullHeightCenteredSquare geometry.
+- Landscape sources use the full source height and a horizontally centred square (top=0); portrait sources use the full source width and centre vertically; square sources use the complete frame. Chroma alignment remains even.
+- VisDroneDetector uses this crop before the existing Vulkan YUV/YUYV preprocessing. CameraX, video-file and USB/UVC all feed this same detector, so all three now share identical ROI semantics and the fixed 1024×1024 tensor contract.
+- Camera Test Lab ROI overlay uses the same helper. Detection coordinates continue to map from crop-local coordinates back into the original unrotated source frame before tracking and display.
+- Added unit coverage for 1920×1080 USB/video, 3968×1700 wide camera, 3040×2736 unfolded camera, square and portrait sources, source-coordinate restoration, rotation and YUYV/YUV420 plane offsets.
+- Current model/runtime input remains 1024×1024. The future 1088×1088 model size is not applied to tensors, buffers or preprocessing.
+
+### Build diagnostics retained
+- Test Lab includes the ADPF PerformanceHintManager session test with 30 measured samples and target-duration updates.
+- Test Lab includes HardwareBuffer capability testing and SurfaceControl submission plus automatic RootCore dumpsys SurfaceFlinger capture / exact probe-layer DEVICE evidence analysis.
+- These tests are part of the Test Lab APK and CI unit/build validation; their presence does not imply ADPF Power HAL response or HWC DEVICE composition has been physically confirmed.
+
+### Verification
+- Implemented: source and unit-test changes committed to feature/testlab-buffer-output-experimental.
+- CI-passed: pending a successful Android CI run against this source head.
+- Physical-device-verified: pending camera, video-file and Walksnail USB/UVC sessions on Galaxy Z Fold 7; HWC DEVICE and ADPF behavior also remain pending physical evidence.
+- main untouched; Draft PR #43 remains unmerged.
