@@ -5,6 +5,7 @@
 ## Current runtime contract
 
 - The shared native Vulkan runtime is **compute-only**. It no longer creates an Android Vulkan surface or swapchain and contains no `vkQueuePresentKHR` path.
+- Removed the orphan standalone Vulkan compute smoke backend/shader and the presentation probe/shaders after checking current source references; the active shared runtime is the YUV/GMC compute path.
 - GMC runs on QF0/queue2. YOLO preprocessing runs on QF1/queue0.
 - QF0/queue1 is allocated as part of the contiguous QF0 queue range needed to obtain queue2, but the application never retrieves it or submits work to it. QF0/queue0 is also reserved/unused.
 - QF0 global priority is a queue-family creation property. If HIGH is requested and accepted, all QF0 queue slots share that family priority; do not describe it as a per-queue-only setting. Logs must distinguish requested, accepted and applied priority.
