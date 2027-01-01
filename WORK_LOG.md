@@ -72,3 +72,10 @@
 - Removed the orphan statements/braces and stale “Viewing limit: 60 seconds” UI text. Correction commit: `4e3c4f3`.
 - Re-triggered the Android workflow using the branch-scoped temporary `push` trigger, then restored `workflow_dispatch` only in `1070fb3`. New CI run #1859 (`53150535443`) is in progress on the corrected source. APK build and tests are not yet confirmed.
 - Display subscription restoration remains in `bbb31c5`; no device playback validation yet. `main` unchanged; no PR merge.
+
+
+## Stop automatic video-file looping — 2027-01-01
+- Build 1859 source review confirmed that `beginVideoPlayback()` explicitly called `restartVideoFilePlayback(uri, "source_eof")` after every completed file pass. This recreated the decoder and restarted the selected clip from its beginning.
+- Removed the EOF auto-restart path. Playback now records `video_file_playback_eof`, updates the UI to “Video playback finished,” and releases the playback-start guard so the user can manually select/replay the file. Normal decoder EOF handling and the shared display/AI frame routing are unchanged.
+- Implemented on `fix/testlab-video-eof-stop-1859`, commit `f3508f5bba4c1a92df727d1a4c70181d07520105`.
+- **CI not run; APK not built; physical-device playback not verified.** Live logs were reported by the user to be writing two files, so no logging changes were made. `main` and PR #43 remain unchanged.
