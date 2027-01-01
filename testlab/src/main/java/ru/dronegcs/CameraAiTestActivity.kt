@@ -155,7 +155,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private val presentationExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val presentationDrainScheduled = AtomicBoolean(false)
     private var displayFrameSubscription: AutoCloseable? = null
-    private val displayPresentedFrames = java.util.concurrent.atomic.AtomicLong(0L)
+    private val displaySubmittedFrames = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile private var presentationLatency = PresentationLatencyWindow()
     private val displayDroppedFrames = java.util.concurrent.atomic.AtomicLong(0L)
     private val displayFailedFrames = java.util.concurrent.atomic.AtomicLong(0L)
@@ -226,7 +226,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     "; finishing=" + isFinishing +
                     "; changing_configurations=" + isChangingConfigurations +
                     "; captured_frames=" + captureFrameCount.get() +
-                    "; display_presented=" + displayPresentedFrames.get() +
+                    "; display_presented=" + displaySubmittedFrames.get() +
                     "; display_dropped=" + displayDroppedFrames.get())
             activePresentationSurface = null
             activePresentationWidth = 0
@@ -501,7 +501,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         if (isDisplayEnabledForCurrentPass()) {
             displayFrameSubscription = sharedVideoFrameRouter.subscribe { frame -> offerDisplayFrame(frame) }
         } else {
-            AppFileLogger.log(this, "buffer_video_present",
+            AppFileLogger.log(this, "surfacecontrol_display_submit",
                 "disabled=true;reason=cadence_comparison_pass_5;display_subscription=not_created;SurfaceControl_submit=not_called")
         }
     }
@@ -603,14 +603,14 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                         "frame=${frame.width}x${frame.height}; metadata_source=${frame.colorMetadataSource}; " +
                                         "policy=BT709_for_HD_BT601_for_SD; ai_metadata_unchanged", "WARN")
                             }
-                            val report = bufferVideoOutput?.present(
+                            val report = bufferVideoOutput?.submitFrame(
                                 frame, presentationRotation, presentationColorStandard,
                             ) ?: "FAIL | buffer_output_unavailable;gpu_fallback=disabled"
                             val presentCompletedNs = SystemClock.elapsedRealtimeNanos()
                             when {
 
-                                report.startsWith("PRESENTED") -> {
-                                    displayPresentedFrames.incrementAndGet()
+                                report.startsWith("DISPLAY_SUBMITTED") -> {
+                                    displaySubmittedFrames.incrementAndGet()
                                     presentationLatency.record(
                                         frame.sequenceNumber,
                                         frame.timestampNs,
@@ -645,11 +645,11 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                 else -> {
                                     val failures = displayFailedFrames.incrementAndGet()
                                     if (failures == 1L || failures % 120L == 0L) {
-                                        AppFileLogger.log(this@CameraAiTestActivity,"buffer_video_present",report,"ERROR")
+                                        AppFileLogger.log(this@CameraAiTestActivity,"surfacecontrol_display_submit",report,"ERROR")
                                     }
                                 }
                             }
-                            if (report.startsWith("PRESENTED")) {
+                            if (report.startsWith("DISPLAY_SUBMITTED")) {
                                 val geometry = parsePresentationViewportGeometry(report, frame.width, frame.height)
                                 runOnUiThread {
                                     if (::detectionOverlay.isInitialized) {
@@ -658,14 +658,14 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                 }
                             }
                             publishPresentationDiagnostics(frame, presentationRotation, report)
-                            val total = displayPresentedFrames.get() + displayDroppedFrames.get() + displayFailedFrames.get() + displayAbSkippedFrames.get()
+                            val total = displaySubmittedFrames.get() + displayDroppedFrames.get() + displayFailedFrames.get() + displayAbSkippedFrames.get()
                             if (total == 1L || total % 120L == 0L) {
                                 AppFileLogger.log(this@CameraAiTestActivity,"buffer_video_flow",
-                                    "presented=${displayPresentedFrames.get()}; dropped=${displayDroppedFrames.get()}; failed=${displayFailedFrames.get()}; ab_skipped=${displayAbSkippedFrames.get()}; pending=${displayFrameSlot.hasPending}; offered=${displayFrameSlot.offeredFrames.get()}; taken=${displayFrameSlot.takenFrames.get()}; replaced=${displayFrameSlot.replacedFrames.get()}; format=${frame.pixelFormat}; source_rotation=${frame.rotationDegrees}; presentation_rotation=$presentationRotation; source_color_standard=${frame.colorStandard}; presentation_color_standard=$presentationColorStandard; color_metadata=${frame.colorMetadataSource}; frame=${frame.width}x${frame.height}; native_geometry=$report")
+                                    "presented=${displaySubmittedFrames.get()}; dropped=${displayDroppedFrames.get()}; failed=${displayFailedFrames.get()}; ab_skipped=${displayAbSkippedFrames.get()}; pending=${displayFrameSlot.hasPending}; offered=${displayFrameSlot.offeredFrames.get()}; taken=${displayFrameSlot.takenFrames.get()}; replaced=${displayFrameSlot.replacedFrames.get()}; format=${frame.pixelFormat}; source_rotation=${frame.rotationDegrees}; presentation_rotation=$presentationRotation; source_color_standard=${frame.colorStandard}; presentation_color_standard=$presentationColorStandard; color_metadata=${frame.colorMetadataSource}; frame=${frame.width}x${frame.height}; native_geometry=$report")
                             }
                         } catch (error: Throwable) {
                             displayFailedFrames.incrementAndGet()
-                            AppFileLogger.log(this@CameraAiTestActivity,"buffer_video_present_exception",
+                            AppFileLogger.log(this@CameraAiTestActivity,"surfacecontrol_display_submit_exception",
                                 "${error.javaClass.simpleName}: ${error.message}","ERROR")
                         } finally {
                             frame.close()
@@ -744,7 +744,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             append("\nFrame: ").append(frame.width).append('×').append(frame.height)
             append(" · source rotation=").append(frame.rotationDegrees).append("°")
             append(" · presentation rotation=").append(rotation).append("°")
-            append("\nPresented=").append(displayPresentedFrames.get())
+            append("\nPresented=").append(displaySubmittedFrames.get())
             append(" · dropped=").append(displayDroppedFrames.get())
             append(" · failed=").append(displayFailedFrames.get())
             append("\nNative: ").append(nativeReport)
@@ -1044,7 +1044,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                             "Frame: ${result.sourceWidth}×${result.sourceHeight} | rotation=${result.sourceRotationDegrees}°\n" +
                             "Presentation: rotation=${presentationRotationDegrees(result.sourceRotationDegrees)}° | target=${landscapeVideoTargetRotationDegrees}° | surface=${currentVideoSurfaceRotationDegrees()}°\n" +
                             "$cameraModeDiagnostics\n" +
-                            "BUFFER display: presented=${displayPresentedFrames.get()} | dropped=${displayDroppedFrames.get()} | failed=${displayFailedFrames.get()}\n" +
+                            "BUFFER display: presented=${displaySubmittedFrames.get()} | dropped=${displayDroppedFrames.get()} | failed=${displayFailedFrames.get()}\n" +
                             "Display latency (received→present submit): ${presentationLatency.snapshot()}\n" +
                             "VisDrone / HTP: %.1f ms\n".format(inferenceMs) +
                             "Tracks: ${detections.size} | YOLO boxes: ${result.yoloCandidates.size}\n" +
@@ -1205,7 +1205,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     /**
      * Apply GMC shader parameters only between closed pipeline passes. For the
      * Display-off pass, retain the Vulkan compute device but do not attach a
-     * surfaceView or submit any Vulkan Present work.
+     * skip SurfaceControl buffer submission for the display-off pass.
      */
     private fun prepareCadenceComparisonPass(uri: Uri) {
         val config = cadenceComparisonConfigs.getOrNull(cadenceComparisonPass) ?: return
@@ -1324,7 +1324,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 "$sourceSummary;$metrics;" +
                 "pipeline_processed=${pipeline.processedFrames};pipeline_replaced=${pipeline.replacedFrames};" +
                 "pipeline_failed=${pipeline.failedFrames};pipeline_dropped=${pipeline.droppedFrames};" +
-                "display_presented=${displayPresentedFrames.get()};display_dropped=${displayDroppedFrames.get()};" +
+                "display_presented=${displaySubmittedFrames.get()};display_dropped=${displayDroppedFrames.get()};" +
                 "display_failed=${displayFailedFrames.get()};display_subscription_active=${displayFrameSubscription != null}"
             cadenceComparisonSummaries += summary
             AppFileLogger.log(this, "cadence_comparison_pass_complete", summary)
@@ -1449,7 +1449,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                             val progressText =
                                 "Video file · MediaCodec → ${if (isDisplayEnabledForCurrentPass()) "BUFFER / SurfaceControl" else "AI-only · Display OFF"}\n" +
                                 "Decode: ${source.decodedFrames} frames | selected: $selected | published: $submitted\n" +
-                                "Display: ${if (isDisplayEnabledForCurrentPass()) "presented=${displayPresentedFrames.get()} | dropped=${displayDroppedFrames.get()} | failed=${displayFailedFrames.get()}" else "DISABLED (no display subscriber / no SurfaceControl submission)"}\n" +
+                                "Display: ${if (isDisplayEnabledForCurrentPass()) "presented=${displaySubmittedFrames.get()} | dropped=${displayDroppedFrames.get()} | failed=${displayFailedFrames.get()}" else "DISABLED (no display subscriber / no SurfaceControl submission)"}\n" +
                                 "AI: ${if (detectorReady) "ready" else detectorInitializationStage} | results=$receivedFrames\n" +
                                 "Frame: ${frame.width}×${frame.height} | PTS=${ptsNs / 1_000_000L} ms"
                             runOnUiThread {
@@ -1462,7 +1462,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                     sourceStatusView.text =
                                         "Source: VIDEO_PTS · YUV_420_888\n" +
                                         "Decoded=${source.decodedFrames} · published=$submitted · stale=$stale\n" +
-                                        "Display: ${if (isDisplayEnabledForCurrentPass()) "presented=${displayPresentedFrames.get()} · dropped=${displayDroppedFrames.get()} · failed=${displayFailedFrames.get()}" else "DISABLED · AI compute/tracker active"}\n" +
+                                        "Display: ${if (isDisplayEnabledForCurrentPass()) "presented=${displaySubmittedFrames.get()} · dropped=${displayDroppedFrames.get()} · failed=${displayFailedFrames.get()}" else "DISABLED · AI compute/tracker active"}\n" +
                                         "AI init: $detectorInitializationStage"
                                 }
                             }
@@ -1835,7 +1835,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 "; surface_valid=" + (activePresentationSurface?.isValid == true) +
                 "; viewport=" + activePresentationWidth + "x" + activePresentationHeight +
                 "; captured_frames=" + captureFrameCount.get() +
-                "; display_presented=" + displayPresentedFrames.get() +
+                "; display_presented=" + displaySubmittedFrames.get() +
                 "; display_dropped=" + displayDroppedFrames.get())
         super.onPause()
     }
@@ -1848,7 +1848,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 "; changing_configurations=" + isChangingConfigurations +
                 "; surface_valid=" + (activePresentationSurface?.isValid == true) +
                 "; captured_frames=" + captureFrameCount.get() +
-                "; display_presented=" + displayPresentedFrames.get() +
+                "; display_presented=" + displaySubmittedFrames.get() +
                 "; display_dropped=" + displayDroppedFrames.get())
         super.onStop()
     }
@@ -1864,7 +1864,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 "; surface_valid=" + (activePresentationSurface?.isValid == true) +
                 "; viewport=" + activePresentationWidth + "x" + activePresentationHeight +
                 "; captured_frames=" + captureFrameCount.get() +
-                "; display_presented=" + displayPresentedFrames.get() +
+                "; display_presented=" + displaySubmittedFrames.get() +
                 "; display_dropped=" + displayDroppedFrames.get())
         fileSourceActive = false
         fileSourceExecutor.shutdownNow()
