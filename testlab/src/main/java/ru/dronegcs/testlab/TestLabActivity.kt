@@ -40,7 +40,6 @@ class TestLabActivity : Activity() {
     private lateinit var telemetryView: TextView
     private lateinit var gpuProbeButton: Button
     private lateinit var gpuQueueIsolationButton: Button
-    private lateinit var hwcEvidenceInput: EditText
     private lateinit var deviceTelemetry: DeviceTelemetry
     private lateinit var rootTelemetry: RootCoreTelemetry
     @Volatile private var rootTelemetryStatus = "RootCore: проверка доступа…"
@@ -159,23 +158,8 @@ class TestLabActivity : Activity() {
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ))
 
-        content.addView(button("HWC / SurfaceControl · отправить тестовый буфер") {
+        content.addView(button("HWC / SurfaceControl · тест + авто-проверка DEVICE") {
             runHwcSurfaceControlProbe()
-        }, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
-        hwcEvidenceInput = EditText(this).apply {
-            hint = "Вставьте фрагмент dumpsys SurfaceFlinger / Perfetto с записью для DroneGCS-HWC-Probe"
-            minLines = 3
-            maxLines = 8
-            textSize = 11f
-            setPadding(dp(8), dp(6), dp(8), dp(6))
-        }
-        content.addView(hwcEvidenceInput, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
-        content.addView(button("Проверить HWC composition: DEVICE / CLIENT / MIXED") {
-            analyzeHwcDeviceEvidence()
         }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ))
@@ -365,72 +349,82 @@ class TestLabActivity : Activity() {
             statusView.text = "SurfaceControl setBuffer с release callback требует Android 13+"
             return
         }
-        statusView.text = "Создаю отдельный HWC diagnostic layer и ожидаю release fence…"
+        statusView.text = "Создаю HWC layer; RootCore автоматически снимет SurfaceFlinger…"
         gpuProbeExecutor.execute {
-            val report = runCatching { HwcOutputDiagnostics.runSurfaceControlSubmission(this) }
-                .getOrElse { "HWC_SURFACECONTROL_PROBE_ERROR | ${it.javaClass.simpleName}:${it.message}" }
-            prefs.edit().putString("last_hwc_surfacecontrol_probe", report).apply()
+            var rootCaptureStatus = "NOT_ATTEMPTED"
+            var evidenceResult = "NOT_RUN"
+            val report = runCatching {
+                HwcOutputDiagnostics.runSurfaceControlSubmission(this) { layerName ->
+                    appendLog("INFO", "HWC_ROOT_CAPTURE_START | layer=$layerName")
+                    val raw = runCatching { rootTelemetry.surfaceFlingerDump() }
+                        .getOrElse { "ROOTCORE_SURFACEFLINGER_ERROR | ${it.javaClass.simpleName}:${it.message}" }
+                    val parsed = runCatching { JSONObject(raw) }.getOrNull()
+                    rootCaptureStatus = parsed?.optString("status", "UNKNOWN") ?: "ROOTCORE_ERROR"
+                    val dumpText = parsed?.optString("text", "").orEmpty()
+                    val captureSummary = buildString {
+                        append("HWC_SURFACEFLINGER_CAPTURE | status=$rootCaptureStatus;")
+                        append("uid=${parsed?.optInt("uid", -1) ?: -1};")
+                        append("exitCode=${parsed?.optInt("exitCode", -1) ?: -1};")
+                        append("outputBytes=${parsed?.optLong("outputBytes", 0L) ?: 0L};")
+                        append("truncated=${parsed?.optBoolean("truncated", false) ?: false}")
+                    }
+                    appendLog(if (rootCaptureStatus == "CAPTURED") "INFO" else "WARN", captureSummary)
+                    if (dumpText.isNotBlank()) {
+                        runCatching {
+                            File(filesDir, "surfaceflinger-dump.txt").writeText(dumpText, Charsets.UTF_8)
+                        }
+                        val evidence = analyzeHwcDeviceEvidence(dumpText, layerName)
+                        evidenceResult = Regex("result=([^;]+)").find(evidence)?.groupValues?.getOrNull(1) ?: "UNKNOWN"
+                    } else {
+                        val failureText = raw.take(12000)
+                        File(filesDir, "surfaceflinger-dump.txt").writeText(failureText, Charsets.UTF_8)
+                        val evidence = analyzeHwcDeviceEvidence(failureText, layerName)
+                        evidenceResult = Regex("result=([^;]+)").find(evidence)?.groupValues?.getOrNull(1) ?: "UNKNOWN"
+                    }
+                }
+            }.getOrElse { "HWC_SURFACECONTROL_PROBE_ERROR | ${it.javaClass.simpleName}:${it.message}" }
+            prefs.edit().putString("last_hwc_surfacecontrol_probe", report)
+                .putString("last_hwc_surfaceflinger_capture_status", rootCaptureStatus)
+                .putString("last_hwc_device_evidence_result", evidenceResult).apply()
             val successful = report.startsWith("HWC_SURFACECONTROL_PROBE |") &&
                 report.contains("submitted=yes")
             appendLog(if (successful) "INFO" else "WARN", report)
-            AppFileLogger.log(this, "hwc_surfacecontrol_probe", report.take(4000),
+            AppFileLogger.log(this, "hwc_surfacecontrol_probe",
+                "capture=$rootCaptureStatus;evidence=$evidenceResult;" + report.take(3000),
                 if (successful) "INFO" else "WARN")
             runOnUiThread {
                 statusView.text = when {
-                    report.contains("releaseCallback=received") ->
-                        "Тестовый слой отправлен и безопасно освобождён; проверь DEVICE/CLIENT в SurfaceFlinger"
-                    successful -> "Буфер отправлен, но release callback задержан; см. журнал"
-                    else -> "SurfaceControl probe не выполнен; см. журнал"
+                    !successful -> "SurfaceControl probe не выполнен; см. журнал"
+                    rootCaptureStatus != "CAPTURED" -> "Буфер отправлен; RootCore capture: $rootCaptureStatus"
+                    evidenceResult == "DEVICE_EVIDENCE_FOUND" -> "Найдено явное DEVICE для probe layer; проверь временной интервал"
+                    else -> "SurfaceFlinger собран автоматически; DEVICE не подтверждён: $evidenceResult"
                 }
             }
         }
     }
 
     /**
-     * Accepts externally captured SurfaceFlinger/Perfetto text and only marks DEVICE
-     * when the exact probe layer is present with an explicit DEVICE composition token.
+     * Strictly checks the exact generated probe layer in a privileged SurfaceFlinger dump.
+     * A missing DEVICE token is inconclusive, never proof that HWC is unused.
      */
-    private fun analyzeHwcDeviceEvidence() {
-        val evidence = hwcEvidenceInput.text?.toString().orEmpty().trim()
-        if (evidence.isBlank()) {
-            statusView.text = "Вставьте evidence из SurfaceFlinger / Perfetto"
-            return
-        }
-        val submission = prefs.getString("last_hwc_surfacecontrol_probe", "").orEmpty()
-        val layer = Regex("layer=([^;\\s]+)").find(submission)?.groupValues?.getOrNull(1)
-        val layerIndex = layer?.let { evidence.indexOf(it) } ?: -1
-        val window = if (layerIndex >= 0) evidence.substring(layerIndex, (layerIndex + 12000).coerceAtMost(evidence.length)) else ""
+    private fun analyzeHwcDeviceEvidence(evidence: String, layerName: String): String {
+        val layerIndex = evidence.indexOf(layerName)
+        val window = if (layerIndex >= 0)
+            evidence.substring(layerIndex, (layerIndex + 12000).coerceAtMost(evidence.length)) else ""
         val hasDevice = Regex("(?i)(composition[_ ]?type|hwcCompositionType)\\s*[:=]\\s*DEVICE|compositionType\\s+DEVICE").containsMatchIn(window)
         val hasClient = Regex("(?i)(composition[_ ]?type|hwcCompositionType)\\s*[:=]\\s*(CLIENT|MIXED)|compositionType\\s+(CLIENT|MIXED)").containsMatchIn(window)
         val result = when {
-            layer == null -> "NOT_RUN"
             layerIndex < 0 -> "INCONCLUSIVE_LAYER_NOT_FOUND"
             hasDevice && !hasClient -> "DEVICE_EVIDENCE_FOUND"
             hasDevice && hasClient -> "INCONCLUSIVE_MIXED_OR_CLIENT_ALSO_PRESENT"
             else -> "DEVICE_NOT_PROVEN"
         }
-        val report = buildString {
-            append("HWC_DEVICE_EVIDENCE | result=$result;layer=${layer ?: "unknown"};")
-            append("layerFound=${layerIndex >= 0};deviceToken=$hasDevice;clientOrMixedToken=$hasClient;")
-            append("sourceTextBytes=${evidence.length};")
-            append("interpretation=")
-            append(when (result) {
-                "DEVICE_EVIDENCE_FOUND" -> "explicit DEVICE token found in the probe-layer section; verify capture context and frame window"
-                "DEVICE_NOT_PROVEN" -> "probe layer found but no explicit DEVICE composition token; do not claim HWC offload"
-                "INCONCLUSIVE_MIXED_OR_CLIENT_ALSO_PRESENT" -> "CLIENT/MIXED also present; inspect per-frame composition in Perfetto"
-                "INCONCLUSIVE_LAYER_NOT_FOUND" -> "capture does not contain the exact generated probe layer name"
-                else -> "SurfaceControl submission probe has not produced a layer name"
-            })
-        }
-        prefs.edit().putString("last_hwc_device_evidence", report).putString("last_hwc_device_evidence_text", evidence).apply()
+        val report = "HWC_DEVICE_EVIDENCE | result=$result;layer=$layerName;layerFound=${layerIndex >= 0};deviceToken=$hasDevice;clientOrMixedToken=$hasClient;sourceTextBytes=${evidence.length}"
+        prefs.edit().putString("last_hwc_device_evidence", report).apply()
         appendLog(if (result == "DEVICE_EVIDENCE_FOUND") "INFO" else "WARN", report)
-        AppFileLogger.log(this, "hwc_device_evidence", report.take(4000),
+        AppFileLogger.log(this, "hwc_device_evidence", report,
             if (result == "DEVICE_EVIDENCE_FOUND") "INFO" else "WARN")
-        statusView.text = when (result) {
-            "DEVICE_EVIDENCE_FOUND" -> "Найден явный DEVICE token для probe layer; проверьте временной интервал"
-            "DEVICE_NOT_PROVEN" -> "DEVICE не подтверждён: нет явного token"
-            else -> "HWC evidence неоднозначен: $result"
-        }
+        return report
     }
 
     private fun runGpuSchedulingProbe() {
