@@ -15,8 +15,13 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.PerformanceHintManager
+import android.os.Process
+import android.os.Debug
+import android.os.WorkDuration
 import android.os.SystemClock
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -35,6 +40,7 @@ class TestLabActivity : Activity() {
     private lateinit var telemetryView: TextView
     private lateinit var gpuProbeButton: Button
     private lateinit var gpuQueueIsolationButton: Button
+    private lateinit var hwcEvidenceInput: EditText
     private lateinit var deviceTelemetry: DeviceTelemetry
     private lateinit var rootTelemetry: RootCoreTelemetry
     @Volatile private var rootTelemetryStatus = "RootCore: проверка доступа…"
@@ -93,6 +99,19 @@ class TestLabActivity : Activity() {
         content.addView(title)
         content.addView(statusView)
 
+        val adpfHeader = TextView(this).apply {
+            text = "ADPF · Adaptive Performance Hint Session"
+            textSize = 15f
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, dp(12), 0, dp(3))
+        }
+        content.addView(adpfHeader)
+        content.addView(button("Запустить ADPF session test · 30 samples") {
+            runAdpfSessionProbe()
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+
         val telemetryHeader = TextView(this).apply {
             text = "Состояние устройства"
             textSize = 15f
@@ -145,6 +164,21 @@ class TestLabActivity : Activity() {
         }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ))
+        hwcEvidenceInput = EditText(this).apply {
+            hint = "Вставьте фрагмент dumpsys SurfaceFlinger / Perfetto с записью для DroneGCS-HWC-Probe"
+            minLines = 3
+            maxLines = 8
+            textSize = 11f
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+        }
+        content.addView(hwcEvidenceInput, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
+        content.addView(button("Проверить HWC composition: DEVICE / CLIENT / MIXED") {
+            analyzeHwcDeviceEvidence()
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
 
         val copyActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         copyActions.addView(button("Копировать лог") {
@@ -187,6 +221,97 @@ class TestLabActivity : Activity() {
     }
 
     /** Capture the actual last GMC/YOLO GPU intervals while live CV + HTP are running. */
+    /**
+     * Exercises the public ADPF PerformanceHintManager session on a dedicated worker.
+     * This proves session creation, target updates and accepted work reports; it cannot
+     * prove that the OEM Power HAL changed CPU/GPU clocks.
+     */
+    private fun runAdpfSessionProbe() {
+        if (Build.VERSION.SDK_INT < 31) {
+            val report = "ADPF_SESSION_PROBE | unsupported;requiresApi=31;api=${Build.VERSION.SDK_INT}"
+            prefs.edit().putString("last_adpf_session_probe", report).apply()
+            appendLog("WARN", report)
+            statusView.text = "ADPF PerformanceHintManager требует Android 12 / API 31+"
+            return
+        }
+        statusView.text = "ADPF: создаю session и отправляю 30 измеренных work periods…"
+        gpuProbeExecutor.execute {
+            val report = runCatching {
+                val manager = getSystemService(PerformanceHintManager::class.java)
+                    ?: error("PerformanceHintManager unavailable")
+                val tid = Process.myTid()
+                val preferredRate = runCatching { manager.preferredUpdateRateNanos }.getOrDefault(0L)
+                val initialTargetNs = 16_000_000L
+                val lines = mutableListOf<String>()
+                var reports = 0
+                var targetUpdates = 0
+                var failures = 0
+                var totalCpuNs = 0L
+                var totalWallNs = 0L
+                val session = manager.createHintSession(intArrayOf(tid), initialTargetNs)
+                    ?: error("createHintSession returned null")
+                try {
+                    lines += "ADPF_SESSION_PROBE | api=${Build.VERSION.SDK_INT};tid=$tid;preferredUpdateRateNs=$preferredRate;initialTargetNs=$initialTargetNs;session=created"
+                    for (index in 0 until 30) {
+                        val targetNs = if (index < 10) 16_000_000L else if (index < 20) 12_000_000L else 20_000_000L
+                        if (index == 10 || index == 20) {
+                            try {
+                                session.updateTargetWorkDuration(targetNs)
+                                targetUpdates++
+                                lines += "TARGET_UPDATE | sample=$index;targetNs=$targetNs;result=accepted"
+                            } catch (error: Throwable) {
+                                failures++
+                                lines += "TARGET_UPDATE | sample=$index;targetNs=$targetNs;result=failed;error=${error.javaClass.simpleName}:${error.message}"
+                            }
+                        }
+                        val startNs = SystemClock.uptimeNanos()
+                        val cpuStartNs = Debug.threadCpuTimeNanos()
+                        var accumulator = index.toLong() + 1L
+                        while (SystemClock.uptimeNanos() - startNs < 4_000_000L) {
+                            accumulator = (accumulator * 1664525L + 1013904223L) xor (accumulator ushr 13)
+                        }
+                        if (accumulator == Long.MIN_VALUE) lines += "guard"
+                        val cpuNs = (Debug.threadCpuTimeNanos() - cpuStartNs).coerceAtLeast(0L)
+                        val wallNs = (SystemClock.uptimeNanos() - startNs).coerceAtLeast(1L)
+                        try {
+                            if (Build.VERSION.SDK_INT >= 35) {
+                                val work = WorkDuration().apply {
+                                    setWorkPeriodStartTimestampNanos(startNs)
+                                    setActualTotalDurationNanos(wallNs)
+                                    setActualCpuDurationNanos(cpuNs.coerceAtMost(wallNs))
+                                    setActualGpuDurationNanos(0L)
+                                }
+                                session.reportActualWorkDuration(work)
+                            } else {
+                                session.reportActualWorkDuration(wallNs)
+                            }
+                            reports++
+                        } catch (error: Throwable) {
+                            failures++
+                            lines += "REPORT_ERROR | sample=$index;error=${error.javaClass.simpleName}:${error.message}"
+                        }
+                        totalCpuNs += cpuNs
+                        totalWallNs += wallNs
+                    }
+                    lines += "ADPF_RESULT | sessionCreated=yes;reports=$reports;targetUpdates=$targetUpdates;failures=$failures;avgWallMs=${"%.3f".format(Locale.US, totalWallNs / 30_000_000.0)};avgThreadCpuMs=${"%.3f".format(Locale.US, totalCpuNs / 30_000_000.0)};thermal=${thermalName(currentThermalStatus())};sessionStatus=API_ACCEPTED_NOT_POWERHAL_VERIFIED"
+                    lines += "LIMITATION | API acceptance does not prove Power HAL response, CPU/GPU frequency change, or improved frame latency."
+                } finally {
+                    session.close()
+                }
+                lines.joinToString("\n")
+            }.getOrElse { "ADPF_SESSION_PROBE_ERROR | ${it.javaClass.simpleName}:${it.message}" }
+            prefs.edit().putString("last_adpf_session_probe", report).apply()
+            appendLog(if (report.startsWith("ADPF_SESSION_PROBE |")) "INFO" else "WARN", report)
+            AppFileLogger.log(this, "adpf_session_probe", report.take(5000),
+                if (report.startsWith("ADPF_SESSION_PROBE |")) "INFO" else "WARN")
+            runOnUiThread {
+                statusView.text = if (report.startsWith("ADPF_SESSION_PROBE |"))
+                    "ADPF session API проверен; реакцию Power HAL подтвердить отдельным A/B"
+                else "ADPF test failed; см. журнал"
+            }
+        }
+    }
+
     private fun runGpuQueueIsolationTrace() {
         if (!gpuQueueIsolationButton.isEnabled) return
         gpuQueueIsolationButton.isEnabled = false
@@ -254,6 +379,53 @@ class TestLabActivity : Activity() {
                     else -> "SurfaceControl probe не выполнен; см. журнал"
                 }
             }
+        }
+    }
+
+    /**
+     * Accepts externally captured SurfaceFlinger/Perfetto text and only marks DEVICE
+     * when the exact probe layer is present with an explicit DEVICE composition token.
+     */
+    private fun analyzeHwcDeviceEvidence() {
+        val evidence = hwcEvidenceInput.text?.toString().orEmpty().trim()
+        if (evidence.isBlank()) {
+            statusView.text = "Вставьте evidence из SurfaceFlinger / Perfetto"
+            return
+        }
+        val submission = prefs.getString("last_hwc_surfacecontrol_probe", "").orEmpty()
+        val layer = Regex("layer=([^;\\s]+)").find(submission)?.groupValues?.getOrNull(1)
+        val layerIndex = layer?.let { evidence.indexOf(it) } ?: -1
+        val window = if (layerIndex >= 0) evidence.substring(layerIndex, (layerIndex + 12000).coerceAtMost(evidence.length)) else ""
+        val hasDevice = Regex("(?i)(composition[_ ]?type\\s*[:=]\\s*DEVICE|compositionType\\s+DEVICE|\\bDEVICE\\b)").containsMatchIn(window)
+        val hasClient = Regex("(?i)(composition[_ ]?type\\s*[:=]\\s*(CLIENT|MIXED)|\\b(CLIENT|MIXED)\\b)").containsMatchIn(window)
+        val result = when {
+            layer == null -> "NOT_RUN"
+            layerIndex < 0 -> "INCONCLUSIVE_LAYER_NOT_FOUND"
+            hasDevice && !hasClient -> "DEVICE_EVIDENCE_FOUND"
+            hasDevice && hasClient -> "INCONCLUSIVE_MIXED_OR_CLIENT_ALSO_PRESENT"
+            else -> "DEVICE_NOT_PROVEN"
+        }
+        val report = buildString {
+            append("HWC_DEVICE_EVIDENCE | result=$result;layer=${layer ?: "unknown"};")
+            append("layerFound=${layerIndex >= 0};deviceToken=$hasDevice;clientOrMixedToken=$hasClient;")
+            append("sourceTextBytes=${evidence.length};")
+            append("interpretation=")
+            append(when (result) {
+                "DEVICE_EVIDENCE_FOUND" -> "explicit DEVICE token found in the probe-layer section; verify capture context and frame window"
+                "DEVICE_NOT_PROVEN" -> "probe layer found but no explicit DEVICE composition token; do not claim HWC offload"
+                "INCONCLUSIVE_MIXED_OR_CLIENT_ALSO_PRESENT" -> "CLIENT/MIXED also present; inspect per-frame composition in Perfetto"
+                "INCONCLUSIVE_LAYER_NOT_FOUND" -> "capture does not contain the exact generated probe layer name"
+                else -> "SurfaceControl submission probe has not produced a layer name"
+            })
+        }
+        prefs.edit().putString("last_hwc_device_evidence", report).putString("last_hwc_device_evidence_text", evidence).apply()
+        appendLog(if (result == "DEVICE_EVIDENCE_FOUND") "INFO" else "WARN", report)
+        AppFileLogger.log(this, "hwc_device_evidence", report.take(4000),
+            if (result == "DEVICE_EVIDENCE_FOUND") "INFO" else "WARN")
+        statusView.text = when (result) {
+            "DEVICE_EVIDENCE_FOUND" -> "Найден явный DEVICE token для probe layer; проверьте временной интервал"
+            "DEVICE_NOT_PROVEN" -> "DEVICE не подтверждён: нет явного token"
+            else -> "HWC evidence неоднозначен: $result"
         }
     }
 
@@ -397,6 +569,8 @@ class TestLabActivity : Activity() {
             appendLine("abis=${Build.SUPPORTED_ABIS.joinToString()}")
             appendLine("cpuCores=${Runtime.getRuntime().availableProcessors()}")
             appendLine("thermal=${thermalName(currentThermalStatus())}")
+            appendLine("adpfSessionProbe:")
+            appendLine(prefs.getString("last_adpf_session_probe", "not-run").orEmpty())
             appendLine("gpuSchedulingProbe:")
             appendLine(prefs.getString("last_gpu_scheduling_probe", "not-run").orEmpty())
             appendLine("gpuQueueIsolationTrace:")
@@ -405,6 +579,8 @@ class TestLabActivity : Activity() {
             appendLine(prefs.getString("last_hwc_buffer_probe", "not-run").orEmpty())
             appendLine("hwcSurfaceControlSubmissionProbe:")
             appendLine(prefs.getString("last_hwc_surfacecontrol_probe", "not-run").orEmpty())
+            appendLine("hwcDeviceEvidence:")
+            appendLine(prefs.getString("last_hwc_device_evidence", "not-run").orEmpty())
             appendLine("hwcCaptureInstructions:")
             appendLine(HwcOutputDiagnostics.captureInstructions())
             appendLine("deviceTelemetry:")
