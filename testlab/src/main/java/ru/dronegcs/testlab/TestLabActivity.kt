@@ -205,7 +205,7 @@ class TestLabActivity : Activity() {
         statusView.text = "Снимаю GMC/QF0 и YOLO/QF1 execution trace…"
         gpuProbeExecutor.execute {
             val report = runCatching {
-                "GPU_QUEUE_ISOLATION_TRACE | requiresLiveCvHtp=true;gmcRoute=qf0/queue2;yoloRoute=qf1/queue0;vulkanPresent=REMOVED;qf0Queue1=allocated_unused;gmcPriorityScope=qf0-family\n" +
+                "GPU_QUEUE_ISOLATION_TRACE | requiresLiveCvHtp=true;gmcRoute=qf0/queue2;yoloRoute=qf1/queue0;vulkanPresent=REMOVED;qf0Queue0_1=allocated_unused;gmcPriorityScope=qf0-family\n" +
                     "GMC_STATUS | " + VulkanYuvPreprocessor.gmcStatus() + "\n" +
                     "GPU_TIMING | " + VulkanYuvPreprocessor.gmcTimingInfo()
             }.getOrElse { "GPU_QUEUE_ISOLATION_TRACE_ERROR | ${it.javaClass.simpleName}: ${it.message}" }
