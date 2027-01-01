@@ -226,10 +226,9 @@ class VisDroneDetector(
         check(initialized && !closed) { "VisDrone detector is not initialized" }
         val preprocessStartedNs = SystemClock.elapsedRealtimeNanos()
         val preprocessStartedUptimeNs = SystemClock.uptimeNanos()
-        val crop = SourcePixelCrop.visDroneProfileCrop(
+        val crop = SourcePixelCrop.fullHeightCenteredSquare(
             sourceWidth = frame.width,
             sourceHeight = frame.height,
-            modelInputSize = VisDroneYolo26Profile.INPUT_SIZE,
         )
         val gmcFlow = FloatArray(400 * 5)
         val inputProbe = when (frame.pixelFormat) {
