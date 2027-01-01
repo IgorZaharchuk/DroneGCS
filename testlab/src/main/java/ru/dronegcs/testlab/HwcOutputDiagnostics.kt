@@ -92,7 +92,7 @@ object HwcOutputDiagnostics {
      * SurfaceControl. The CPU unlock fence is waited before submission. The
      * compositor release callback then gates closing the HardwareBuffer.
      */
-    fun runSurfaceControlSubmission(activity: Activity): String {
+    fun runSurfaceControlSubmission(activity: Activity, onLayerReady: (String) -> Unit = {}): String {
         if (Build.VERSION.SDK_INT < 33) {
             return "HWC_SURFACECONTROL_PROBE | unsupported;requiresApi=33;api=${Build.VERSION.SDK_INT}"
         }
@@ -171,9 +171,10 @@ object HwcOutputDiagnostics {
                 .setBuffer(probeLayer, allocatedBuffer, null, releaseCallback)
                 .apply()
             submitted = true
-            // Keep the layer visible long enough for an external adb/Perfetto capture.
-            // The test is diagnostic-only; the buffer is still released through the fence callback below.
-            SystemClock.sleep(10_000L)
+            // Notify Test Lab while the layer is live so RootCore can capture SurfaceFlinger.
+            onLayerReady(layerName)
+            // Keep the layer visible throughout the privileged capture window.
+            SystemClock.sleep(22_000L)
 
             // Replacing the buffer with null asks SurfaceFlinger to release it.
             // The release callback waits its fence before closing the buffer.
