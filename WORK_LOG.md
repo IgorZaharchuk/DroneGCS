@@ -5947,3 +5947,15 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Corrected the test to use `surfaceViewWidth/surfaceViewHeight`.
 - This run predates the subsequent orphan Vulkan smoke-backend removal and latest queue-contract guard; a fresh CI run against the current branch head is still required.
 - No APK was assembled; no CI pass or device verification is claimed.
+
+
+### 2027-01-01 — CI #1819 native compile feedback and corrections
+
+- Android CI run #1819 (`53117318732`) passed Python/static contract checks and the AI-core, preprocessing, YOLO and Test Lab unit-test phase, including the SurfaceView geometry test correction.
+- Release native compilation then failed in `vulkan_yuv_preprocessor.cpp`:
+  1. `Runtime.queueCount` field had been removed while its diagnostics/initialization still referenced it.
+  2. `VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME` was no longer exposed after removing the Android surface platform macro.
+  3. Five orphan JNI export declarations remained after deleting the five Vulkan presentation JNI functions.
+- Corrections on the current branch: restored the QF0 queue-count metadata field; use the literal AHWB extension name for extension enumeration without re-enabling Android surface declarations; removed the orphan JNI declarations while retaining the valid `nativeShutdown` export.
+- The CI #1819 snapshot predates the latest QF0 queue0/queue1 diagnostic wording and final deadline-miss sample-window safeguards. A fresh CI run against the current branch head is required.
+- No APK from #1819 is considered a validated release; no physical-device verification is claimed.
