@@ -204,15 +204,19 @@ object HwcOutputDiagnostics {
     }
 
     fun captureInstructions(): String = """
-        HWC DEVICE evidence is captured automatically by Test Lab through the existing
-        RootCore/KernelSU privileged session while the generated probe layer is visible.
-        The raw read-only dumpsys SurfaceFlinger output is stored as surfaceflinger-dump.txt
-        in the Test Lab ZIP. No ADB copy/paste step is required.
+        Test Lab captures the complete, unfiltered read-only dumpsys SurfaceFlinger output
+        through the existing RootCore/KernelSU privileged session while the generated
+        DroneGCS probe layer is visible. The full dump is stored as surfaceflinger-dump.txt
+        in the Test Lab ZIP; compressed transport is decoded before analysis.
         
-        Optional: attach a Perfetto trace with SurfaceFlinger, FrameTimeline, GPU, HWC
-        and scheduling/frequency tracks for deeper per-frame correlation.
+        The analyzer checks the exact probe-layer rows and explicit per-layer composition
+        fields. Results are DEVICE_COMPOSITION_CONFIRMED, CLIENT_COMPOSITION_CONFIRMED,
+        MIXED_COMPOSITION, OTHER_COMPOSITION, or an explicit INCONCLUSIVE result.
         
         HardwareBuffer allocation and SurfaceControl submission alone do not prove
-        DEVICE composition. Missing DEVICE tokens remain inconclusive.
+        DEVICE composition. For production video, repeat the capture while the actual
+        1920x1080 production layer is active; the synthetic probe result is not production
+        video evidence. Perfetto SurfaceFlinger/FrameTimeline/HWC tracks can add per-frame
+        correlation when dumpsys does not expose a composition field.
     """.trimIndent()
 }
