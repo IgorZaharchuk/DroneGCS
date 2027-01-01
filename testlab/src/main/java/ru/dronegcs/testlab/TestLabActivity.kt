@@ -357,12 +357,16 @@ class TestLabActivity : Activity() {
                     val dumpText = parsed?.optString("text", "").orEmpty()
                     val exitCode = parsed?.optInt("exitCode", -1) ?: -1
                     val truncated = parsed?.optBoolean("truncated", false) ?: false
-                    val captureComplete = rootCaptureStatus == "CAPTURED" && exitCode == 0 && !truncated
+                    val filtered = parsed?.optBoolean("filtered", false) ?: false
+                    val layerFound = parsed?.optBoolean("layerFound", false) ?: false
+                    val returnedBytes = parsed?.optLong("returnedBytes", 0L) ?: 0L
+                    val captureComplete = rootCaptureStatus == "CAPTURED" && exitCode == 0 && !truncated && filtered
                     val captureSummary = buildString {
                         append("HWC_SURFACEFLINGER_CAPTURE | status=$rootCaptureStatus;")
                         append("uid=${parsed?.optInt("uid", -1) ?: -1};")
                         append("exitCode=$exitCode;")
                         append("outputBytes=${parsed?.optLong("outputBytes", 0L) ?: 0L};")
+                        append("returnedBytes=$returnedBytes;filtered=$filtered;layerFound=$layerFound;")
                         append("truncated=$truncated;complete=$captureComplete")
                     }
                     appendLog(if (captureComplete) "INFO" else "WARN", captureSummary)
