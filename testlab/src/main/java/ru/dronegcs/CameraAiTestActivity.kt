@@ -975,7 +975,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             val report = runCatching { restoreSurfaceControlOutput() }
                 .getOrElse { "FAIL | ${it.javaClass.simpleName}: ${it.message}" }
             AppFileLogger.log(this, "video_file_preview_restart",
-                "reason=$reason;surfacecontrol_restore=$report;elapsed_ms=${(SystemClock.elapsedRealtime() - videoViewingStartedAtMs).coerceAtLeast(0L)}",
+                "reason=$reason;surfacecontrol_restore=$report",
                 if (report.startsWith("FAIL") || report.startsWith("NOT_READY")) "ERROR" else "INFO")
             runOnUiThread {
                 if (!fileSourceActive || isFinishing || isDestroyed) return@runOnUiThread
