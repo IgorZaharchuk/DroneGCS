@@ -34,6 +34,33 @@ an existing PyTorch build is preserved and checked rather than silently
 downgraded. If CUDA validation fails, stop and resolve driver/wheel compatibility
 before training.
 
+## Detached training sessions
+
+The installer also installs `tmux`. Start a training stage only when the
+corresponding checkpoint transition is safe:
+
+```bash
+bash scripts/run_yolo26n_10class_training.sh start --train
+bash scripts/run_yolo26n_10class_training.sh status
+bash scripts/run_yolo26n_10class_training.sh attach
+```
+
+The tmux session survives SSH disconnects. Logs are written to
+`/home/ubuntu/dronegcs-work/logs/yolo26n-10class.log`. A server reboot still
+requires a manual resume from the latest backed-up checkpoint.
+
+For a completed first 10-class stage, start fine-tuning from its `best.pt`:
+
+```bash
+bash scripts/run_yolo26n_10class_training.sh start --finetune --finetune-epochs 20
+```
+
+If that stage is interrupted, resume its own optimizer state:
+
+```bash
+bash scripts/run_yolo26n_10class_training.sh start --resume --resume-run-name yolo26n_hybrid_10class_coco_finetune_01
+```
+
 ## Data and checkpoint safety
 
 The installer does not run the dataset builder or touch checkpoints. The
