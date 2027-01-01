@@ -293,7 +293,10 @@ def active_legacy_training_pids():
         if pid == os.getpid():
             continue
         try:
-            cmdline = (entry / "cmdline").read_bytes().replace(b"\0", b" ").decode(
+            executable = (entry / "exe").resolve().name.lower()
+            if not executable.startswith("python"):
+                continue
+            cmdline = (entry / "cmdline").read_bytes().replace(b"\\0", b" ").decode(
                 "utf-8", "replace"
             )
         except (FileNotFoundError, PermissionError, ProcessLookupError):
