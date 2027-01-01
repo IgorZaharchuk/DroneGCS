@@ -186,10 +186,19 @@ public final class RootTelemetryProbe {
                 return result.toString();
             }
             long length = output.isFile() ? output.length() : 0L;
-            int maxBytes = 768 * 1024;
-            byte[] bytes = output.isFile()
-                    ? Files.readAllBytes(output.toPath()) : new byte[0];
-            int count = Math.min(bytes.length, maxBytes);
+            int maxBytes = 300 * 1024;
+            int count = (int) Math.min(length, maxBytes);
+            byte[] bytes = new byte[count];
+            if (count > 0) {
+                try (java.io.FileInputStream input = new java.io.FileInputStream(output)) {
+                    int offset = 0;
+                    while (offset < count) {
+                        int read = input.read(bytes, offset, count - offset);
+                        if (read < 0) break;
+                        offset += read;
+                    }
+                }
+            }
             result.put("status", "CAPTURED");
             result.put("uid", Process.myUid());
             result.put("exitCode", process.exitValue());
