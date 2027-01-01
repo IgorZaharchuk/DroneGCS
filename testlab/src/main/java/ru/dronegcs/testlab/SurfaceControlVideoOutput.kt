@@ -66,8 +66,8 @@ class SurfaceControlVideoOutput(
         SurfaceControl.Transaction().setLayer(layer, 1).setOpaque(layer, true).setVisibility(layer, true).apply()
     }
 
-    fun present(frame: VideoFrame, rotation: Int, colorStandard: Int): String {
-        val presentStartedNs = SystemClock.elapsedRealtimeNanos()
+    fun submitFrame(frame: VideoFrame, rotation: Int, colorStandard: Int): String {
+        val submitStartedNs = SystemClock.elapsedRealtimeNanos()
         if (closed || !layer.isValid) return "FAIL | buffer_renderer_closed"
         if (Build.VERSION.SDK_INT < 33) return "FAIL | requires_api_33"
         val outputWidth = if (rotation == 90 || rotation == 270) frame.height else frame.width
@@ -165,11 +165,11 @@ class SurfaceControlVideoOutput(
             val count = presented.incrementAndGet()
             val convertMs = (conversionCompletedNs - conversionStartedNs).coerceAtLeast(0L) / 1_000_000.0
             val submitMs = (submitCompletedNs - submitStartedNs).coerceAtLeast(0L) / 1_000_000.0
-            val totalMs = (submitCompletedNs - presentStartedNs).coerceAtLeast(0L) / 1_000_000.0
-            return "PRESENTED | source=${frame.width}x${frame.height};surfaceView=${viewportWidth}x${viewportHeight};" +
+            val totalMs = (submitCompletedNs - submitStartedNs).coerceAtLeast(0L) / 1_000_000.0
+            return "DISPLAY_SUBMITTED | source=${frame.width}x${frame.height};surfaceView=${viewportWidth}x${viewportHeight};" +
                 "viewport=${scaledWidth}x${scaledHeight};viewport_origin=${x},${yPosition};" +
                 "composed_display_rotation=${rotation};fit=CENTER_CROP;backend=SurfaceControl;buffer=RGBA_8888;" +
-                "convert_ms=${"%.3f".format(java.util.Locale.US, convertMs)};submit_ms=${"%.3f".format(java.util.Locale.US, submitMs)};present_call_ms=${"%.3f".format(java.util.Locale.US, totalMs)};" +
+                "convert_ms=${"%.3f".format(java.util.Locale.US, convertMs)};submit_ms=${"%.3f".format(java.util.Locale.US, submitMs)};submit_call_ms=${"%.3f".format(java.util.Locale.US, totalMs)};" +
                 "converted=${conversion};frames=${count};dropped=${dropped.get()};released=${released.get()}"
         } catch (error: Throwable) {
             failed.incrementAndGet()
