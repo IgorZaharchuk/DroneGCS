@@ -3564,7 +3564,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
           << ";lastYoloQueueFamily=" << lastYoloQueueFamily
           << ";yoloQueueIndex=" << r->isolatedPreprocessQueueIndex
           << ";yoloBufferSharing=CONCURRENT(qf" << r->queueFamily << ",qf" << r->isolatedPreprocessQueueFamily << ")"
-          << ";queueFamilyIsolation=ACTIVE_YOLO_QF1_QUEUE0_GMC_QF0_QUEUE2;QF0_QUEUE1=ALLOCATED_UNUSED"
+          << ";queueFamilyIsolation=ACTIVE_YOLO_QF1_QUEUE0_GMC_QF0_QUEUE2;QF0_QUEUE0_1=ALLOCATED_UNUSED"
           << ";gmcGpuIntervalMs=" << gmcMs
           << ";yoloGpuIntervalMs=" << yoloMs
           << ";gmcGpuHistoryEvents=" << gmcEvents.size()
