@@ -122,31 +122,28 @@ internal class AdaptivePerformanceManager(context: Context) : AutoCloseable {
 
         val completedUptimeNs = frameEndUptimeNs
         val thermalStatus = currentThermalStatus()
+        val workloadSamples = ArrayList<AdaptiveWorkloadSample>(2)
         if (gmcProcessingNs > 0L) {
-            controller.record(
-                AdaptiveWorkloadSample(
-                    workloadId = AdaptiveWorkloadController.GMC_LK_TRACKER,
-                    completedUptimeNs = completedUptimeNs,
-                    processingTimeNs = gmcProcessingNs,
-                    frameAgeNs = frameAgeNs,
-                    cpuTimeNs = gmcCpuNs,
-                    gpuTimeNs = gmcGpuNs,
-                ), thermalStatus = thermalStatus,
+            workloadSamples += AdaptiveWorkloadSample(
+                workloadId = AdaptiveWorkloadController.GMC_LK_TRACKER,
+                completedUptimeNs = completedUptimeNs,
+                processingTimeNs = gmcProcessingNs,
+                frameAgeNs = frameAgeNs,
+                cpuTimeNs = gmcCpuNs,
+                gpuTimeNs = gmcGpuNs,
             )
         }
         if (yoloExecuted && yoloProcessingNs > 0L) {
-            controller.record(
-                AdaptiveWorkloadSample(
-                    workloadId = AdaptiveWorkloadController.YOLO,
-                    completedUptimeNs = completedUptimeNs,
-                    processingTimeNs = yoloProcessingNs,
-                    frameAgeNs = frameAgeNs,
-                    cpuTimeNs = yoloCpuNs,
-                    gpuTimeNs = yoloGpuNs,
-                ), thermalStatus = thermalStatus,
+            workloadSamples += AdaptiveWorkloadSample(
+                workloadId = AdaptiveWorkloadController.YOLO,
+                completedUptimeNs = completedUptimeNs,
+                processingTimeNs = yoloProcessingNs,
+                frameAgeNs = frameAgeNs,
+                cpuTimeNs = yoloCpuNs,
+                gpuTimeNs = yoloGpuNs,
             )
         }
-        val decision = controller.snapshot(completedUptimeNs, thermalStatus)
+        val decision = controller.recordAll(workloadSamples, completedUptimeNs, thermalStatus)
         if (decision.targetWorkDurationNs != lastTargetWorkDurationNs) {
             runCatching { active.updateTargetWorkDuration(decision.targetWorkDurationNs) }
             lastTargetWorkDurationNs = decision.targetWorkDurationNs
