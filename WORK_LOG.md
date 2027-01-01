@@ -37,6 +37,9 @@
 - A DEVICE result for the generated probe layer is not proof that the real Walksnail video layer is DEVICE-composed.
 - CI and Fold 7 evidence for these tests remain required. Related tracking: issues #41 (HWC), #44 (ADPF), #46 (UVC).
 
+
+- Crop/overlay implementation and acceptance evidence are tracked in [#47 — AI-ROI-001](https://github.com/IgorZaharchuk/DroneGCS/issues/47); related issue updates were posted to #35, #41, #44 and #46.
+
 ## Open verification queue
 1. Run Android CI against the corrected feature-branch HEAD; record exact commit, run number, conclusion and artifacts. Do not use failed pre-correction #1842 as evidence.
 2. On Galaxy Z Fold 7, validate phone CameraX, video-file and Walksnail UVC paths; archive logs and compare crop/overlay/tap geometry.
