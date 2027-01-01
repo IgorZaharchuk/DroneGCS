@@ -18,7 +18,7 @@ required = {
     "GMC uses QF0/queue2": "r->queueIndex=2u;",
     "YOLO uses QF1/queue0": "r->isolatedPreprocessQueueIndex=0u;",
     "device requests three contiguous QF0 queues and one QF1 queue": "std::vector<uint32_t> requestedCounts{3u,1u};",
-    "QF0 queue1 is explicitly allocated but unused": "QF0_QUEUE1=ALLOCATED_UNUSED",
+    "QF0 queue1 is explicitly allocated but unused": "QF0_QUEUE0_1=ALLOCATED_UNUSED",
     "HIGH priority is resolved for QF0": "resolveGmcGlobalPriority(r->instance,r->physical,r->queueFamily,",
     "priority pNext is attached only to QF0": "requestedFamilies[i]==r->queueFamily && gmcPriorityPNext",
     "GMC queue handle is acquired at queue2": "vkGetDeviceQueue(r->device,r->queueFamily,r->queueIndex,&r->queue);",
@@ -35,7 +35,7 @@ required = {
     "probe does not claim physical partition assignment": "physicalPartitionAssignment=not-exposed-by-core-vulkan",
     "GPU overlap comparability is explicitly reported": "crossQueueTimestampsComparable",
     "GPU overlap measurement status is reported": "gmcYoloGpuOverlapMeasured",
-    "GMC/YOLO queue topology is reported without Present": "queueFamilyIsolation=ACTIVE_YOLO_QF1_QUEUE0_GMC_QF0_QUEUE2;QF0_QUEUE1=ALLOCATED_UNUSED",
+    "GMC/YOLO queue topology is reported without Present": "queueFamilyIsolation=ACTIVE_YOLO_QF1_QUEUE0_GMC_QF0_QUEUE2;QF0_QUEUE0_1=ALLOCATED_UNUSED",
     "native trace explicitly reports Vulkan Present removal": "vulkanPresent=REMOVED",
 }
 missing = [label for label, token in required.items() if token not in source]
