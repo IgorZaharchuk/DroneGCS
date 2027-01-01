@@ -1,3 +1,34 @@
+# DroneGCS Test Lab — validation gaps
+
+## Current build gates — 2027-01-01
+
+### Implemented in source; CI/device evidence pending
+
+- Vulkan native runtime is compute-only: GMC QF0/queue2, YOLO QF1/queue0, Vulkan Present/swapchain removed. QF0/queue0 and queue1 are allocated but unused because queue indices are contiguous.
+- Test Lab display uses its separate SurfaceControl child layer; Production display routing has not been migrated to HWC.
+- One Adaptive Performance Manager / ADPF session coordinates GMC/LK/Rust tracker and YOLO. Processing time, frame age, CPU/GPU timings and deadline misses remain separate per-workload signals.
+- Read-only SurfaceFlinger context for `DroneGCS-TestLab-BufferVideo` is sampled every 10 seconds when device telemetry/logging is active.
+- Existing UVC viewing session is limited to 60 seconds; the full Walksnail validation archive still needs to be collected from the Fold 7.
+
+### Physical-device validation still required
+
+1. Confirm actual GMC/YOLO queue family/index and actual QF0 global-priority acceptance/application.
+2. Confirm ADPF target/hint transitions under compute pressure, backlog-only frame age, deadline misses and thermal stress.
+3. Confirm SurfaceFlinger reports DEVICE/CLIENT/MIXED for the exact Test Lab layer on both displays; no DEVICE result is assumed.
+4. Collect one complete 60-second Walksnail UVC archive with capture FPS, frame age, processing timings, GMC/LK/YOLO, CPU/GPU, HTP, thermal and ADPF logs.
+5. Verify no capture stalls, unbounded buffer growth, frame drops or regressions.
+6. Keep Segmentation, Orientation and Depth out of this build; they are future-version work only.
+
+### Evidence labels
+
+- `implemented`: source changes are present.
+- `CI-passed`: current branch-head CI succeeds.
+- `device-verified`: a real Fold 7 archive or live test confirms the behavior.
+
+Do not promote a result to CI-passed or device-verified without the corresponding evidence.
+
+---
+
 # Production tracker validation gaps
 
 This file is the executable-test inventory for the issues reviewed against the current

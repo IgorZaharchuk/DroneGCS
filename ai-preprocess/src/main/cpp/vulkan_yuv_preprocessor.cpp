@@ -1,9 +1,5 @@
 #include <jni.h>
 #include <android/hardware_buffer.h>
-#include <android/native_window_jni.h>
-#ifndef VK_USE_PLATFORM_ANDROID_KHR
-#define VK_USE_PLATFORM_ANDROID_KHR
-#endif
 #include <vulkan/vulkan.h>
 #include "vulkan_yuv_spv.h"
 #include "vulkan_gmc_half_gray_spv.h"
@@ -18,8 +14,6 @@
 #include "vulkan_gmc_lk_32_spv.h"
 #include "vulkan_gmc_lk_128_spv.h"
 #include "vulkan_gmc_lk_subgroup_spv.h"
-#include "vulkan_video_vertex_spv.h"
-#include "vulkan_video_fragment_spv.h"
 #include <algorithm>
 #include <atomic>
 #include <array>
@@ -94,17 +88,7 @@ struct Params {
 };
 static_assert(sizeof(Params)==88, "Vulkan push constant layout mismatch");
 
-struct PresentationParams { int32_t width,height,yStride,yPixelStride,uStride,uPixelStride,vStride,vPixelStride; int32_t yOffset,uOffset,vOffset,packedStride,packedOffset,packedYuyv,colorStandard,fullRange,rotationDegrees; };
-static_assert(sizeof(PresentationParams)==68, "Video presentation push-constant layout mismatch");
-struct PresentationImageResources {
-    VkImageView view=VK_NULL_HANDLE;
-    VkFramebuffer framebuffer=VK_NULL_HANDLE;
-    VkCommandBuffer command=VK_NULL_HANDLE;
-    VkSemaphore renderFinished=VK_NULL_HANDLE;
-};
-struct PresentationQueueCandidate { uint32_t family=0; uint32_t index=0; VkQueue queue=VK_NULL_HANDLE; };
 struct Runtime;
-void destroyPresentationFrameResources(Runtime* r);
 struct GpuIntervalRecord {
     uint64_t dispatchId=0;
     int64_t frameSequenceNumber=-1;
@@ -126,58 +110,24 @@ struct Runtime {
     VkPhysicalDevice physical=VK_NULL_HANDLE;
     VkPhysicalDeviceMemoryProperties memory{};
     VkDevice device=VK_NULL_HANDLE;
-    VkQueue queue=VK_NULL_HANDLE; // queue 0: serialized temporal GMC compute context
+    VkQueue queue=VK_NULL_HANDLE; // QF0/queue0: serialized temporal GMC compute context
     VkQueue isolatedPreprocessQueue=VK_NULL_HANDLE; // experiment: prepared YOLO slots on dedicated compute-only family
     uint32_t isolatedPreprocessQueueFamily=UINT32_MAX;
     uint32_t isolatedPreprocessTimestampValidBits=0;
-    uint32_t presentationTimestampValidBits=0;
-    VkQueue presentationQueue=VK_NULL_HANDLE;
-    uint32_t presentationQueueFamily=UINT32_MAX;
-    uint32_t presentationQueueIndex=UINT32_MAX;
-    std::vector<PresentationQueueCandidate> presentationQueueCandidates;
-    // Presentation has independent command/swapchain ownership. These locks are deliberately
-    // narrower than gMutex so frame submission does not wait behind HTP/GMC host work.
-    std::mutex presentationMutex;
     std::mutex preprocessMutex;
     std::mutex preprocessSlotsMutex;
     std::mutex gmcMutex;
     PreprocessSlot preprocessSlots[2];
     uint64_t nextPreparedToken=1;
-    // Vulkan requires external host synchronization per VkQueue handle. Independent queues
-    // must not share a host mutex; presentation aliases the matching compute lock only if
-    // the selected VkQueue handle is actually the same.
+    // Vulkan requires external host synchronization per VkQueue handle. GMC and YOLO
+    // use separate queue handles and therefore separate submit mutexes.
     std::mutex gmcQueueSubmitMutex;
     std::mutex isolatedPreprocessQueueSubmitMutex;
-    std::mutex presentationQueueSubmitMutex;
-    VkSurfaceKHR presentationSurface=VK_NULL_HANDLE;
-    VkSwapchainKHR presentationSwapchain=VK_NULL_HANDLE;
-    ANativeWindow* presentationWindow=nullptr;
-    bool physicalDeviceSelectedWithSurface=false;
-    uint32_t presentationRequestedWidth=0,presentationRequestedHeight=0;
-    std::vector<VkImage> presentationImages;
-    VkFormat presentationFormat=VK_FORMAT_UNDEFINED;
-    VkExtent2D presentationExtent{};
-    VkSurfaceTransformFlagBitsKHR presentationCurrentTransform=VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
-    VkRenderPass presentationRenderPass=VK_NULL_HANDLE;
-    VkShaderModule presentationVertexShader=VK_NULL_HANDLE,presentationFragmentShader=VK_NULL_HANDLE;
-    VkDescriptorSetLayout presentationDescriptorLayout=VK_NULL_HANDLE;
-    VkPipelineLayout presentationPipelineLayout=VK_NULL_HANDLE;
-    VkPipeline presentationPipeline=VK_NULL_HANDLE;
-    VkDescriptorPool presentationDescriptorPool=VK_NULL_HANDLE;
-    VkDescriptorSet presentationDescriptorSet=VK_NULL_HANDLE;
-    Buffer presentationSource;
-    VkCommandPool presentationCommandPool=VK_NULL_HANDLE;
-    VkSemaphore presentationImageAvailable=VK_NULL_HANDLE;
-    VkFence presentationFence=VK_NULL_HANDLE;
-    VkQueryPool presentationTimestampPool=VK_NULL_HANDLE;
-    bool presentationTimestampPending=false;
-    double lastPresentationGpuIntervalMs=-1.0;
-    std::vector<PresentationImageResources> presentationFrames;
     uint32_t queueFamily=0;
-    uint32_t queueIndex=2; // GMC uses qf0/queue2
-    uint32_t queueCount=3; // requested queues in the GMC/Present family
+    uint32_t queueIndex=0; // GMC uses qf0/queue0
     uint32_t isolatedPreprocessQueueIndex=0; // YOLO uses qf1/queue0
     uint32_t queueFamilyAvailableCount=0;
+    uint32_t queueCount=1; // only QF0/queue0 is requested for GMC
     uint32_t apiVersion=VK_API_VERSION_1_0;
     std::string gmcGlobalPriority="UNAVAILABLE";
     VkCommandPool commandPool=VK_NULL_HANDLE;
@@ -238,14 +188,6 @@ struct Runtime {
     ~Runtime() {
         if(device) {
             vkDeviceWaitIdle(device);
-            destroyPresentationFrameResources(this);
-            if(presentationPipeline) vkDestroyPipeline(device,presentationPipeline,nullptr);
-            if(presentationPipelineLayout) vkDestroyPipelineLayout(device,presentationPipelineLayout,nullptr);
-            if(presentationDescriptorPool) vkDestroyDescriptorPool(device,presentationDescriptorPool,nullptr);
-            if(presentationDescriptorLayout) vkDestroyDescriptorSetLayout(device,presentationDescriptorLayout,nullptr);
-            if(presentationVertexShader) vkDestroyShaderModule(device,presentationVertexShader,nullptr);
-            if(presentationFragmentShader) vkDestroyShaderModule(device,presentationFragmentShader,nullptr);
-            if(presentationSwapchain) vkDestroySwapchainKHR(device,presentationSwapchain,nullptr);
             if(gmcHalfPipeline) vkDestroyPipeline(device,gmcHalfPipeline,nullptr);
             if(gmcCornerPipeline) vkDestroyPipeline(device,gmcCornerPipeline,nullptr);
             if(gmcCompactPipeline) vkDestroyPipeline(device,gmcCompactPipeline,nullptr);
@@ -304,7 +246,6 @@ struct Runtime {
                 if(slot.fence) vkDestroyFence(device,slot.fence,nullptr);
                 if(slot.commandPool) vkDestroyCommandPool(device,slot.commandPool,nullptr);
             }
-            release(input); release(output); release(presentationSource);
             release(gmcLuma); release(gmcHalf); release(gmcScores); release(gmcMaximum); release(gmcCandidates); release(gmcCandidateCount);
             release(gmcPyramid[0]); release(gmcPyramid[1]); release(gmcGradients[0]); release(gmcGradients[1]);
             release(gmcPoints[0]); release(gmcPoints[1]); release(gmcFlow);
@@ -314,8 +255,6 @@ struct Runtime {
             if(commandPool) vkDestroyCommandPool(device,commandPool,nullptr);
             vkDestroyDevice(device,nullptr);
         }
-        if(presentationSurface && instance) vkDestroySurfaceKHR(instance,presentationSurface,nullptr);
-        if(presentationWindow) ANativeWindow_release(presentationWindow);
         if(instance && validationMessenger) {
             auto destroyMessenger=reinterpret_cast<PFN_vkDestroyDebugUtilsMessengerEXT>(vkGetInstanceProcAddr(instance,"vkDestroyDebugUtilsMessengerEXT"));
             if(destroyMessenger)destroyMessenger(instance,validationMessenger,nullptr);
@@ -362,27 +301,8 @@ std::mutex gMutex;
 std::mutex gHtpMutex;
 
 std::mutex& queueSubmitMutexFor(Runtime* r,VkQueue queue) {
-    if(queue==r->queue) return r->gmcQueueSubmitMutex;
-    if(queue==r->isolatedPreprocessQueue) return r->isolatedPreprocessQueueSubmitMutex;
-    return r->presentationQueueSubmitMutex;
+    return queue==r->queue ? r->gmcQueueSubmitMutex : r->isolatedPreprocessQueueSubmitMutex;
 }
-
-struct QueueSubmitLocks {
-    std::unique_lock<std::mutex> gmc;
-    std::unique_lock<std::mutex> isolatedPreprocess;
-    std::unique_lock<std::mutex> presentation;
-    explicit QueueSubmitLocks(Runtime* r)
-        : gmc(r->gmcQueueSubmitMutex,std::defer_lock),
-          isolatedPreprocess(r->isolatedPreprocessQueueSubmitMutex,std::defer_lock),
-          presentation(r->presentationQueueSubmitMutex,std::defer_lock) {
-        std::lock(gmc,isolatedPreprocess,presentation);
-    }
-    void unlock() {
-        presentation.unlock();
-        isolatedPreprocess.unlock();
-        gmc.unlock();
-    }
-};
 bool gValidationRequested=false;
 // Runtime operations that outlive the short gMutex lookup hold a shared lifetime lock; shutdown takes the exclusive lock.
 std::shared_mutex gRuntimeLifetimeMutex;
@@ -449,7 +369,7 @@ bool resolveGmcGlobalPriority(VkInstance instance,VkPhysicalDevice physical,uint
     if(!hasDeviceExtension(physical,"VK_EXT_global_priority") ||
        !hasDeviceExtension(physical,"VK_EXT_global_priority_query")) {
         // Queue priority is an optional scheduling enhancement, not a prerequisite
-        // for creating the shared Vulkan device used by video presentation.
+        // for creating the compute Vulkan device.
         *selected=VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_EXT;
         *label="HIGH_UNAVAILABLE_PRIORITY_EXTENSIONS";
         return true;
@@ -482,9 +402,8 @@ bool resolveGmcGlobalPriority(VkInstance instance,VkPhysicalDevice physical,uint
     const auto& available=priorities[family];
     for(uint32_t i=0;i<available.priorityCount;i++)
         if(available.priorities[i]==VK_QUEUE_GLOBAL_PRIORITY_HIGH_EXT) *highSupported=true;
-    // Request HIGH when the driver advertises it. If it does not, preserve
-    // the shared Vulkan device so video presentation remains available; report
-    // the exact non-HIGH state rather than claiming HIGH was applied.
+    // Request HIGH when advertised; otherwise retain MEDIUM/default and report
+    // the exact applied state rather than claiming HIGH was applied.
     for(uint32_t i=0;i<available.priorityCount;i++) {
         if(available.priorities[i]==VK_QUEUE_GLOBAL_PRIORITY_HIGH_EXT) {
             *selected=VK_QUEUE_GLOBAL_PRIORITY_HIGH_EXT;
@@ -501,7 +420,7 @@ bool resolveGmcGlobalPriority(VkInstance instance,VkPhysicalDevice physical,uint
  // Report actual Vulkan scheduling/queue capabilities; queue indices/families do not
  // identify physical GPU partitions. VK_ARM_scheduling_controls targets Arm Mali.
 std::string buildGpuSchedulingProbe(VkPhysicalDevice physical,
-    const std::vector<VkQueueFamilyProperties>& families,VkSurfaceKHR surface) {
+    const std::vector<VkQueueFamilyProperties>& families) {
     VkPhysicalDeviceProperties properties{};
     vkGetPhysicalDeviceProperties(physical,&properties);
     const bool armScheduling=hasDeviceExtension(physical,"VK_ARM_scheduling_controls");
@@ -535,12 +454,9 @@ std::string buildGpuSchedulingProbe(VkPhysicalDevice physical,
     }
     for(uint32_t i=0;i<families.size();++i) {
         const auto& family=families[i];
-        VkBool32 present=VK_FALSE;
-        if(surface) vkGetPhysicalDeviceSurfaceSupportKHR(physical,i,surface,&present);
         out << ";qf" << i << "{count=" << family.queueCount
             << ",flags=0x" << std::hex << family.queueFlags << std::dec
-            << ",timestampBits=" << family.timestampValidBits
-            << ",present=" << (present?"yes":"no") << "}";
+            << ",timestampBits=" << family.timestampValidBits << "}";
     }
     out << ";dedicatedPhysicalGpuGroupControl="
         << (armScheduling?"arm_extension_exposed_architecture_unverified":"not_exposed_by_known_vulkan_extensions");
@@ -588,492 +504,6 @@ bool timestampIntervalsOverlapTicks(uint64_t aStart,uint64_t aEnd,uint64_t bStar
 
 bool ensureBuffer(Runtime* r,Buffer* b,VkDeviceSize needed,VkBufferUsageFlags extraUsage=0,std::string* errorOut=nullptr);
 bool flush(Runtime* r,Buffer& b,std::string* errorOut=nullptr);
-
-void destroyPresentationFrameResources(Runtime* r) {
-    if(!r || !r->device) return;
-    if(r->presentationPipeline) {
-        vkDestroyPipeline(r->device,r->presentationPipeline,nullptr);
-        r->presentationPipeline=VK_NULL_HANDLE;
-    }
-    for(auto& frame:r->presentationFrames) {
-        if(frame.framebuffer) vkDestroyFramebuffer(r->device,frame.framebuffer,nullptr);
-        if(frame.view) vkDestroyImageView(r->device,frame.view,nullptr);
-        if(frame.renderFinished) vkDestroySemaphore(r->device,frame.renderFinished,nullptr);
-    }
-    if(r->presentationCommandPool) {
-        std::vector<VkCommandBuffer> commands;
-        for(const auto& frame:r->presentationFrames) if(frame.command) commands.push_back(frame.command);
-        if(!commands.empty()) vkFreeCommandBuffers(r->device,r->presentationCommandPool,
-            static_cast<uint32_t>(commands.size()),commands.data());
-        vkDestroyCommandPool(r->device,r->presentationCommandPool,nullptr);
-        r->presentationCommandPool=VK_NULL_HANDLE;
-    }
-    if(r->presentationImageAvailable) {
-        vkDestroySemaphore(r->device,r->presentationImageAvailable,nullptr);
-        r->presentationImageAvailable=VK_NULL_HANDLE;
-    }
-    if(r->presentationFence) {
-        vkDestroyFence(r->device,r->presentationFence,nullptr);
-        r->presentationFence=VK_NULL_HANDLE;
-    }
-    if(r->presentationTimestampPool) {
-        vkDestroyQueryPool(r->device,r->presentationTimestampPool,nullptr);
-        r->presentationTimestampPool=VK_NULL_HANDLE;
-    }
-    r->presentationTimestampPending=false;
-    r->lastPresentationGpuIntervalMs=-1.0;
-    if(r->presentationRenderPass) {
-        vkDestroyRenderPass(r->device,r->presentationRenderPass,nullptr);
-        r->presentationRenderPass=VK_NULL_HANDLE;
-    }
-    r->presentationFrames.clear();
-}
-
-bool createPresentationGraphicsPipeline(Runtime* r) {
-    if(!r->presentationVertexShader) {
-        VkShaderModuleCreateInfo shaderInfo{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-        shaderInfo.codeSize=sizeof(dronegcs::vulkan::VulkanVideoVertexSpirv);
-        shaderInfo.pCode=dronegcs::vulkan::VulkanVideoVertexSpirv;
-        VkResult vr=vkCreateShaderModule(r->device,&shaderInfo,nullptr,&r->presentationVertexShader);
-        if(vr!=VK_SUCCESS){r->error=vkError("vkCreateShaderModule(video vertex)",vr);return false;}
-        shaderInfo.codeSize=sizeof(dronegcs::vulkan::VulkanVideoFragmentSpirv);
-        shaderInfo.pCode=dronegcs::vulkan::VulkanVideoFragmentSpirv;
-        vr=vkCreateShaderModule(r->device,&shaderInfo,nullptr,&r->presentationFragmentShader);
-        if(vr!=VK_SUCCESS){r->error=vkError("vkCreateShaderModule(video fragment)",vr);return false;}
-    }
-    if(!r->presentationDescriptorLayout) {
-        VkDescriptorSetLayoutBinding binding{};
-        binding.binding=0; binding.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        binding.descriptorCount=1; binding.stageFlags=VK_SHADER_STAGE_FRAGMENT_BIT;
-        VkDescriptorSetLayoutCreateInfo layoutInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        layoutInfo.bindingCount=1; layoutInfo.pBindings=&binding;
-        VkResult vr=vkCreateDescriptorSetLayout(r->device,&layoutInfo,nullptr,&r->presentationDescriptorLayout);
-        if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDescriptorSetLayout(video)",vr);return false;}
-        VkPushConstantRange push{}; push.stageFlags=VK_SHADER_STAGE_FRAGMENT_BIT; push.offset=0; push.size=sizeof(PresentationParams);
-        VkPipelineLayoutCreateInfo pipelineLayoutInfo{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
-        pipelineLayoutInfo.setLayoutCount=1; pipelineLayoutInfo.pSetLayouts=&r->presentationDescriptorLayout;
-        pipelineLayoutInfo.pushConstantRangeCount=1; pipelineLayoutInfo.pPushConstantRanges=&push;
-        vr=vkCreatePipelineLayout(r->device,&pipelineLayoutInfo,nullptr,&r->presentationPipelineLayout);
-        if(vr!=VK_SUCCESS){r->error=vkError("vkCreatePipelineLayout(video)",vr);return false;}
-        VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,1};
-        VkDescriptorPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        poolInfo.maxSets=1; poolInfo.poolSizeCount=1; poolInfo.pPoolSizes=&poolSize;
-        vr=vkCreateDescriptorPool(r->device,&poolInfo,nullptr,&r->presentationDescriptorPool);
-        if(vr!=VK_SUCCESS){r->error=vkError("vkCreateDescriptorPool(video)",vr);return false;}
-        VkDescriptorSetAllocateInfo setInfo{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-        setInfo.descriptorPool=r->presentationDescriptorPool; setInfo.descriptorSetCount=1;
-        setInfo.pSetLayouts=&r->presentationDescriptorLayout;
-        vr=vkAllocateDescriptorSets(r->device,&setInfo,&r->presentationDescriptorSet);
-        if(vr!=VK_SUCCESS){r->error=vkError("vkAllocateDescriptorSets(video)",vr);return false;}
-        if(!ensureBuffer(r,&r->presentationSource,4,0))return false;
-        std::memset(r->presentationSource.mapped,0,4);
-        if(!flush(r,r->presentationSource))return false;
-        VkDescriptorBufferInfo bufferInfo{r->presentationSource.handle,0,r->presentationSource.size};
-        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        write.dstSet=r->presentationDescriptorSet; write.dstBinding=0; write.descriptorCount=1;
-        write.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; write.pBufferInfo=&bufferInfo;
-        vkUpdateDescriptorSets(r->device,1,&write,0,nullptr);
-    }
-    if(r->presentationPipeline) vkDestroyPipeline(r->device,r->presentationPipeline,nullptr);
-    VkPipelineShaderStageCreateInfo stages[2]{};
-    stages[0].sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    stages[0].stage=VK_SHADER_STAGE_VERTEX_BIT; stages[0].module=r->presentationVertexShader; stages[0].pName="main";
-    stages[1].sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    stages[1].stage=VK_SHADER_STAGE_FRAGMENT_BIT; stages[1].module=r->presentationFragmentShader; stages[1].pName="main";
-    VkPipelineVertexInputStateCreateInfo vertexInput{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-    VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-    assembly.topology=VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-    VkPipelineViewportStateCreateInfo viewport{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
-    viewport.viewportCount=1; viewport.scissorCount=1;
-    VkDynamicState dynamicStates[]={VK_DYNAMIC_STATE_VIEWPORT,VK_DYNAMIC_STATE_SCISSOR};
-    VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-    dynamic.dynamicStateCount=2; dynamic.pDynamicStates=dynamicStates;
-    VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
-    raster.polygonMode=VK_POLYGON_MODE_FILL; raster.cullMode=VK_CULL_MODE_NONE;
-    raster.frontFace=VK_FRONT_FACE_COUNTER_CLOCKWISE; raster.lineWidth=1.0f;
-    VkPipelineMultisampleStateCreateInfo multisample{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
-    multisample.rasterizationSamples=VK_SAMPLE_COUNT_1_BIT;
-    VkPipelineColorBlendAttachmentState blendAttachment{};
-    blendAttachment.colorWriteMask=VK_COLOR_COMPONENT_R_BIT|VK_COLOR_COMPONENT_G_BIT|VK_COLOR_COMPONENT_B_BIT|VK_COLOR_COMPONENT_A_BIT;
-    VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-    blend.attachmentCount=1; blend.pAttachments=&blendAttachment;
-    VkGraphicsPipelineCreateInfo pipelineInfo{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-    pipelineInfo.stageCount=2; pipelineInfo.pStages=stages; pipelineInfo.pVertexInputState=&vertexInput;
-    pipelineInfo.pInputAssemblyState=&assembly; pipelineInfo.pViewportState=&viewport;
-    pipelineInfo.pRasterizationState=&raster; pipelineInfo.pMultisampleState=&multisample;
-    pipelineInfo.pColorBlendState=&blend; pipelineInfo.pDynamicState=&dynamic;
-    pipelineInfo.layout=r->presentationPipelineLayout; pipelineInfo.renderPass=r->presentationRenderPass;
-    pipelineInfo.subpass=0;
-    VkResult vr=vkCreateGraphicsPipelines(r->device,VK_NULL_HANDLE,1,&pipelineInfo,nullptr,&r->presentationPipeline);
-    if(vr!=VK_SUCCESS){r->error=vkError("vkCreateGraphicsPipelines(video)",vr);return false;}
-    return true;
-}
-
-bool createPresentationFrameResources(Runtime* r) {
-    if(!r || !r->device || r->presentationImages.empty() ||
-       r->presentationFormat==VK_FORMAT_UNDEFINED ||
-       r->presentationExtent.width==0 || r->presentationExtent.height==0) {
-        if(r) r->error="Cannot create presentation resources without a valid swapchain";
-        return false;
-    }
-    destroyPresentationFrameResources(r);
-    VkCommandPoolCreateInfo poolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
-    poolInfo.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-    poolInfo.queueFamilyIndex=r->presentationQueueFamily;
-    VkResult vr=vkCreateCommandPool(r->device,&poolInfo,nullptr,&r->presentationCommandPool);
-    if(vr!=VK_SUCCESS) { r->error=vkError("vkCreateCommandPool(presentation)",vr); return false; }
-
-    VkAttachmentDescription attachment{};
-    attachment.format=r->presentationFormat;
-    attachment.samples=VK_SAMPLE_COUNT_1_BIT;
-    attachment.loadOp=VK_ATTACHMENT_LOAD_OP_CLEAR;
-    attachment.storeOp=VK_ATTACHMENT_STORE_OP_STORE;
-    attachment.stencilLoadOp=VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    attachment.stencilStoreOp=VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    attachment.initialLayout=VK_IMAGE_LAYOUT_UNDEFINED;
-    attachment.finalLayout=VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
-    VkAttachmentReference colorReference{};
-    colorReference.attachment=0;
-    colorReference.layout=VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-    VkSubpassDescription subpass{};
-    subpass.pipelineBindPoint=VK_PIPELINE_BIND_POINT_GRAPHICS;
-    subpass.colorAttachmentCount=1;
-    subpass.pColorAttachments=&colorReference;
-    VkSubpassDependency dependency{};
-    dependency.srcSubpass=VK_SUBPASS_EXTERNAL;
-    dependency.dstSubpass=0;
-    dependency.srcStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    dependency.dstStageMask=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    dependency.dstAccessMask=VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-    VkRenderPassCreateInfo renderPassInfo{VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
-    renderPassInfo.attachmentCount=1;
-    renderPassInfo.pAttachments=&attachment;
-    renderPassInfo.subpassCount=1;
-    renderPassInfo.pSubpasses=&subpass;
-    renderPassInfo.dependencyCount=1;
-    renderPassInfo.pDependencies=&dependency;
-    vr=vkCreateRenderPass(r->device,&renderPassInfo,nullptr,&r->presentationRenderPass);
-    if(vr!=VK_SUCCESS) {
-        r->error=vkError("vkCreateRenderPass(presentation)",vr);
-        destroyPresentationFrameResources(r);
-        return false;
-    }
-    if(!createPresentationGraphicsPipeline(r)) {
-        destroyPresentationFrameResources(r);
-        return false;
-    }
-
-    VkSemaphoreCreateInfo semaphoreInfo{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-    vr=vkCreateSemaphore(r->device,&semaphoreInfo,nullptr,&r->presentationImageAvailable);
-    if(vr!=VK_SUCCESS) {
-        r->error=vkError("vkCreateSemaphore(presentation acquire)",vr);
-        destroyPresentationFrameResources(r);
-        return false;
-    }
-    VkFenceCreateInfo fenceInfo{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-    fenceInfo.flags=VK_FENCE_CREATE_SIGNALED_BIT;
-    vr=vkCreateFence(r->device,&fenceInfo,nullptr,&r->presentationFence);
-    if(vr!=VK_SUCCESS) {
-        r->error=vkError("vkCreateFence(presentation)",vr);
-        destroyPresentationFrameResources(r);
-        return false;
-    }
-    VkQueryPoolCreateInfo presentQueryInfo{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
-    presentQueryInfo.queryType=VK_QUERY_TYPE_TIMESTAMP;
-    presentQueryInfo.queryCount=2;
-    vr=vkCreateQueryPool(r->device,&presentQueryInfo,nullptr,&r->presentationTimestampPool);
-    if(vr!=VK_SUCCESS) {
-        r->error=vkError("vkCreateQueryPool(presentation timestamps)",vr);
-        destroyPresentationFrameResources(r);
-        return false;
-    }
-
-    const uint32_t imageCount=static_cast<uint32_t>(r->presentationImages.size());
-    std::vector<VkCommandBuffer> commands(imageCount,VK_NULL_HANDLE);
-    VkCommandBufferAllocateInfo commandInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-    commandInfo.commandPool=r->presentationCommandPool;
-    commandInfo.level=VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    commandInfo.commandBufferCount=imageCount;
-    vr=vkAllocateCommandBuffers(r->device,&commandInfo,commands.data());
-    if(vr!=VK_SUCCESS) {
-        r->error=vkError("vkAllocateCommandBuffers(presentation)",vr);
-        destroyPresentationFrameResources(r);
-        return false;
-    }
-    r->presentationFrames.resize(imageCount);
-    for(uint32_t i=0;i<imageCount;i++) {
-        auto& frame=r->presentationFrames[i];
-        frame.command=commands[i];
-        VkImageViewCreateInfo viewInfo{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
-        viewInfo.image=r->presentationImages[i];
-        viewInfo.viewType=VK_IMAGE_VIEW_TYPE_2D;
-        viewInfo.format=r->presentationFormat;
-        viewInfo.components={VK_COMPONENT_SWIZZLE_IDENTITY,VK_COMPONENT_SWIZZLE_IDENTITY,
-                             VK_COMPONENT_SWIZZLE_IDENTITY,VK_COMPONENT_SWIZZLE_IDENTITY};
-        viewInfo.subresourceRange.aspectMask=VK_IMAGE_ASPECT_COLOR_BIT;
-        viewInfo.subresourceRange.baseMipLevel=0;
-        viewInfo.subresourceRange.levelCount=1;
-        viewInfo.subresourceRange.baseArrayLayer=0;
-        viewInfo.subresourceRange.layerCount=1;
-        vr=vkCreateImageView(r->device,&viewInfo,nullptr,&frame.view);
-        if(vr!=VK_SUCCESS) {
-            r->error=vkError("vkCreateImageView(presentation)",vr);
-            destroyPresentationFrameResources(r);
-            return false;
-        }
-        VkFramebufferCreateInfo framebufferInfo{VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-        framebufferInfo.renderPass=r->presentationRenderPass;
-        framebufferInfo.attachmentCount=1;
-        framebufferInfo.pAttachments=&frame.view;
-        framebufferInfo.width=r->presentationExtent.width;
-        framebufferInfo.height=r->presentationExtent.height;
-        framebufferInfo.layers=1;
-        vr=vkCreateFramebuffer(r->device,&framebufferInfo,nullptr,&frame.framebuffer);
-        if(vr!=VK_SUCCESS) {
-            r->error=vkError("vkCreateFramebuffer(presentation)",vr);
-            destroyPresentationFrameResources(r);
-            return false;
-        }
-        vr=vkCreateSemaphore(r->device,&semaphoreInfo,nullptr,&frame.renderFinished);
-        if(vr!=VK_SUCCESS) {
-            r->error=vkError("vkCreateSemaphore(presentation render-finished)",vr);
-            destroyPresentationFrameResources(r);
-            return false;
-        }
-    }
-    r->error.clear();
-    return true;
-}
-
-void invalidatePresentationSwapchain(Runtime* r) {
-    if(!r || !r->device) return;
-    QueueSubmitLocks queueLocks(r);
-    vkDeviceWaitIdle(r->device);
-    destroyPresentationFrameResources(r);
-    if(r->presentationSwapchain) {
-        vkDestroySwapchainKHR(r->device,r->presentationSwapchain,nullptr);
-        r->presentationSwapchain=VK_NULL_HANDLE;
-    }
-    r->presentationImages.clear();
-    r->presentationFormat=VK_FORMAT_UNDEFINED;
-    r->presentationExtent={};
-}
-
-void destroyPresentation(Runtime* r) {
-    QueueSubmitLocks queueLocks(r);
-    if(r->device) vkDeviceWaitIdle(r->device);
-    destroyPresentationFrameResources(r);
-    if(r->presentationSwapchain && r->device) {
-        vkDestroySwapchainKHR(r->device,r->presentationSwapchain,nullptr);
-        r->presentationSwapchain=VK_NULL_HANDLE;
-        r->presentationImages.clear();
-    }
-    if(r->presentationSurface && r->instance) {
-        vkDestroySurfaceKHR(r->instance,r->presentationSurface,nullptr);
-        r->presentationSurface=VK_NULL_HANDLE;
-    }
-    if(r->presentationWindow) {
-        ANativeWindow_release(r->presentationWindow);
-        r->presentationWindow=nullptr;
-    }
-    r->presentationFormat=VK_FORMAT_UNDEFINED;
-    r->presentationExtent={};
-    r->presentationQueueFamily=UINT32_MAX;
-    r->presentationQueueIndex=UINT32_MAX;
-    r->presentationQueue=VK_NULL_HANDLE;
-    r->presentationTimestampValidBits=0;
-    r->presentationRequestedWidth=0;
-    r->presentationRequestedHeight=0;
-}
-
-bool createPresentationSwapchain(Runtime* r,uint32_t requestedWidth,uint32_t requestedHeight) {
-    if(!r->presentationSurface || !r->device) {
-        r->error="Presentation surface or Vulkan device is missing";
-        return false;
-    }
-    VkResult vr=VK_SUCCESS;
-    bool foundPresentQueue=false;
-    for(const auto& candidate:r->presentationQueueCandidates) {
-        VkBool32 supported=VK_FALSE;
-        vr=vkGetPhysicalDeviceSurfaceSupportKHR(r->physical,candidate.family,r->presentationSurface,&supported);
-        if(vr!=VK_SUCCESS) {
-            r->error=vkError("vkGetPhysicalDeviceSurfaceSupportKHR",vr);
-            return false;
-        }
-        if(supported) {
-            r->presentationQueue=candidate.queue;
-            r->presentationQueueFamily=candidate.family;
-            r->presentationQueueIndex=candidate.index;
-            uint32_t timestampFamilyCount=0;
-            vkGetPhysicalDeviceQueueFamilyProperties(r->physical,&timestampFamilyCount,nullptr);
-            std::vector<VkQueueFamilyProperties> timestampFamilies(timestampFamilyCount);
-            vkGetPhysicalDeviceQueueFamilyProperties(r->physical,&timestampFamilyCount,timestampFamilies.data());
-            if(candidate.family<timestampFamilies.size())
-                r->presentationTimestampValidBits=timestampFamilies[candidate.family].timestampValidBits;
-            foundPresentQueue=true;
-            break; // prefer a queue independent from GMC before the queue-0 presentation fallback
-        }
-    }
-    if(!foundPresentQueue) {
-        r->error="Selected Vulkan device has no requested GRAPHICS queue family that can present to this Android Surface";
-        return false;
-    }
-    VkSurfaceCapabilitiesKHR capabilities{};
-    vr=vkGetPhysicalDeviceSurfaceCapabilitiesKHR(r->physical,r->presentationSurface,&capabilities);
-    if(vr!=VK_SUCCESS) { r->error=vkError("vkGetPhysicalDeviceSurfaceCapabilitiesKHR",vr); return false; }
-    if(!(capabilities.supportedUsageFlags&VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) {
-        r->error="Android Surface swapchain does not support COLOR_ATTACHMENT usage";
-        return false;
-    }
-    uint32_t formatCount=0;
-    vr=vkGetPhysicalDeviceSurfaceFormatsKHR(r->physical,r->presentationSurface,&formatCount,nullptr);
-    if(vr!=VK_SUCCESS || formatCount==0) {
-        r->error=vr==VK_SUCCESS ? "Android Surface exposes no swapchain formats"
-                                : vkError("vkGetPhysicalDeviceSurfaceFormatsKHR",vr);
-        return false;
-    }
-    std::vector<VkSurfaceFormatKHR> formats(formatCount);
-    vr=vkGetPhysicalDeviceSurfaceFormatsKHR(r->physical,r->presentationSurface,&formatCount,formats.data());
-    if(vr!=VK_SUCCESS) { r->error=vkError("vkGetPhysicalDeviceSurfaceFormatsKHR(list)",vr); return false; }
-    VkSurfaceFormatKHR selected=formats.front();
-    if(formats.size()==1 && formats.front().format==VK_FORMAT_UNDEFINED) {
-        selected={VK_FORMAT_B8G8R8A8_UNORM,VK_COLOR_SPACE_SRGB_NONLINEAR_KHR};
-    } else {
-        for(const auto& candidate:formats) {
-            if(candidate.format==VK_FORMAT_B8G8R8A8_UNORM &&
-               candidate.colorSpace==VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) { selected=candidate; break; }
-            if(candidate.format==VK_FORMAT_R8G8B8A8_UNORM &&
-               candidate.colorSpace==VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) selected=candidate;
-        }
-    }
-    VkExtent2D extent=capabilities.currentExtent;
-    if(extent.width==UINT32_MAX) {
-        const uint32_t width=requestedWidth ? requestedWidth :
-            static_cast<uint32_t>(std::max(1,ANativeWindow_getWidth(r->presentationWindow)));
-        const uint32_t height=requestedHeight ? requestedHeight :
-            static_cast<uint32_t>(std::max(1,ANativeWindow_getHeight(r->presentationWindow)));
-        extent.width=std::clamp(width,capabilities.minImageExtent.width,capabilities.maxImageExtent.width);
-        extent.height=std::clamp(height,capabilities.minImageExtent.height,capabilities.maxImageExtent.height);
-    }
-    if(extent.width==0 || extent.height==0) {
-        r->error="Android Surface has zero drawable extent";
-        return false;
-    }
-    uint32_t imageCount=capabilities.minImageCount+1;
-    if(capabilities.maxImageCount>0) imageCount=std::min(imageCount,capabilities.maxImageCount);
-    VkCompositeAlphaFlagBitsKHR composite=VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-    if(!(capabilities.supportedCompositeAlpha&composite)) {
-        const VkCompositeAlphaFlagBitsKHR choices[]={
-            VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR,
-            VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR,
-            VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR
-        };
-        bool found=false;
-        for(auto choice:choices) if(capabilities.supportedCompositeAlpha&choice) {
-            composite=choice; found=true; break;
-        }
-        if(!found) { r->error="Android Surface exposes no supported composite-alpha mode"; return false; }
-    }
-    // Keep swapchain images in the surface's displayed orientation. Let the
-    // Android presentation engine apply currentTransform; the video shader
-    // must rotate only by the source's own metadata. Mixing currentTransform
-    // into source UVs rotates a landscape frame into portrait before CENTER_CROP.
-    if((capabilities.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)==0) {
-        r->error="Android Surface does not support identity preTransform; refusing ambiguous video orientation";
-        return false;
-    }
-    VkSwapchainCreateInfoKHR ci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
-    ci.surface=r->presentationSurface;
-    ci.minImageCount=imageCount;
-    ci.imageFormat=selected.format;
-    ci.imageColorSpace=selected.colorSpace;
-    ci.imageExtent=extent;
-    ci.imageArrayLayers=1;
-    ci.imageUsage=VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-    ci.imageSharingMode=VK_SHARING_MODE_EXCLUSIVE;
-    ci.preTransform=VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
-    ci.compositeAlpha=composite;
-    ci.presentMode=VK_PRESENT_MODE_FIFO_KHR;
-    ci.clipped=VK_TRUE;
-    ci.oldSwapchain=r->presentationSwapchain;
-    VkSwapchainKHR replacement=VK_NULL_HANDLE;
-    vr=vkCreateSwapchainKHR(r->device,&ci,nullptr,&replacement);
-    if(vr!=VK_SUCCESS) { r->error=vkError("vkCreateSwapchainKHR",vr); return false; }
-    uint32_t actualCount=0;
-    vr=vkGetSwapchainImagesKHR(r->device,replacement,&actualCount,nullptr);
-    if(vr!=VK_SUCCESS || actualCount==0) {
-        vkDestroySwapchainKHR(r->device,replacement,nullptr);
-        r->error=vr==VK_SUCCESS ? "Created swapchain contains no images"
-                                : vkError("vkGetSwapchainImagesKHR",vr);
-        return false;
-    }
-    std::vector<VkImage> images(actualCount);
-    vr=vkGetSwapchainImagesKHR(r->device,replacement,&actualCount,images.data());
-    if(vr!=VK_SUCCESS) {
-        vkDestroySwapchainKHR(r->device,replacement,nullptr);
-        r->error=vkError("vkGetSwapchainImagesKHR(list)",vr);
-        return false;
-    }
-    QueueSubmitLocks queueLocks(r);
-    if(r->device) vkDeviceWaitIdle(r->device);
-    destroyPresentationFrameResources(r);
-    if(r->presentationSwapchain) vkDestroySwapchainKHR(r->device,r->presentationSwapchain,nullptr);
-    r->presentationSwapchain=replacement;
-    r->presentationImages=std::move(images);
-    r->presentationFormat=selected.format;
-    r->presentationExtent=extent;
-    r->presentationCurrentTransform=capabilities.currentTransform;
-    if(!createPresentationFrameResources(r)) {
-        const std::string failure=r->error;
-        queueLocks.unlock();
-        invalidatePresentationSwapchain(r);
-        r->error=failure;
-        return false;
-    }
-    r->error.clear();
-    return true;
-}
-
-bool recreatePresentationSurface(Runtime* r) {
-    if(!r || !r->instance || !r->device || !r->presentationWindow) {
-        if(r) r->error="Cannot recreate Android Surface without the retained window and Vulkan device";
-        return false;
-    }
-    {
-    QueueSubmitLocks queueLocks(r);
-        vkDeviceWaitIdle(r->device);
-        destroyPresentationFrameResources(r);
-    if(r->presentationSwapchain) {
-        vkDestroySwapchainKHR(r->device,r->presentationSwapchain,nullptr);
-        r->presentationSwapchain=VK_NULL_HANDLE;
-    }
-    r->presentationImages.clear();
-    r->presentationFormat=VK_FORMAT_UNDEFINED;
-    r->presentationExtent={};
-    if(r->presentationSurface) {
-        vkDestroySurfaceKHR(r->instance,r->presentationSurface,nullptr);
-        r->presentationSurface=VK_NULL_HANDLE;
-    }
-    }
-    VkAndroidSurfaceCreateInfoKHR surfaceInfo{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
-    surfaceInfo.window=r->presentationWindow;
-    VkResult vr=vkCreateAndroidSurfaceKHR(r->instance,&surfaceInfo,nullptr,&r->presentationSurface);
-    if(vr!=VK_SUCCESS) {
-        r->error=vkError("vkCreateAndroidSurfaceKHR(recovery)",vr);
-        return false;
-    }
-    if(!createPresentationSwapchain(r,r->presentationRequestedWidth,r->presentationRequestedHeight)) {
-        const std::string failure=r->error;
-        if(r->presentationSurface) {
-            vkDestroySurfaceKHR(r->instance,r->presentationSurface,nullptr);
-            r->presentationSurface=VK_NULL_HANDLE;
-        }
-        r->error="Surface recreation failed: "+failure;
-        return false;
-    }
-    r->error.clear();
-    return true;
-}
 
 bool createBuffer(Runtime* r,Buffer* b,VkDeviceSize size,VkBufferUsageFlags extraUsage=0,std::string* errorOut=nullptr) {
     std::string& error=errorOut?*errorOut:r->error;
@@ -1171,16 +601,8 @@ bool init(Runtime* r) {
     app.pApplicationName="DroneGCS Vulkan YUV";
     app.apiVersion=std::min(loaderApiVersion,VK_API_VERSION_1_1);
     r->apiVersion=app.apiVersion;
-    // The runtime owns the Android-capable instance. When first initialization is
-    // entered from nativeAttachPresentationSurface, its window is retained and a
-    // VkSurfaceKHR is created before physical-device selection.
-    if(!hasInstanceExtension(VK_KHR_SURFACE_EXTENSION_NAME) ||
-       !hasInstanceExtension(VK_KHR_ANDROID_SURFACE_EXTENSION_NAME)) {
-        r->error="Android Vulkan surface extensions unavailable";
-        return false;
-    }
-    const char* baseInstanceExtensions[]={VK_KHR_SURFACE_EXTENSION_NAME,VK_KHR_ANDROID_SURFACE_EXTENSION_NAME};
-    std::vector<const char*> enabledInstanceExtensions{baseInstanceExtensions[0],baseInstanceExtensions[1]};
+    // Compute-only Vulkan instance; Android presentation is outside this runtime.
+    std::vector<const char*> enabledInstanceExtensions;
     std::vector<const char*> enabledInstanceLayers;
     VkValidationFeatureEnableEXT syncValidationFeature=VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT;
     VkValidationFeaturesEXT validationFeatures{VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT};
@@ -1221,7 +643,7 @@ bool init(Runtime* r) {
     if(vr!=VK_SUCCESS&&enableSyncValidation) {
         r->validationStatus="REQUESTED_CREATE_FAILED | validation instance creation failed; retrying without layer: "+vkError("vkCreateInstance(validation)",vr);
         ii.pNext=nullptr;ii.enabledLayerCount=0;ii.ppEnabledLayerNames=nullptr;
-        ii.enabledExtensionCount=2;ii.ppEnabledExtensionNames=baseInstanceExtensions;
+        ii.enabledExtensionCount=0;ii.ppEnabledExtensionNames=nullptr;
         vr=vkCreateInstance(&ii,nullptr,&r->instance);
         enableSyncValidation=false;
     }
@@ -1233,50 +655,27 @@ bool init(Runtime* r) {
             r->validationStatus="ACTIVE_SYNC | VK_LAYER_KHRONOS_validation + synchronization validation";
         else r->validationStatus="ACTIVE_SYNC | validation layer active; debug messenger unavailable";
     }
-    // When the Android window is supplied on first initialization, create the
-    // VkSurfaceKHR before selecting a physical device. Present support is a
-    // property of the device + queue family + surface tuple, not of a GPU alone.
-    if(r->presentationWindow) {
-        VkAndroidSurfaceCreateInfoKHR surfaceInfo{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
-        surfaceInfo.window=r->presentationWindow;
-        vr=vkCreateAndroidSurfaceKHR(r->instance,&surfaceInfo,nullptr,&r->presentationSurface);
-        if(vr!=VK_SUCCESS){r->error=vkError("vkCreateAndroidSurfaceKHR(initial selection)",vr);return false;}
-        r->physicalDeviceSelectedWithSurface=true;
-    }
     uint32_t count=0; vr=vkEnumeratePhysicalDevices(r->instance,&count,nullptr);
     if(vr!=VK_SUCCESS||!count){r->error="No Vulkan physical device";return false;}
     std::vector<VkPhysicalDevice> devices(count); vkEnumeratePhysicalDevices(r->instance,&count,devices.data());
-    for(auto d:devices){
-        if(!hasDeviceExtension(d,VK_KHR_SWAPCHAIN_EXTENSION_NAME)) continue;
-        uint32_t qc=0; vkGetPhysicalDeviceQueueFamilyProperties(d,&qc,nullptr);
-        std::vector<VkQueueFamilyProperties> q(qc); vkGetPhysicalDeviceQueueFamilyProperties(d,&qc,q.data());
-        bool hasSurfacePresentGraphics=false;
-        if(r->presentationSurface) {
-            for(uint32_t i=0;i<qc;i++) {
-                if(!q[i].queueCount || !(q[i].queueFlags&VK_QUEUE_GRAPHICS_BIT)) continue;
-                VkBool32 supported=VK_FALSE;
-                if(i==0 && vkGetPhysicalDeviceSurfaceSupportKHR(d,i,r->presentationSurface,&supported)==VK_SUCCESS && supported) {
-                    hasSurfacePresentGraphics=true;
-                    break;
-                }
-            }
-            if(!hasSurfacePresentGraphics) continue;
-        }
-        // qf0/queue1 is Present and qf0/queue2 is GMC; qf1/queue0 is YOLO.
-        // Keep the universal family at three queues so GMC has its own queue handle.
-        if(qc==0 || q[0].queueCount<3 ||
-           (q[0].queueFlags&VK_QUEUE_COMPUTE_BIT)==0 ||
-           (q[0].queueFlags&VK_QUEUE_GRAPHICS_BIT)==0) continue;
+    for(auto d:devices) {
+        uint32_t qc=0;
+        vkGetPhysicalDeviceQueueFamilyProperties(d,&qc,nullptr);
+        if(qc<2) continue;
+        std::vector<VkQueueFamilyProperties> q(qc);
+        vkGetPhysicalDeviceQueueFamilyProperties(d,&qc,q.data());
+        // GMC uses QF0/queue0; YOLO uses QF1/queue0. No unused QF0 queues are requested.
+        if(q[0].queueCount<1 || (q[0].queueFlags&VK_QUEUE_COMPUTE_BIT)==0) continue;
+        if(q[1].queueCount<1 || (q[1].queueFlags&VK_QUEUE_COMPUTE_BIT)==0 ||
+           (q[1].queueFlags&VK_QUEUE_GRAPHICS_BIT)!=0) continue;
         r->physical=d;
-        r->queueFamily=0;
+        r->queueFamily=0u;
         r->queueFamilyAvailableCount=q[0].queueCount;
-        r->queueCount=3u; // qf0/queue0 reserved; qf0/queue1 Present; qf0/queue2 GMC
+        r->queueCount=1u; // only the GMC queue0 is requested from QF0.
         break;
     }
     if(!r->physical){
-        r->error=r->presentationSurface
-            ? "Vulkan queue-family contract failed: qf0 must expose three GRAPHICS+COMPUTE queues and qf1 must expose COMPUTE-only"
-            : "Vulkan queue-family contract failed: qf0 must expose three GRAPHICS+COMPUTE queues and qf1 must expose COMPUTE-only";
+        r->error="Vulkan compute queue contract failed: qf0 must expose a COMPUTE queue and qf1 must expose a dedicated COMPUTE-only queue";
         return false;
     }
     vkGetPhysicalDeviceMemoryProperties(r->physical,&r->memory);
@@ -1288,8 +687,8 @@ bool init(Runtime* r) {
     std::vector<VkQueueFamilyProperties> familyProperties(familyCount);
     vkGetPhysicalDeviceQueueFamilyProperties(r->physical,&familyCount,familyProperties.data());
     if(r->queueFamily<familyProperties.size())r->computeTimestampValidBits=familyProperties[r->queueFamily].timestampValidBits;
-    // YOLO uses qf1/queue0; Present uses qf0/queue1; GMC uses qf0/queue2.
-    // QF0 is the HIGH-priority universal family; QF1 remains MEDIUM/default.
+    // GMC uses qf0/queue0; YOLO uses qf1/queue0. Only one QF0 queue is requested.
+    // QF0 is the GMC compute family; QF1 remains the dedicated YOLO compute family.
     // No queue-family fallback is permitted.
     r->isolatedPreprocessQueueFamily=UINT32_MAX;
     if(familyCount>1 && familyProperties[1].queueCount>0 &&
@@ -1298,22 +697,21 @@ bool init(Runtime* r) {
         r->isolatedPreprocessQueueFamily=1u;
     }
     if(r->isolatedPreprocessQueueFamily==UINT32_MAX || r->isolatedPreprocessQueueFamily>=familyProperties.size() ||
-       familyProperties[0].queueCount<3 ||
-       (familyProperties[0].queueFlags&VK_QUEUE_GRAPHICS_BIT)==0 ||
+       familyProperties[0].queueCount<1 ||
        (familyProperties[0].queueFlags&VK_QUEUE_COMPUTE_BIT)==0) {
-        r->error="GPU queue topology unsupported: YOLO requires qf1/queue0; Present requires qf0/queue1; GMC requires qf0/queue2";
+        r->error="GPU compute topology unsupported: YOLO requires qf1/queue0; GMC requires qf0/queue0";
         return false;
     }
-    r->queueFamily=0u; // GMC and Present share the universal graphics+compute family.
+    r->queueFamily=0u; // GMC compute family.
     r->isolatedPreprocessQueueFamily=1u; // YOLO remains on the compute-only family.
-    r->queueIndex=2u;
+    r->queueIndex=0u;
     r->isolatedPreprocessQueueIndex=0u;
     r->queueFamilyAvailableCount=familyProperties[r->queueFamily].queueCount;
-    r->queueCount=3u;
+    r->queueCount=1u;
     r->isolatedPreprocessTimestampValidBits=familyProperties[r->isolatedPreprocessQueueFamily].timestampValidBits;
     r->computeTimestampValidBits=familyProperties[r->queueFamily].timestampValidBits;
     std::vector<uint32_t> requestedFamilies{r->queueFamily,r->isolatedPreprocessQueueFamily};
-    std::vector<uint32_t> requestedCounts{3u,1u};
+    std::vector<uint32_t> requestedCounts{1u,1u};
     std::vector<std::vector<float>> prioritiesByFamily;
     prioritiesByFamily.reserve(requestedFamilies.size());
     for(uint32_t requested:requestedCounts) prioritiesByFamily.emplace_back(requested,1.0f);
@@ -1346,7 +744,7 @@ bool init(Runtime* r) {
     VkDeviceCreateInfo di{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     di.queueCreateInfoCount=static_cast<uint32_t>(queueCreateInfos.size());
     di.pQueueCreateInfos=queueCreateInfos.data();
-    std::vector<const char*> deviceExtensions{VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    std::vector<const char*> deviceExtensions;
     // Enable the priority extensions only when both are advertised and the
     // HIGH queue-create request will actually be used.
     if(gmcPriorityPNext) {
@@ -1371,8 +769,8 @@ bool init(Runtime* r) {
     vr=vkCreateDevice(r->physical,&di,nullptr,&r->device);
     // Some Android drivers advertise HIGH but reject it under device policy.
     // Retry device creation without the optional priority pNext so the shared
-    // Vulkan device (and therefore video presentation) is not lost. The
-    // diagnostic remains explicit: this is not reported as HIGH_APPLIED.
+    // Compute-only Vulkan device remains available. The diagnostic remains
+    // explicit: this is not reported as HIGH_APPLIED.
     if(vr==VK_ERROR_NOT_PERMITTED_EXT && gmcPriorityPNext) {
         for(auto& queueInfo:queueCreateInfos)
             if(queueInfo.queueFamilyIndex==r->queueFamily) queueInfo.pNext=nullptr;
@@ -1381,7 +779,7 @@ bool init(Runtime* r) {
     }
     if(vr!=VK_SUCCESS) {
         r->gmcGlobalPriority="FAILED";
-        r->error=vkError("vkCreateDevice(shared video/AI Vulkan device)",vr);
+        r->error=vkError("vkCreateDevice(compute Vulkan device)",vr);
         return false;
     }
     if(gmcPriorityPNext && r->gmcGlobalPriority!="HIGH_REJECTED_MEDIUM_DEFAULT_APPLIED")
@@ -1391,25 +789,9 @@ bool init(Runtime* r) {
     vkGetDeviceQueue(r->device,r->queueFamily,r->queueIndex,&r->queue);
     vkGetDeviceQueue(r->device,r->isolatedPreprocessQueueFamily,r->isolatedPreprocessQueueIndex,&r->isolatedPreprocessQueue);
     if(!r->queue || !r->isolatedPreprocessQueue || r->queue==r->isolatedPreprocessQueue) {
-        r->error="GPU queue topology failed: GMC qf0/queue2 and YOLO qf1/queue0 must be distinct";
+        r->error="GPU queue topology failed: GMC qf0/queue0 and YOLO qf1/queue0 must be distinct";
         return false;
     }
-    // Presentation must use a queue distinct from both compute queues.
-    // Surface support is a property of the queue family and applies to its queue indices.
-    r->presentationQueueCandidates.clear();
-    auto addPresentationCandidate=[&](uint32_t family,uint32_t index) {
-        VkQueue candidateQueue=VK_NULL_HANDLE;
-        vkGetDeviceQueue(r->device,family,index,&candidateQueue);
-        if(candidateQueue && candidateQueue!=r->queue && candidateQueue!=r->isolatedPreprocessQueue)
-            r->presentationQueueCandidates.push_back({family,index,candidateQueue});
-    };
-    if(familyProperties[r->queueFamily].queueCount>=2 &&
-       (familyProperties[r->queueFamily].queueFlags&VK_QUEUE_GRAPHICS_BIT))
-        addPresentationCandidate(r->queueFamily,1u);
-    // No queue fallback: Present is fixed to qf0/queue1 and cannot alias GMC qf0/queue2 or YOLO qf1/queue0.
-    r->presentationQueue=VK_NULL_HANDLE;
-    r->presentationQueueFamily=UINT32_MAX;
-    r->presentationQueueIndex=UINT32_MAX;
     VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     pi.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT; pi.queueFamilyIndex=r->isolatedPreprocessQueueFamily;
     vr=vkCreateCommandPool(r->device,&pi,nullptr,&r->commandPool);
@@ -1612,8 +994,8 @@ bool initGmc(Runtime* r) {
     r->gmcHalfDescriptorSet=gmcSets[0]; r->gmcCornerDescriptorSet=gmcSets[1]; r->gmcCompactDescriptorSet=gmcSets[2];
     r->gmcSortDescriptorSet=gmcSets[3]; r->gmcSelectDescriptorSet=gmcSets[4];
     r->gmcPyrdownDescriptorSet=gmcSets[5]; r->gmcScharrDescriptorSet=gmcSets[6]; r->gmcLkDescriptorSet=gmcSets[7];
-    // GMC owns an independent command pool, command buffer and fence on qf0/queue2.
-    // YOLO submits to qf1/queue0; Present submits to qf0/queue1.
+    // GMC owns an independent command pool, command buffer and fence on qf0/queue0.
+    // YOLO submits to qf1/queue0; no additional QF0 queues are requested.
     VkCommandPoolCreateInfo gmcCommandPoolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     gmcCommandPoolInfo.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     gmcCommandPoolInfo.queueFamilyIndex=r->queueFamily;
@@ -1675,15 +1057,6 @@ bool releaseReadyPreprocessSlot(Runtime* r,uint64_t token) {
     if(slot->state!=PreprocessSlotState::READY)return false;
     slot->state=PreprocessSlotState::FREE;slot->token=0;slot->timestampNs=0;slot->sequenceNumber=0;
     return true;
-}
-Runtime* runtimeForInitialSurface(ANativeWindow** window) {
-    if(gRuntime || !window || !*window) return gRuntime;
-    Runtime* r=new Runtime();
-    r->presentationWindow=*window;
-    *window=nullptr; // Runtime owns the ANativeWindow reference from this point.
-    if(!init(r)){delete r;return nullptr;}
-    gRuntime=r;
-    return r;
 }
 bool flush(Runtime* r,Buffer& b,std::string* errorOut) {
     std::string& error=errorOut?*errorOut:r->error;
@@ -4062,7 +3435,6 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
     std::lock_guard<std::mutex> gmcLock(r->gmcMutex);
     uint64_t gmcStart=0,gmcEnd=0,yoloStart=0,yoloEnd=0;
     bool gmcTimestampsValid=false,yoloTimestampsValid=false;
-    double presentGpuMs=-1.0;
     std::vector<GpuIntervalRecord> intervalHistory;
     uint32_t yoloTimestampValidBits=0,lastYoloQueueFamily=UINT32_MAX;
     {
@@ -4071,7 +3443,6 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
         yoloStart=r->lastYoloGpuStartTick; yoloEnd=r->lastYoloGpuEndTick;
         gmcTimestampsValid=r->lastGmcGpuTimestampsValid;
         yoloTimestampsValid=r->lastYoloGpuTimestampsValid;
-        presentGpuMs=r->lastPresentationGpuIntervalMs;
         yoloTimestampValidBits=r->lastYoloTimestampValidBits;
         lastYoloQueueFamily=r->lastYoloQueueFamily;
         r->lastGmcGpuStartTick=0; r->lastGmcGpuEndTick=0;
@@ -4185,21 +3556,17 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
     std::ostringstream trace;
     trace.setf(std::ios::fixed); trace.precision(3);
     trace << r->lastGmcGpuTimings
-          // YOLO uses qf1/queue0; Present uses qf0/queue1; GMC uses qf0/queue2.
           << ";gmcQueueFamily=" << r->queueFamily
           << ";gmcFamilyAvailableQueueCount=" << r->queueFamilyAvailableCount
           << ";gmcQueueIndex=" << r->queueIndex << ";yoloQueueIndex=" << r->isolatedPreprocessQueueIndex
-          << ";presentationQueueFamily=" << r->presentationQueueFamily
-          << ";presentationQueueIndex=" << r->presentationQueueIndex
-          << ";gmcYoloSeparateVkQueues=yes"
+          << ";gmcYoloSeparateVkQueues=yes;vulkanPresent=REMOVED"
           << ";yoloQueueFamily=" << r->isolatedPreprocessQueueFamily
           << ";lastYoloQueueFamily=" << lastYoloQueueFamily
           << ";yoloQueueIndex=" << r->isolatedPreprocessQueueIndex
           << ";yoloBufferSharing=CONCURRENT(qf" << r->queueFamily << ",qf" << r->isolatedPreprocessQueueFamily << ")"
-          << ";queueFamilyIsolation=ACTIVE_YOLO_QF1_QUEUE0_PRESENT_QF0_QUEUE1_GMC_QF0_QUEUE2"
+          << ";queueFamilyIsolation=ACTIVE_YOLO_QF1_QUEUE0_GMC_QF0_QUEUE0;QF0_EXTRA_QUEUES=NOT_REQUESTED"
           << ";gmcGpuIntervalMs=" << gmcMs
           << ";yoloGpuIntervalMs=" << yoloMs
-          << ";presentGpuIntervalMs=" << (presentGpuMs>=0.0?std::to_string(presentGpuMs):"unavailable")
           << ";gmcGpuHistoryEvents=" << gmcEvents.size()
           << ";yoloGpuHistoryEvents=" << yoloEvents.size()
           << ";gmcYoloGpuComparedPairs=" << comparedPairs
@@ -4285,9 +3652,9 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGpuSchedulingProbe(JN
         vkGetPhysicalDeviceQueueFamilyProperties(active->physical,&familyCount,nullptr);
         std::vector<VkQueueFamilyProperties> families(familyCount);
         if(familyCount) vkGetPhysicalDeviceQueueFamilyProperties(active->physical,&familyCount,families.data());
-        const std::string report="GPU_SCHEDULING_PROBE | source=active_runtime;surface="+
-            std::string(active->presentationSurface?"attached":"not_attached")+";"+
-            buildGpuSchedulingProbe(active->physical,families,active->presentationSurface)+
+        const std::string report="GPU_SCHEDULING_PROBE | source=active_runtime;vulkanPresent=REMOVED;"+
+            std::string("removed")+";"+
+            buildGpuSchedulingProbe(active->physical,families)+
             ";lpacRuntimeStatus=not_exposed_by_public_android_vulkan_api";
         return env->NewStringUTF(report.c_str());
     }
@@ -4322,13 +3689,13 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGpuSchedulingProbe(JN
         return env->NewStringUTF(report.c_str());
     }
     std::ostringstream report;
-    report << "GPU_SCHEDULING_PROBE | source=temporary_instance;surface=not_attached;physicalDevices=" << deviceCount;
+    report << "GPU_SCHEDULING_PROBE | source=temporary_instance;vulkanPresent=REMOVED;physicalDevices=" << deviceCount;
     for(uint32_t i=0;i<deviceCount;i++) {
         uint32_t familyCount=0;
         vkGetPhysicalDeviceQueueFamilyProperties(devices[i],&familyCount,nullptr);
         std::vector<VkQueueFamilyProperties> families(familyCount);
         if(familyCount) vkGetPhysicalDeviceQueueFamilyProperties(devices[i],&familyCount,families.data());
-        report << ";gpu" << i << "{" << buildGpuSchedulingProbe(devices[i],families,VK_NULL_HANDLE) << "}";
+        report << ";gpu" << i << "{" << buildGpuSchedulingProbe(devices[i],families) << "}";
     }
     report << ";lpacRuntimeStatus=not_exposed_by_public_android_vulkan_api";
     vkDestroyInstance(instance,nullptr);
@@ -4353,7 +3720,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInfo(JNIEnv* env,jobj
             if(vkEnumerateDeviceExtensionProperties(r->physical,nullptr,&extensionCount,extensions.data())==VK_SUCCESS) {
                 for(const auto& extension:extensions) {
                     ahwbInterop = ahwbInterop || std::strcmp(extension.extensionName,
-                        VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME)==0;
+                        "VK_ANDROID_external_memory_android_hardware_buffer")==0;
                     dmaBufInterop = dmaBufInterop || std::strcmp(extension.extensionName,
                         "VK_EXT_external_memory_dma_buf")==0;
                     externalMemoryFd = externalMemoryFd || std::strcmp(extension.extensionName,
@@ -4369,81 +3736,6 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInfo(JNIEnv* env,jobj
     }
     return env->NewStringUTF(s.c_str());
 }
-extern "C" JNIEXPORT jstring JNICALL
-Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeAttachPresentationSurface(
-    JNIEnv* env,jobject,jobject surface,jint width,jint height) {
-    if(!surface) return env->NewStringUTF("FAIL | Android Surface is null");
-    ANativeWindow* window=ANativeWindow_fromSurface(env,surface);
-    if(!window) return env->NewStringUTF("FAIL | ANativeWindow_fromSurface returned null");
-    std::lock_guard<std::mutex> lock(gMutex);
-    Runtime* r=runtimeForInitialSurface(&window);
-    if(!r) {
-        if(window) ANativeWindow_release(window);
-        return env->NewStringUTF("FAIL | Surface-aware production Vulkan runtime initialization failed");
-    }
-    std::lock_guard<std::mutex> presentationLock(r->presentationMutex);
-    if(((window==nullptr) && r->presentationWindow && r->presentationSurface) ||
-       (window && r->presentationWindow==window && r->presentationSurface)) {
-        if(window) ANativeWindow_release(window);
-        r->presentationRequestedWidth=static_cast<uint32_t>(std::max(0,jint(width)));
-        r->presentationRequestedHeight=static_cast<uint32_t>(std::max(0,jint(height)));
-        if(!createPresentationSwapchain(r,static_cast<uint32_t>(std::max(0,jint(width))),
-                                          static_cast<uint32_t>(std::max(0,jint(height))))) {
-            const std::string report="FAIL | "+r->error;
-            return env->NewStringUTF(report.c_str());
-        }
-        const std::string report="SWAPCHAIN_READY | extent="+
-            std::to_string(r->presentationExtent.width)+"x"+
-            std::to_string(r->presentationExtent.height)+" | images="+
-            std::to_string(r->presentationImages.size())+" | format="+
-            std::to_string(static_cast<int>(r->presentationFormat))+
-            " | gmcQueueFamily="+std::to_string(r->queueFamily)+
-        " | gmc_global_priority="+r->gmcGlobalPriority+
-            " | gmcFamilyAvailableQueueCount="+std::to_string(r->queueFamilyAvailableCount)+
-            " | gmcFamilyRequestedQueueCount="+std::to_string(r->queueCount)+
-            " | gmcQueueIndex="+std::to_string(r->queueIndex)+" | yoloQueueFamily="+std::to_string(r->isolatedPreprocessQueueFamily)+" | yoloQueueIndex="+std::to_string(r->isolatedPreprocessQueueIndex)+" | presentationQueueFamily="+std::to_string(r->presentationQueueFamily)+
-            " | presentationQueueIndex="+std::to_string(r->presentationQueueIndex)+
-            " | surfaceAwarePhysicalSelection="+(r->physicalDeviceSelectedWithSurface?"yes":"no")+
-            " | sameProductionVkDevice=yes | surfaceReused=yes | framePresentation=video-draw-path-ready";
-        return env->NewStringUTF(report.c_str());
-    }
-    destroyPresentation(r);
-    r->presentationWindow=window;
-    r->presentationRequestedWidth=static_cast<uint32_t>(std::max(0,jint(width)));
-    r->presentationRequestedHeight=static_cast<uint32_t>(std::max(0,jint(height)));
-    VkAndroidSurfaceCreateInfoKHR surfaceInfo{VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR};
-    surfaceInfo.window=window;
-    VkResult vr=vkCreateAndroidSurfaceKHR(r->instance,&surfaceInfo,nullptr,&r->presentationSurface);
-    if(vr!=VK_SUCCESS) {
-        r->error=vkError("vkCreateAndroidSurfaceKHR",vr);
-        const std::string report="FAIL | "+r->error;
-        destroyPresentation(r);
-        r->error=report;
-        return env->NewStringUTF(report.c_str());
-    }
-    if(!createPresentationSwapchain(r,static_cast<uint32_t>(std::max(0,jint(width))),
-                                      static_cast<uint32_t>(std::max(0,jint(height))))) {
-        const std::string report="FAIL | "+r->error;
-        destroyPresentation(r);
-        r->error=report;
-        return env->NewStringUTF(report.c_str());
-    }
-    const std::string report="SWAPCHAIN_READY | extent="+
-        std::to_string(r->presentationExtent.width)+"x"+
-        std::to_string(r->presentationExtent.height)+" | images="+
-        std::to_string(r->presentationImages.size())+" | format="+
-        std::to_string(static_cast<int>(r->presentationFormat))+
-        " | gmcQueueFamily="+std::to_string(r->queueFamily)+
-        " | gmcFamilyAvailableQueueCount="+std::to_string(r->queueFamilyAvailableCount)+
-        " | gmcFamilyRequestedQueueCount="+std::to_string(r->queueCount)+
-        " | gmcQueueIndex="+std::to_string(r->queueIndex)+" | yoloQueueFamily="+std::to_string(r->isolatedPreprocessQueueFamily)+" | yoloQueueIndex="+std::to_string(r->isolatedPreprocessQueueIndex)+" | presentationQueueFamily="+std::to_string(r->presentationQueueFamily)+
-        " | presentationQueueIndex="+std::to_string(r->presentationQueueIndex)+
-        " | surfaceAwarePhysicalSelection="+(r->physicalDeviceSelectedWithSurface?"yes":"no")+
-        " | sameProductionVkDevice=yes | framePresentation=video-draw-path-ready";
-    return env->NewStringUTF(report.c_str());
-}
-
-
 namespace {
 bool getDirectPlane(JNIEnv* env,jobject buffer,jint position,jint limit,jint rowStride,jint pixelStride,
                     int width,int height,const uint8_t** data,size_t* byteCount,std::string* error) {
@@ -4470,508 +3762,6 @@ bool getDirectPlane(JNIEnv* env,jobject buffer,jint position,jint limit,jint row
     return true;
 }
 
-int presentationSurfaceTransformDegrees(VkSurfaceTransformFlagBitsKHR transform) {
-    switch(transform) {
-        case VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR: return 0;
-        case VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR: return 90;
-        case VK_SURFACE_TRANSFORM_ROTATE_180_BIT_KHR: return 180;
-        case VK_SURFACE_TRANSFORM_ROTATE_270_BIT_KHR: return 270;
-        default: return -1;
-    }
-}
-
-std::string presentVideoFrame(Runtime* r,const uint8_t* y,size_t yBytes,int yStride,int yPixel,
-                              const uint8_t* u,size_t uBytes,int uStride,int uPixel,
-                              const uint8_t* v,size_t vBytes,int vStride,int vPixel,
-                              const uint8_t* packed,size_t packedBytes,int packedStride,
-                              int width,int height,bool packedYuyv,int colorStandard,int fullRange,int rotationDegrees) {
-    // Allow full-resolution 4K/8K YUV presentation; the actual Vulkan storage-buffer limit is checked below.
-    constexpr VkDeviceSize kMaxVideoUploadBytes=64u*1024u*1024u;
-    if(!r) return "NOT_READY | Vulkan runtime is not initialized";
-    if(!r->presentationQueue || r->presentationQueue==r->queue ||
-       r->presentationQueue==r->isolatedPreprocessQueue)
-        return "FAIL | Dedicated Vulkan presentation queue is unavailable";
-    if(width<=0 || height<=0 || width>8192 || height>8192 ||
-       (colorStandard!=0 && colorStandard!=1) || (fullRange!=0 && fullRange!=1) ||
-       (rotationDegrees!=0 && rotationDegrees!=90 && rotationDegrees!=180 && rotationDegrees!=270)) {
-        return "FAIL | Invalid video dimensions or color metadata";
-    }
-    if(packedYuyv) {
-        if(!packed || (width&1) || packedStride<width*2 ||
-           uint64_t(height-1)*uint64_t(packedStride)+uint64_t(width)*2u>packedBytes) {
-            return "FAIL | Invalid packed YUYV layout";
-        }
-    } else {
-        const int chromaWidth=(width+1)/2, chromaHeight=(height+1)/2;
-        if(!y || !u || !v || yStride<=0 || yPixel<=0 || uStride<=0 || uPixel<=0 ||
-           vStride<=0 || vPixel<=0 ||
-           uint64_t(width-1)*uint64_t(yPixel)+1u>uint64_t(yStride) ||
-           uint64_t(chromaWidth-1)*uint64_t(uPixel)+1u>uint64_t(uStride) ||
-           uint64_t(chromaWidth-1)*uint64_t(vPixel)+1u>uint64_t(vStride)) {
-            return "FAIL | Invalid YUV420 plane layout";
-        }
-        const uint64_t requiredY=uint64_t(height-1)*uint64_t(yStride)+uint64_t(width-1)*uint64_t(yPixel)+1u;
-        const uint64_t requiredU=uint64_t(chromaHeight-1)*uint64_t(uStride)+uint64_t(chromaWidth-1)*uint64_t(uPixel)+1u;
-        const uint64_t requiredV=uint64_t(chromaHeight-1)*uint64_t(vStride)+uint64_t(chromaWidth-1)*uint64_t(vPixel)+1u;
-        if(requiredY>yBytes || requiredU>uBytes || requiredV>vBytes) {
-            return "FAIL | YUV420 plane data is shorter than its declared layout";
-        }
-    }
-    uint64_t yOffset=0,uOffset=0,vOffset=0,totalBytes=0;
-    if(packedYuyv) {
-        totalBytes=packedBytes;
-    } else {
-        yOffset=0;
-        uOffset=(uint64_t(yBytes)+3u)&~uint64_t(3u);
-        vOffset=(uOffset+uint64_t(uBytes)+3u)&~uint64_t(3u);
-        totalBytes=vOffset+uint64_t(vBytes);
-    }
-    if(totalBytes==0 || totalBytes>kMaxVideoUploadBytes) {
-        return "FAIL | Video upload exceeds the bounded staging capacity";
-    }
-    VkPhysicalDeviceProperties properties{};
-    vkGetPhysicalDeviceProperties(r->physical,&properties);
-    if(totalBytes>properties.limits.maxStorageBufferRange) {
-        return "FAIL | Video upload exceeds maxStorageBufferRange";
-    }
-    if(!r->presentationSwapchain || r->presentationFrames.empty() ||
-       !r->presentationImageAvailable || !r->presentationFence)
-        return "NOT_READY | Presentation swapchain/resources are not ready";
-    const int surfaceTransformDegrees=presentationSurfaceTransformDegrees(r->presentationCurrentTransform);
-    if(surfaceTransformDegrees<0)
-        return "FAIL | Unsupported Vulkan surface transform for video presentation";
-    // Swapchain preTransform is IDENTITY, so Android applies currentTransform
-    // after rendering. Source sampling and CENTER_CROP geometry therefore use
-    // source rotation only; surface rotation is not a second source rotation.
-    const int composedDisplayRotationDegrees=rotationDegrees;
-    VkResult vr=vkWaitForFences(r->device,1,&r->presentationFence,VK_TRUE,0);
-    if(vr==VK_TIMEOUT) return "DROPPED | Previous presentation submission is still in flight";
-    if(vr!=VK_SUCCESS) {
-        const std::string report="FAIL | "+vkError("vkWaitForFences(video)",vr);
-        invalidatePresentationSwapchain(r); return report;
-    }
-    if(r->presentationTimestampPending && r->presentationTimestampPool && r->presentationTimestampValidBits>0) {
-        uint64_t presentTicks[2]{};
-        const VkResult queryResult=vkGetQueryPoolResults(r->device,r->presentationTimestampPool,0,2,
-            sizeof(presentTicks),presentTicks,sizeof(uint64_t),VK_QUERY_RESULT_64_BIT);
-        double measuredPresentMs=-1.0;
-        if(queryResult==VK_SUCCESS) {
-            uint64_t delta=presentTicks[1]-presentTicks[0];
-            if(r->presentationTimestampValidBits<64) delta&=((uint64_t(1)<<r->presentationTimestampValidBits)-1u);
-            VkPhysicalDeviceProperties presentProperties{};
-            vkGetPhysicalDeviceProperties(r->physical,&presentProperties);
-            measuredPresentMs=double(delta)*presentProperties.limits.timestampPeriod/1.0e6;
-        }
-        {
-            std::lock_guard<std::mutex> traceLock(r->gpuTraceMutex);
-            r->lastPresentationGpuIntervalMs=measuredPresentMs;
-        }
-        r->presentationTimestampPending=false;
-    }
-    const VkBuffer previousBuffer=r->presentationSource.handle;
-    if(!ensureBuffer(r,&r->presentationSource,static_cast<VkDeviceSize>(totalBytes),0))
-        return "FAIL | "+r->error;
-    if(r->presentationSource.size>properties.limits.maxStorageBufferRange) {
-        return "FAIL | Allocated video storage buffer exceeds maxStorageBufferRange";
-    }
-    if(previousBuffer!=r->presentationSource.handle) {
-        VkDescriptorBufferInfo bufferInfo{r->presentationSource.handle,0,r->presentationSource.size};
-        VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        write.dstSet=r->presentationDescriptorSet; write.dstBinding=0; write.descriptorCount=1;
-        write.descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER; write.pBufferInfo=&bufferInfo;
-        vkUpdateDescriptorSets(r->device,1,&write,0,nullptr);
-    }
-    auto* destination=static_cast<uint8_t*>(r->presentationSource.mapped);
-    if(packedYuyv) {
-        std::memcpy(destination,packed,static_cast<size_t>(totalBytes));
-    } else {
-        std::memcpy(destination+yOffset,y,yBytes);
-        std::memcpy(destination+uOffset,u,uBytes);
-        std::memcpy(destination+vOffset,v,vBytes);
-    }
-    const size_t padded=(static_cast<size_t>(totalBytes)+3u)&~size_t(3u);
-    if(padded>static_cast<size_t>(totalBytes))
-        std::memset(destination+totalBytes,0,padded-static_cast<size_t>(totalBytes));
-    if(!flush(r,r->presentationSource)) return "FAIL | "+r->error;
-
-    uint32_t imageIndex=0;
-    vr=vkAcquireNextImageKHR(r->device,r->presentationSwapchain,0,
-        r->presentationImageAvailable,VK_NULL_HANDLE,&imageIndex);
-    if(vr==VK_NOT_READY || vr==VK_TIMEOUT) return "DROPPED | No swapchain image immediately available";
-    if(vr==VK_ERROR_OUT_OF_DATE_KHR) {
-        std::ostringstream report;
-        report << "RECREATE_REQUIRED | " << vkError("vkAcquireNextImageKHR(video)",vr)
-            << "; swapchain=" << r->presentationExtent.width << "x" << r->presentationExtent.height
-            << "; android_window=" << ANativeWindow_getWidth(r->presentationWindow) << "x"
-            << ANativeWindow_getHeight(r->presentationWindow)
-            << "; requested=" << r->presentationRequestedWidth << "x" << r->presentationRequestedHeight
-            << "; current_transform=" << static_cast<uint32_t>(r->presentationCurrentTransform);
-        invalidatePresentationSwapchain(r);
-        return report.str();
-    }
-    if(vr==VK_ERROR_SURFACE_LOST_KHR) {
-        if(recreatePresentationSurface(r))
-            return "RECREATE_REQUIRED | Android Surface was lost and has been recreated";
-        return "FAIL | Android Surface was lost; "+r->error;
-    }
-    if(vr!=VK_SUCCESS && vr!=VK_SUBOPTIMAL_KHR) {
-        const std::string report="FAIL | "+vkError("vkAcquireNextImageKHR(video)",vr);
-        invalidatePresentationSwapchain(r); return report;
-    }
-    const bool acquireSuboptimal=vr==VK_SUBOPTIMAL_KHR;
-    if(imageIndex>=r->presentationFrames.size()) {
-        invalidatePresentationSwapchain(r); return "FAIL | Acquired swapchain image index is out of range";
-    }
-    auto& frame=r->presentationFrames[imageIndex];
-    VkCommandBufferBeginInfo beginInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-    beginInfo.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vr=vkResetCommandBuffer(frame.command,0);
-    if(vr==VK_SUCCESS) vr=vkBeginCommandBuffer(frame.command,&beginInfo);
-    if(vr!=VK_SUCCESS) {
-        const std::string report="FAIL | "+vkError("begin video command buffer",vr);
-        invalidatePresentationSwapchain(r); return report;
-    }
-    if(r->presentationTimestampPool && r->presentationTimestampValidBits>0)
-        vkCmdResetQueryPool(frame.command,r->presentationTimestampPool,0,2);
-    VkBufferMemoryBarrier sourceReady{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
-    sourceReady.srcAccessMask=VK_ACCESS_HOST_WRITE_BIT;
-    sourceReady.dstAccessMask=VK_ACCESS_SHADER_READ_BIT;
-    sourceReady.srcQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
-    sourceReady.dstQueueFamilyIndex=VK_QUEUE_FAMILY_IGNORED;
-    sourceReady.buffer=r->presentationSource.handle;
-    sourceReady.offset=0; sourceReady.size=r->presentationSource.size;
-    vkCmdPipelineBarrier(frame.command,VK_PIPELINE_STAGE_HOST_BIT,VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-        0,0,nullptr,1,&sourceReady,0,nullptr);
-
-    VkClearValue clear{};
-    clear.color.float32[0]=0.015f; clear.color.float32[1]=0.02f;
-    clear.color.float32[2]=0.03f; clear.color.float32[3]=1.0f;
-    VkRenderPassBeginInfo renderInfo{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-    renderInfo.renderPass=r->presentationRenderPass; renderInfo.framebuffer=frame.framebuffer;
-    renderInfo.renderArea.offset={0,0}; renderInfo.renderArea.extent=r->presentationExtent;
-    renderInfo.clearValueCount=1; renderInfo.pClearValues=&clear;
-    if(r->presentationTimestampPool && r->presentationTimestampValidBits>0)
-        vkCmdWriteTimestamp(frame.command,VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,r->presentationTimestampPool,0);
-    vkCmdBeginRenderPass(frame.command,&renderInfo,VK_SUBPASS_CONTENTS_INLINE);
-    vkCmdBindPipeline(frame.command,VK_PIPELINE_BIND_POINT_GRAPHICS,r->presentationPipeline);
-    vkCmdBindDescriptorSets(frame.command,VK_PIPELINE_BIND_POINT_GRAPHICS,r->presentationPipelineLayout,
-        0,1,&r->presentationDescriptorSet,0,nullptr);
-    PresentationParams params{};
-    params.width=width; params.height=height;
-    params.yStride=yStride; params.yPixelStride=yPixel;
-    params.uStride=uStride; params.uPixelStride=uPixel;
-    params.vStride=vStride; params.vPixelStride=vPixel;
-    params.yOffset=static_cast<int32_t>(yOffset);
-    params.uOffset=static_cast<int32_t>(uOffset);
-    params.vOffset=static_cast<int32_t>(vOffset);
-    params.packedStride=packedStride; params.packedOffset=0;
-    params.packedYuyv=packedYuyv?1:0;
-    params.colorStandard=colorStandard; params.fullRange=fullRange; params.rotationDegrees=composedDisplayRotationDegrees;
-    vkCmdPushConstants(frame.command,r->presentationPipelineLayout,VK_SHADER_STAGE_FRAGMENT_BIT,
-        0,sizeof(params),&params);
-    const bool composedQuarterTurn=composedDisplayRotationDegrees==90 || composedDisplayRotationDegrees==270;
-    const float sourceWidth=static_cast<float>(composedQuarterTurn?height:width);
-    const float sourceHeight=static_cast<float>(composedQuarterTurn?width:height);
-    const float sourceAspect=sourceWidth/sourceHeight;
-    const float surfaceWidth=static_cast<float>(r->presentationExtent.width);
-    const float surfaceHeight=static_cast<float>(r->presentationExtent.height);
-    const float surfaceAspect=surfaceWidth/surfaceHeight;
-    // CENTER_CROP: preserve source aspect and fill the entire swapchain extent.
-    // The oversized viewport is clipped by the full-surface scissor, exactly like
-    // Android CENTER_CROP. The native viewport is also reported for overlay mapping.
-    const float cropScale=std::max(surfaceWidth/sourceWidth,surfaceHeight/sourceHeight);
-    const float viewportWidth=sourceWidth*cropScale;
-    const float viewportHeight=sourceHeight*cropScale;
-    const float viewportX=(surfaceWidth-viewportWidth)*0.5f;
-    const float viewportY=(surfaceHeight-viewportHeight)*0.5f;
-    const auto& viewportBounds=properties.limits.viewportBoundsRange;
-    if(viewportX<viewportBounds[0] || viewportY<viewportBounds[0] ||
-       viewportX+viewportWidth>viewportBounds[1] || viewportY+viewportHeight>viewportBounds[1]) {
-        return "FAIL | CENTER_CROP viewport exceeds Vulkan device viewport bounds";
-    }
-    VkViewport viewport{viewportX,viewportY,viewportWidth,viewportHeight,0.0f,1.0f};
-    VkRect2D scissor{{0,0},r->presentationExtent};
-    vkCmdSetViewport(frame.command,0,1,&viewport);
-    vkCmdSetScissor(frame.command,0,1,&scissor);
-    vkCmdDraw(frame.command,3,1,0,0);
-    vkCmdEndRenderPass(frame.command);
-    if(r->presentationTimestampPool && r->presentationTimestampValidBits>0)
-        vkCmdWriteTimestamp(frame.command,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,r->presentationTimestampPool,1);
-    vr=vkEndCommandBuffer(frame.command);
-    if(vr!=VK_SUCCESS) {
-        const std::string report="FAIL | "+vkError("vkEndCommandBuffer(video)",vr);
-        invalidatePresentationSwapchain(r); return report;
-    }
-    VkPipelineStageFlags waitStage=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    submit.waitSemaphoreCount=1; submit.pWaitSemaphores=&r->presentationImageAvailable;
-    submit.pWaitDstStageMask=&waitStage; submit.commandBufferCount=1;
-    submit.pCommandBuffers=&frame.command; submit.signalSemaphoreCount=1;
-    submit.pSignalSemaphores=&frame.renderFinished;
-    VkQueue presentQueue=r->presentationQueue;
-    vr=vkResetFences(r->device,1,&r->presentationFence);
-    if(vr!=VK_SUCCESS) {
-        const std::string report="FAIL | "+vkError("vkResetFences(video)",vr);
-        invalidatePresentationSwapchain(r); return report;
-    }
-    {
-        std::lock_guard<std::mutex> queueLock(queueSubmitMutexFor(r,presentQueue));
-        vr=vkQueueSubmit(presentQueue,1,&submit,r->presentationFence);
-    }
-    if(vr!=VK_SUCCESS) {
-        const std::string report="FAIL | "+vkError("vkQueueSubmit(video)",vr);
-        invalidatePresentationSwapchain(r); return report;
-    }
-    r->presentationTimestampPending=(r->presentationTimestampPool!=VK_NULL_HANDLE && r->presentationTimestampValidBits>0);
-    VkPresentInfoKHR presentInfo{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
-    presentInfo.waitSemaphoreCount=1; presentInfo.pWaitSemaphores=&frame.renderFinished;
-    presentInfo.swapchainCount=1; presentInfo.pSwapchains=&r->presentationSwapchain;
-    presentInfo.pImageIndices=&imageIndex;
-    {
-        std::lock_guard<std::mutex> queueLock(queueSubmitMutexFor(r,presentQueue));
-        vr=vkQueuePresentKHR(presentQueue,&presentInfo);
-    }
-    // VK_SUBOPTIMAL_KHR is not a failed presentation: the acquired image is valid
-    // and vkQueuePresentKHR may still display it. Do not destroy a usable swapchain
-    // on every frame merely because Android reports a non-ideal extent/transform.
-    // Only OUT_OF_DATE requires immediate swapchain recreation.
-    if(vr==VK_ERROR_OUT_OF_DATE_KHR) {
-        std::ostringstream report;
-        report << "RECREATE_REQUIRED | " << vkError("vkQueuePresentKHR(video)",vr)
-            << "; swapchain=" << r->presentationExtent.width << "x" << r->presentationExtent.height
-            << "; android_window=" << ANativeWindow_getWidth(r->presentationWindow) << "x"
-            << ANativeWindow_getHeight(r->presentationWindow)
-            << "; requested=" << r->presentationRequestedWidth << "x" << r->presentationRequestedHeight
-            << "; current_transform=" << static_cast<uint32_t>(r->presentationCurrentTransform)
-            << "; image_index=" << imageIndex;
-        invalidatePresentationSwapchain(r);
-        return report.str();
-    }
-    if(vr==VK_ERROR_SURFACE_LOST_KHR) {
-        if(recreatePresentationSurface(r))
-            return "RECREATE_REQUIRED | Android Surface was lost and has been recreated";
-        return "FAIL | Android Surface was lost; "+r->error;
-    }
-    if(vr!=VK_SUCCESS && vr!=VK_SUBOPTIMAL_KHR) {
-        const std::string report="FAIL | "+vkError("vkQueuePresentKHR(video)",vr);
-        invalidatePresentationSwapchain(r); return report;
-    }
-    const bool presentSuboptimal=(vr==VK_SUBOPTIMAL_KHR);
-    std::ostringstream presentationReport;
-    presentationReport << "PRESENTED | Vulkan source upload and fullscreen draw submitted"
-        << "; acquire_suboptimal=" << (acquireSuboptimal?"yes":"no")
-        << "; present_suboptimal=" << (presentSuboptimal?"yes":"no")
-        << "; source=" << width << "x" << height
-        << "; source_rotation=" << rotationDegrees
-        << "; shader_rotation=" << composedDisplayRotationDegrees
-        << "; surface_transform_rotation=" << surfaceTransformDegrees
-        << "; composed_display_rotation=" << composedDisplayRotationDegrees
-        << "; rotated_source=" << sourceWidth << "x" << sourceHeight
-        << "; swapchain=" << r->presentationExtent.width << "x" << r->presentationExtent.height
-        << "; viewport=" << viewportWidth << "x" << viewportHeight
-        << "; viewport_origin=" << viewport.x << "," << viewport.y
-        << "; fit=CENTER_CROP"
-        << "; source_aspect=" << sourceAspect
-        << "; surface_aspect=" << surfaceAspect
-        << "; current_transform=" << static_cast<uint32_t>(r->presentationCurrentTransform)
-        << "; swapchain_pre_transform=IDENTITY"
-        << "; android_window=" << ANativeWindow_getWidth(r->presentationWindow) << "x"
-        << ANativeWindow_getHeight(r->presentationWindow);
-    return presentationReport.str();
-}
-}
-
-extern "C" JNIEXPORT jstring JNICALL
-Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePresentYuv420Frame(
-    JNIEnv* env,jobject,jobject yBuffer,jint yPosition,jint yLimit,jint yStride,jint yPixel,
-    jobject uBuffer,jint uPosition,jint uLimit,jint uStride,jint uPixel,
-    jobject vBuffer,jint vPosition,jint vLimit,jint vStride,jint vPixel,
-    jint width,jint height,jint rotationDegrees,jint colorStandard,jint fullRange) {
-    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
-    Runtime* r=nullptr;
-    { std::lock_guard<std::mutex> runtimeLock(gMutex); r=gRuntime; }
-    if(!r) return env->NewStringUTF("NOT_READY | Vulkan runtime is not initialized");
-    std::lock_guard<std::mutex> presentationLock(r->presentationMutex);
-    if(width<=0 || height<=0 || width>8192 || height>8192)
-        return env->NewStringUTF("FAIL | Invalid YUV420 dimensions");
-    const int chromaWidth=(width+1)/2,chromaHeight=(height+1)/2;
-    const uint8_t *y=nullptr,*u=nullptr,*v=nullptr;
-    size_t yBytes=0,uBytes=0,vBytes=0;
-    std::string error;
-    if(!getDirectPlane(env,yBuffer,yPosition,yLimit,yStride,yPixel,width,height,&y,&yBytes,&error) ||
-       !getDirectPlane(env,uBuffer,uPosition,uLimit,uStride,uPixel,chromaWidth,chromaHeight,&u,&uBytes,&error) ||
-       !getDirectPlane(env,vBuffer,vPosition,vLimit,vStride,vPixel,chromaWidth,chromaHeight,&v,&vBytes,&error))
-        return env->NewStringUTF(("FAIL | "+error).c_str());
-    const std::string result=presentVideoFrame(r,y,yBytes,yStride,yPixel,u,uBytes,uStride,uPixel,
-        v,vBytes,vStride,vPixel,nullptr,0,0,width,height,false,colorStandard,fullRange,rotationDegrees);
-    return env->NewStringUTF(result.c_str());
-}
-
-extern "C" JNIEXPORT jstring JNICALL
-Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePresentYuyvFrame(
-    JNIEnv* env,jobject,jobject input,jint position,jint limit,jint rowStride,
-    jint width,jint height,jint rotationDegrees,jint colorStandard,jint fullRange) {
-    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
-    Runtime* r=nullptr;
-    { std::lock_guard<std::mutex> runtimeLock(gMutex); r=gRuntime; }
-    if(!r) return env->NewStringUTF("NOT_READY | Vulkan runtime is not initialized");
-    std::lock_guard<std::mutex> presentationLock(r->presentationMutex);
-    if(!input || position<0 || limit<position || width<=0 || width>8192 || (width&1) || height<=0 || height>8192 ||
-       rowStride<width*2) return env->NewStringUTF("FAIL | Invalid packed YUYV metadata");
-    const jlong capacity=env->GetDirectBufferCapacity(input);
-    auto* base=static_cast<const uint8_t*>(env->GetDirectBufferAddress(input));
-    if(!base || capacity<0 || static_cast<jlong>(limit)>capacity)
-        return env->NewStringUTF("FAIL | YUYV input must be a direct ByteBuffer with a valid limit");
-    const uint64_t required=uint64_t(height-1)*uint64_t(rowStride)+uint64_t(width)*2u;
-    if(required>uint64_t(limit-position) || required>SIZE_MAX)
-        return env->NewStringUTF("FAIL | YUYV input limit does not cover the frame");
-    const std::string result=presentVideoFrame(r,nullptr,0,0,0,nullptr,0,0,0,nullptr,0,0,0,
-        base+position,static_cast<size_t>(required),rowStride,width,height,true,colorStandard,fullRange,rotationDegrees);
-    return env->NewStringUTF(result.c_str());
-}
-
-extern "C" JNIEXPORT jstring JNICALL
-Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativePresentClearFrame(JNIEnv* env,jobject) {
-    std::shared_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
-    Runtime* r=nullptr;
-    { std::lock_guard<std::mutex> runtimeLock(gMutex); r=gRuntime; }
-    if(!r) return env->NewStringUTF("NOT_READY | Vulkan runtime is not initialized");
-    std::lock_guard<std::mutex> presentationLock(r->presentationMutex);
-    if(!r->presentationQueue || r->presentationQueue==r->queue ||
-       r->presentationQueue==r->isolatedPreprocessQueue)
-        return env->NewStringUTF("FAIL | Dedicated Vulkan presentation queue is unavailable");
-    if(!r->presentationSwapchain || r->presentationFrames.empty() ||
-       !r->presentationImageAvailable || !r->presentationFence) {
-        return env->NewStringUTF("NOT_READY | Presentation swapchain/resources are not ready");
-    }
-    VkResult vr=vkWaitForFences(r->device,1,&r->presentationFence,VK_TRUE,0);
-    if(vr==VK_TIMEOUT) return env->NewStringUTF("DROPPED | Previous presentation submission is still in flight");
-    if(vr!=VK_SUCCESS) {
-        const std::string report="FAIL | "+vkError("vkWaitForFences(presentation)",vr);
-        invalidatePresentationSwapchain(r);
-        return env->NewStringUTF(report.c_str());
-    }
-    uint32_t imageIndex=0;
-    vr=vkAcquireNextImageKHR(r->device,r->presentationSwapchain,0,
-        r->presentationImageAvailable,VK_NULL_HANDLE,&imageIndex);
-    if(vr==VK_NOT_READY || vr==VK_TIMEOUT) return env->NewStringUTF("DROPPED | No swapchain image immediately available");
-    if(vr==VK_ERROR_OUT_OF_DATE_KHR) {
-        invalidatePresentationSwapchain(r);
-        return env->NewStringUTF("RECREATE_REQUIRED | Swapchain is out of date");
-    }
-    if(vr==VK_ERROR_SURFACE_LOST_KHR) {
-        if(recreatePresentationSurface(r))
-            return env->NewStringUTF("RECREATE_REQUIRED | Android Surface was lost and has been recreated");
-        const std::string report="FAIL | Android Surface was lost; "+r->error;
-        return env->NewStringUTF(report.c_str());
-    }
-    if(vr!=VK_SUCCESS && vr!=VK_SUBOPTIMAL_KHR) {
-        const std::string report="FAIL | "+vkError("vkAcquireNextImageKHR",vr);
-        invalidatePresentationSwapchain(r);
-        return env->NewStringUTF(report.c_str());
-    }
-    const bool acquireSuboptimal=vr==VK_SUBOPTIMAL_KHR;
-    if(imageIndex>=r->presentationFrames.size()) {
-        invalidatePresentationSwapchain(r);
-        return env->NewStringUTF("FAIL | Acquired swapchain image index is out of range");
-    }
-    auto& frame=r->presentationFrames[imageIndex];
-    VkCommandBufferBeginInfo beginInfo{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-    beginInfo.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vr=vkResetCommandBuffer(frame.command,0);
-    if(vr==VK_SUCCESS) vr=vkBeginCommandBuffer(frame.command,&beginInfo);
-    if(vr!=VK_SUCCESS) {
-        const std::string report="FAIL | "+vkError("begin presentation command buffer",vr);
-        invalidatePresentationSwapchain(r);
-        return env->NewStringUTF(report.c_str());
-    }
-    VkClearValue clear{};
-    clear.color.float32[0]=0.015f;
-    clear.color.float32[1]=0.02f;
-    clear.color.float32[2]=0.03f;
-    clear.color.float32[3]=1.0f;
-    VkRenderPassBeginInfo renderInfo{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
-    renderInfo.renderPass=r->presentationRenderPass;
-    renderInfo.framebuffer=frame.framebuffer;
-    renderInfo.renderArea.offset={0,0};
-    renderInfo.renderArea.extent=r->presentationExtent;
-    renderInfo.clearValueCount=1;
-    renderInfo.pClearValues=&clear;
-    vkCmdBeginRenderPass(frame.command,&renderInfo,VK_SUBPASS_CONTENTS_INLINE);
-    vkCmdEndRenderPass(frame.command);
-    vr=vkEndCommandBuffer(frame.command);
-    if(vr!=VK_SUCCESS) {
-        const std::string report="FAIL | "+vkError("vkEndCommandBuffer(presentation)",vr);
-        invalidatePresentationSwapchain(r);
-        return env->NewStringUTF(report.c_str());
-    }
-    VkPipelineStageFlags waitStage=VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
-    VkSubmitInfo submit{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    submit.waitSemaphoreCount=1;
-    submit.pWaitSemaphores=&r->presentationImageAvailable;
-    submit.pWaitDstStageMask=&waitStage;
-    submit.commandBufferCount=1;
-    submit.pCommandBuffers=&frame.command;
-    submit.signalSemaphoreCount=1;
-    submit.pSignalSemaphores=&frame.renderFinished;
-    VkQueue presentQueue=r->presentationQueue;
-    vr=vkResetFences(r->device,1,&r->presentationFence);
-    if(vr!=VK_SUCCESS) {
-        const std::string report="FAIL | "+vkError("vkResetFences(presentation)",vr);
-        invalidatePresentationSwapchain(r);
-        return env->NewStringUTF(report.c_str());
-    }
-    {
-        std::lock_guard<std::mutex> queueLock(queueSubmitMutexFor(r,presentQueue));
-        vr=vkQueueSubmit(presentQueue,1,&submit,r->presentationFence);
-    }
-    if(vr!=VK_SUCCESS) {
-        const std::string report="FAIL | "+vkError("vkQueueSubmit(presentation)",vr);
-        invalidatePresentationSwapchain(r);
-        return env->NewStringUTF(report.c_str());
-    }
-    VkPresentInfoKHR presentInfo{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
-    presentInfo.waitSemaphoreCount=1;
-    presentInfo.pWaitSemaphores=&frame.renderFinished;
-    presentInfo.swapchainCount=1;
-    presentInfo.pSwapchains=&r->presentationSwapchain;
-    presentInfo.pImageIndices=&imageIndex;
-    {
-        std::lock_guard<std::mutex> queueLock(queueSubmitMutexFor(r,presentQueue));
-        vr=vkQueuePresentKHR(presentQueue,&presentInfo);
-    }
-    if(vr==VK_ERROR_OUT_OF_DATE_KHR) {
-        const std::string report="RECREATE_REQUIRED | "+vkError("vkQueuePresentKHR(clear)",vr)+
-            "; swapchain="+std::to_string(r->presentationExtent.width)+"x"+
-            std::to_string(r->presentationExtent.height);
-        invalidatePresentationSwapchain(r);
-        return env->NewStringUTF(report.c_str());
-    }
-    if(vr==VK_ERROR_SURFACE_LOST_KHR) {
-        if(recreatePresentationSurface(r))
-            return env->NewStringUTF("RECREATE_REQUIRED | Android Surface was lost and has been recreated");
-        const std::string report="FAIL | Android Surface was lost; "+r->error;
-        return env->NewStringUTF(report.c_str());
-    }
-    if(vr!=VK_SUCCESS && vr!=VK_SUBOPTIMAL_KHR) {
-        const std::string report="FAIL | "+vkError("vkQueuePresentKHR(clear)",vr);
-        invalidatePresentationSwapchain(r);
-        return env->NewStringUTF(report.c_str());
-    }
-    const bool presentSuboptimal=(vr==VK_SUBOPTIMAL_KHR);
-    const std::string report=std::string("PRESENTED | clear frame submitted to production Vulkan swapchain")+
-        "; acquire_suboptimal="+(acquireSuboptimal?"yes":"no")+
-        "; present_suboptimal="+(presentSuboptimal?"yes":"no");
-    return env->NewStringUTF(report.c_str());
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeDetachPresentationSurface(JNIEnv*,jobject) {
-    std::lock_guard<std::mutex> lock(gMutex);
-    if(gRuntime) {
-        std::lock_guard<std::mutex> presentationLock(gRuntime->presentationMutex);
-        destroyPresentation(gRuntime);
-    }
 }
 
 extern "C" JNIEXPORT void JNICALL

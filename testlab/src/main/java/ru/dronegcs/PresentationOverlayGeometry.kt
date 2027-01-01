@@ -3,15 +3,15 @@ package ru.dronegcs
 import ru.dronegcs.ai.core.NormalizedBox
 
 /**
- * Exact presentation geometry reported by the Vulkan renderer after composing
- * source rotation with the Android swapchain currentTransform.
+ * Exact SurfaceView viewport geometry reported by the SurfaceControl buffer output
+ * after applying source rotation.
  */
 internal data class PresentationViewportGeometry(
     val sourceWidth: Int,
     val sourceHeight: Int,
     val composedRotationDegrees: Int,
-    val swapchainWidth: Int,
-    val swapchainHeight: Int,
+    val surfaceViewWidth: Int,
+    val surfaceViewHeight: Int,
     val viewportX: Float,
     val viewportY: Float,
     val viewportWidth: Float,
@@ -28,7 +28,7 @@ internal data class PresentationOverlayRect(
 
 /**
  * Maps source-normalized detection coordinates through the same rotation and
- * oversized CENTER_CROP viewport used by Vulkan, then clips to the visible view.
+ * oversized CENTER_CROP viewport used by SurfaceControl buffer output, then clips to the visible view.
  *
  * Detection.box is always normalized against the original, unrotated source frame.
  */
@@ -42,7 +42,7 @@ internal fun mapDetectionBoxToPresentationViewport(
 ): PresentationOverlayRect? {
     if (sourceWidth <= 0 || sourceHeight <= 0 || viewWidth <= 0 || viewHeight <= 0) return null
     if (geometry.sourceWidth != sourceWidth || geometry.sourceHeight != sourceHeight) return null
-    if (geometry.swapchainWidth <= 0 || geometry.swapchainHeight <= 0 ||
+    if (geometry.surfaceViewWidth <= 0 || geometry.surfaceViewHeight <= 0 ||
         !geometry.viewportX.isFinite() || !geometry.viewportY.isFinite() ||
         !geometry.viewportWidth.isFinite() || !geometry.viewportHeight.isFinite() ||
         geometry.viewportWidth <= 0f || geometry.viewportHeight <= 0f
@@ -61,8 +61,8 @@ internal fun mapDetectionBoxToPresentationViewport(
         else -> floatArrayOf(box.left, box.top, box.right, box.bottom)
     }
 
-    val viewScaleX = viewWidth.toFloat() / geometry.swapchainWidth
-    val viewScaleY = viewHeight.toFloat() / geometry.swapchainHeight
+    val viewScaleX = viewWidth.toFloat() / geometry.surfaceViewWidth
+    val viewScaleY = viewHeight.toFloat() / geometry.surfaceViewHeight
     val scaleX = geometry.viewportWidth / frameWidth * viewScaleX
     val scaleY = geometry.viewportHeight / frameHeight * viewScaleY
     val offsetX = geometry.viewportX * viewScaleX

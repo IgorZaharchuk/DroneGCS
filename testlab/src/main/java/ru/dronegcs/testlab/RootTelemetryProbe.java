@@ -4,6 +4,8 @@ import android.os.Process;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.File;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
@@ -161,6 +163,79 @@ public final class RootTelemetryProbe {
     }
 
     /** One read-only sample for staged GPU load tests; no sysfs writes are performed. */
+    /** Read-only SurfaceFlinger dump executed under the RootCore privileged identity. */
+    public String surfaceFlingerDump() {
+        File output = null;
+        java.lang.Process process = null;
+        JSONObject result = new JSONObject();
+        try {
+            if (Process.myUid() != 0) {
+                result.put("status", "ROOT_REQUIRED");
+                result.put("uid", Process.myUid());
+                return result.toString();
+            }
+            output = new File("/data/local/tmp/dronegcs-surfaceflinger-" +
+                    Process.myPid() + "-" + System.nanoTime() + ".txt");
+            process = new ProcessBuilder("/system/bin/dumpsys", "SurfaceFlinger")
+                    .redirectErrorStream(true)
+                    .redirectOutput(output)
+                    .start();
+            boolean completed = process.waitFor(18, java.util.concurrent.TimeUnit.SECONDS);
+            if (!completed) {
+                process.destroyForcibly();
+                result.put("status", "TIMEOUT");
+                result.put("timeoutMs", 18000);
+                return result.toString();
+            }
+            long length = output.isFile() ? output.length() : 0L;
+            // Do not return the full dumpsys payload through RootCore Binder.
+            // Keep only a bounded excerpt around the unique Test Lab probe layer.
+            final int maxReturnedChars = 12 * 1024;
+            final int contextLines = 64;
+            StringBuilder excerpt = new StringBuilder();
+            boolean layerFound = false;
+            boolean excerptTruncated = false;
+            int remainingLines = 0;
+            try (BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(new java.io.FileInputStream(output), StandardCharsets.UTF_8))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    if (!layerFound && line.contains("DroneGCS-HWC-Probe-")) {
+                        layerFound = true;
+                        remainingLines = contextLines;
+                    }
+                    if (!layerFound || remainingLines <= 0) continue;
+                    String safeLine = line.length() > 2048 ? line.substring(0, 2048) : line;
+                    int required = safeLine.length() + 1;
+                    if (excerpt.length() + required > maxReturnedChars) {
+                        excerptTruncated = true;
+                        break;
+                    }
+                    excerpt.append(safeLine).append('\n');
+                    remainingLines--;
+                }
+            }
+            result.put("status", "CAPTURED");
+            result.put("uid", Process.myUid());
+            result.put("exitCode", process.exitValue());
+            result.put("outputBytes", length);
+            result.put("returnedBytes", excerpt.toString().getBytes(StandardCharsets.UTF_8).length);
+            result.put("filtered", true);
+            result.put("layerFound", layerFound);
+            result.put("truncated", excerptTruncated);
+            result.put("text", excerpt.toString());
+        } catch (Throwable error) {
+            try {
+                result.put("status", "ERROR");
+                result.put("error", error.getClass().getSimpleName() + ":" + error.getMessage());
+                result.put("uid", Process.myUid());
+            } catch (Throwable ignored) {}
+        } finally {
+            if (process != null) process.destroy();
+            if (output != null) try { Files.deleteIfExists(output.toPath()); } catch (Throwable ignored) {}
+        }
+        return result.toString();
+    }
     public String gpuLoadSample() {
         JSONObject out = new JSONObject();
         try {

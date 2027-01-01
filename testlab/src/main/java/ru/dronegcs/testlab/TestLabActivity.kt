@@ -15,6 +15,10 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.PerformanceHintManager
+import android.os.Process
+import android.os.Debug
+import android.os.WorkDuration
 import android.os.SystemClock
 import android.widget.Button
 import android.widget.LinearLayout
@@ -30,7 +34,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 class TestLabActivity : Activity() {
-    companion object { private const val REQUEST_VIDEO_FILE = 4201 }
     private lateinit var logView: TextView
     private lateinit var statusView: TextView
     private lateinit var telemetryView: TextView
@@ -87,12 +90,25 @@ class TestLabActivity : Activity() {
             setTypeface(typeface, Typeface.BOLD)
         }
         statusView = TextView(this).apply {
-            text = "Готов к сравнению T15/D10 и адаптивной частоты"
+            text = "Готов к диагностике устройства, GPU/Vulkan и HWC"
             textSize = 13f
             setPadding(0, dp(6), 0, dp(10))
         }
         content.addView(title)
         content.addView(statusView)
+
+        val adpfHeader = TextView(this).apply {
+            text = "ADPF · Adaptive Performance Hint Session"
+            textSize = 15f
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, dp(12), 0, dp(3))
+        }
+        content.addView(adpfHeader)
+        content.addView(button("Запустить ADPF session test · 30 samples") {
+            runAdpfSessionProbe()
+        }, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ))
 
         val telemetryHeader = TextView(this).apply {
             text = "Состояние устройства"
@@ -135,25 +151,8 @@ class TestLabActivity : Activity() {
         }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ))
-        content.addView(button("Скопировать команды SurfaceFlinger / Perfetto") {
-            copyToClipboard("HWC capture commands", HwcOutputDiagnostics.captureInstructions())
-        }, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
-
-        content.addView(button("HWC / SurfaceControl · отправить тестовый буфер") {
+        content.addView(button("HWC / SurfaceControl · тест + авто-проверка DEVICE") {
             runHwcSurfaceControlProbe()
-        }, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
-
-        content.addView(button("A/B: T15/D10 против адаптивного · выбрать видео") {
-            val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = "video/*"
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
-            }
-            startActivityForResult(picker, REQUEST_VIDEO_FILE)
         }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ))
@@ -198,14 +197,109 @@ class TestLabActivity : Activity() {
         })
     }
 
-    /** Capture the actual last GMC/YOLO GPU intervals while live CV + HTP are running. */
+    /**
+     * Exercises the public ADPF PerformanceHintManager session on a dedicated worker.
+     * This proves session creation, target updates and accepted work reports; it cannot
+     * prove that the OEM Power HAL changed CPU/GPU clocks.
+     */
+    private fun runAdpfSessionProbe() {
+        if (Build.VERSION.SDK_INT < 31) {
+            val report = "ADPF_SESSION_PROBE | unsupported;requiresApi=31;api=${Build.VERSION.SDK_INT}"
+            prefs.edit().putString("last_adpf_session_probe", report).apply()
+            appendLog("WARN", report)
+            statusView.text = "ADPF PerformanceHintManager требует Android 12 / API 31+"
+            return
+        }
+        statusView.text = "ADPF: создаю session и отправляю 30 измеренных work periods…"
+        gpuProbeExecutor.execute {
+            val report = runCatching {
+                val manager = getSystemService(PerformanceHintManager::class.java)
+                    ?: error("PerformanceHintManager unavailable")
+                val tid = Process.myTid()
+                val preferredRate = runCatching { manager.getPreferredUpdateRateNanos() }.getOrDefault(0L)
+                val minReportIntervalNs = preferredRate.takeIf { it > 0L } ?: 16_000_000L
+                val initialTargetNs = 16_000_000L
+                val lines = mutableListOf<String>()
+                var reports = 0
+                var targetUpdates = 0
+                var failures = 0
+                var totalCpuNs = 0L
+                var totalWallNs = 0L
+                val session = manager.createHintSession(intArrayOf(tid), initialTargetNs)
+                    ?: error("createHintSession returned null")
+                try {
+                    lines += "ADPF_SESSION_PROBE | api=${Build.VERSION.SDK_INT};tid=$tid;preferredUpdateRateNs=$preferredRate;minReportIntervalNs=$minReportIntervalNs;initialTargetNs=$initialTargetNs;session=created"
+                    for (index in 0 until 30) {
+                        val samplePeriodStartNs = SystemClock.uptimeNanos()
+                        val targetNs = if (index < 10) 16_000_000L else if (index < 20) 12_000_000L else 20_000_000L
+                        if (index == 10 || index == 20) {
+                            try {
+                                session.updateTargetWorkDuration(targetNs)
+                                targetUpdates++
+                                lines += "TARGET_UPDATE | sample=$index;targetNs=$targetNs;result=accepted"
+                            } catch (error: Throwable) {
+                                failures++
+                                lines += "TARGET_UPDATE | sample=$index;targetNs=$targetNs;result=failed;error=${error.javaClass.simpleName}:${error.message}"
+                            }
+                        }
+                        val startNs = SystemClock.uptimeNanos()
+                        val cpuStartNs = Debug.threadCpuTimeNanos()
+                        var accumulator = index.toLong() + 1L
+                        while (SystemClock.uptimeNanos() - startNs < 4_000_000L) {
+                            accumulator = (accumulator * 1664525L + 1013904223L) xor (accumulator ushr 13)
+                        }
+                        if (accumulator == Long.MIN_VALUE) lines += "guard"
+                        val cpuNs = (Debug.threadCpuTimeNanos() - cpuStartNs).coerceAtLeast(0L)
+                        val wallNs = (SystemClock.uptimeNanos() - startNs).coerceAtLeast(1L)
+                        try {
+                            if (Build.VERSION.SDK_INT >= 35) {
+                                val work = WorkDuration().apply {
+                                    setWorkPeriodStartTimestampNanos(startNs)
+                                    setActualTotalDurationNanos(wallNs)
+                                    setActualCpuDurationNanos(cpuNs.coerceAtMost(wallNs))
+                                    setActualGpuDurationNanos(0L)
+                                }
+                                session.reportActualWorkDuration(work)
+                            } else {
+                                session.reportActualWorkDuration(wallNs)
+                            }
+                            reports++
+                        } catch (error: Throwable) {
+                            failures++
+                            lines += "REPORT_ERROR | sample=$index;error=${error.javaClass.simpleName}:${error.message}"
+                        }
+                        totalCpuNs += cpuNs
+                        totalWallNs += wallNs
+                        while (SystemClock.uptimeNanos() - samplePeriodStartNs < minReportIntervalNs) {
+                            SystemClock.sleep(1L)
+                        }
+                    }
+                    lines += "ADPF_RESULT | sessionCreated=yes;reports=$reports;targetUpdates=$targetUpdates;failures=$failures;avgWallMs=${"%.3f".format(Locale.US, totalWallNs / 30_000_000.0)};avgThreadCpuMs=${"%.3f".format(Locale.US, totalCpuNs / 30_000_000.0)};thermal=${thermalName(currentThermalStatus())};sessionStatus=API_ACCEPTED_NOT_POWERHAL_VERIFIED"
+                    lines += "LIMITATION | API acceptance does not prove Power HAL response, CPU/GPU frequency change, or improved frame latency."
+                } finally {
+                    session.close()
+                }
+                lines.joinToString("\n")
+            }.getOrElse { "ADPF_SESSION_PROBE_ERROR | ${it.javaClass.simpleName}:${it.message}" }
+            prefs.edit().putString("last_adpf_session_probe", report).apply()
+            appendLog(if (report.startsWith("ADPF_SESSION_PROBE |")) "INFO" else "WARN", report)
+            AppFileLogger.log(this, "adpf_session_probe", report.take(5000),
+                if (report.startsWith("ADPF_SESSION_PROBE |")) "INFO" else "WARN")
+            runOnUiThread {
+                statusView.text = if (report.startsWith("ADPF_SESSION_PROBE |"))
+                    "ADPF session API проверен; реакцию Power HAL подтвердить отдельным A/B"
+                else "ADPF test failed; см. журнал"
+            }
+        }
+    }
+
     private fun runGpuQueueIsolationTrace() {
         if (!gpuQueueIsolationButton.isEnabled) return
         gpuQueueIsolationButton.isEnabled = false
         statusView.text = "Снимаю GMC/QF0 и YOLO/QF1 execution trace…"
         gpuProbeExecutor.execute {
             val report = runCatching {
-                "GPU_QUEUE_ISOLATION_TRACE | requiresLiveCvHtp=true;gmcRoute=qf0/queue2;yoloRoute=qf1/queue0;presentRoute=qf0/queue1;gmcPriorityScope=qf0-family\n" +
+                "GPU_QUEUE_ISOLATION_TRACE | requiresLiveCvHtp=true;gmcRoute=qf0/queue0;yoloRoute=qf1/queue0;vulkanPresent=REMOVED;qf0ExtraQueues=not_requested;gmcPriorityScope=qf0-family\n" +
                     "GMC_STATUS | " + VulkanYuvPreprocessor.gmcStatus() + "\n" +
                     "GPU_TIMING | " + VulkanYuvPreprocessor.gmcTimingInfo()
             }.getOrElse { "GPU_QUEUE_ISOLATION_TRACE_ERROR | ${it.javaClass.simpleName}: ${it.message}" }
@@ -248,25 +342,87 @@ class TestLabActivity : Activity() {
             statusView.text = "SurfaceControl setBuffer с release callback требует Android 13+"
             return
         }
-        statusView.text = "Создаю отдельный HWC diagnostic layer и ожидаю release fence…"
+        statusView.text = "Создаю HWC layer; RootCore автоматически снимет SurfaceFlinger…"
         gpuProbeExecutor.execute {
-            val report = runCatching { HwcOutputDiagnostics.runSurfaceControlSubmission(this) }
-                .getOrElse { "HWC_SURFACECONTROL_PROBE_ERROR | ${it.javaClass.simpleName}:${it.message}" }
-            prefs.edit().putString("last_hwc_surfacecontrol_probe", report).apply()
+            var rootCaptureStatus = "NOT_ATTEMPTED"
+            var evidenceResult = "NOT_RUN"
+            val report = runCatching {
+                HwcOutputDiagnostics.runSurfaceControlSubmission(this) { layerName ->
+                    appendLog("INFO", "HWC_ROOT_CAPTURE_START | layer=$layerName")
+                    SystemClock.sleep(300L) // allow SurfaceFlinger to latch the just-submitted layer
+                    val raw = runCatching { rootTelemetry.surfaceFlingerDump() }
+                        .getOrElse { "ROOTCORE_SURFACEFLINGER_ERROR | ${it.javaClass.simpleName}:${it.message}" }
+                    val parsed = runCatching { JSONObject(raw) }.getOrNull()
+                    rootCaptureStatus = parsed?.optString("status", "UNKNOWN") ?: "ROOTCORE_ERROR"
+                    val dumpText = parsed?.optString("text", "").orEmpty()
+                    val exitCode = parsed?.optInt("exitCode", -1) ?: -1
+                    val truncated = parsed?.optBoolean("truncated", false) ?: false
+                    val filtered = parsed?.optBoolean("filtered", false) ?: false
+                    val layerFound = parsed?.optBoolean("layerFound", false) ?: false
+                    val returnedBytes = parsed?.optLong("returnedBytes", 0L) ?: 0L
+                    val captureComplete = rootCaptureStatus == "CAPTURED" && exitCode == 0 && !truncated && filtered
+                    val captureSummary = buildString {
+                        append("HWC_SURFACEFLINGER_CAPTURE | status=$rootCaptureStatus;")
+                        append("uid=${parsed?.optInt("uid", -1) ?: -1};")
+                        append("exitCode=$exitCode;")
+                        append("outputBytes=${parsed?.optLong("outputBytes", 0L) ?: 0L};")
+                        append("returnedBytes=$returnedBytes;filtered=$filtered;layerFound=$layerFound;")
+                        append("truncated=$truncated;complete=$captureComplete")
+                    }
+                    appendLog(if (captureComplete) "INFO" else "WARN", captureSummary)
+                    val persistedText = if (dumpText.isNotBlank()) dumpText else raw.take(12000)
+                    File(filesDir, "surfaceflinger-dump.txt").writeText(persistedText, Charsets.UTF_8)
+                    if (captureComplete) {
+                        val evidence = analyzeHwcDeviceEvidence(dumpText, layerName)
+                        evidenceResult = Regex("result=([^;]+)").find(evidence)?.groupValues?.getOrNull(1) ?: "UNKNOWN"
+                    } else {
+                        evidenceResult = "CAPTURE_INCOMPLETE"
+                        appendLog("WARN", "HWC_DEVICE_EVIDENCE | result=CAPTURE_INCOMPLETE;layer=$layerName;doNotInferComposition=true")
+                    }
+                }
+            }.getOrElse { "HWC_SURFACECONTROL_PROBE_ERROR | ${it.javaClass.simpleName}:${it.message}" }
+            prefs.edit().putString("last_hwc_surfacecontrol_probe", report)
+                .putString("last_hwc_surfaceflinger_capture_status", rootCaptureStatus)
+                .putString("last_hwc_device_evidence_result", evidenceResult).apply()
             val successful = report.startsWith("HWC_SURFACECONTROL_PROBE |") &&
                 report.contains("submitted=yes")
             appendLog(if (successful) "INFO" else "WARN", report)
-            AppFileLogger.log(this, "hwc_surfacecontrol_probe", report.take(4000),
+            AppFileLogger.log(this, "hwc_surfacecontrol_probe",
+                "capture=$rootCaptureStatus;evidence=$evidenceResult;" + report.take(3000),
                 if (successful) "INFO" else "WARN")
             runOnUiThread {
                 statusView.text = when {
-                    report.contains("releaseCallback=received") ->
-                        "Тестовый слой отправлен и безопасно освобождён; проверь DEVICE/CLIENT в SurfaceFlinger"
-                    successful -> "Буфер отправлен, но release callback задержан; см. журнал"
-                    else -> "SurfaceControl probe не выполнен; см. журнал"
+                    !successful -> "SurfaceControl probe не выполнен; см. журнал"
+                    rootCaptureStatus != "CAPTURED" -> "Буфер отправлен; RootCore capture: $rootCaptureStatus"
+                    evidenceResult == "DEVICE_EVIDENCE_FOUND" -> "Найдено явное DEVICE для probe layer; проверь временной интервал"
+                    else -> "SurfaceFlinger собран автоматически; DEVICE не подтверждён: $evidenceResult"
                 }
             }
         }
+    }
+
+    /**
+     * Strictly checks the exact generated probe layer in a privileged SurfaceFlinger dump.
+     * A missing DEVICE token is inconclusive, never proof that HWC is unused.
+     */
+    private fun analyzeHwcDeviceEvidence(evidence: String, layerName: String): String {
+        val layerIndex = evidence.indexOf(layerName)
+        val window = if (layerIndex >= 0)
+            evidence.substring(layerIndex, (layerIndex + 12000).coerceAtMost(evidence.length)) else ""
+        val hasDevice = Regex("(?i)(composition[_ ]?type|hwcCompositionType)\\s*[:=]\\s*DEVICE|compositionType\\s+DEVICE").containsMatchIn(window)
+        val hasClient = Regex("(?i)(composition[_ ]?type|hwcCompositionType)\\s*[:=]\\s*(CLIENT|MIXED)|compositionType\\s+(CLIENT|MIXED)").containsMatchIn(window)
+        val result = when {
+            layerIndex < 0 -> "INCONCLUSIVE_LAYER_NOT_FOUND"
+            hasDevice && !hasClient -> "DEVICE_EVIDENCE_FOUND"
+            hasDevice && hasClient -> "INCONCLUSIVE_MIXED_OR_CLIENT_ALSO_PRESENT"
+            else -> "DEVICE_NOT_PROVEN"
+        }
+        val report = "HWC_DEVICE_EVIDENCE | result=$result;layer=$layerName;layerFound=${layerIndex >= 0};deviceToken=$hasDevice;clientOrMixedToken=$hasClient;sourceTextBytes=${evidence.length}"
+        prefs.edit().putString("last_hwc_device_evidence", report).apply()
+        appendLog(if (result == "DEVICE_EVIDENCE_FOUND") "INFO" else "WARN", report)
+        AppFileLogger.log(this, "hwc_device_evidence", report,
+            if (result == "DEVICE_EVIDENCE_FOUND") "INFO" else "WARN")
+        return report
     }
 
     private fun runGpuSchedulingProbe() {
@@ -409,6 +565,8 @@ class TestLabActivity : Activity() {
             appendLine("abis=${Build.SUPPORTED_ABIS.joinToString()}")
             appendLine("cpuCores=${Runtime.getRuntime().availableProcessors()}")
             appendLine("thermal=${thermalName(currentThermalStatus())}")
+            appendLine("adpfSessionProbe:")
+            appendLine(prefs.getString("last_adpf_session_probe", "not-run").orEmpty())
             appendLine("gpuSchedulingProbe:")
             appendLine(prefs.getString("last_gpu_scheduling_probe", "not-run").orEmpty())
             appendLine("gpuQueueIsolationTrace:")
@@ -417,6 +575,11 @@ class TestLabActivity : Activity() {
             appendLine(prefs.getString("last_hwc_buffer_probe", "not-run").orEmpty())
             appendLine("hwcSurfaceControlSubmissionProbe:")
             appendLine(prefs.getString("last_hwc_surfacecontrol_probe", "not-run").orEmpty())
+            appendLine("hwcDeviceEvidence:")
+            appendLine(prefs.getString("last_hwc_device_evidence", "not-run").orEmpty())
+            appendLine("hwcSurfaceFlingerCapture:")
+            appendLine("status=" + prefs.getString("last_hwc_surfaceflinger_capture_status", "not-run"))
+            appendLine("deviceResult=" + prefs.getString("last_hwc_device_evidence_result", "not-run"))
             appendLine("hwcCaptureInstructions:")
             appendLine(HwcOutputDiagnostics.captureInstructions())
             appendLine("deviceTelemetry:")
@@ -445,20 +608,6 @@ class TestLabActivity : Activity() {
     private fun weightedParams() = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
-    @Deprecated("Uses ACTION_OPEN_DOCUMENT for broad Android API compatibility")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQUEST_VIDEO_FILE || resultCode != Activity.RESULT_OK) return
-        val uri = data?.data ?: return
-        runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-        statusView.text = "Four-pass test started · cadence + GMC 32/128 with early-exit"
-        appendLog("INFO", "Selected video source: scheme=${uri.scheme}; name=${uri.lastPathSegment}")
-        AppFileLogger.log(this, "video_file_selected", "uri_scheme=${uri.scheme}; source=${uri.lastPathSegment}")
-        startActivity(Intent(this, ru.dronegcs.CameraAiTestActivity::class.java)
-            .setData(uri)
-            .putExtra(ru.dronegcs.CameraAiTestActivity.EXTRA_CADENCE_COMPARISON, true)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-    }
     override fun onDestroy() {
         telemetryHandler.removeCallbacks(telemetryTicker)
         if (::rootTelemetry.isInitialized) rootTelemetry.close()

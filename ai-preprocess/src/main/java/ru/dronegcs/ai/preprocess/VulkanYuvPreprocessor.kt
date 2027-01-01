@@ -1,6 +1,5 @@
 package ru.dronegcs.ai.preprocess
 
-import android.view.Surface
 import java.nio.ByteBuffer
 
 /**
@@ -23,41 +22,6 @@ object VulkanYuvPreprocessor {
     fun validationReport(): String = if (NativeYuvPreprocessor.available) nativeValidationReport() else "UNAVAILABLE | Native preprocessing library unavailable"
 
     /**
-     * Attach the current Android Surface to the production Vulkan device.
-     * This creates/refreshes its swapchain; presentYuv420Frame/presentYuyvFrame submit source video.
-     */
-    fun attachPresentationSurface(surface: Surface, width: Int, height: Int): String =
-        if (NativeYuvPreprocessor.available) {
-            nativeAttachPresentationSurface(surface, width, height)
-        } else {
-            "UNAVAILABLE | Native Vulkan runtime unavailable"
-        }
-
-    fun detachPresentationSurface() {
-        if (NativeYuvPreprocessor.available) nativeDetachPresentationSurface()
-    }
-
-    /**
-     * Uploads YUV_420_888 planes into the bounded native storage buffer and draws
-     * the frame through the production Vulkan swapchain. Plane positions/limits
-     * are explicit because JNI direct-buffer addresses point at buffer base.
-     */
-    fun presentYuv420Frame(
-        yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
-        uBuffer: ByteBuffer, uPosition: Int, uLimit: Int, uRowStride: Int, uPixelStride: Int,
-        vBuffer: ByteBuffer, vPosition: Int, vLimit: Int, vRowStride: Int, vPixelStride: Int,
-        width: Int, height: Int, rotationDegrees: Int = 0, colorStandard: Int = 0, fullRange: Boolean = false,
-    ): String = if (NativeYuvPreprocessor.available &&
-        yBuffer.isDirect && uBuffer.isDirect && vBuffer.isDirect) {
-        nativePresentYuv420Frame(
-            yBuffer,yPosition,yLimit,yRowStride,yPixelStride,
-            uBuffer,uPosition,uLimit,uRowStride,uPixelStride,
-            vBuffer,vPosition,vLimit,vRowStride,vPixelStride,
-            width,height,rotationDegrees,colorStandard,if (fullRange) 1 else 0,
-        )
-    } else "UNAVAILABLE | Vulkan runtime or direct YUV420 buffers unavailable"
-
-    /**
      * Copies a callback-scoped UVC frame into a bounded native-owned frame slot.
      * The returned direct buffer remains valid until releaseUvcYuyvFrame().
      * The copy is a native memcpy; Kotlin never copies the frame payload.
@@ -75,37 +39,6 @@ object VulkanYuvPreprocessor {
     ): ByteBuffer?
 
     private external fun nativeReleaseUvcYuyvFrame(frame: ByteBuffer): Boolean
-
-    /** Uploads packed Y0-U-Y1-V bytes and draws the frame through the same Vulkan path. */
-    fun presentYuyvFrame(
-        input: ByteBuffer, position: Int, limit: Int, rowStride: Int,
-        width: Int, height: Int, rotationDegrees: Int = 0, colorStandard: Int = 0, fullRange: Boolean = false,
-    ): String = if (NativeYuvPreprocessor.available && input.isDirect) {
-        nativePresentYuyvFrame(
-            input,position,limit,rowStride,width,height,rotationDegrees,colorStandard,if (fullRange) 1 else 0,
-        )
-    } else "UNAVAILABLE | Vulkan runtime or direct YUYV buffer unavailable"
-
-    private external fun nativePresentYuv420Frame(
-        yBuffer: ByteBuffer, yPosition: Int, yLimit: Int, yRowStride: Int, yPixelStride: Int,
-        uBuffer: ByteBuffer, uPosition: Int, uLimit: Int, uRowStride: Int, uPixelStride: Int,
-        vBuffer: ByteBuffer, vPosition: Int, vLimit: Int, vRowStride: Int, vPixelStride: Int,
-        width: Int, height: Int, rotationDegrees: Int, colorStandard: Int, fullRange: Int,
-    ): String
-
-    private external fun nativePresentYuyvFrame(
-        input: ByteBuffer, position: Int, limit: Int, rowStride: Int,
-        width: Int, height: Int, rotationDegrees: Int, colorStandard: Int, fullRange: Int,
-    ): String
-
-    /** Exercises the production acquire -> clear-render -> submit -> present path. */
-    fun presentClearFrame(): String =
-        if (NativeYuvPreprocessor.available) nativePresentClearFrame()
-        else "UNAVAILABLE | Native Vulkan runtime unavailable"
-
-    private external fun nativeAttachPresentationSurface(surface: Surface, width: Int, height: Int): String
-    private external fun nativeDetachPresentationSurface()
-    private external fun nativePresentClearFrame(): String
 
     fun managedTensorBufferInferenceInfo(
         modelPath: String,

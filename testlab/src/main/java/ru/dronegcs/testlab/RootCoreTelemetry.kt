@@ -127,6 +127,25 @@ internal class RootCoreTelemetry(context: Context) : AutoCloseable {
         }
     }
 
+    /** Full read-only SurfaceFlinger dump via the existing RootCore UID-0 session. */
+    fun surfaceFlingerDump(): String {
+        val future = executor.submit<String> {
+            if (closed) return@submit "ROOTCORE_SURFACEFLINGER_UNAVAILABLE | telemetry closed"
+            if (session == null || probe == null || probe?.isClosed == true) {
+                var connectStatus = "RootCore: соединение не установлено"
+                val connected = connect { status, _ -> connectStatus = status }
+                if (!connected) return@submit "ROOTCORE_SURFACEFLINGER_UNAVAILABLE | $connectStatus"
+            }
+            val activeProbe = probe ?: return@submit "ROOTCORE_SURFACEFLINGER_UNAVAILABLE | probe unavailable"
+            activeProbe.invoke("surfaceFlingerDump", String::class.java, RootCoreArguments.empty())
+        }
+        return try {
+            future.get(22L, TimeUnit.SECONDS)
+        } catch (error: Throwable) {
+            "ROOTCORE_SURFACEFLINGER_ERROR | ${error.javaClass.simpleName}:${error.message}"
+        }
+    }
+
     /** One read-only KGSL sample, serialized with all other RootCore calls. */
     fun gpuLoadSample(): String {
         val future = executor.submit<String> {

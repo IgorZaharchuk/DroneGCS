@@ -18,6 +18,7 @@
         <!-- Test Lab-only camera and UVC diagnostics. -->
         <activity
             android:name="ru.dronegcs.CameraAiTestActivity"
+            android:screenOrientation="landscape"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="false" />
 

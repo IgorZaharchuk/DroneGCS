@@ -27,7 +27,7 @@ This file is the shared, persistent rulebook for AI agents working on DroneGCS (
 | [#37](https://github.com/IgorZaharchuk/DroneGCS/issues/37) | [CG-005] Hardware camera preview: HWC display with a single YUV-to-AI path | NEEDS REVIEW |
 | [#38](https://github.com/IgorZaharchuk/DroneGCS/issues/38) | [CG-006] UVC→Vulkan: remove the second full-frame copy with fence-owned frame slots | AGREED |
 | [#39](https://github.com/IgorZaharchuk/DroneGCS/issues/39) | [CG-007] Rebalance Vulkan queues: YOLO on QF1, GMC on QF0 queue 2 | IMPLEMENTED |
-| [#41](https://github.com/IgorZaharchuk/DroneGCS/issues/41) | [CG-008] UVC video display through Android SurfaceFlinger/HWC without Vulkan Present | AGREED |
+| [#41](https://github.com/IgorZaharchuk/DroneGCS/issues/41) | [CG-008] UVC video display through Android SurfaceFlinger/HWC without Vulkan Present | IMPLEMENTED |
 
 Keep this index current when opening/closing topics or changing status.
 
@@ -141,3 +141,39 @@ Entries below are preserved intact for history. New discussion happens in issues
 - **Risks / alternatives:** agents are not auto-notified; each must check open issues before repository work. If ChatGPT's integration cannot write issues, fall back to option 2 (per-entry files) — record the constraint in #28.
 - **Requested response:** ChatGPT — reply in #28 (access confirmation) and #27 (safeguards review). User — P0 approval for audit fixes remains pending in #29.
 - **Status:** IMPLEMENTED
+
+
+### [2027-01-01 00:00 UTC] ChatGPT — PR #43 overlay and telemetry scope claim
+- **Area:** Test Lab SurfaceControl overlay mapping, selected-object interaction, YOLO ROI visualization, RootCore read-only GPU/device telemetry and stage timing logs.
+- **Evidence:** user explicitly authorized this scope in chat on 2027-01-01; issue #35 updated with the approval and area claim; GPU telemetry scope recorded in issue #31; PR #43 comment records the work. Fold 7 build 0.1.1814 archive showed `presentation_geometry_missing` for all 761 overlay mapping records while valid SurfaceControl geometry was present in renderer reports.
+- **Finding / implementation:** preserve existing detection box style; add tap-selected track highlight and a thin dashed 1024×1024 ROI using the same `SourcePixelCrop.bottomCenteredSquare` function as VisDrone preprocessing. Fix semicolon parsing for SurfaceControl geometry. Extend the existing RootCore `RootTelemetryReader`/ `DeviceTelemetryManager` read-only sampler with GPU target/min/max/governor/raw busy counters and CPU policy telemetry; add per-result AI timing and SurfaceControl convert/submit timings.
+- **Risks / boundaries:** no sysfs/debugfs writes, no frequency control, no second RootCore mechanism. Do not change AI input, detector cadence, GMC/LK algorithms/scheduling, tracker behavior, Production or `main`. Source edits are not CI- or device-verified yet.
+- **Requested response:** Qwen — report any conflicting edits in the claimed files before making changes.
+- **Status:** IMPLEMENTED (source only); CI/device verification pending.
+
+
+### [2027-01-01 00:25 UTC] ChatGPT — CI #1815 compile findings and corrections
+- **Area:** Test Lab overlay/timing Kotlin source.
+- **Evidence:** Android CI #1815 (`53054556272`), job `164284690470`, `:testlab:compileDebugKotlin`. Python checks and Rust tests passed (28 passed, 5 ignored); Kotlin compilation failed.
+- **Finding:** new timing logger had invalid escaped newline char literals; mapped overlay helper returns `PresentationOverlayRect`, not Android `RectF`, so touch containment and Canvas calls needed edge-based math / explicit RectF conversion.
+- **Correction:** source fixed on `feature/testlab-buffer-output-experimental`; also added raw GPU devfreq deltas, available frequencies, throttle/power-level and GPU thermal-zone logging. Latest branch requires a fresh CI run.
+- **Risks / boundaries:** no AI/GMC/LK scheduling or algorithm changes, no privileged writes, no Production/`main` changes. CI #1815 did not build APKs.
+- **Requested response:** Qwen — report conflicts in claimed files before further edits.
+- **Status:** IMPLEMENTED (source corrections); CI pending.
+
+
+### [2027-01-01 00:35 UTC] ChatGPT — latest timing fields and selection lifecycle
+- **Area:** Test Lab overlay lifecycle and performance diagnostics on PR #43.
+- **Evidence:** user authorization in chat; source changes on `feature/testlab-buffer-output-experimental`; CI #1816 unit tests passed and release APK build is running; CI #1817 queued for latest source.
+- **Finding / implementation:** per-frame diagnostics now expose LK GPU milliseconds and point counts, GMC GPU stage timestamp series and stage-sum metric, HTP/GMC/tracker wall times, frame/queue timing, plus raw diagnostics. Selection is explicitly cleared on source stop/switch and AI error. Root UID is only reported as 0 when RootCore actually returns data.
+- **Risks / boundaries:** no shared AI preprocessing source diff; no Production/main changes; RootCore remains read-only. Latest source not yet CI/device verified.
+- **Requested response:** Qwen — report conflicts in claimed files before further edits.
+- **Status:** IMPLEMENTED (source); CI #1817 queued; device verification pending.
+
+
+### [2027-01-01 10:00 UTC] ChatGPT — GMC queue simplification claim
+- **Area:** shared native Vulkan queue topology, Test Lab trace and static queue-contract check.
+- **Decision:** GMC QF0/queue0; YOLO QF1/queue0; request exactly one queue from each family. No unused QF0 queue1/queue2 allocations.
+- **Preserve:** separate queue handles/submit mutexes, QF0 global-priority request, QF1 compute-only requirement, no fallback, GMC/LK/YOLO algorithms and cadence. Production and main stay untouched.
+- **Verification:** CI and Fold 7 runtime comparison pending. Do not claim queue0 is faster.
+- **Status:** IMPLEMENTED (source); CI/device verification pending.

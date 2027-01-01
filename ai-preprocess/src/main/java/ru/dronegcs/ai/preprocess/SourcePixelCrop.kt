@@ -2,11 +2,7 @@ package ru.dronegcs.ai.preprocess
 
 import ru.dronegcs.ai.core.NormalizedBox
 
-/**
- * Pixel crop expressed in the coordinate system of the unrotated source frame.
- * The initial VisDrone Test Lab profile uses a bottom-centred square so the
- * complete lower edge of a landscape FPV frame remains visible.
- */
+/** Pixel crop expressed in the coordinate system of the unrotated source frame. */
 data class SourcePixelCrop(
     val sourceWidth: Int,
     val sourceHeight: Int,
@@ -66,6 +62,23 @@ data class SourcePixelCrop(
     }
 
     companion object {
+    /**
+     * Full-height square ROI shared by CameraX, video-file and USB/UVC sources.
+     * Landscape frames use the entire source height and are centred horizontally.
+     * Portrait frames use the full source width and are centred vertically.
+     * Vulkan then resizes this source-pixel square to the fixed model tensor size.
+     */
+    fun fullHeightCenteredSquare(sourceWidth: Int, sourceHeight: Int): SourcePixelCrop {
+        require(sourceWidth > 0 && sourceHeight > 0)
+        require(sourceWidth % 2 == 0 && sourceHeight % 2 == 0) {
+            "4:2:0 source dimensions must be even"
+        }
+        val size = minOf(sourceWidth, sourceHeight)
+        val left = if (sourceWidth >= sourceHeight) ((sourceWidth - size) / 2) and -2 else 0
+        val top = if (sourceHeight > sourceWidth) ((sourceHeight - size) / 2) and -2 else 0
+        return SourcePixelCrop(sourceWidth, sourceHeight, left, top, size, size)
+    }
+
         /** Build a square crop centred horizontally and anchored to the bottom. */
         fun bottomCenteredSquare(sourceWidth: Int, sourceHeight: Int, size: Int = 1024): SourcePixelCrop {
             require(sourceWidth > 0 && sourceHeight > 0)

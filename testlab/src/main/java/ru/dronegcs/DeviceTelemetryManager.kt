@@ -27,6 +27,7 @@ object DeviceTelemetryManager {
     private const val TAG = "DeviceTelemetry"
     private const val SAMPLE_INTERVAL_SECONDS = 1L
     private const val ROOT_RETRY_INTERVAL_MS = 30_000L
+    private const val SURFACEFLINGER_INTERVAL_MS = 10_000L
 
     private val lock = Any()
     private var executor: ScheduledExecutorService? = null
@@ -39,6 +40,7 @@ object DeviceTelemetryManager {
     private var lastAppCpuMs = 0L
     private var lastSampleAtMs = 0L
     private var previousDevfreqCounters = mutableMapOf<String, Pair<Long, Long>>()
+    private var lastSurfaceFlingerSampleAtMs = 0L
 
     fun start(context: Context) {
         val appContext = context.applicationContext
@@ -49,6 +51,7 @@ object DeviceTelemetryManager {
             lastAppCpuMs = Process.getElapsedCpuTime()
             lastSampleAtMs = SystemClock.elapsedRealtime()
             previousDevfreqCounters.clear()
+            lastSurfaceFlingerSampleAtMs = 0L
             if (executor == null || executor?.isShutdown == true || executor?.isTerminated == true) {
                 executor = Executors.newSingleThreadScheduledExecutor { runnable ->
                     Thread(runnable, "dronegcs-device-telemetry").apply { isDaemon = true }
@@ -95,6 +98,12 @@ object DeviceTelemetryManager {
         try {
             val now = SystemClock.elapsedRealtime()
             val rootData = readRootSnapshot(now)
+            val surfaceFlingerSnapshot = if (
+                now - lastSurfaceFlingerSampleAtMs >= SURFACEFLINGER_INTERVAL_MS
+            ) {
+                lastSurfaceFlingerSampleAtMs = now
+                readSurfaceFlingerLayerSnapshot()
+            } else null
             val cpu = parseCpu(rootData["proc_stat"].orEmpty())
             val cpuText = cpu?.let { formatCpu(it, lastCpuSnapshot) } ?: "cpu_pct=unavailable"
             lastCpuSnapshot = cpu
@@ -116,6 +125,7 @@ object DeviceTelemetryManager {
                 "interval_s=$SAMPLE_INTERVAL_SECONDS",
                 "sample_elapsed_realtime_ms=$now",
                 "sample_uptime_ms=${SystemClock.uptimeMillis()}",
+                "root_uid=${if (rootData.isEmpty()) "UNAVAILABLE" else "0"};root_telemetry_access=READ_ONLY;sysfs_writes=NONE",
                 cpuText,
                 "app_cpu_pct_device=${fmt(appCpuPct)}",
                 "app_pss_kb=${processMemory.totalPss}",
@@ -125,6 +135,14 @@ object DeviceTelemetryManager {
             )
             parts += formatRootMetrics(rootData)
             AppFileLogger.log(appContext, "device_telemetry", parts.joinToString(";"))
+            surfaceFlingerSnapshot?.let { snapshot ->
+                AppFileLogger.log(
+                    appContext,
+                    "surfaceflinger_layer",
+                    "sample_elapsed_realtime_ms=$now;interval_ms=$SURFACEFLINGER_INTERVAL_MS;read_only=true;$snapshot",
+                    if (snapshot.contains("composition=CLIENT") || snapshot.contains("composition=MIXED")) "WARN" else "INFO",
+                )
+            }
         } catch (error: Throwable) {
             Log.e(TAG, "Telemetry sample failed", error)
             AppFileLogger.log(
@@ -185,6 +203,20 @@ object DeviceTelemetryManager {
         }
     }
 
+    /** SurfaceFlinger is sampled read-only every 10 seconds through the fixed RootCore probe method. */
+    private fun readSurfaceFlingerLayerSnapshot(): String {
+        val reader = rootReader ?: return "status=ROOTCORE_UNAVAILABLE;layer=DroneGCS-TestLab-BufferVideo"
+        return runCatching {
+            reader.invoke(
+                "readSurfaceFlingerLayerSnapshot",
+                String::class.java,
+                RootCoreArguments.empty(),
+            ).orEmpty()
+        }.getOrElse {
+            "status=READ_FAILED;type=${it.javaClass.simpleName};message=${clean(it.message ?: "unknown")}"
+        }
+    }
+
     private fun parseRootLines(raw: String): Map<String, String> =
         raw.lineSequence().mapNotNull { line ->
             val separator = line.indexOf('=')
@@ -197,32 +229,52 @@ object DeviceTelemetryManager {
         val cpuFrequencies = data.filterKeys {
             it.endsWith("_scaling_cur_freq") || it.endsWith("_cpuinfo_cur_freq")
         }.entries.joinToString(",") { "${it.key}=${clean(it.value)}" }
-        result += "cpu_freq_khz=${cpuFrequencies.ifBlank { "unavailable" }}"
+        val cpuPolicies = data.filterKeys { it.endsWith("_scaling_governor") || it.endsWith("_scaling_min_freq") || it.endsWith("_scaling_max_freq") }
+            .entries.joinToString(",") { "${it.key}=${clean(it.value)}" }
+        result += "cpu_freq_khz=${cpuFrequencies.ifBlank { "UNAVAILABLE" }}"
+        result += "cpu_policy=${cpuPolicies.ifBlank { "UNAVAILABLE" }}"
 
-        result += "gpu_model=${data["kgsl_gpu_model"]?.let(::clean) ?: "unavailable"}"
-        val gpuDirect = data.entries.firstOrNull {
+        result += "gpu_model=${data["kgsl_gpu_model"]?.let(::clean) ?: "UNAVAILABLE"}"
+        val gpuDirectRaw = data.entries.firstOrNull {
             it.key == "kgsl_gpu_busy_percentage" || it.key.endsWith("_gpu_busy_percentage")
-        }?.value?.toDoubleOrNull()?.takeIf { it in 0.0..100.0 }
-        val gpuBusy = counterUtil("kgsl_gpubusy", parseCounterPair(data["kgsl_gpubusy"]))
+        }?.value
+        val gpuDirect = gpuDirectRaw?.toDoubleOrNull()?.takeIf { it in 0.0..100.0 }
+        val gpuBusyPair = parseCounterPair(data["kgsl_gpubusy"])
+        val previousGpuBusyPair = gpuBusyPair?.let { previousDevfreqCounters["kgsl_gpubusy"] }
+        val gpuBusyDelta = if (gpuBusyPair != null && previousGpuBusyPair != null) {
+            "${(gpuBusyPair.first - previousGpuBusyPair.first).coerceAtLeast(0L)},${(gpuBusyPair.second - previousGpuBusyPair.second).coerceAtLeast(0L)}"
+        } else if (gpuBusyPair == null) "UNAVAILABLE" else "WARMING_UP"
+        val gpuBusy = counterUtil("kgsl_gpubusy", gpuBusyPair)
         val gpuDevfreqEntry = data.entries.firstOrNull { entry ->
             entry.key.endsWith("_busy_time") &&
                 (entry.key == "kgsl_devfreq_busy_time" ||
                     (entry.key.startsWith("devfreq_") &&
                         (entry.key.contains("gpu") || entry.key.contains("kgsl") || entry.key.contains("adreno"))))
         }
-        val gpuDevfreq = gpuDevfreqEntry?.let { entry ->
-            val device = entry.key.removeSuffix("_busy_time")
-            val busy = entry.value.toLongOrNull()
-            val total = data["${device}_total_time"]?.toLongOrNull()
-            if (busy != null && total != null) counterUtil(device, busy to total) else null
-        }
-        val gpuUtil = gpuDirect?.let(::fmt) ?: gpuBusy ?: gpuDevfreq ?: "unavailable"
+        val gpuDevfreqDevice = gpuDevfreqEntry?.key?.removeSuffix("_busy_time")
+        val gpuDevfreqBusy = gpuDevfreqEntry?.value?.toLongOrNull()
+        val gpuDevfreqTotal = gpuDevfreqDevice?.let { data["${it}_total_time"]?.toLongOrNull() }
+        val gpuDevfreqPair = if (gpuDevfreqBusy != null && gpuDevfreqTotal != null)
+            gpuDevfreqBusy to gpuDevfreqTotal else null
+        val previousGpuDevfreqPair = gpuDevfreqDevice?.let { previousDevfreqCounters[it] }
+        val gpuDevfreqDelta = if (gpuDevfreqPair != null && previousGpuDevfreqPair != null) {
+            "${(gpuDevfreqPair.first - previousGpuDevfreqPair.first).coerceAtLeast(0L)},${(gpuDevfreqPair.second - previousGpuDevfreqPair.second).coerceAtLeast(0L)}"
+        } else if (gpuDevfreqPair == null) "UNAVAILABLE" else "WARMING_UP"
+        val gpuDevfreq = if (gpuDevfreqDevice != null && gpuDevfreqPair != null)
+            counterUtil(gpuDevfreqDevice, gpuDevfreqPair) else null
+        val gpuUtil = gpuDirect?.let(::fmt) ?: gpuBusy ?: gpuDevfreq ?: "UNAVAILABLE"
         result += "gpu_util_pct=$gpuUtil"
+        result += "gpu_busy_raw=${data["kgsl_gpubusy"]?.let(::clean) ?: "UNAVAILABLE"}"
+        result += "gpu_busy_delta=$gpuBusyDelta"
+        result += "gpu_busy_percentage_raw=${gpuDirectRaw?.let(::clean) ?: "UNAVAILABLE"}"
+        result += "gpu_devfreq_busy_raw=${gpuDevfreqBusy?.toString() ?: "UNAVAILABLE"}"
+        result += "gpu_devfreq_total_raw=${gpuDevfreqTotal?.toString() ?: "UNAVAILABLE"}"
+        result += "gpu_devfreq_delta=$gpuDevfreqDelta"
         result += "gpu_util_source=${when {
             gpuDirect != null -> "kgsl_gpu_busy_percentage"
             gpuBusy != null -> "kgsl_gpubusy_delta"
             gpuDevfreq != null -> "kgsl_devfreq_busy_time_delta"
-            else -> "unavailable"
+            else -> "UNAVAILABLE"
         }}"
         val gpuFreq = data["kgsl_gpuclk"] ?: data["kgsl_devfreq_cur_freq"]
             ?: data.entries.firstOrNull {
@@ -230,19 +282,64 @@ object DeviceTelemetryManager {
                     (it.key.contains("gpu") || it.key.contains("kgsl") || it.key.contains("adreno")) &&
                     it.key.endsWith("_cur_freq")
             }?.value
-        val gpuMaxFreq = data["kgsl_max_gpuclk"] ?: data["kgsl_devfreq_max_freq"]
+        val gpuTargetFreq = data["kgsl_devfreq_target_freq"] ?: data.entries.firstOrNull {
+            it.key.startsWith("devfreq_") &&
+                (it.key.contains("gpu") || it.key.contains("kgsl") || it.key.contains("adreno")) &&
+                it.key.endsWith("_target_freq")
+        }?.value
+        val gpuMinFreq = data["kgsl_devfreq_min_freq"] ?: data["kgsl_min_clock"]
+            ?: data.entries.firstOrNull {
+                it.key.startsWith("devfreq_") &&
+                    (it.key.contains("gpu") || it.key.contains("kgsl") || it.key.contains("adreno")) &&
+                    it.key.endsWith("_min_freq")
+            }?.value
+        val gpuMaxFreq = data["kgsl_max_gpuclk"] ?: data["kgsl_devfreq_max_freq"] ?: data["kgsl_max_clock"]
             ?: data.entries.firstOrNull {
                 it.key.startsWith("devfreq_") &&
                     (it.key.contains("gpu") || it.key.contains("kgsl") || it.key.contains("adreno")) &&
                     it.key.endsWith("_max_freq")
             }?.value
         val currentHz = gpuFreq?.toLongOrNull()?.takeIf { it > 0L }
+        val targetHz = gpuTargetFreq?.toLongOrNull()?.takeIf { it > 0L }
+        val minHz = gpuMinFreq?.toLongOrNull()?.takeIf { it > 0L }
         val maxHz = gpuMaxFreq?.toLongOrNull()?.takeIf { it > 0L }
-        result += "gpu_freq_raw=${gpuFreq?.let(::clean) ?: "unavailable"}"
-        result += "gpu_freq_hz=${currentHz?.toString() ?: "unavailable"}"
-        result += "gpu_max_freq_hz=${maxHz?.toString() ?: "unavailable"}"
-        result += "gpu_freq_pct_of_max=${if (currentHz != null && maxHz != null) fmt(currentHz.toDouble() * 100.0 / maxHz) else "unavailable"}"
-        result += "gpu_freq_source=${if (gpuFreq == null) "unavailable" else "sysfs_devfreq_or_kgsl"}"
+        val gpuGovernor = data["kgsl_devfreq_governor"] ?: data.entries.firstOrNull {
+            it.key.startsWith("devfreq_") &&
+                (it.key.contains("gpu") || it.key.contains("kgsl") || it.key.contains("adreno")) &&
+                it.key.endsWith("_governor")
+        }?.value
+        val gpuAvailableFreq = data["kgsl_devfreq_available_frequencies"] ?: data.entries.firstOrNull {
+            it.key.startsWith("devfreq_") &&
+                (it.key.contains("gpu") || it.key.contains("kgsl") || it.key.contains("adreno")) &&
+                it.key.endsWith("_available_frequencies")
+        }?.value
+        val gpuThrottle = data["kgsl_gpu_throttling"] ?: data["kgsl_throttling"]
+        val gpuPowerLevel = data["kgsl_gpu_pwrlevel"] ?: data["kgsl_pwrlevel"]
+        val gpuThermalPowerLevel = data["kgsl_thermal_pwrlevel"]
+        val gpuNumPowerLevels = data["kgsl_num_pwrlevels"]
+        val gpuThermalZones = data.keys.filter { it.startsWith("thermal_zone") && it.endsWith("_type") }
+            .mapNotNull { typeKey ->
+                val type = data[typeKey].orEmpty()
+                if (type.contains("gpu", true) || type.contains("adreno", true) || type.contains("kgsl", true)) {
+                    val zone = typeKey.removeSuffix("_type")
+                    "${zone}=${clean(type)}:${clean(data["${zone}_temp"] ?: "UNAVAILABLE")}"
+                } else null
+            }.joinToString(",")
+        result += "gpu_freq_raw=${gpuFreq?.let(::clean) ?: "UNAVAILABLE"}"
+        result += "gpu_freq_hz=${currentHz?.toString() ?: "UNAVAILABLE"}"
+        result += "gpu_target_freq_hz=${targetHz?.toString() ?: "UNAVAILABLE"}"
+        result += "gpu_min_freq_hz=${minHz?.toString() ?: "UNAVAILABLE"}"
+        result += "gpu_max_freq_hz=${maxHz?.toString() ?: "UNAVAILABLE"}"
+        result += "gpu_governor=${gpuGovernor?.let(::clean) ?: "UNAVAILABLE"}"
+        result += "gpu_available_frequencies=${gpuAvailableFreq?.let(::clean) ?: "UNAVAILABLE"}"
+        result += "gpu_throttling=${gpuThrottle?.let(::clean) ?: "UNAVAILABLE"}"
+        result += "gpu_power_level=${gpuPowerLevel?.let(::clean) ?: "UNAVAILABLE"}"
+        result += "gpu_thermal_power_level=${gpuThermalPowerLevel?.let(::clean) ?: "UNAVAILABLE"}"
+        result += "gpu_num_power_levels=${gpuNumPowerLevels?.let(::clean) ?: "UNAVAILABLE"}"
+        result += "gpu_thermal_zones=${gpuThermalZones.ifBlank { "UNAVAILABLE" }}"
+        result += "gpu_clock_stats=${data["kgsl_gpu_clock_stats"]?.let(::clean) ?: "UNAVAILABLE"}"
+        result += "gpu_freq_pct_of_max=${if (currentHz != null && maxHz != null) fmt(currentHz.toDouble() * 100.0 / maxHz) else "UNAVAILABLE"}"
+        result += "gpu_freq_source=${if (gpuFreq == null) "UNAVAILABLE" else "sysfs_devfreq_or_kgsl"}"
 
         var htpFound = false
         var htpUtilFound = false
