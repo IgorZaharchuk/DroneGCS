@@ -111,7 +111,7 @@ internal class AdaptivePerformanceManager(context: Context) : AutoCloseable {
             .find(gpuTimingForFrame)?.groupValues?.getOrNull(1)
         val correlated = gpuTimingForFrame.startsWith("GPU_TIMING_FRAME;") &&
             sequence?.toLongOrNull() == expectedFrameSequenceNumber &&
-            gpuNs >= 0L && gpuNs <= processingNs
+            gpuNs > 0L && gpuNs <= processingNs
         val reportedGpuNs = if (correlated) gpuNs else 0L
         val gmcGpuNs = if (correlated) metric(gpuTimingForFrame, "gmcNs") else 0L
         val yoloGpuNs = if (correlated) metric(gpuTimingForFrame, "yoloNs") else 0L
