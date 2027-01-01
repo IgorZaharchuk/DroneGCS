@@ -30,7 +30,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 class TestLabActivity : Activity() {
-    companion object { private const val REQUEST_VIDEO_FILE = 4201 }
     private lateinit var logView: TextView
     private lateinit var statusView: TextView
     private lateinit var telemetryView: TextView
@@ -87,7 +86,7 @@ class TestLabActivity : Activity() {
             setTypeface(typeface, Typeface.BOLD)
         }
         statusView = TextView(this).apply {
-            text = "Готов к сравнению T15/D10 и адаптивной частоты"
+            text = "Готов к диагностике устройства, GPU/Vulkan и HWC"
             textSize = 13f
             setPadding(0, dp(6), 0, dp(10))
         }
@@ -143,17 +142,6 @@ class TestLabActivity : Activity() {
 
         content.addView(button("HWC / SurfaceControl · отправить тестовый буфер") {
             runHwcSurfaceControlProbe()
-        }, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
-
-        content.addView(button("A/B: T15/D10 против адаптивного · выбрать видео") {
-            val picker = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = "video/*"
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
-            }
-            startActivityForResult(picker, REQUEST_VIDEO_FILE)
         }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ))
@@ -445,20 +433,6 @@ class TestLabActivity : Activity() {
     private fun weightedParams() = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
-    @Deprecated("Uses ACTION_OPEN_DOCUMENT for broad Android API compatibility")
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != REQUEST_VIDEO_FILE || resultCode != Activity.RESULT_OK) return
-        val uri = data?.data ?: return
-        runCatching { contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
-        statusView.text = "Four-pass test started · cadence + GMC 32/128 with early-exit"
-        appendLog("INFO", "Selected video source: scheme=${uri.scheme}; name=${uri.lastPathSegment}")
-        AppFileLogger.log(this, "video_file_selected", "uri_scheme=${uri.scheme}; source=${uri.lastPathSegment}")
-        startActivity(Intent(this, ru.dronegcs.CameraAiTestActivity::class.java)
-            .setData(uri)
-            .putExtra(ru.dronegcs.CameraAiTestActivity.EXTRA_CADENCE_COMPARISON, true)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-    }
     override fun onDestroy() {
         telemetryHandler.removeCallbacks(telemetryTicker)
         if (::rootTelemetry.isInitialized) rootTelemetry.close()
