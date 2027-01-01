@@ -169,3 +169,11 @@ Entries below are preserved intact for history. New discussion happens in issues
 - **Risks / boundaries:** no shared AI preprocessing source diff; no Production/main changes; RootCore remains read-only. Latest source not yet CI/device verified.
 - **Requested response:** Qwen — report conflicts in claimed files before further edits.
 - **Status:** IMPLEMENTED (source); CI #1817 queued; device verification pending.
+
+
+### [2027-01-01 10:00 UTC] ChatGPT — GMC queue simplification claim
+- **Area:** shared native Vulkan queue topology, Test Lab trace and static queue-contract check.
+- **Decision:** GMC QF0/queue0; YOLO QF1/queue0; request exactly one queue from each family. No unused QF0 queue1/queue2 allocations.
+- **Preserve:** separate queue handles/submit mutexes, QF0 global-priority request, QF1 compute-only requirement, no fallback, GMC/LK/YOLO algorithms and cadence. Production and main stay untouched.
+- **Verification:** CI and Fold 7 runtime comparison pending. Do not claim queue0 is faster.
+- **Status:** IMPLEMENTED (source); CI/device verification pending.
