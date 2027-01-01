@@ -186,7 +186,7 @@ class AdaptiveWorkloadController(
             if (falling) state.improvingAgeWindows++ else state.improvingAgeWindows = 0
             rising
         }.map { it.profile.id }.toSet()
-        val missState = activeStats.filter { it.deadlineMisses > 0 }
+        val missState = activeStats.filter { it.deadlineMissRate >= DEADLINE_MISS_RATE_THRESHOLD || it.deadlineMisses >= 3 }
             .maxWithOrNull(compareBy<AdaptiveWorkloadStats> { it.deadlineMissRate }
                 .thenBy { it.priority })
         val computePressure = activeStats
@@ -325,6 +325,7 @@ class AdaptiveWorkloadController(
         const val YOLO = "YOLO"
         const val THERMAL_STATUS_MODERATE = 2
         const val THERMAL_STATUS_SEVERE = 3
+        const val DEADLINE_MISS_RATE_THRESHOLD = 0.05
 
         fun currentBuildProfiles() = listOf(
             AdaptiveWorkloadProfile(
