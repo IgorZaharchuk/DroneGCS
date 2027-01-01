@@ -5927,3 +5927,13 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - **CI-passed:** not yet; a fresh run against the latest source is required.
 - **Physical-device-verified:** not yet; no new Fold 7 archive is available.
 - `main` untouched. No merge performed.
+
+
+### Additional orphan-code audit — standalone Vulkan smoke backend
+
+- Audited all 52 Kotlin/Java production and Test Lab source files in the active branch for references to `VulkanComputeBackend`, `NativeYuvPreprocessor` and `NativeYoloScoreReducer`.
+- `VulkanComputeBackend` had no call sites outside its own wrapper; its JNI implementation and smoke shader were only linked by that orphan wrapper.
+- Removed `VulkanComputeBackend.kt`, `vulkan_compute_backend.cpp` and `vulkan_smoke.comp`; removed their CMake shader/build entries and CI compile-command expectation.
+- Kept `NativeYuvPreprocessor` as the active shared-library loader used by `VulkanYuvPreprocessor` and the active NEON YOLO score reducer. Kept `NativeYoloScoreReducer` because `YoloDecoder` calls it.
+- Extended `scripts/check_vulkan_queue_contract.py` to fail if the removed smoke/presentation sources or CMake references return.
+- This is a source-reference audit, not a claim that the full repository dead-code audit is complete.
