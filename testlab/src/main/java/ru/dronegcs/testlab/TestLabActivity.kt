@@ -349,6 +349,7 @@ class TestLabActivity : Activity() {
             val report = runCatching {
                 HwcOutputDiagnostics.runSurfaceControlSubmission(this) { layerName ->
                     appendLog("INFO", "HWC_ROOT_CAPTURE_START | layer=$layerName")
+                    SystemClock.sleep(300L) // allow SurfaceFlinger to latch the just-submitted layer
                     val raw = runCatching { rootTelemetry.surfaceFlingerDump() }
                         .getOrElse { "ROOTCORE_SURFACEFLINGER_ERROR | ${it.javaClass.simpleName}:${it.message}" }
                     val parsed = runCatching { JSONObject(raw) }.getOrNull()
