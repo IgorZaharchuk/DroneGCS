@@ -81,14 +81,6 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class CameraAiTestActivity : UvcCaptureHostActivity() {
     companion object {
-        const val EXTRA_CADENCE_COMPARISON = "ru.dronegcs.extra.CADENCE_COMPARISON"
-        private const val EXTRA_CADENCE_PASS_INDEX = "ru.dronegcs.extra.CADENCE_PASS_INDEX"
-        private const val EXTRA_CADENCE_SUMMARIES = "ru.dronegcs.extra.CADENCE_SUMMARIES"
-        private const val EXTRA_CADENCE_PREVIEW_ONLY = "ru.dronegcs.extra.CADENCE_PREVIEW_ONLY"
-        @Volatile private var pendingCadenceActivityIntent: Intent? = null
-        const val MAX_VIDEO_VIEWING_DURATION_MS = VideoViewingSessionPolicy.MAX_DURATION_MS
-        private const val STATE_VIDEO_VIEWING_STARTED_AT_MS = "video_viewing_started_at_elapsed_ms"
-        private const val STATE_VIDEO_VIEWING_PHASE = "video_viewing_phase"
     }
     private var selectedVideoUri: Uri? = null
     @Volatile private var fileSourceActive = false
@@ -102,44 +94,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private var videoViewingTimeout: Runnable? = null
     private val fileSourceExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var cvCadence = AdaptiveCvCadenceController()
-    private var cadenceComparisonEnabled = false
-    private var cadencePreviewOnly = false
-    private data class CadenceComparisonConfig(
-        val label: String,
-        val gmcWorkgroup: Int,
-        val gmcEarlyExit: Boolean,
-        val displayEnabled: Boolean = true,
-    )
-    private val cadenceComparisonConfigs = listOf(
-        CadenceComparisonConfig("ADAPTIVE_WG128_E0", 128, false),
-        CadenceComparisonConfig("ADAPTIVE_WG32_E1", 32, true),
-        CadenceComparisonConfig("ADAPTIVE_WG128_E0_DISPLAY_OFF", 128, false, displayEnabled = false),
-    )
-    private var cadenceComparisonPass = 0
-    private val cadenceComparisonSummaries = mutableListOf<String>()
-    private val cadenceComparisonMetricsLock = Any()
-    private var cadenceComparisonResults = 0L
-    private var cadenceComparisonDetectorRuns = 0L
-    private var cadenceComparisonTrackObservations = 0L
-    private var cadenceComparisonYoloCandidates = 0L
-    private var cadenceComparisonExitedEvents = 0L
-    private var cadenceComparisonLostEvents = 0L
-    private var cadenceComparisonReacquiredEvents = 0L
-    private var cadenceComparisonNewTrackEvents = 0L
-    private var cadenceComparisonEnteredFovEvents = 0L
-    private data class TrackLifetime(
-        val firstSeenNs: Long,
-        var lastSeenNs: Long,
-        var observations: Long,
-    )
-    private val cadenceComparisonTracks = LinkedHashMap<Long, TrackLifetime>()
-    private val cadenceComparisonInferenceMs = ArrayList<Double>()
-    private val cadenceComparisonFrameAgeMs = ArrayList<Double>()
-    private val cadenceComparisonTrackerIntervalsMs = ArrayList<Double>()
-    private val cadenceComparisonDetectorIntervalsMs = ArrayList<Double>()
-    private var cadenceComparisonLastTrackerTimestampNs = Long.MIN_VALUE
-    private var cadenceComparisonLastDetectorTimestampNs = Long.MIN_VALUE
-    private val displayAbSkippedFrames = java.util.concurrent.atomic.AtomicLong(0L)
     private lateinit var statusView: TextView
     private lateinit var sourceStatusView: TextView
     private lateinit var diagnosticsPanel: LinearLayout
@@ -300,16 +254,9 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         AppFileLogger.log(this, "video_activity_orientation",
             "requested=${ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE}; policy=SENSOR_LANDSCAPE; sources=camerax,uvc,file")
         selectedVideoUri = intent.data
-        cadenceComparisonEnabled = intent.getBooleanExtra(EXTRA_CADENCE_COMPARISON, false) && selectedVideoUri != null
-        cadencePreviewOnly = intent.getBooleanExtra(EXTRA_CADENCE_PREVIEW_ONLY, false) && selectedVideoUri != null
-        cadenceComparisonPass = intent.getIntExtra(EXTRA_CADENCE_PASS_INDEX, 0).coerceIn(0, cadenceComparisonConfigs.lastIndex)
-        cadenceComparisonSummaries.clear()
-        cadenceComparisonSummaries.addAll(intent.getStringArrayListExtra(EXTRA_CADENCE_SUMMARIES).orEmpty())
         val restoredViewingStartedAtMs = savedInstanceState?.getLong(STATE_VIDEO_VIEWING_STARTED_AT_MS) ?: 0L
         val restoredViewingPhase = savedInstanceState?.getString(STATE_VIDEO_VIEWING_PHASE) ?: "single_test"
-        if (restoredViewingStartedAtMs > 0L || !cadenceComparisonEnabled) {
-            startVideoViewingLimit(restoredViewingStartedAtMs, restoredViewingPhase)
-        }
+        startVideoViewingLimit(restoredViewingStartedAtMs, restoredViewingPhase)
         val startWithUsb = intent.getBooleanExtra(UvcCaptureHostActivity.EXTRA_SOURCE_USB, false)
         AppFileLogger.beginTrackHistorySession(this)
         // Request before SurfaceView callbacks can lazily create VkInstance; keep the request in this session archive.
@@ -498,18 +445,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
 
         setContentView(root)
 
-        if (isDisplayEnabledForCurrentPass()) {
-            displayFrameSubscription = sharedVideoFrameRouter.subscribe { frame -> offerDisplayFrame(frame) }
-        } else {
-            AppFileLogger.log(this, "surfacecontrol_display_submit",
-                "disabled=true;reason=cadence_comparison_pass_5;display_subscription=not_created;SurfaceControl_submit=not_called")
-        }
-    }
-
-    private fun isDisplayEnabledForCurrentPass(): Boolean =
-        !cadenceComparisonEnabled || cadencePreviewOnly ||
-            cadenceComparisonConfigs.getOrNull(cadenceComparisonPass)?.displayEnabled != false
-
     /** Reattaches the current Surface after an SurfaceControl buffer submission error. */
     /** Recreates the Test Lab SurfaceControl child layer after a buffer-output failure. */
     private fun restoreSurfaceControlOutput(): String {
@@ -658,10 +593,10 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                 }
                             }
                             publishPresentationDiagnostics(frame, presentationRotation, report)
-                            val total = displaySubmittedFrames.get() + displayDroppedFrames.get() + displayFailedFrames.get() + displayAbSkippedFrames.get()
+                            val total = displaySubmittedFrames.get() + displayDroppedFrames.get() + displayFailedFrames.get()
                             if (total == 1L || total % 120L == 0L) {
                                 AppFileLogger.log(this@CameraAiTestActivity,"buffer_video_flow",
-                                    "presented=${displaySubmittedFrames.get()}; dropped=${displayDroppedFrames.get()}; failed=${displayFailedFrames.get()}; ab_skipped=${displayAbSkippedFrames.get()}; pending=${displayFrameSlot.hasPending}; offered=${displayFrameSlot.offeredFrames.get()}; taken=${displayFrameSlot.takenFrames.get()}; replaced=${displayFrameSlot.replacedFrames.get()}; format=${frame.pixelFormat}; source_rotation=${frame.rotationDegrees}; presentation_rotation=$presentationRotation; source_color_standard=${frame.colorStandard}; presentation_color_standard=$presentationColorStandard; color_metadata=${frame.colorMetadataSource}; frame=${frame.width}x${frame.height}; native_geometry=$report")
+                                    "presented=${displaySubmittedFrames.get()}; dropped=${displayDroppedFrames.get()}; failed=${displayFailedFrames.get()}; pending=${displayFrameSlot.hasPending}; offered=${displayFrameSlot.offeredFrames.get()}; taken=${displayFrameSlot.takenFrames.get()}; replaced=${displayFrameSlot.replacedFrames.get()}; format=${frame.pixelFormat}; source_rotation=${frame.rotationDegrees}; presentation_rotation=$presentationRotation; source_color_standard=${frame.colorStandard}; presentation_color_standard=$presentationColorStandard; color_metadata=${frame.colorMetadataSource}; frame=${frame.width}x${frame.height}; native_geometry=$report")
                             }
                         } catch (error: Throwable) {
                             displayFailedFrames.incrementAndGet()
@@ -842,45 +777,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             cadence = cvCadence,
             onResult = { result ->
                 receivedFrames++
-                if (cadenceComparisonEnabled) synchronized(cadenceComparisonMetricsLock) {
-                    cadenceComparisonResults++
-                    val timestampNs = result.frameTimestampNs
-                    if (cadenceComparisonLastTrackerTimestampNs != Long.MIN_VALUE && timestampNs > cadenceComparisonLastTrackerTimestampNs) {
-                        cadenceComparisonTrackerIntervalsMs += (timestampNs - cadenceComparisonLastTrackerTimestampNs) / 1_000_000.0
-                    }
-                    cadenceComparisonLastTrackerTimestampNs = timestampNs
-                    if (result.detectorExecuted) {
-                        cadenceComparisonDetectorRuns++
-                        if (cadenceComparisonLastDetectorTimestampNs != Long.MIN_VALUE && timestampNs > cadenceComparisonLastDetectorTimestampNs) {
-                            cadenceComparisonDetectorIntervalsMs += (timestampNs - cadenceComparisonLastDetectorTimestampNs) / 1_000_000.0
-                        }
-                        cadenceComparisonLastDetectorTimestampNs = timestampNs
-                    }
-                    cadenceComparisonTrackObservations += result.detections.count { it.trackId != null }
-                    cadenceComparisonYoloCandidates += result.yoloCandidates.size
-                    result.detections.forEach { detection ->
-                        val id = detection.trackId ?: return@forEach
-                        val existing = cadenceComparisonTracks[id]
-                        if (existing == null) {
-                            cadenceComparisonTracks[id] = TrackLifetime(timestampNs, timestampNs, 1L)
-                        } else {
-                            existing.lastSeenNs = timestampNs
-                            existing.observations++
-                        }
-                    }
-                    val lifecycle = result.diagnostics.orEmpty()
-                    cadenceComparisonExitedEvents += lifecycle.split("exited_fov(").size - 1L
-                    cadenceComparisonLostEvents += lifecycle.split("temporarily_lost(").size - 1L
-                    cadenceComparisonReacquiredEvents += lifecycle.split("track_reacquired(").size - 1L
-                    cadenceComparisonNewTrackEvents += lifecycle.split("new_track_acquired(").size - 1L
-                    cadenceComparisonEnteredFovEvents += lifecycle.split("object_entered_fov(").size - 1L
-                    cadenceComparisonInferenceMs += (result.inferenceCompletedNs - result.inferenceStartedNs)
-                        .coerceAtLeast(0L) / 1_000_000.0
-                    if (result.frameReceivedNs > 0L) {
-                        cadenceComparisonFrameAgeMs += (result.inferenceCompletedNs - result.frameReceivedNs)
-                            .coerceAtLeast(0L) / 1_000_000.0
-                    }
-                }
                 AppFileLogger.logTrackHistoryResult(
                     this@CameraAiTestActivity,
                     when (cameraTimestampSource) { "UVC_CALLBACK" -> "usb_uvc"; "VIDEO_PTS" -> "video_file"; else -> "phone_camera" },
@@ -1088,36 +984,16 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         val elapsed = (now - videoViewingStartedAtMs).coerceAtLeast(0L)
         val remaining = (MAX_VIDEO_VIEWING_DURATION_MS - elapsed).coerceAtLeast(0L)
         if (remaining == 0L) {
-            if (cadenceComparisonEnabled) {
-                filePlaybackStopRequested.set(true)
-                AppFileLogger.log(this, "video_viewing_limit",
-                    "phase=$videoViewingPhase;reason=deadline_expired_during_restore;action=advance_current_pass")
-            } else {
-                stopVideoViewingSession("max_viewing_duration_reached_after_restore")
-            }
+            stopVideoViewingSession("max_viewing_duration_reached_after_restore")
             return
         }
         videoViewingTimeout = Runnable {
             videoViewingTimeout = null
-            if (cadenceComparisonEnabled) {
-                AppFileLogger.log(this, "video_viewing_limit",
-                    "phase=$videoViewingPhase;reason=max_duration_reached;elapsed_ms=$MAX_VIDEO_VIEWING_DURATION_MS;" +
-                        "action=stop_current_pass_and_advance")
-                filePlaybackStopRequested.set(true)
-            } else {
-                stopVideoViewingSession("max_viewing_duration_reached")
-            }
+            stopVideoViewingSession("max_viewing_duration_reached")
         }.also { videoViewingHandler.postDelayed(it, remaining) }
         AppFileLogger.log(this, "video_viewing_limit",
             "started=true;phase=$videoViewingPhase;max_duration_ms=$MAX_VIDEO_VIEWING_DURATION_MS;" +
-                "elapsed_ms=$elapsed;remaining_ms=$remaining;" +
-                "timeout_action=${if (cadenceComparisonEnabled) "advance_cadence_pass" else "finish_activity"}")
-    }
-
-    /** Start a fresh independent 60-second budget for the next test or preview phase. */
-    private fun startNextVideoViewingPhase(phase: String) {
-        if (videoViewingStopRequested.get() || isFinishing || isDestroyed) return
-        startVideoViewingLimit(phase = phase)
+                "elapsed_ms=$elapsed;remaining_ms=$remaining;timeout_action=finish_activity")
     }
 
     private fun hasVideoViewingTimeRemaining(): Boolean =
@@ -1183,223 +1059,21 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         cameraTimestampSource = "VIDEO_PTS"
         cameraModeDiagnostics = "Video file source · MediaCodec YUV_420_888"
         camera2SensorDiagnostics = "Camera2 sensor metadata: not applicable to file source"
-        if (cadenceComparisonEnabled) {
-            statusView.text = "Three-pass adaptive cadence/GMC/Display comparison\nPreparing pass ${cadenceComparisonPass + 1}/${cadenceComparisonConfigs.size}…"
-            if (cadenceComparisonPass == 0 && cadenceComparisonSummaries.isEmpty()) {
-                AppFileLogger.log(this, "cadence_comparison_start",
-                    "source=${uri.lastPathSegment};passes=${cadenceComparisonConfigs.size};same_uri_replayed_from_start=true;" +
-                        "plan=ADAPTIVE_WG128_E0,ADAPTIVE_WG32_E1,ADAPTIVE_WG128_E0_DISPLAY_OFF;" +
-                        "display_enabled_for_passes_1_to_2=true;display_enabled_for_pass_3=false;activity_restart_between_passes=true")
-            }
-            prepareCadenceComparisonPass(uri)
-        } else if (cadencePreviewOnly) {
-            statusView.text = "Post-comparison preview · no AI pipeline · 60 seconds"
-            beginVideoPlayback(uri)
-        } else {
-            statusView.text = "Video file AI test\nInitializing VisDrone / BUFFER / HTP before playback…"
-            createAiProcessor()
-            beginVideoPlayback(uri)
-        }
-    }
-
-    /**
-     * Apply GMC shader parameters only between closed pipeline passes. For the
-     * Display-off pass, retain the Vulkan compute device but do not attach a
-     * skip SurfaceControl buffer submission for the display-off pass.
-     */
-    private fun prepareCadenceComparisonPass(uri: Uri) {
-        val config = cadenceComparisonConfigs.getOrNull(cadenceComparisonPass) ?: return
-        filePlaybackStopRequested.set(false)
-        cameraExecutor.execute {
-            // Pass 1 is the adaptive baseline; pass 2 changes GMC only; pass 3
-            // restores baseline GMC settings and disables the display consumer.
-            val workgroupReady = VulkanYuvPreprocessor.setGmcLkWorkgroupSize(config.gmcWorkgroup)
-            val earlyExitReady = VulkanYuvPreprocessor.setGmcLkEarlyExit(config.gmcEarlyExit)
-            val surfaceReport = if (config.displayEnabled) {
-                runCatching { restoreSurfaceControlOutput() }
-                    .getOrElse { "FAIL | ${it.javaClass.simpleName}: ${it.message}" }
-            } else "SKIPPED | display_disabled; no_surfacecontrol_restore"
-            val surfaceReady = !config.displayEnabled ||
-                (!surfaceReport.startsWith("FAIL") && !surfaceReport.startsWith("NOT_READY"))
-            val gmcStatus = VulkanYuvPreprocessor.gmcStatus()
-            val configured = workgroupReady && earlyExitReady && surfaceReady
-            AppFileLogger.log(
-                this,
-                "cadence_comparison_config",
-                "pass=${cadenceComparisonPass + 1};label=${config.label};" +
-                    "lk_workgroup=${config.gmcWorkgroup};early_exit=${config.gmcEarlyExit};workgroup_set=$workgroupReady;" +
-                    "early_exit_set=$earlyExitReady;display_enabled=${config.displayEnabled};surface_restore=$surfaceReport;gmc_status=$gmcStatus;" +
-                    "cadence_mode=adaptive;",
-                if (configured) "INFO" else "ERROR",
-            )
-            runOnUiThread {
-                if (isFinishing || isDestroyed || !fileSourceActive) return@runOnUiThread
-                if (!configured) {
-                    fileSourceActive = false
-                    statusView.text = "GMC A/B setup failed\n$config\n$gmcStatus"
-                    AppFileLogger.log(this, "cadence_comparison_failed",
-                        "reason=gmc_configuration_rejected;pass=${cadenceComparisonPass + 1};$gmcStatus", "ERROR")
-                    return@runOnUiThread
-                }
-                configureCadenceComparisonPass(config)
-                statusView.text = "Pass ${cadenceComparisonPass + 1}/${cadenceComparisonConfigs.size}: ${config.label}\nDisplay=${if (config.displayEnabled) "ON" else "OFF"} · Initializing AI / HTP…"
-                createAiProcessor()
-                beginVideoPlayback(uri)
-            }
-        }
-    }
-
-    private fun configureCadenceComparisonPass(config: CadenceComparisonConfig) {
-        // Every pass uses the same adaptive-only tracking and detector controller.
-        cvCadence = AdaptiveCvCadenceController()
-        synchronized(cadenceComparisonMetricsLock) {
-            cadenceComparisonResults = 0L
-            cadenceComparisonDetectorRuns = 0L
-            cadenceComparisonTrackObservations = 0L
-            cadenceComparisonYoloCandidates = 0L
-            cadenceComparisonExitedEvents = 0L
-            cadenceComparisonLostEvents = 0L
-            cadenceComparisonReacquiredEvents = 0L
-            cadenceComparisonNewTrackEvents = 0L
-            cadenceComparisonEnteredFovEvents = 0L
-            cadenceComparisonTracks.clear()
-            cadenceComparisonInferenceMs.clear()
-            cadenceComparisonFrameAgeMs.clear()
-            cadenceComparisonTrackerIntervalsMs.clear()
-            cadenceComparisonDetectorIntervalsMs.clear()
-            cadenceComparisonLastTrackerTimestampNs = Long.MIN_VALUE
-            cadenceComparisonLastDetectorTimestampNs = Long.MIN_VALUE
-        }
-    }
-
-
-    private fun cadencePercentile(values: List<Double>, fraction: Double): String {
-        if (values.isEmpty()) return "n/a"
-        val sorted = values.sorted()
-        return "%.2f".format(Locale.US, sorted[((sorted.size - 1) * fraction).toInt().coerceIn(0, sorted.lastIndex)])
-    }
-
-    private fun finishCadenceComparisonPass(uri: Uri, sourceSummary: String, playbackElapsedMs: Long) {
-        val pipeline = frameProcessor
-        if (pipeline == null) {
-            fileSourceActive = false
-            AppFileLogger.log(this, "cadence_comparison_failed", "reason=missing_pipeline; pass=$cadenceComparisonPass", "ERROR")
-            return
-        }
-        aiFrameSubscription?.close()
-        aiFrameSubscription = null
-        videoViewingTimeout?.let(videoViewingHandler::removeCallbacks)
-        videoViewingTimeout = null
-        val config = cadenceComparisonConfigs[cadenceComparisonPass]
-        pipeline.closeAsync {
-            val metrics = synchronized(cadenceComparisonMetricsLock) {
-                val elapsedSeconds = playbackElapsedMs / 1000.0
-                val trackerHz = if (elapsedSeconds > 0.0) cadenceComparisonResults / elapsedSeconds else Double.NaN
-                val detectorHz = if (elapsedSeconds > 0.0) cadenceComparisonDetectorRuns / elapsedSeconds else Double.NaN
-                val trackObservations = cadenceComparisonTracks.values.map { it.observations.toDouble() }
-                val trackLifetimesMs = cadenceComparisonTracks.values.map {
-                    (it.lastSeenNs - it.firstSeenNs).coerceAtLeast(0L) / 1_000_000.0
-                }
-                "playback_elapsed_ms=$playbackElapsedMs;" +
-                    "cadence_mode=adaptive;" +
-                    "tracker_hz=${"%.2f".format(Locale.US, trackerHz)};" +
-                    "detector_hz=${"%.2f".format(Locale.US, detectorHz)};" +
-                    "tracker_interval_p50_ms=${cadencePercentile(cadenceComparisonTrackerIntervalsMs, 0.50)};" +
-                    "detector_interval_p50_ms=${cadencePercentile(cadenceComparisonDetectorIntervalsMs, 0.50)};" +
-                    "ai_results=$cadenceComparisonResults;detector_runs=$cadenceComparisonDetectorRuns;" +
-                    "yolo_candidates=$cadenceComparisonYoloCandidates;track_observations=$cadenceComparisonTrackObservations;" +
-                    "unique_track_ids=${cadenceComparisonTracks.size};tracks_3plus_observations=${cadenceComparisonTracks.values.count { it.observations >= 3L }};" +
-                    "track_observations_per_id_p50=${cadencePercentile(trackObservations, 0.50)};" +
-                    "track_lifetime_ms_p50=${cadencePercentile(trackLifetimesMs, 0.50)};" +
-                    "track_lifetime_ms_p95=${cadencePercentile(trackLifetimesMs, 0.95)};" +
-                    "exited_fov_events=$cadenceComparisonExitedEvents;temporarily_lost_events=$cadenceComparisonLostEvents;" +
-                    "track_reacquired_events=$cadenceComparisonReacquiredEvents;" +
-                    "new_track_acquired_events=$cadenceComparisonNewTrackEvents;object_entered_fov_events=$cadenceComparisonEnteredFovEvents;" +
-                    "inference_p50_ms=${cadencePercentile(cadenceComparisonInferenceMs, 0.50)};" +
-                    "inference_p95_ms=${cadencePercentile(cadenceComparisonInferenceMs, 0.95)};" +
-                    "frame_age_p50_ms=${cadencePercentile(cadenceComparisonFrameAgeMs, 0.50)};" +
-                    "frame_age_p95_ms=${cadencePercentile(cadenceComparisonFrameAgeMs, 0.95)}"
-            }
-            val summary = "pass=${config.label};gmc_lk_workgroup=${config.gmcWorkgroup};gmc_early_exit=${config.gmcEarlyExit};display_enabled=${config.displayEnabled};" +
-                "$sourceSummary;$metrics;" +
-                "pipeline_processed=${pipeline.processedFrames};pipeline_replaced=${pipeline.replacedFrames};" +
-                "pipeline_failed=${pipeline.failedFrames};pipeline_dropped=${pipeline.droppedFrames};" +
-                "display_presented=${displaySubmittedFrames.get()};display_dropped=${displayDroppedFrames.get()};" +
-                "display_failed=${displayFailedFrames.get()};display_subscription_active=${displayFrameSubscription != null}"
-            cadenceComparisonSummaries += summary
-            AppFileLogger.log(this, "cadence_comparison_pass_complete", summary)
-            runOnUiThread {
-                frameProcessor = null
-                detectorReady = false
-                if (cadenceComparisonPass < cadenceComparisonConfigs.lastIndex) {
-                    queueCadenceActivityRestart(uri, cadenceComparisonPass + 1, cadenceComparisonSummaries, previewOnly = false)
-                } else {
-                    val report = cadenceComparisonSummaries.joinToString("\n")
-                    val comparisonReport = "Three-pass adaptive cadence/GMC/Display comparison · pass 3 disables display only\n$report"
-                    val reportPrefs = getSharedPreferences("test_lab", Context.MODE_PRIVATE)
-                    val previousReport = reportPrefs.getString("last_report", "").orEmpty()
-                    reportPrefs.edit().putString(
-                        "last_report",
-                        listOf(previousReport, comparisonReport).filter { it.isNotBlank() }.joinToString("\n\n"),
-                    ).apply()
-                    AppFileLogger.log(this, "cadence_comparison_complete",
-                        "source=${uri.lastPathSegment};passes=${cadenceComparisonConfigs.size};activity_restart_between_passes=true;final_preview=false\\n$report")
-                    fileSourceActive = false
-                    filePlaybackStopRequested.set(true)
-                    statusView.text = "Three adaptive passes complete. Results saved. Display-off pass included."
-                    finish()
-                }
-            }
-        }
-    }
-
-
-    private fun queueCadenceActivityRestart(
-        uri: Uri,
-        nextPass: Int,
-        summaries: List<String>,
-        previewOnly: Boolean,
-    ) {
-        if (isFinishing || isDestroyed) return
-        val next = Intent(this, CameraAiTestActivity::class.java).apply {
-            data = uri
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            putExtra(EXTRA_CADENCE_COMPARISON, !previewOnly)
-            putExtra(EXTRA_CADENCE_PREVIEW_ONLY, previewOnly)
-            putExtra(EXTRA_CADENCE_PASS_INDEX, nextPass)
-            putStringArrayListExtra(EXTRA_CADENCE_SUMMARIES, ArrayList(summaries))
-        }
-        pendingCadenceActivityIntent = next
-        AppFileLogger.log(this, "cadence_activity_transition",
-            "action=finish_then_launch_after_destroy;next_pass=${if (previewOnly) "preview" else nextPass + 1};" +
-                "preview_only=$previewOnly;summaries=${summaries.size};uri=${uri.lastPathSegment}")
-        videoViewingTimeout?.let(videoViewingHandler::removeCallbacks)
-        videoViewingTimeout = null
-        fileSourceActive = false
-        filePlaybackStopRequested.set(true)
-        videoPlaybackStarted.set(false)
-        finish()
+        statusView.text = "Video file AI test\nInitializing VisDrone / BUFFER / HTP before playback…"
+        createAiProcessor()
+        beginVideoPlayback(uri)
     }
 
     /** Start paced YUV decoding independently; AI joins the same router when HTP is ready. */
     private fun beginVideoPlayback(uri: Uri) {
         if (!fileSourceActive || !videoPlaybackStarted.compareAndSet(false, true)) return
-        if (cadenceComparisonEnabled || cadencePreviewOnly) {
-            val phase = if (cadencePreviewOnly) "post_comparison_preview" else
-                "cadence_pass_${cadenceComparisonPass + 1}_of_${cadenceComparisonConfigs.size}"
-            if (videoViewingPhase != phase || videoViewingStartedAtMs == 0L) {
-                startNextVideoViewingPhase(phase)
-            } else if (!hasVideoViewingTimeRemaining()) {
-                filePlaybackStopRequested.set(true)
-            }
-        } else if (!hasVideoViewingTimeRemaining()) {
+        if (!hasVideoViewingTimeRemaining()) {
             stopVideoViewingSession("max_viewing_duration_reached_before_playback")
             return
         }
         AppFileLogger.log(this, "video_file_common_capture_start",
-            "source=${uri.lastPathSegment}; display=${if (isDisplayEnabledForCurrentPass()) "SurfaceControlBufferPool" else "disabled_no_display"};" +
-                "ai_processor=independent_when_ready;display_enabled=${isDisplayEnabledForCurrentPass()};" +
-                "cadence=${if (cadenceComparisonEnabled) cadenceComparisonConfigs[cadenceComparisonPass].label else "adaptive"}")
+            "source=${uri.lastPathSegment};display=SurfaceControlBufferPool;ai_processor=independent_when_ready;" +
+                "display_enabled=true;cadence=adaptive")
         fileSourceExecutor.execute {
             try {
                 VirtualVideoSource(this, uri).use { source ->
@@ -1447,9 +1121,9 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                         if (selected == 1L || progressNowMs - lastUiProgressAtMs >= 500L) {
                             lastUiProgressAtMs = progressNowMs
                             val progressText =
-                                "Video file · MediaCodec → ${if (isDisplayEnabledForCurrentPass()) "BUFFER / SurfaceControl" else "AI-only · Display OFF"}\n" +
+                                "Video file · MediaCodec → ${if (true) "BUFFER / SurfaceControl" else "AI-only · Display OFF"}\n" +
                                 "Decode: ${source.decodedFrames} frames | selected: $selected | published: $submitted\n" +
-                                "Display: ${if (isDisplayEnabledForCurrentPass()) "presented=${displaySubmittedFrames.get()} | dropped=${displayDroppedFrames.get()} | failed=${displayFailedFrames.get()}" else "DISABLED (no display subscriber / no SurfaceControl submission)"}\n" +
+                                "Display: ${if (true) "presented=${displaySubmittedFrames.get()} | dropped=${displayDroppedFrames.get()} | failed=${displayFailedFrames.get()}" else "DISABLED (no display subscriber / no SurfaceControl submission)"}\n" +
                                 "AI: ${if (detectorReady) "ready" else detectorInitializationStage} | results=$receivedFrames\n" +
                                 "Frame: ${frame.width}×${frame.height} | PTS=${ptsNs / 1_000_000L} ms"
                             runOnUiThread {
@@ -1462,7 +1136,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                     sourceStatusView.text =
                                         "Source: VIDEO_PTS · YUV_420_888\n" +
                                         "Decoded=${source.decodedFrames} · published=$submitted · stale=$stale\n" +
-                                        "Display: ${if (isDisplayEnabledForCurrentPass()) "presented=${displaySubmittedFrames.get()} · dropped=${displayDroppedFrames.get()} · failed=${displayFailedFrames.get()}" else "DISABLED · AI compute/tracker active"}\n" +
+                                        "Display: ${if (true) "presented=${displaySubmittedFrames.get()} · dropped=${displayDroppedFrames.get()} · failed=${displayFailedFrames.get()}" else "DISABLED · AI compute/tracker active"}\n" +
                                         "AI init: $detectorInitializationStage"
                                 }
                             }
@@ -1484,11 +1158,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                             source.timingSummary()
                     AppFileLogger.log(this, "video_file_common_capture_complete",
                         "$sourceSummary; processed=${frameProcessor?.processedFrames ?: 0}; failed=${frameProcessor?.failedFrames ?: 0}")
-                    if (cadenceComparisonEnabled && fileSourceActive) {
-                        finishCadenceComparisonPass(uri, sourceSummary, playbackElapsedMs)
-                    } else if (fileSourceActive && cadencePreviewOnly) {
-                        stopVideoViewingSession("post_comparison_preview_eof")
-                    } else if (fileSourceActive && !isFinishing && !isDestroyed) {
+                    if (fileSourceActive && !isFinishing && !isDestroyed) {
                         restartVideoFilePlayback(uri, "source_eof")
                     }
                 }
@@ -1892,19 +1562,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         cameraExecutor.shutdown()
         runCatching { cameraExecutor.awaitTermination(2, TimeUnit.SECONDS) }
         super.onDestroy()
-        val nextActivity = pendingCadenceActivityIntent
-        if (isFinishing && nextActivity != null) {
-            pendingCadenceActivityIntent = null
-            Handler(Looper.getMainLooper()).post {
-                runCatching {
-                    nextActivity.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    applicationContext.startActivity(nextActivity)
-                }.onFailure { error ->
-                    AppFileLogger.log(applicationContext, "cadence_activity_transition_failed",
-                        "error=${error.javaClass.simpleName}:${error.message}", "ERROR")
-                }
-            }
-        }
     }
 
     @OptIn(ExperimentalGetImage::class)
