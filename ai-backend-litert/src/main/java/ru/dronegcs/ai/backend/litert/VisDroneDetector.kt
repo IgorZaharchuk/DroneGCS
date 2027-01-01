@@ -708,7 +708,7 @@ class VisDroneDetector(
         check(yoloPreprocessExecutor.awaitTermination(30, TimeUnit.SECONDS)) {
             "YOLO Vulkan worker did not stop before native shutdown"
         }
-        adpf.close()
+        performanceManager.close()
         VulkanYuvPreprocessor.resetGmcHistory()
         VulkanYuvPreprocessor.shutdown()
     }
