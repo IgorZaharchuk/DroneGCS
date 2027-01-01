@@ -110,20 +110,17 @@ struct Runtime {
     VkPhysicalDevice physical=VK_NULL_HANDLE;
     VkPhysicalDeviceMemoryProperties memory{};
     VkDevice device=VK_NULL_HANDLE;
-    VkQueue queue=VK_NULL_HANDLE; // queue 0: serialized temporal GMC compute context
+    VkQueue queue=VK_NULL_HANDLE; // QF0/queue2: serialized temporal GMC compute context
     VkQueue isolatedPreprocessQueue=VK_NULL_HANDLE; // experiment: prepared YOLO slots on dedicated compute-only family
     uint32_t isolatedPreprocessQueueFamily=UINT32_MAX;
     uint32_t isolatedPreprocessTimestampValidBits=0;
-    // Presentation has independent command/swapchain ownership. These locks are deliberately
-    // narrower than gMutex so frame submission does not wait behind HTP/GMC host work.
     std::mutex preprocessMutex;
     std::mutex preprocessSlotsMutex;
     std::mutex gmcMutex;
     PreprocessSlot preprocessSlots[2];
     uint64_t nextPreparedToken=1;
-    // Vulkan requires external host synchronization per VkQueue handle. Independent queues
-    // must not share a host mutex; presentation aliases the matching compute lock only if
-    // the selected VkQueue handle is actually the same.
+    // Vulkan requires external host synchronization per VkQueue handle. GMC and YOLO
+    // use separate queue handles and therefore separate submit mutexes.
     std::mutex gmcQueueSubmitMutex;
     std::mutex isolatedPreprocessQueueSubmitMutex;
     uint32_t queueFamily=0;
@@ -371,7 +368,7 @@ bool resolveGmcGlobalPriority(VkInstance instance,VkPhysicalDevice physical,uint
     if(!hasDeviceExtension(physical,"VK_EXT_global_priority") ||
        !hasDeviceExtension(physical,"VK_EXT_global_priority_query")) {
         // Queue priority is an optional scheduling enhancement, not a prerequisite
-        // for creating the shared Vulkan device used by video presentation.
+        // for creating the compute Vulkan device.
         *selected=VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_EXT;
         *label="HIGH_UNAVAILABLE_PRIORITY_EXTENSIONS";
         return true;
@@ -404,9 +401,8 @@ bool resolveGmcGlobalPriority(VkInstance instance,VkPhysicalDevice physical,uint
     const auto& available=priorities[family];
     for(uint32_t i=0;i<available.priorityCount;i++)
         if(available.priorities[i]==VK_QUEUE_GLOBAL_PRIORITY_HIGH_EXT) *highSupported=true;
-    // Request HIGH when the driver advertises it. If it does not, preserve
-    // the shared Vulkan device so video presentation remains available; report
-    // the exact non-HIGH state rather than claiming HIGH was applied.
+    // Request HIGH when advertised; otherwise retain MEDIUM/default and report
+    // the exact applied state rather than claiming HIGH was applied.
     for(uint32_t i=0;i<available.priorityCount;i++) {
         if(available.priorities[i]==VK_QUEUE_GLOBAL_PRIORITY_HIGH_EXT) {
             *selected=VK_QUEUE_GLOBAL_PRIORITY_HIGH_EXT;
@@ -1000,7 +996,7 @@ bool initGmc(Runtime* r) {
     r->gmcSortDescriptorSet=gmcSets[3]; r->gmcSelectDescriptorSet=gmcSets[4];
     r->gmcPyrdownDescriptorSet=gmcSets[5]; r->gmcScharrDescriptorSet=gmcSets[6]; r->gmcLkDescriptorSet=gmcSets[7];
     // GMC owns an independent command pool, command buffer and fence on qf0/queue2.
-    // YOLO submits to qf1/queue0; Present submits to qf0/queue1.
+    // YOLO submits to qf1/queue0; qf0/queue1 is allocated but never retrieved or used.
     VkCommandPoolCreateInfo gmcCommandPoolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     gmcCommandPoolInfo.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     gmcCommandPoolInfo.queueFamilyIndex=r->queueFamily;
@@ -3694,13 +3690,13 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGpuSchedulingProbe(JN
         return env->NewStringUTF(report.c_str());
     }
     std::ostringstream report;
-    report << "GPU_SCHEDULING_PROBE | source=temporary_instance;surface=not_attached;physicalDevices=" << deviceCount;
+    report << "GPU_SCHEDULING_PROBE | source=temporary_instance;vulkanPresent=REMOVED;physicalDevices=" << deviceCount;
     for(uint32_t i=0;i<deviceCount;i++) {
         uint32_t familyCount=0;
         vkGetPhysicalDeviceQueueFamilyProperties(devices[i],&familyCount,nullptr);
         std::vector<VkQueueFamilyProperties> families(familyCount);
         if(familyCount) vkGetPhysicalDeviceQueueFamilyProperties(devices[i],&familyCount,families.data());
-        report << ";gpu" << i << "{" << buildGpuSchedulingProbe(devices[i],families,VK_NULL_HANDLE) << "}";
+        report << ";gpu" << i << "{" << buildGpuSchedulingProbe(devices[i],families) << "}";
     }
     report << ";lpacRuntimeStatus=not_exposed_by_public_android_vulkan_api";
     vkDestroyInstance(instance,nullptr);
