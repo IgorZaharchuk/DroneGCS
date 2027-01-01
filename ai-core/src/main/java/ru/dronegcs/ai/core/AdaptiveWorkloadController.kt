@@ -64,6 +64,7 @@ data class AdaptivePerformanceDecision(
     val targetWorkDurationNs: Long,
     val urgency: String,
     val reason: String,
+    val thermalStatus: Int,
     val activeWorkloads: List<String>,
     val workloadStats: List<AdaptiveWorkloadStats>,
 )
@@ -105,22 +106,22 @@ class AdaptiveWorkloadController(
     }
 
     @Synchronized
-    fun record(sample: AdaptiveWorkloadSample): AdaptivePerformanceDecision {
+    fun record(sample: AdaptiveWorkloadSample, thermalStatus: Int = 0): AdaptivePerformanceDecision {
         val state = states[sample.workloadId]
             ?: error("Workload is not registered: ${sample.workloadId}")
         state.samples.addLast(sample)
         while (state.samples.size > windowSize) state.samples.removeFirst()
-        return decideLocked(sample.completedUptimeNs)
+        return decideLocked(sample.completedUptimeNs, thermalStatus)
     }
 
     @Synchronized
-    fun snapshot(nowUptimeNs: Long): AdaptivePerformanceDecision = decideLocked(nowUptimeNs)
+    fun snapshot(nowUptimeNs: Long, thermalStatus: Int = 0): AdaptivePerformanceDecision = decideLocked(nowUptimeNs, thermalStatus)
 
-    private fun decideLocked(nowUptimeNs: Long): AdaptivePerformanceDecision {
+    private fun decideLocked(nowUptimeNs: Long, thermalStatus: Int): AdaptivePerformanceDecision {
         require(nowUptimeNs > 0L)
         if (states.isEmpty()) {
             return AdaptivePerformanceDecision(
-                minimumTargetWorkDurationNs, "IDLE", "no_registered_workloads", emptyList(), emptyList(),
+                minimumTargetWorkDurationNs, "IDLE", "no_registered_workloads", thermalStatus, emptyList(), emptyList(),
             )
         }
 
@@ -169,18 +170,32 @@ class AdaptiveWorkloadController(
         val urgency: String
         val reason: String
         when {
+            thermalStatus >= THERMAL_STATUS_SEVERE -> {
+                // At severe or higher thermal status, do not tighten ADPF hints.
+                // Return to the workload's normal target and let Android's thermal policy win.
+                currentTargetWorkDurationNs = baseTarget
+                urgency = "THERMAL_LIMITED"
+                reason = when {
+                    missState != null -> "thermal_severe_with_deadline_misses_${missState.workloadId}"
+                    computePressure != null -> "thermal_severe_with_compute_pressure_${computePressure.workloadId}"
+                    backlog != null -> "thermal_severe_with_pipeline_backlog_${backlog.workloadId}"
+                    else -> "thermal_status_severe_or_higher"
+                }
+            }
             missState != null -> {
+                val factor = if (thermalStatus >= THERMAL_STATUS_MODERATE) 0.90 else 0.80
                 currentTargetWorkDurationNs = maxOf(
                     minimumTargetWorkDurationNs,
-                    minOf(currentTargetWorkDurationNs, (baseTarget * 0.80).toLong()),
+                    minOf(currentTargetWorkDurationNs, (baseTarget * factor).toLong()),
                 )
                 urgency = "DEADLINE_MISSES"
                 reason = "${missState.workloadId}_processing_deadline_misses=${missState.deadlineMisses}"
             }
             computePressure != null -> {
+                val factor = if (thermalStatus >= THERMAL_STATUS_MODERATE) 0.95 else 0.90
                 currentTargetWorkDurationNs = maxOf(
                     minimumTargetWorkDurationNs,
-                    minOf(currentTargetWorkDurationNs, (baseTarget * 0.90).toLong()),
+                    minOf(currentTargetWorkDurationNs, (baseTarget * factor).toLong()),
                 )
                 urgency = "COMPUTE_PRESSURE"
                 reason = "${computePressure.workloadId}_processing_p90_near_deadline"
@@ -226,6 +241,7 @@ class AdaptiveWorkloadController(
             targetWorkDurationNs = currentTargetWorkDurationNs.coerceAtLeast(minimumTargetWorkDurationNs),
             urgency = urgency,
             reason = reason,
+            thermalStatus = thermalStatus,
             activeWorkloads = activeStates.sortedByDescending { it.profile.priority }.map { it.profile.id },
             workloadStats = allStats.sortedByDescending { it.priority },
         )
@@ -270,6 +286,8 @@ class AdaptiveWorkloadController(
     companion object {
         const val GMC_LK_TRACKER = "GMC_LK_TRACKER"
         const val YOLO = "YOLO"
+        const val THERMAL_STATUS_MODERATE = 2
+        const val THERMAL_STATUS_SEVERE = 3
 
         fun currentBuildProfiles() = listOf(
             AdaptiveWorkloadProfile(
