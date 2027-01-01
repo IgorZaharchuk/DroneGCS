@@ -161,7 +161,7 @@ class AdaptiveWorkloadController(
             missState != null -> {
                 currentTargetWorkDurationNs = maxOf(
                     minimumTargetWorkDurationNs,
-                    minOf(currentTargetWorkDurationNs, baseTarget * 0.80).toLong(),
+                    minOf(currentTargetWorkDurationNs, (baseTarget * 0.80).toLong()),
                 )
                 urgency = "DEADLINE_MISSES"
                 reason = "${missState.workloadId}_processing_deadline_misses=${missState.deadlineMisses}"
@@ -169,7 +169,7 @@ class AdaptiveWorkloadController(
             computePressure != null -> {
                 currentTargetWorkDurationNs = maxOf(
                     minimumTargetWorkDurationNs,
-                    minOf(currentTargetWorkDurationNs, baseTarget * 0.90).toLong(),
+                    minOf(currentTargetWorkDurationNs, (baseTarget * 0.90).toLong()),
                 )
                 urgency = "COMPUTE_PRESSURE"
                 reason = "${computePressure.workloadId}_processing_p90_near_deadline"
