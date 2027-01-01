@@ -781,7 +781,7 @@ def main():
     parser.add_argument(
         "--train",
         action="store_true",
-        help="Expand the final 5-class checkpoint and start the isolated A10 training run.",
+        help="Expand the final 5-class checkpoint and start the isolated 10-class CUDA training run.",
     )
     parser.add_argument(
         "--resume",
