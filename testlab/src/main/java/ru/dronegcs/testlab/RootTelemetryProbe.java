@@ -161,6 +161,54 @@ public final class RootTelemetryProbe {
     }
 
     /** One read-only sample for staged GPU load tests; no sysfs writes are performed. */
+    /** Read-only SurfaceFlinger dump executed under the RootCore privileged identity. */
+    public String surfaceFlingerDump() {
+        File output = null;
+        Process process = null;
+        JSONObject result = new JSONObject();
+        try {
+            if (Process.myUid() != 0) {
+                result.put("status", "ROOT_REQUIRED");
+                result.put("uid", Process.myUid());
+                return result.toString();
+            }
+            output = new File("/data/local/tmp/dronegcs-surfaceflinger-" +
+                    Process.myPid() + "-" + System.nanoTime() + ".txt");
+            process = new ProcessBuilder("dumpsys", "SurfaceFlinger")
+                    .redirectErrorStream(true)
+                    .redirectOutput(output)
+                    .start();
+            boolean completed = process.waitFor(18, java.util.concurrent.TimeUnit.SECONDS);
+            if (!completed) {
+                process.destroyForcibly();
+                result.put("status", "TIMEOUT");
+                result.put("timeoutMs", 18000);
+                return result.toString();
+            }
+            long length = output.isFile() ? output.length() : 0L;
+            int maxBytes = 4 * 1024 * 1024;
+            byte[] bytes = output.isFile()
+                    ? Files.readAllBytes(output.toPath()) : new byte[0];
+            int count = Math.min(bytes.length, maxBytes);
+            result.put("status", "CAPTURED");
+            result.put("uid", Process.myUid());
+            result.put("exitCode", process.exitValue());
+            result.put("outputBytes", length);
+            result.put("truncated", length > maxBytes);
+            result.put("text", new String(bytes, 0, count, StandardCharsets.UTF_8));
+        } catch (Throwable error) {
+            try {
+                result.put("status", "ERROR");
+                result.put("error", error.getClass().getSimpleName() + ":" + error.getMessage());
+                result.put("uid", Process.myUid());
+            } catch (Throwable ignored) {}
+        } finally {
+            if (process != null) process.destroy();
+            if (output != null) try { Files.deleteIfExists(output.toPath()); } catch (Throwable ignored) {}
+        }
+        return result.toString();
+    }
+
     public String gpuLoadSample() {
         JSONObject out = new JSONObject();
         try {
