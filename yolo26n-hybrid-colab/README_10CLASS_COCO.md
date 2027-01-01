@@ -63,8 +63,10 @@ manifests. This does not read or modify its checkpoint:
 python /home/ubuntu/dronegcs-work/prepare_train_yolo26n_hybrid_10class_coco.py --data-only
 ```
 
-After the 5-class training process has exited and its `last.pt` is final,
-build the isolated 10-class initialization checkpoint (no training starts):
+After the 5-class training process has exited and its final `last.pt` is verified,
+build the isolated 10-class initialization checkpoint (no training starts). The
+script now defaults to that final `last.pt`; pass `--source-checkpoint` explicitly
+if the reviewed checkpoint is stored elsewhere:
 
 ```bash
 python /home/ubuntu/dronegcs-work/prepare_train_yolo26n_hybrid_10class_coco.py
