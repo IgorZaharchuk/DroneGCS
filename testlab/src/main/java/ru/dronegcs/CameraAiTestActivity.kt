@@ -966,32 +966,6 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         }
     }
 
-    /**
-     * Recreate the decoder from the beginning and explicitly reattach the SurfaceControl buffer output
-     * presentation surface after a completed file pass.
-     */
-    private fun restartVideoFilePlayback(uri: Uri, reason: String) {
-        if (!fileSourceActive || isFinishing || isDestroyed) return
-        videoPlaybackStarted.set(false)
-        cameraExecutor.execute {
-            val report = runCatching { restoreSurfaceControlOutput() }
-                .getOrElse { "FAIL | ${it.javaClass.simpleName}: ${it.message}" }
-            AppFileLogger.log(this, "video_file_preview_restart",
-                "reason=$reason;surfacecontrol_restore=$report",
-                if (report.startsWith("FAIL") || report.startsWith("NOT_READY")) "ERROR" else "INFO")
-            runOnUiThread {
-                if (!fileSourceActive || isFinishing || isDestroyed) return@runOnUiThread
-                if (report.startsWith("FAIL") || report.startsWith("NOT_READY")) {
-                    statusView.text = "Video preview restart failed: $report"
-                    AppFileLogger.log(this, "video_file_preview_restart_failed", "reason=$reason;$report", "ERROR")
-                    return@runOnUiThread
-                }
-                statusView.text = "Video preview restarted from the beginning."
-                beginVideoPlayback(uri)
-            }
-        }
-    }
-
     private fun startVideoFile(uri: Uri) {
         fileSourceActive = true
         cameraTimestampSource = "VIDEO_PTS"
@@ -1093,7 +1067,17 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     AppFileLogger.log(this, "video_file_common_capture_complete",
                         "$sourceSummary; processed=${frameProcessor?.processedFrames ?: 0}; failed=${frameProcessor?.failedFrames ?: 0}")
                     if (fileSourceActive && !isFinishing && !isDestroyed) {
-                        restartVideoFilePlayback(uri, "source_eof")
+                        videoPlaybackStarted.set(false)
+                        runOnUiThread {
+                            if (!isFinishing && !isDestroyed) {
+                                statusView.text = "Video playback finished."
+                                if (::sourceStatusView.isInitialized) {
+                                    sourceStatusView.text = "Source: VIDEO_PTS · EOF reached\nPlayback stopped; select the file again to replay."
+                                }
+                            }
+                        }
+                        AppFileLogger.log(this, "video_file_playback_eof",
+                            "auto_restart=false;manual_replay=available;$sourceSummary")
                     }
                 }
             } catch (error: Throwable) {
