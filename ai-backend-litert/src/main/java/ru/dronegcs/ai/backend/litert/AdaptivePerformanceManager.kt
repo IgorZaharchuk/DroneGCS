@@ -203,6 +203,8 @@ internal class AdaptivePerformanceManager(context: Context) : AutoCloseable {
             append(prefix).append("frameAgeP95Ms=").append(ms(stats.frameAgeP95Ns))
             append(prefix).append("cpuP90Ms=").append(ms(stats.cpuP90Ns))
             append(prefix).append("gpuP90Ms=").append(ms(stats.gpuP90Ns))
+            append(prefix).append("cadenceMs=").append(ms(stats.cadenceNs))
+            append(prefix).append("targetWorkBudgetMs=").append(ms(stats.targetWorkDurationNs))
             append(prefix).append("deadlineMisses=").append(stats.deadlineMisses)
             append(prefix).append("deadlineMissRate=").append(stats.deadlineMissRate)
             append(prefix).append("processingDeadlineMs=").append(ms(stats.processingDeadlineNs))
