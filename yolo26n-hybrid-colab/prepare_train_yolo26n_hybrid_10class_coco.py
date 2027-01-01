@@ -32,7 +32,7 @@ HYBRID_PREPARED = ROOT / "yolo26n_hybrid_1088" / "prepared"
 COCO_PREPARED = ROOT / "coco_obstacles" / "prepared"
 SOURCE_CHECKPOINT_DEFAULT = (
     ROOT / "yolo26n_hybrid_1088" / "runs" / "yolo26n_hybrid_1088"
-    / "weights" / "epoch18.pt"
+    / "weights" / "last.pt"
 )
 WORK = ROOT / "yolo26n_hybrid_10class_coco"
 PREPARED = WORK / "prepared"
