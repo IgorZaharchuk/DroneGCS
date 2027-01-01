@@ -72,3 +72,10 @@
 - Removed the orphan statements/braces and stale “Viewing limit: 60 seconds” UI text. Correction commit: `4e3c4f3`.
 - Re-triggered the Android workflow using the branch-scoped temporary `push` trigger, then restored `workflow_dispatch` only in `1070fb3`. New CI run #1859 (`53150535443`) is in progress on the corrected source. APK build and tests are not yet confirmed.
 - Display subscription restoration remains in `bbb31c5`; no device playback validation yet. `main` unchanged; no PR merge.
+
+## Raw landscape HWC geometry experiment — 2027-01-02
+- Confirmed CameraAiTestActivity already requests fixed SCREEN_ORIENTATION_LANDSCAPE in both source and Test Lab manifest. The earlier HWC dump showing a portrait display frame therefore cannot be fixed merely by adding another orientation request; the actual SurfaceView viewport must be measured in the new session.
+- Added a Test Lab-only RAW 1:1 toggle to the active video diagnostics screen. When enabled, the existing SurfaceControl renderer submits the source-sized buffer with conversion rotation forced to 0, layer scale fixed to 1:1, and centered placement; no renderer crop/fit transform is applied. Detection overlay is hidden during this diagnostic mode to avoid overlay geometry confusion.
+- This experiment still performs the existing YUV/YUYV-to-RGBA_8888 conversion into HardwareBuffer. It isolates rotation/scaling/crop geometry; it does not yet test direct native YUV/decoder-buffer overlay.
+- AI crop, detector, tracker, and production APK are unchanged. Existing fixed landscape Activity policy is unchanged.
+- Branch: feature/testlab-buffer-output-experimental. Source implementation only; CI/build not run and Fold 7 physical validation not performed. Next archive must include viewport dimensions, raw_landscape=true, and the video HWC layer row to compare DEVICE/CLIENT.
