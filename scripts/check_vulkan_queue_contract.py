@@ -11,13 +11,13 @@ test_lab_activity = Path("testlab/src/main/java/ru/dronegcs/testlab/TestLabActiv
 cmake = Path("ai-preprocess/src/main/cpp/CMakeLists.txt").read_text(encoding="utf-8")
 
 required = {
-    "QF0 exposes three contiguous queues for queue2": "familyProperties[0].queueCount<3",
+    "QF0 exposes at least one compute queue": "familyProperties[0].queueCount<1",
     "QF0 must support compute": "(familyProperties[0].queueFlags&VK_QUEUE_COMPUTE_BIT)==0",
     "QF1 must support compute": "(familyProperties[1].queueFlags&VK_QUEUE_COMPUTE_BIT)",
     "QF1 must be compute-only": "!(familyProperties[1].queueFlags&VK_QUEUE_GRAPHICS_BIT)",
-    "GMC uses QF0/queue2": "r->queueIndex=2u;",
+    "GMC uses QF0/queue0": "r->queueIndex=0u;",
     "YOLO uses QF1/queue0": "r->isolatedPreprocessQueueIndex=0u;",
-    "device requests three contiguous QF0 queues and one QF1 queue": "std::vector<uint32_t> requestedCounts{3u,1u};",
+    "device requests only one QF0 queue and one QF1 queue": "std::vector<uint32_t> requestedCounts{1u,1u};",
     "QF0 queue1 is explicitly allocated but unused": "QF0_QUEUE0_1=ALLOCATED_UNUSED",
     "HIGH priority is resolved for QF0": "resolveGmcGlobalPriority(r->instance,r->physical,r->queueFamily,",
     "priority pNext is attached only to QF0": "requestedFamilies[i]==r->queueFamily && gmcPriorityPNext",
@@ -35,7 +35,7 @@ required = {
     "probe does not claim physical partition assignment": "physicalPartitionAssignment=not-exposed-by-core-vulkan",
     "GPU overlap comparability is explicitly reported": "crossQueueTimestampsComparable",
     "GPU overlap measurement status is reported": "gmcYoloGpuOverlapMeasured",
-    "GMC/YOLO queue topology is reported without Present": "queueFamilyIsolation=ACTIVE_YOLO_QF1_QUEUE0_GMC_QF0_QUEUE2;QF0_QUEUE0_1=ALLOCATED_UNUSED",
+    "GMC/YOLO queue topology is reported without Present": "queueFamilyIsolation=ACTIVE_YOLO_QF1_QUEUE0_GMC_QF0_QUEUE0;QF0_EXTRA_QUEUES=NOT_REQUESTED",
     "native trace explicitly reports Vulkan Present removal": "vulkanPresent=REMOVED",
 }
 missing = [label for label, token in required.items() if token not in source]
@@ -101,8 +101,8 @@ test_lab_activity_required = {
     "probe result is persisted": "last_gpu_scheduling_probe",
     "queue topology trace action is wired": "runGpuQueueIsolationTrace()",
     "queue topology trace is persisted": "last_gpu_queue_isolation_trace",
-    "trace records no Vulkan Present and unused QF0 queue1":
-        "gmcRoute=qf0/queue2;yoloRoute=qf1/queue0;vulkanPresent=REMOVED;qf0Queue0_1=allocated_unused;gmcPriorityScope=qf0-family",
+    "trace records no Vulkan Present and no unused QF0 allocations":
+        "gmcRoute=qf0/queue0;yoloRoute=qf1/queue0;vulkanPresent=REMOVED;qf0ExtraQueues=not_requested;gmcPriorityScope=qf0-family",
     "SurfaceControl diagnostic remains available": "runHwcSurfaceControlProbe()",
 }
 missing.extend(label for label, token in test_lab_activity_required.items() if token not in test_lab_activity)
@@ -129,5 +129,5 @@ if missing or present:
         print(f"FAIL: forbidden Vulkan presentation code remains: {label}", file=sys.stderr)
     raise SystemExit(1)
 
-print("PASS: GMC=QF0/queue2; YOLO=QF1/queue0; QF0/queue1 allocated but unused")
+print("PASS: GMC=QF0/queue0; YOLO=QF1/queue0; no extra QF0 queues requested")
 print("PASS: Vulkan Present/swapchain and orphan smoke backends removed; Test Lab SurfaceControl diagnostics retained")
