@@ -51,3 +51,10 @@
 - Bugs, uncertain root causes, performance investigations and design ideas belong in GitHub Issues, not only in chat or the work log.
 - Update the existing issue when a finding belongs to its scope; create a new issue for a distinct workstream. Include evidence level, exact commit/build, reproduction steps, expected/actual behavior, acceptance criteria and dependencies.
 - Link every relevant issue in the corresponding journal entry. Close only when its acceptance criteria are evidenced.
+
+## Video output and HWC capture follow-up — 2027-01-01
+- Compared working build 0.1.1823 with problematic 0.1.1850. The latter source had lost the unconditional `sharedVideoFrameRouter` subscription that feeds `offerDisplayFrame`; AI subscription remained. Restoring that display subscription is the separate video-regression fix; do not conflate it with HWC composition.
+- Removed the Test Lab 60-second video viewing timeout from `CameraAiTestActivity`: no automatic Activity finish, no timeout-based playback/restart rejection, and no persisted viewing-limit state. Removed `VideoViewingSessionPolicy` and its tests. CI and device playback verification pending.
+- HWC capture failure diagnosis: `RootTelemetryProbe.surfaceFlingerDump()` previously returned up to 300 KiB of `dumpsys SurfaceFlinger` text through RootCore Binder. Fold 7 archive reported `IllegalArgumentException: String too large`; Test Lab therefore received no JSON payload and correctly marked evidence `CAPTURE_INCOMPLETE`. This is a transport-size failure, not evidence of CLIENT composition or absence of DEVICE.
+- Changed privileged capture to filter around the unique `DroneGCS-HWC-Probe-*` layer inside the RootCore UID-0 process and return at most 12 KiB plus metadata. Test Lab records `filtered`, `layerFound`, source/returned byte counts and saves the bounded excerpt. The exact layer still must be present and expose a recognized DEVICE token before DEVICE is reported.
+- Branch: `feature/testlab-buffer-output-experimental`. Source changes are implemented but **not CI-tested and not physically re-tested**. No new APK build was started. `main` and PR merge state unchanged.
