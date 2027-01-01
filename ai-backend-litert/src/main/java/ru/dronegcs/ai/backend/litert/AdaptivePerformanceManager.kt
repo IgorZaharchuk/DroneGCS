@@ -3,6 +3,7 @@ package ru.dronegcs.ai.backend.litert
 import android.content.Context
 import android.os.Build
 import android.os.PerformanceHintManager
+import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import android.os.WorkDuration
@@ -19,6 +20,9 @@ internal class AdaptivePerformanceManager(context: Context) : AutoCloseable {
     private val controller = AdaptiveWorkloadController(
         profiles = AdaptiveWorkloadController.currentBuildProfiles(),
     )
+    private val powerManager = if (Build.VERSION.SDK_INT >= 29) {
+        context.getSystemService(PowerManager::class.java)
+    } else null
     private val manager = if (Build.VERSION.SDK_INT >= 31) {
         context.getSystemService(PerformanceHintManager::class.java)
     } else null
@@ -48,7 +52,7 @@ internal class AdaptivePerformanceManager(context: Context) : AutoCloseable {
             status = "FAIL_NO_WORKER_THREADS"
             return status
         }
-        val initialTargetNs = controller.snapshot(SystemClock.uptimeNanos()).targetWorkDurationNs
+        val initialTargetNs = controller.snapshot(SystemClock.uptimeNanos(), currentThermalStatus()).targetWorkDurationNs
         session = runCatching {
             manager?.createHintSession(threadIds.toIntArray(), initialTargetNs)
         }.getOrNull()
@@ -117,6 +121,7 @@ internal class AdaptivePerformanceManager(context: Context) : AutoCloseable {
         val yoloGpuNs = if (correlated) metric(gpuTimingForFrame, "yoloNs") else 0L
 
         val completedUptimeNs = frameEndUptimeNs
+        val thermalStatus = currentThermalStatus()
         if (gmcProcessingNs > 0L) {
             controller.record(
                 AdaptiveWorkloadSample(
@@ -126,7 +131,7 @@ internal class AdaptivePerformanceManager(context: Context) : AutoCloseable {
                     frameAgeNs = frameAgeNs,
                     cpuTimeNs = gmcCpuNs,
                     gpuTimeNs = gmcGpuNs,
-                ),
+                ), thermalStatus = thermalStatus,
             )
         }
         if (yoloExecuted && yoloProcessingNs > 0L) {
@@ -138,10 +143,10 @@ internal class AdaptivePerformanceManager(context: Context) : AutoCloseable {
                     frameAgeNs = frameAgeNs,
                     cpuTimeNs = yoloCpuNs,
                     gpuTimeNs = yoloGpuNs,
-                ),
+                ), thermalStatus = thermalStatus,
             )
         }
-        val decision = controller.snapshot(completedUptimeNs)
+        val decision = controller.snapshot(completedUptimeNs, thermalStatus)
         if (decision.targetWorkDurationNs != lastTargetWorkDurationNs) {
             runCatching { active.updateTargetWorkDuration(decision.targetWorkDurationNs) }
             lastTargetWorkDurationNs = decision.targetWorkDurationNs
@@ -183,12 +188,18 @@ internal class AdaptivePerformanceManager(context: Context) : AutoCloseable {
         }
     }
 
+    private fun currentThermalStatus(): Int {
+        if (Build.VERSION.SDK_INT < 29) return 0
+        return runCatching { powerManager?.currentThermalStatus ?: 0 }.getOrDefault(0)
+    }
+
     private fun metric(report: String, name: String): Long =
         Regex("(?:^|;)${Regex.escape(name)}=([0-9]+)")
             .find(report)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
 
     private fun formatDecision(decision: AdaptivePerformanceDecision): String = buildString {
         append("apm=UNIFIED;targetWorkDurationNs=").append(decision.targetWorkDurationNs)
+        append(";thermalStatus=").append(decision.thermalStatus)
         append(";urgency=").append(decision.urgency)
         append(";reason=").append(decision.reason)
         append(";activeWorkloads=").append(decision.activeWorkloads.joinToString(","))
