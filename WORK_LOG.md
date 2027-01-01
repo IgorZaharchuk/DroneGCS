@@ -6112,3 +6112,9 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - CI-passed: pending a successful Android CI run against this source head.
 - Physical-device-verified: pending camera, video-file and Walksnail USB/UVC sessions on Galaxy Z Fold 7; HWC DEVICE and ADPF behavior also remain pending physical evidence.
 - main untouched; Draft PR #43 remains unmerged.
+
+
+### Follow-up — CameraX selector / CI static guard
+- The first CI attempt for this slice (#1842, commit c0766a2) stopped at the existing CameraX static contract because the earlier 1920×1080 profile selector no longer matched the new resolution-independent full-height crop.
+- Restored CameraX YUV stream selection against the measured SurfaceView viewport. The full-height square crop now makes detector framing independent of source resolution/aspect ratio, so there is no need to force a 1920×1080 analysis stream.
+- Final source head after this correction: d281cab58676b7b9a39d019be49f4ca2b42014b0. A fresh CI run for this exact head is still required; #1842 is a failed pre-correction run and is not a validation result.
