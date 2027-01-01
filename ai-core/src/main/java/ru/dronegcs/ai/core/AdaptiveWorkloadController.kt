@@ -138,6 +138,15 @@ class AdaptiveWorkloadController(
         )
 
         val activeStats = activeStates.mapNotNull { statsLocked(it) }
+        val ageRisingWorkloads = activeStates.filter { state ->
+            val stats = statsLocked(state) ?: return@filter false
+            val previous = state.previousFrameAgeP90Ns
+            val rising = previous > 0L && stats.frameAgeP90Ns >= (previous * 1.05).toLong()
+            val falling = previous > 0L && stats.frameAgeP90Ns <= (previous * 0.95).toLong()
+            state.previousFrameAgeP90Ns = stats.frameAgeP90Ns
+            if (falling) state.improvingAgeWindows++ else state.improvingAgeWindows = 0
+            rising
+        }.map { it.profile.id }.toSet()
         val missState = activeStats.filter { it.deadlineMisses > 0 }
             .maxWithOrNull(compareBy<AdaptiveWorkloadStats> { it.deadlineMissRate }
                 .thenBy { it.priority })
@@ -148,8 +157,8 @@ class AdaptiveWorkloadController(
             }.thenBy { it.priority })
         val backlog = activeStats
             .filter {
-                it.frameAgeP90Ns >= it.frameAgeBudgetNs &&
-                    it.processingP90Ns < it.processingDeadlineNs * 0.65
+                (it.frameAgeP90Ns >= it.frameAgeBudgetNs || it.workloadId in ageRisingWorkloads) &&
+                    it.processingP90Ns < it.processingDeadlineNs * 0.85
             }
             .maxWithOrNull(compareBy<AdaptiveWorkloadStats> {
                 it.frameAgeP90Ns.toDouble() / it.frameAgeBudgetNs.toDouble()
@@ -183,21 +192,7 @@ class AdaptiveWorkloadController(
             activeStats.isNotEmpty() && activeStats.all {
                 it.processingP90Ns < it.processingDeadlineNs * 0.60
             } -> {
-                val improvingByWorkload = activeStates.map { state ->
-                    val stats = statsLocked(state)
-                    if (stats == null) {
-                        state.improvingAgeWindows = 0
-                        false
-                    } else {
-                        val previous = state.previousFrameAgeP90Ns
-                        val isImproving = previous > 0L &&
-                            stats.frameAgeP90Ns <= (previous * 0.95).toLong()
-                        state.previousFrameAgeP90Ns = stats.frameAgeP90Ns
-                        if (isImproving) state.improvingAgeWindows++ else state.improvingAgeWindows = 0
-                        isImproving
-                    }
-                }
-                if (improvingByWorkload.any { it } && activeStates.all { it.improvingAgeWindows >= 3 }) {
+                if (activeStates.all { it.improvingAgeWindows >= 3 }) {
                     currentTargetWorkDurationNs = minOf(
                         baseTarget,
                         maxOf(minimumTargetWorkDurationNs, (currentTargetWorkDurationNs * 1.05).toLong()),
