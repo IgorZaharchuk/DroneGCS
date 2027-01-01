@@ -3,8 +3,8 @@ package ru.dronegcs
 import ru.dronegcs.ai.core.NormalizedBox
 
 /**
- * Exact presentation geometry reported by the Vulkan renderer after composing
- * source rotation with the Android swapchain currentTransform.
+ * Exact SurfaceView viewport geometry reported by the SurfaceControl buffer output
+ * after applying source rotation.
  */
 internal data class PresentationViewportGeometry(
     val sourceWidth: Int,
@@ -28,7 +28,7 @@ internal data class PresentationOverlayRect(
 
 /**
  * Maps source-normalized detection coordinates through the same rotation and
- * oversized CENTER_CROP viewport used by Vulkan, then clips to the visible view.
+ * oversized CENTER_CROP viewport used by SurfaceControl buffer output, then clips to the visible view.
  *
  * Detection.box is always normalized against the original, unrotated source frame.
  */
