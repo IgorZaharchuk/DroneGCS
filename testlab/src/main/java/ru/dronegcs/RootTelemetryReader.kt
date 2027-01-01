@@ -101,11 +101,56 @@ class RootTelemetryReader {
         return out.toString().take(MAX_OUTPUT_CHARS)
     }
 
+    /**
+     * Read-only SurfaceFlinger layer snapshot for the Test Lab buffer-output layer.
+     * The command and target layer are fixed; no caller-provided shell input is accepted.
+     */
+    fun readSurfaceFlingerLayerSnapshot(): String {
+        val targetLayer = "DroneGCS-TestLab-BufferVideo"
+        return runCatching {
+            val process = ProcessBuilder("/system/bin/dumpsys", "SurfaceFlinger")
+                .redirectErrorStream(true)
+                .start()
+            val output = StringBuilder()
+            val reader = Thread({
+                runCatching {
+                    process.inputStream.bufferedReader().use { stream ->
+                        val buffer = CharArray(8192)
+                        while (output.length < MAX_SURFACEFLINGER_CHARS) {
+                            val count = stream.read(buffer, 0, minOf(buffer.size, MAX_SURFACEFLINGER_CHARS - output.length))
+                            if (count <= 0) break
+                            output.append(buffer, 0, count)
+                        }
+                    }
+                }
+            }, "DroneGCS-SurfaceFlinger-Reader").apply { isDaemon = true }
+            reader.start()
+            val completed = process.waitFor(SURFACEFLINGER_TIMEOUT_SECONDS, java.util.concurrent.TimeUnit.SECONDS)
+            if (!completed) process.destroyForcibly()
+            reader.join(750L)
+            val lines = output.toString().lineSequence().toList()
+            val index = lines.indexOfFirst { it.contains(targetLayer) }
+            val excerpt = if (index >= 0) {
+                lines.subList((index - 15).coerceAtLeast(0), (index + 41).coerceAtMost(lines.size))
+            } else {
+                lines.takeLast(12)
+            }.joinToString("|").take(MAX_SURFACEFLINGER_EXCERPT_CHARS)
+            val composition = COMPOSITION_PATTERN.find(excerpt)?.groupValues?.getOrNull(1) ?: "NOT_EXPOSED_IN_DUMP"
+            "layer=$targetLayer;found=${index >= 0};composition=$composition;dumpsys_completed=$completed;" +
+                "exit_code=${if (completed) runCatching { process.exitValue() }.getOrNull() ?: -1 else "TIMEOUT"};" +
+                "excerpt=$excerpt"
+        }.getOrElse { "layer=$targetLayer;status=ERROR;type=${it.javaClass.simpleName};message=${it.message}" }
+    }
+
     private fun safeKey(value: String): String =
         value.map { if (it.isLetterOrDigit()) it else '_' }.joinToString("").take(64)
 
     private companion object {
         const val MAX_OUTPUT_CHARS = 24 * 1024
+        const val MAX_SURFACEFLINGER_CHARS = 4 * 1024 * 1024
+        const val MAX_SURFACEFLINGER_EXCERPT_CHARS = 12 * 1024
+        const val SURFACEFLINGER_TIMEOUT_SECONDS = 5L
+        val COMPOSITION_PATTERN = Regex("(?i)composition(?:type)?\\s*[:=]\\s*(DEVICE|CLIENT|MIXED|SOLID_COLOR|CURSOR|SIDEBAND)")
         const val MAX_VALUE_CHARS = 2048
         const val MAX_DEVFREQ_DEVICES = 32
         const val MAX_THERMAL_ZONES = 64
