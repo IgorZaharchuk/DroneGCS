@@ -43,7 +43,7 @@ class VisDroneDetector(
     private val onInitializationStage: (String) -> Unit = {},
 ) : PipelinedDetector {
     @Volatile private var closed = false
-    private val adpf = AdpfGpuWorkloadSession(context.applicationContext)
+    private val performanceManager = AdaptivePerformanceManager(context.applicationContext)
     @Volatile private var initialized = false
     private var tracker: UltralyticsTrackerSession? = null
     private var detectionCoordinatesNormalized = false
@@ -105,11 +105,11 @@ class VisDroneDetector(
                 yoloPreprocessExecutor.submit<Int> { Process.myTid() }.get(),
                 cpuPostprocessExecutor.submit<Int> { Process.myTid() }.get(),
             )
-            val adpfStatus = adpf.initialize(adpfWorkerTids)
+            val apmStatus = performanceManager.initialize(adpfWorkerTids)
             initialized = true
-            onInitializationStage("$report; ADPF=$adpfStatus; targetNs=${AdpfGpuWorkloadSession.TARGET_WORK_DURATION_NS}")
+            onInitializationStage("$report; APM=$apmStatus; policy=UNIFIED_WORKLOAD_AWARE")
         } catch (error: Throwable) {
-            adpf.close()
+            performanceManager.close()
             gmcExecutor.shutdown()
             yoloPreprocessExecutor.shutdown()
             cpuPostprocessExecutor.shutdown()
@@ -469,7 +469,7 @@ class VisDroneDetector(
         check(prepared.frameSequenceNumber == frame.frameSequenceNumber) {
             "Prepared-frame wrapper sequence ${frame.frameSequenceNumber} does not match payload sequence ${prepared.frameSequenceNumber}"
         }
-        adpf.includeCurrentInferenceThread()
+        performanceManager.includeCurrentInferenceThread()
         val inferenceStartedNs = SystemClock.elapsedRealtimeNanos()
         val inferenceCpuStartedNs = Debug.threadCpuTimeNanos()
         val output = detectionOutput
@@ -612,11 +612,25 @@ class VisDroneDetector(
             prepared.frameSequenceNumber,
             requireYolo = prepared.slotToken != null,
         )
-        val adpfReport = adpf.reportFrame(
-            prepared.preprocessStartedUptimeNs,
-            completedUptimeNs,
-            measuredCpuNs,
-            gpuTimingForFrame,
+        val gmcProcessingNs = ((prepared.gmcWallMs + trackerWallMs) * 1_000_000.0)
+            .toLong().coerceAtLeast(0L)
+        val gmcCpuNs = prepared.gmcCpuNs + trackedTask.cpuNs
+        val yoloProcessingNs = ((htpWallMs + decodeWallMs + p3WallMs) * 1_000_000.0)
+            .toLong().coerceAtLeast(0L)
+        val yoloCpuNs = prepared.yoloCpuNs + inferenceCpuNs
+        val apmReport = performanceManager.reportFrame(
+            frameStartUptimeNs = prepared.preprocessStartedUptimeNs,
+            frameEndUptimeNs = completedUptimeNs,
+            expectedFrameSequenceNumber = prepared.frameSequenceNumber,
+            frameReceivedElapsedNs = prepared.frameReceivedNs,
+            frameCompletedElapsedNs = completedNs,
+            measuredCpuNs = measuredCpuNs,
+            gpuTimingForFrame = gpuTimingForFrame,
+            gmcProcessingNs = gmcProcessingNs,
+            gmcCpuNs = gmcCpuNs,
+            yoloProcessingNs = yoloProcessingNs,
+            yoloCpuNs = yoloCpuNs,
+            yoloExecuted = prepared.slotToken != null,
         )
         val resultMappingWallMs = (completedNs-resultMappingStartedNs)/1_000_000.0
         val preprocessWallMs = (prepared.preprocessCompletedNs-prepared.preprocessStartedNs)/1_000_000.0
@@ -642,7 +656,7 @@ class VisDroneDetector(
             append(";gmcNativeReturnedPairs=${prepared.gmcValidCount};gmcOutputValidFlags=$gmcOutputValidFlags;gmcFinitePairs=$gmcFinitePairs;gmcNonZeroPairs=$gmcNonZeroPairs;gmcOutputSlots=128;gmcMotionMeanPx=%.2f".format(gmcMotionMagnitudePx))
             append(";gpuParallelFrameSequence=${prepared.frameSequenceNumber};gmcYoloDispatch=concurrent-workers;gmcGpuStages=${prepared.gmcTiming}")
             append(";cpuThreadNs=$measuredCpuNs;cpuThreadCoverage=GMC+YOLO_PREPROCESS+TRACKER+INFERENCE_CALLER")
-            append(";adpf=$adpfReport")
+            append(";apm=$apmReport")
             append(";vulkanSyncValidation=${VulkanYuvPreprocessor.validationReport()}")
             append(";decodeStagesMs=%.2f".format((decoded?.scoreScanMs ?: 0.0)+(decoded?.boxMapMs ?: 0.0)+(decoded?.nmsMs ?: 0.0)))
         }
