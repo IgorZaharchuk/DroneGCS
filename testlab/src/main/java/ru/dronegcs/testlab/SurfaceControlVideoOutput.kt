@@ -166,7 +166,7 @@ class SurfaceControlVideoOutput(
             val convertMs = (conversionCompletedNs - conversionStartedNs).coerceAtLeast(0L) / 1_000_000.0
             val submitMs = (submitCompletedNs - submitStartedNs).coerceAtLeast(0L) / 1_000_000.0
             val totalMs = (submitCompletedNs - presentStartedNs).coerceAtLeast(0L) / 1_000_000.0
-            return "PRESENTED | source=${frame.width}x${frame.height};swapchain=${viewportWidth}x${viewportHeight};" +
+            return "PRESENTED | source=${frame.width}x${frame.height};surfaceView=${viewportWidth}x${viewportHeight};" +
                 "viewport=${scaledWidth}x${scaledHeight};viewport_origin=${x},${yPosition};" +
                 "composed_display_rotation=${rotation};fit=CENTER_CROP;backend=SurfaceControl;buffer=RGBA_8888;" +
                 "convert_ms=${"%.3f".format(java.util.Locale.US, convertMs)};submit_ms=${"%.3f".format(java.util.Locale.US, submitMs)};present_call_ms=${"%.3f".format(java.util.Locale.US, totalMs)};" +
