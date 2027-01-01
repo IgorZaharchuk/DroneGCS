@@ -146,7 +146,10 @@ internal class AdaptivePerformanceManager(context: Context) : AutoCloseable {
         val decision = controller.recordAll(workloadSamples, completedUptimeNs, thermalStatus)
         if (active != null && decision.targetWorkDurationNs != lastTargetWorkDurationNs) {
             runCatching { active.updateTargetWorkDuration(decision.targetWorkDurationNs) }
-                .onSuccess { lastTargetWorkDurationNs = decision.targetWorkDurationNs }
+                .onSuccess {
+                    lastTargetWorkDurationNs = decision.targetWorkDurationNs
+                    status = "ACTIVE_UNIFIED_APM"
+                }
                 .onFailure { status = "TARGET_UPDATE_FAILED:${it.javaClass.simpleName}" }
         }
         if (active == null || Build.VERSION.SDK_INT < 31) {
@@ -167,6 +170,7 @@ internal class AdaptivePerformanceManager(context: Context) : AutoCloseable {
                     setActualGpuDurationNanos(reportedGpuNs)
                 }
                 active.reportActualWorkDuration(work)
+                status = "ACTIVE_UNIFIED_APM"
                 reportCount++
                 "REPORTED;api=35+;processingNs=$processingNs;cpuNs=$measuredCpuNs;gpuNs=$reportedGpuNs;" +
                     "adpfCpuNs=0;cpuTelemetryNs=$measuredCpuNs;gpuTimingCorrelated=$correlated;frameAgeNs=$frameAgeNs;preferredUpdateRateNs=$preferredUpdateRateNs;" +
@@ -180,6 +184,7 @@ internal class AdaptivePerformanceManager(context: Context) : AutoCloseable {
 
         return try {
             active.reportActualWorkDuration(processingNs)
+            status = "ACTIVE_UNIFIED_APM"
             reportCount++
             "REPORTED;api=31-34;processingNs=$processingNs;cpuNs=$measuredCpuNs;" +
                 "frameAgeNs=$frameAgeNs;preferredUpdateRateNs=$preferredUpdateRateNs;" +
