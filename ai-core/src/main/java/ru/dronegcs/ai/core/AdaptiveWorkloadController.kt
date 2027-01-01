@@ -84,6 +84,7 @@ class AdaptiveWorkloadController(
         val profile: AdaptiveWorkloadProfile,
         val samples: ArrayDeque<AdaptiveWorkloadSample> = ArrayDeque(),
         var previousFrameAgeP90Ns: Long = -1L,
+        var lastTrendSampleUptimeNs: Long = -1L,
         var improvingAgeWindows: Int = 0,
         var totalDeadlineMisses: Long = 0L,
     )
@@ -174,6 +175,9 @@ class AdaptiveWorkloadController(
 
         val activeStats = activeStates.mapNotNull { statsLocked(it) }
         val ageRisingWorkloads = activeStates.filter { state ->
+            val latest = state.samples.peekLast() ?: return@filter false
+            if (latest.completedUptimeNs <= state.lastTrendSampleUptimeNs) return@filter false
+            state.lastTrendSampleUptimeNs = latest.completedUptimeNs
             val stats = statsLocked(state) ?: return@filter false
             val previous = state.previousFrameAgeP90Ns
             val rising = previous > 0L && stats.frameAgeP90Ns >= (previous * 1.05).toLong()
