@@ -21,7 +21,6 @@ import android.os.Debug
 import android.os.WorkDuration
 import android.os.SystemClock
 import android.widget.Button
-import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -152,12 +151,6 @@ class TestLabActivity : Activity() {
         }, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
         ))
-        content.addView(button("Скопировать команды SurfaceFlinger / Perfetto") {
-            copyToClipboard("HWC capture commands", HwcOutputDiagnostics.captureInstructions())
-        }, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
-        ))
-
         content.addView(button("HWC / SurfaceControl · тест + авто-проверка DEVICE") {
             runHwcSurfaceControlProbe()
         }, LinearLayout.LayoutParams(
@@ -579,6 +572,9 @@ class TestLabActivity : Activity() {
             appendLine(prefs.getString("last_hwc_surfacecontrol_probe", "not-run").orEmpty())
             appendLine("hwcDeviceEvidence:")
             appendLine(prefs.getString("last_hwc_device_evidence", "not-run").orEmpty())
+            appendLine("hwcSurfaceFlingerCapture:")
+            appendLine("status=" + prefs.getString("last_hwc_surfaceflinger_capture_status", "not-run"))
+            appendLine("deviceResult=" + prefs.getString("last_hwc_device_evidence_result", "not-run"))
             appendLine("hwcCaptureInstructions:")
             appendLine(HwcOutputDiagnostics.captureInstructions())
             appendLine("deviceTelemetry:")
