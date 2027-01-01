@@ -58,3 +58,10 @@
 - HWC capture failure diagnosis: `RootTelemetryProbe.surfaceFlingerDump()` previously returned up to 300 KiB of `dumpsys SurfaceFlinger` text through RootCore Binder. Fold 7 archive reported `IllegalArgumentException: String too large`; Test Lab therefore received no JSON payload and correctly marked evidence `CAPTURE_INCOMPLETE`. This is a transport-size failure, not evidence of CLIENT composition or absence of DEVICE.
 - Changed privileged capture to filter around the unique `DroneGCS-HWC-Probe-*` layer inside the RootCore UID-0 process and return at most 12 KiB plus metadata. Test Lab records `filtered`, `layerFound`, source/returned byte counts and saves the bounded excerpt. The exact layer still must be present and expose a recognized DEVICE token before DEVICE is reported.
 - Branch: `feature/testlab-buffer-output-experimental`. Source changes are implemented but **not CI-tested and not physically re-tested**. No new APK build was started. `main` and PR merge state unchanged.
+
+
+## Restore video display subscription — 2027-01-01
+- Restored the unconditional `sharedVideoFrameRouter` display consumer in `CameraAiTestActivity` immediately after `setContentView(root)`. Each published frame is again offered to `offerDisplayFrame`; the AI subscriber remains independent and retains its own adaptive cadence.
+- Added a lifecycle diagnostic `surfacecontrol_display_subscription active=true` to make subscription activation explicit in the next archive.
+- Source commit: `bbb31c5` on `feature/testlab-buffer-output-experimental`. The temporary branch-scoped `push` trigger was used for this commit and then restored to `workflow_dispatch` only in `d9a3afc`.
+- Android CI was triggered by the source commit; result and APK artifacts must be checked before claiming build success. No physical Fold 7 playback verification yet. `main` and PR merge state unchanged.
