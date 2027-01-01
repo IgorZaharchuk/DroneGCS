@@ -42,8 +42,8 @@ METRICS = WORK / "metrics"
 
 IMGSZ = 1088
 SEED = 26026
-BATCH = 6
-WORKERS = 6
+BATCH = int(os.environ.get("DRONEGCS_BATCH", "4"))
+WORKERS = int(os.environ.get("DRONEGCS_WORKERS", "4"))
 EPOCHS = 60
 OLD_CLASSES = [
     "person", "car", "bus", "truck", "two_three_wheeler"
@@ -585,10 +585,17 @@ def train_model(checkpoint_path: Path, data_yaml: Path, source_val_yaml: dict, r
             f"Expected ultralytics==8.4.90, found {ultralytics.__version__}"
         )
     if not torch.cuda.is_available():
-        raise RuntimeError("Training blocked: CUDA/A10 is required; CPU training is disabled")
+        raise RuntimeError("Training blocked: CUDA is required; CPU training is disabled")
     gpu_name = torch.cuda.get_device_name(0)
-    if "A10" not in gpu_name:
-        raise RuntimeError(f"Training blocked: expected Tesla A10, found {gpu_name}")
+    gpu_vram_gib = torch.cuda.get_device_properties(0).total_memory / 1024**3
+    if gpu_vram_gib < 14.0:
+        raise RuntimeError(
+            f"Training blocked: at least 14 GiB GPU VRAM is required; found {gpu_vram_gib:.1f} GiB"
+        )
+    if BATCH < 1 or BATCH > 8:
+        raise RuntimeError(f"DRONEGCS_BATCH must be between 1 and 8; found {BATCH}")
+    if WORKERS < 0 or WORKERS > 12:
+        raise RuntimeError(f"DRONEGCS_WORKERS must be between 0 and 12; found {WORKERS}")
     if not VDS_KEY.is_file() or shutil.which("rsync") is None:
         raise RuntimeError("Training blocked: VDS recovery backup channel is unavailable")
 
@@ -667,6 +674,7 @@ def train_model(checkpoint_path: Path, data_yaml: Path, source_val_yaml: dict, r
         "TRAINING_10CLASS_START",
         json.dumps({
             "gpu": gpu_name,
+            "gpu_vram_gib": round(gpu_vram_gib, 2),
             "checkpoint": str(checkpoint_path),
             "data": str(data_yaml),
             "classes": CLASS_NAMES,
