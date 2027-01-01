@@ -107,12 +107,14 @@ internal class AdaptivePerformanceManager(context: Context) : AutoCloseable {
         }
 
         val gpuNs = metric(gpuTimingForFrame, "gpuNs")
-        val gmcGpuNs = metric(gpuTimingForFrame, "gmcNs")
-        val yoloGpuNs = metric(gpuTimingForFrame, "yoloNs")
         val sequence = Regex("(?:^|;)sequence=([0-9]+)")
             .find(gpuTimingForFrame)?.groupValues?.getOrNull(1)
         val correlated = gpuTimingForFrame.startsWith("GPU_TIMING_FRAME;") &&
-            sequence?.toLongOrNull() == expectedFrameSequenceNumber && gpuNs >= 0L
+            sequence?.toLongOrNull() == expectedFrameSequenceNumber &&
+            gpuNs >= 0L && gpuNs <= processingNs
+        val reportedGpuNs = if (correlated) gpuNs else 0L
+        val gmcGpuNs = if (correlated) metric(gpuTimingForFrame, "gmcNs") else 0L
+        val yoloGpuNs = if (correlated) metric(gpuTimingForFrame, "yoloNs") else 0L
 
         val completedUptimeNs = frameEndUptimeNs
         if (gmcProcessingNs > 0L) {
@@ -146,27 +148,21 @@ internal class AdaptivePerformanceManager(context: Context) : AutoCloseable {
         }
 
         if (Build.VERSION.SDK_INT >= 35) {
-            if (!correlated || gpuNs <= 0L || gpuNs > processingNs) {
+            if (measuredCpuNs == 0L && reportedGpuNs == 0L) {
                 skippedCount++
-                return "SKIPPED_GPU_TIMING_UNCORRELATED;processingNs=$processingNs;frameAgeNs=$frameAgeNs;" +
-                    "targetNs=${decision.targetWorkDurationNs};urgency=${decision.urgency};reason=${decision.reason};" +
-                    "gpuTiming=$gpuTimingForFrame;${formatDecision(decision)}"
-            }
-            if (measuredCpuNs == 0L && gpuNs == 0L) {
-                skippedCount++
-                return "SKIPPED_NO_MEASURED_CPU_OR_GPU;processingNs=$processingNs"
+                return "SKIPPED_NO_MEASURED_CPU_OR_GPU;processingNs=$processingNs;gpuTimingCorrelated=$correlated"
             }
             return try {
                 val work = WorkDuration().apply {
                     setWorkPeriodStartTimestampNanos(frameStartUptimeNs)
                     setActualTotalDurationNanos(processingNs)
                     setActualCpuDurationNanos(measuredCpuNs)
-                    setActualGpuDurationNanos(gpuNs)
+                    setActualGpuDurationNanos(reportedGpuNs)
                 }
                 active.reportActualWorkDuration(work)
                 reportCount++
-                "REPORTED;api=35+;processingNs=$processingNs;cpuNs=$measuredCpuNs;gpuNs=$gpuNs;" +
-                    "frameAgeNs=$frameAgeNs;preferredUpdateRateNs=$preferredUpdateRateNs;" +
+                "REPORTED;api=35+;processingNs=$processingNs;cpuNs=$measuredCpuNs;gpuNs=$reportedGpuNs;" +
+                    "gpuTimingCorrelated=$correlated;frameAgeNs=$frameAgeNs;preferredUpdateRateNs=$preferredUpdateRateNs;" +
                     "reports=$reportCount;skipped=$skippedCount;workerTids=${threadIds.joinToString(",")};" +
                     "inferenceTid=$inferenceThreadId;${formatDecision(decision)}"
             } catch (error: Throwable) {
