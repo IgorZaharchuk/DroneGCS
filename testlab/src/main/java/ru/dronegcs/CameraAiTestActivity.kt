@@ -713,7 +713,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         }
         val source = dimensions("source") ?: return null
         if (source.first != sourceWidth || source.second != sourceHeight) return null
-        val swapchain = dimensions("swapchain") ?: return null
+        val surfaceView = dimensions("surfaceView") ?: return null
         val viewport = floatDimensions("viewport") ?: return null
         val origin = pair("viewport_origin") ?: return null
         val rotation = field("composed_display_rotation")?.toIntOrNull() ?: return null
@@ -722,8 +722,8 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             sourceWidth = sourceWidth,
             sourceHeight = sourceHeight,
             composedRotationDegrees = rotation,
-            swapchainWidth = swapchain.first,
-            swapchainHeight = swapchain.second,
+            surfaceViewWidth = surfaceView.first,
+            surfaceViewHeight = surfaceView.second,
             viewportX = origin.first,
             viewportY = origin.second,
             viewportWidth = viewport.first,
@@ -1205,7 +1205,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     /**
      * Apply GMC shader parameters only between closed pipeline passes. For the
      * Display-off pass, retain the Vulkan compute device but do not attach a
-     * swapchain or submit any vkQueuePresentKHR work.
+     * surfaceView or submit any Vulkan Present work.
      */
     private fun prepareCadenceComparisonPass(uri: Uri) {
         val config = cadenceComparisonConfigs.getOrNull(cadenceComparisonPass) ?: return
@@ -1218,7 +1218,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             val surfaceReport = if (config.displayEnabled) {
                 runCatching { restoreSurfaceControlOutput() }
                     .getOrElse { "FAIL | ${it.javaClass.simpleName}: ${it.message}" }
-            } else "SKIPPED | present_disabled; no_swapchain_restore"
+            } else "SKIPPED | display_disabled; no_surfacecontrol_restore"
             val surfaceReady = !config.displayEnabled ||
                 (!surfaceReport.startsWith("FAIL") && !surfaceReport.startsWith("NOT_READY"))
             val gmcStatus = VulkanYuvPreprocessor.gmcStatus()
@@ -2095,7 +2095,7 @@ private class DetectionOverlayView(context: Context) : View(context) {
     private fun recordOverlayDiagnostics(reason: String, mappedCount: Int) {
         val geometry = presentationGeometry
         val signature = "reason=$reason;view=${width}x${height};source=${sourceWidth}x${sourceHeight};" +
-            "swapchain=${geometry?.swapchainWidth ?: 0}x${geometry?.swapchainHeight ?: 0};" +
+            "surfaceView=${geometry?.surfaceViewWidth ?: 0}x${geometry?.surfaceViewHeight ?: 0};" +
             "boxesReceived=${detections.size};boxesMapped=$mappedCount;boxesVisible=$mappedCount;" +
             "boxesNotVisible=${(detections.size - mappedCount).coerceAtLeast(0)};selectedTrackId=${selectedTrackId ?: "none"}"
         if (signature != lastOverlayStatsSignature) {
@@ -2116,15 +2116,15 @@ private class DetectionOverlayView(context: Context) : View(context) {
             return
         }
         if (geometry.sourceWidth != sourceWidth || geometry.sourceHeight != sourceHeight ||
-            geometry.swapchainWidth <= 0 || geometry.swapchainHeight <= 0) {
-            recordOverlayDiagnostics("source_or_swapchain_geometry_mismatch", 0)
+            geometry.surfaceViewWidth <= 0 || geometry.surfaceViewHeight <= 0) {
+            recordOverlayDiagnostics("source_or_surfaceView_geometry_mismatch", 0)
             return
         }
         val rotationDegrees = geometry.composedRotationDegrees
-        val viewScaleX = width.toFloat() / geometry.swapchainWidth
-        val viewScaleY = height.toFloat() / geometry.swapchainHeight
+        val viewScaleX = width.toFloat() / geometry.surfaceViewWidth
+        val viewScaleY = height.toFloat() / geometry.surfaceViewHeight
         val signature = "view=${width}x${height};source=${sourceWidth}x${sourceHeight};rotation=$rotationDegrees;" +
-            "swapchain=${geometry.swapchainWidth}x${geometry.swapchainHeight};" +
+            "surfaceView=${geometry.surfaceViewWidth}x${geometry.surfaceViewHeight};" +
             "viewport=${geometry.viewportX},${geometry.viewportY},${geometry.viewportWidth},${geometry.viewportHeight};" +
             "view_scale=$viewScaleX,$viewScaleY;fit=CENTER_CROP"
         if (signature != lastGeometrySignature) {
