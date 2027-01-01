@@ -354,25 +354,25 @@ class TestLabActivity : Activity() {
                     val parsed = runCatching { JSONObject(raw) }.getOrNull()
                     rootCaptureStatus = parsed?.optString("status", "UNKNOWN") ?: "ROOTCORE_ERROR"
                     val dumpText = parsed?.optString("text", "").orEmpty()
+                    val exitCode = parsed?.optInt("exitCode", -1) ?: -1
+                    val truncated = parsed?.optBoolean("truncated", false) ?: false
+                    val captureComplete = rootCaptureStatus == "CAPTURED" && exitCode == 0 && !truncated
                     val captureSummary = buildString {
                         append("HWC_SURFACEFLINGER_CAPTURE | status=$rootCaptureStatus;")
                         append("uid=${parsed?.optInt("uid", -1) ?: -1};")
-                        append("exitCode=${parsed?.optInt("exitCode", -1) ?: -1};")
+                        append("exitCode=$exitCode;")
                         append("outputBytes=${parsed?.optLong("outputBytes", 0L) ?: 0L};")
-                        append("truncated=${parsed?.optBoolean("truncated", false) ?: false}")
+                        append("truncated=$truncated;complete=$captureComplete")
                     }
-                    appendLog(if (rootCaptureStatus == "CAPTURED") "INFO" else "WARN", captureSummary)
-                    if (dumpText.isNotBlank()) {
-                        runCatching {
-                            File(filesDir, "surfaceflinger-dump.txt").writeText(dumpText, Charsets.UTF_8)
-                        }
+                    appendLog(if (captureComplete) "INFO" else "WARN", captureSummary)
+                    val persistedText = if (dumpText.isNotBlank()) dumpText else raw.take(12000)
+                    File(filesDir, "surfaceflinger-dump.txt").writeText(persistedText, Charsets.UTF_8)
+                    if (captureComplete) {
                         val evidence = analyzeHwcDeviceEvidence(dumpText, layerName)
                         evidenceResult = Regex("result=([^;]+)").find(evidence)?.groupValues?.getOrNull(1) ?: "UNKNOWN"
                     } else {
-                        val failureText = raw.take(12000)
-                        File(filesDir, "surfaceflinger-dump.txt").writeText(failureText, Charsets.UTF_8)
-                        val evidence = analyzeHwcDeviceEvidence(failureText, layerName)
-                        evidenceResult = Regex("result=([^;]+)").find(evidence)?.groupValues?.getOrNull(1) ?: "UNKNOWN"
+                        evidenceResult = "CAPTURE_INCOMPLETE"
+                        appendLog("WARN", "HWC_DEVICE_EVIDENCE | result=CAPTURE_INCOMPLETE;layer=$layerName;doNotInferComposition=true")
                     }
                 }
             }.getOrElse { "HWC_SURFACECONTROL_PROBE_ERROR | ${it.javaClass.simpleName}:${it.message}" }
