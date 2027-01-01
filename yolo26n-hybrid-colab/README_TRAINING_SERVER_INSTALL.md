@@ -29,10 +29,14 @@ bash scripts/install_yolo26n_training_server.sh check
 ```
 
 The installer reuses an existing venv and data tree. It only creates the venv
-when absent. If PyTorch is absent it installs the pinned CUDA 12.6 wheel;
-an existing PyTorch build is preserved and checked rather than silently
-downgraded. If CUDA validation fails, stop and resolve driver/wheel compatibility
-before training.
+when absent. If PyTorch is absent, the installer selects the CUDA wheel channel from the
+installed NVIDIA driver (cu130 for driver 580+, cu126 for 560+, cu124 for 550+)
+and installs the matching torch/torchvision pair. An existing PyTorch build is
+preserved and checked rather than silently downgraded. Exact resolved versions
+are recorded in `dronegcs-work/config/python-environment.txt`. You can override
+the wheel index or exact torch versions with `DRONEGCS_TORCH_INDEX_URL`,
+`DRONEGCS_TORCH_VERSION`, and `DRONEGCS_TORCHVISION_VERSION`. If CUDA validation
+fails, stop and resolve driver/wheel compatibility before training.
 
 ## Detached training sessions
 
