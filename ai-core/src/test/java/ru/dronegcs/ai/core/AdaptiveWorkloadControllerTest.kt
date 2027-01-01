@@ -60,14 +60,22 @@ class AdaptiveWorkloadControllerTest {
     @Test
     fun deadlineMissesAreCountedSeparatelyFromPercentiles() {
         val controller = controller()
-        val decision = controller.record(sample(processingMs = 55L, frameAgeMs = 65L))
+        val decision = controller.recordAll(
+            listOf(
+                sample(atNs = 1_000_000_000L, processingMs = 10L, frameAgeMs = 30L),
+                sample(atNs = 1_050_000_000L, processingMs = 55L, frameAgeMs = 65L),
+                sample(atNs = 1_100_000_000L, processingMs = 11L, frameAgeMs = 32L),
+                sample(atNs = 1_150_000_000L, processingMs = 12L, frameAgeMs = 34L),
+            ),
+            nowUptimeNs = 1_150_000_000L,
+        )
         val stats = decision.workloadStats.first()
 
         assertEquals("DEADLINE_MISSES", decision.urgency)
-        assertEquals(2, stats.sampleCount)
+        assertEquals(4, stats.sampleCount)
         assertEquals(1, stats.deadlineMisses)
         assertEquals(1L, stats.totalDeadlineMisses)
-        assertEquals(1.0, stats.deadlineMissRate, 0.0)
+        assertEquals(0.25, stats.deadlineMissRate, 0.0)
         assertEquals(16_000_000L, decision.targetWorkDurationNs)
     }
 
