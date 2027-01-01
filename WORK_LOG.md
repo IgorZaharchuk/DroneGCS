@@ -5824,3 +5824,39 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Root telemetry logs UID 0 only when RootCore data is actually returned; otherwise it logs `UNAVAILABLE`. It remains one-second, RootCore/KernelSU read-only sampling.
 - No net diff remains in shared `ai-preprocess` native source; Production and AI/GMC/LK execution paths remain unchanged. PR #43 changed files remain Test Lab plus coordination/work log only.
 - CI #1816 (`53055091416`) passed unit-test phase and is building release APKs from a slightly earlier source snapshot. CI #1817 (`53055885260`) is queued for the latest source after the final timing/selection changes. No latest-source APK or Fold 7 verification is claimed until #1817 finishes.
+
+
+### 2027-01-01 — Approved next-stage plan: Vulkan queues, dead-code cleanup and unified ADPF manager
+
+#### Architecture decisions recorded
+
+- Current-build scope remains limited to the existing video pipeline, GMC/LK/Rust tracker, YOLO, Vulkan queue work, Test Lab diagnostics and UVC validation.
+- Target Vulkan topology:
+  - GMC: QF0 / queue2; request HIGH global priority where supported and accepted, and report actual applied state.
+  - YOLO: QF1 / queue0.
+  - Vulkan Present is to be removed from the target path, including its queue/submission/resources and obsolete code once source references and ownership are audited.
+  - QF0 / queue1 remains unused; no work is submitted there.
+- A repository-wide dead-code audit is required. Check Kotlin/Java, JNI/native registration, reflection, manifests, generated bindings, Gradle source sets, runtime-loaded assets, tests and workflows before deletion. Preserve Production/Test Lab boundaries and the VisDrone-only contract.
+- Replace the earlier idea of independent ADPF controllers with one extensible **Adaptive Performance Manager (APM)**. Modules publish workload telemetry; only the APM coordinates performance hints.
+- Current-build workload profiles: GMC/LK/Rust tracker and YOLO. Keep their cadence, deadline, priority and rolling statistics independent while coordinating concurrent requests through one manager.
+- Per-workload telemetry: `processingTime`, `frameAge`, measured `cpuTime` / `gpuTime`, independent `deadlineMisses`, workload deadline/budget, cadence, priority and execution state; maintain p50/p90/p95 distributions.
+- `processingTime` is the primary compute-performance feedback. `frameAge` is a separate urgency and pipeline-latency signal. High frame age with low processing time must trigger queue/capture/buffer/fence diagnosis rather than blindly requesting more frequency.
+- CPU/GPU timings attribute the compute bottleneck. Deadline misses remain separately counted and must not be hidden by average timings.
+- Never pass `frameAge` directly as ADPF `targetWorkDuration`; target work duration describes execution work, not capture or queue age.
+- Use hysteresis, smoothing, bounded hint transitions and gradual downshifts after sustained headroom. Thermal constraints take precedence. No root, `su`, KGSL sysfs writes, governor writes or fixed-frequency assumptions for performance control.
+- The APM interface may support future workload registration, but Segmentation, Orientation and Depth are explicitly **out of scope for the current build**. Do not add their models, runtime, dependencies or execution paths now.
+
+#### GitHub issue tracking
+
+- Updated [#39 — Finalize Vulkan queues and remove Present from the target path](https://github.com/IgorZaharchuk/DroneGCS/issues/39) to the current target topology.
+- Created [#44 — Unified Adaptive Performance Manager with workload-aware ADPF](https://github.com/IgorZaharchuk/DroneGCS/issues/44).
+- Created [#45 — Audit and remove obsolete code and dependencies](https://github.com/IgorZaharchuk/DroneGCS/issues/45).
+
+#### Status
+
+- **Specified / agreed:** architecture and scope recorded; future AI modules deferred.
+- **Implemented:** no code changes are claimed by this planning entry.
+- **CI-passed:** not applicable; no build was started for this entry.
+- **Physical-device-verified:** not verified by this entry.
+- Journal update is on `feature/testlab-buffer-output-experimental`; `main` remains untouched. PR #43 remains Draft and is not merged.
+- Next: execute the focused source audits and implementations tracked by issues #39, #45 and #44 in the agreed order. Do not change workflow triggers or dispatch a build without separate approval.
