@@ -5994,3 +5994,11 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - The manager continues to report total processing duration even when CPU/GPU components are unavailable. If ADPF session creation is unavailable, it still computes and logs workload telemetry with `NO_ADPF_SESSION`, without claiming a hint was applied.
 - For API 35 `WorkDuration`, report total processing wall time and exact-frame-correlated GPU duration. CPU thread-time is retained as diagnostic telemetry but not passed as CPU wall duration; the API CPU component remains unavailable (0) until actual CPU wall intervals are measured. API 31–34 receives total measured work duration.
 - Frame-age urgency is emitted as `PIPELINE_BACKLOG` with the upstream-delay estimate; it does not blindly tighten performance hints or claim to change OS thread priority.
+
+
+### 2027-01-01 — CI #1822 interim status
+
+- CI run #1822 (`53118870065`) passed all static contract checks, the read-only dataset audit, VisDrone package checks, and the AI-core / preprocessing / YOLO / Test Lab unit-test phase.
+- Production and Test Lab Release APK assembly is currently in progress.
+- The run is not marked CI-passed until release assembly, native compile-flag inspection, HTP packaging checks, tracker-binary parity checks and artifact uploads all complete successfully.
+- Workflow trigger was restored to `workflow_dispatch` after the one-off push validation.
