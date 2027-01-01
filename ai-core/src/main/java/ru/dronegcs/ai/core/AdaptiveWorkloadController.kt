@@ -183,16 +183,21 @@ class AdaptiveWorkloadController(
             activeStats.isNotEmpty() && activeStats.all {
                 it.processingP90Ns < it.processingDeadlineNs * 0.60
             } -> {
-                val improving = activeStates.any { state ->
-                    val stats = statsLocked(state) ?: return@any false
-                    val previous = state.previousFrameAgeP90Ns
-                    val isImproving = previous > 0L &&
-                        stats.frameAgeP90Ns <= (previous * 0.95).toLong()
-                    state.previousFrameAgeP90Ns = stats.frameAgeP90Ns
-                    if (isImproving) state.improvingAgeWindows++ else state.improvingAgeWindows = 0
-                    isImproving
+                val improvingByWorkload = activeStates.map { state ->
+                    val stats = statsLocked(state)
+                    if (stats == null) {
+                        state.improvingAgeWindows = 0
+                        false
+                    } else {
+                        val previous = state.previousFrameAgeP90Ns
+                        val isImproving = previous > 0L &&
+                            stats.frameAgeP90Ns <= (previous * 0.95).toLong()
+                        state.previousFrameAgeP90Ns = stats.frameAgeP90Ns
+                        if (isImproving) state.improvingAgeWindows++ else state.improvingAgeWindows = 0
+                        isImproving
+                    }
                 }
-                if (improving && activeStates.all { it.improvingAgeWindows >= 3 }) {
+                if (improvingByWorkload.any { it } && activeStates.all { it.improvingAgeWindows >= 3 }) {
                     currentTargetWorkDurationNs = minOf(
                         baseTarget,
                         maxOf(minimumTargetWorkDurationNs, (currentTargetWorkDurationNs * 1.05).toLong()),
