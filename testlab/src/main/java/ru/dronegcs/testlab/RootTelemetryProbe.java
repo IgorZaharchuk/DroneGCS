@@ -13,6 +13,48 @@ import java.util.List;
 public final class RootTelemetryProbe {
     public RootTelemetryProbe() {}
 
+    /** Bounded read-only SurfaceFlinger snapshot for active Test Lab presentation. */
+    public String surfaceFlingerSnapshot() {
+        JSONObject out = new JSONObject();
+        java.lang.Process process = null;
+        java.util.concurrent.FutureTask<String> reader = null;
+        try {
+            out.put("uid", Process.myUid());
+            out.put("command", "dumpsys SurfaceFlinger");
+            process = new ProcessBuilder("dumpsys", "SurfaceFlinger")
+                    .redirectErrorStream(true).start();
+            final java.io.InputStream stream = process.getInputStream();
+            reader = new java.util.concurrent.FutureTask<>(() -> {
+                java.io.ByteArrayOutputStream captured = new java.io.ByteArrayOutputStream();
+                byte[] buffer = new byte[8192];
+                int count;
+                boolean truncated = false;
+                while ((count = stream.read(buffer)) != -1) {
+                    int remaining = (64 * 1024) - captured.size();
+                    if (remaining > 0) captured.write(buffer, 0, Math.min(count, remaining));
+                    if (count > remaining) truncated = true;
+                }
+                return captured.toString(StandardCharsets.UTF_8.name()) + (truncated ? "\n[OUTPUT_TRUNCATED]" : "");
+            });
+            new Thread(reader, "RootCore-SurfaceFlinger-reader").start();
+            boolean finished = process.waitFor(5, java.util.concurrent.TimeUnit.SECONDS);
+            if (!finished) {
+                process.destroyForcibly();
+                out.put("status", "TIMEOUT");
+            } else {
+                out.put("status", "OK");
+                out.put("exitCode", process.exitValue());
+            }
+            try { out.put("output", reader.get(2, java.util.concurrent.TimeUnit.SECONDS)); }
+            catch (Throwable readError) { out.put("readError", readError.getClass().getSimpleName()); }
+        } catch (Throwable error) {
+            if (process != null) process.destroyForcibly();
+            try { out.put("status", "ERROR"); out.put("error", error.getClass().getSimpleName() + ":" + error.getMessage()); }
+            catch (Throwable ignored) {}
+        }
+        return out.toString();
+    }
+
     public String snapshot() {
         JSONObject out = new JSONObject();
         try {
