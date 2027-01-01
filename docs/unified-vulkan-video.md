@@ -1,5 +1,35 @@
 # Unified Vulkan video backend and concurrent pipeline
 
+> **Current approved architecture — 2027-01-01.** This section supersedes the older Vulkan presentation design and implementation snapshots below. The historical notes are retained for audit history; they are not the current runtime contract.
+
+## Current runtime contract
+
+- The shared native Vulkan runtime is **compute-only**. It no longer creates an Android Vulkan surface or swapchain and contains no `vkQueuePresentKHR` path.
+- GMC runs on QF0/queue2. YOLO preprocessing runs on QF1/queue0.
+- QF0/queue1 is allocated as part of the contiguous QF0 queue range needed to obtain queue2, but the application never retrieves it or submits work to it. QF0/queue0 is also reserved/unused.
+- QF0 global priority is a queue-family creation property. If HIGH is requested and accepted, all QF0 queue slots share that family priority; do not describe it as a per-queue-only setting. Logs must distinguish requested, accepted and applied priority.
+- The production AI/GMC preprocessing contract remains GPU/Vulkan with the existing FastRPC/HTP handoff. This change does not authorize a Production display migration to SurfaceControl/HWC.
+- Test Lab's display experiment uses its separate `SurfaceControl.Transaction.setBuffer` child layer `DroneGCS-TestLab-BufferVideo`. It is diagnostic-only; a successful buffer submission is not proof of HWC DEVICE composition.
+- Test Lab telemetry captures a read-only `dumpsys SurfaceFlinger` context for that exact layer every 10 seconds while device telemetry/logging is active. DEVICE/CLIENT/MIXED is reported only when supported by the actual dump; raw context is retained for inspection.
+- No Fold 7 HWC, queue-priority or performance result is considered verified until an actual device archive is inspected.
+
+## Current adaptive performance contract
+
+- One extensible Adaptive Performance Manager owns one coordinated Android ADPF session.
+- Current workload profiles are GMC/LK/Rust tracker and YOLO. Their cadence, processing deadline, frame-age budget and rolling statistics remain separate.
+- Each workload reports processing time, frame age, CPU time, GPU time and independent deadline misses; p50/p90/p95 are retained.
+- Processing time is the primary compute feedback. Frame age is an independent urgency/backlog signal. High frame age with low processing time triggers queue/capture/buffer-wait diagnosis, not a blind performance boost.
+- `frameAge` is never passed as ADPF `targetWorkDuration`; target work duration describes measured execution work.
+- Future Segmentation, Orientation and Depth workloads are deliberately out of scope for this build. Only the generic workload registration contract is extensible for them.
+
+## Current validation status
+
+- Vulkan Present removal, compute queue routing, APM and periodic SurfaceFlinger sampling are source changes on `feature/testlab-buffer-output-experimental`.
+- Kotlin/native compilation, CI and physical-device verification remain pending until the current branch head is built and tested.
+- The 60-second Walksnail UVC / Fold 7 validation remains a separate device gate tracked in issue #46.
+
+---
+
 ## Decision
 
 DroneGCS will use one Vulkan backend for video presentation and GPU preprocessing across file playback, CameraX and UVC. Input acquisition remains source-specific; a shared backend does not require forcing all sources through the same CPU format or capture API.
