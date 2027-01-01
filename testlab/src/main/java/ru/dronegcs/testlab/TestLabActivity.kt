@@ -390,13 +390,18 @@ class TestLabActivity : Activity() {
                         } else {
                             "HWC_PRODUCTION_LAYER_EVIDENCE | result=INCONCLUSIVE_PRODUCTION_LAYER_NOT_PRESENT;layer=$productionLayerName;probeLayerResult=$evidenceResult"
                         }
+                        val appSurfaceEvidence = analyzeHwcAppSurfaceLayers(dumpText)
                         prefs.edit()
                             .putString("last_hwc_production_layer_evidence", productionEvidence)
+                            .putString("last_hwc_app_surface_layers", appSurfaceEvidence)
                             .putString("last_hwc_device_evidence", evidence)
                             .apply()
                         appendLog(if (productionEvidence.contains("COMPOSITION_CONFIRMED")) "INFO" else "WARN", productionEvidence)
+                        appendLog(if (appSurfaceEvidence.contains("DEVICE") || appSurfaceEvidence.contains("CLIENT")) "INFO" else "WARN", appSurfaceEvidence)
                         AppFileLogger.log(this, "hwc_production_layer_evidence", productionEvidence.take(3000),
                             if (productionEvidence.contains("COMPOSITION_CONFIRMED")) "INFO" else "WARN")
+                        AppFileLogger.log(this, "hwc_app_surface_layers", appSurfaceEvidence.take(3000),
+                            if (appSurfaceEvidence.contains("DEVICE") || appSurfaceEvidence.contains("CLIENT")) "INFO" else "WARN")
                     } else {
                         evidenceResult = "CAPTURE_INCOMPLETE"
                         appendLog("WARN", "HWC_DEVICE_EVIDENCE | result=CAPTURE_INCOMPLETE;layer=$layerName;doNotInferComposition=true")
@@ -502,6 +507,46 @@ class TestLabActivity : Activity() {
         AppFileLogger.log(this, "hwc_device_evidence", report,
             if (result == "DEVICE_COMPOSITION_CONFIRMED") "INFO" else "WARN")
         return report
+    }
+
+    /**
+     * Inventories app-owned SurfaceView/SurfaceControl rows in the HWC table.
+     * This is a discovery aid for the real video layer; it does not conflate
+     * unrelated app UI layers with the video output.
+     */
+    private fun analyzeHwcAppSurfaceLayers(evidence: String): String {
+        val lines = evidence.lineSequence().toList()
+        val matches = mutableListOf<String>()
+        val types = linkedSetOf<String>()
+        val tokenType = Regex("(?i)\\b(DEVICE|CLIENT|MIXED|CURSOR|SIDEBAND|SOLID_COLOR|DISPLAY_DECORATION|INVALID)\\b")
+        for (index in lines.indices) {
+            val line = lines[index]
+            val appOwned = line.contains("ru.dronegcs", ignoreCase = true) ||
+                line.contains("DroneGCS-", ignoreCase = true)
+            val surfaceLayer = line.contains("SurfaceView", ignoreCase = true) ||
+                line.contains("BufferVideo", ignoreCase = true) ||
+                line.contains("HWC-Probe-", ignoreCase = true)
+            if (!appOwned || !surfaceLayer) continue
+            val headerStart = (index - 40).coerceAtLeast(0)
+            val inHwcTable = lines.subList(headerStart, index).any {
+                it.contains("HWC layers", ignoreCase = true) ||
+                    (it.contains("Layer name", ignoreCase = true) &&
+                     (it.contains("Comp Type", ignoreCase = true) || it.contains("Composition", ignoreCase = true)))
+            }
+            val rowType = if (inHwcTable) tokenType.findAll(line)
+                .map { it.groupValues[1].uppercase(Locale.US) }.firstOrNull() else null
+            if (rowType != null) types += rowType
+            matches += "composition=${rowType ?: "NOT_EXPOSED"};row=${line.trim().take(500)}"
+        }
+        val summary = when {
+            "DEVICE" in types && "CLIENT" in types -> "MIXED"
+            "DEVICE" in types -> "DEVICE_PRESENT"
+            "CLIENT" in types -> "CLIENT_PRESENT"
+            types.isNotEmpty() -> "OTHER_COMPOSITION"
+            matches.isNotEmpty() -> "LAYERS_FOUND_COMPOSITION_NOT_EXPOSED"
+            else -> "APP_SURFACE_LAYERS_NOT_FOUND"
+        }
+        return "HWC_APP_SURFACE_LAYERS | result=$summary;rows=${matches.size};compositionTypes=${types.joinToString(",").ifBlank { "none" }};samples=${matches.take(8).joinToString(" || ").take(3000)}"
     }
 
     private fun runGpuSchedulingProbe() {
@@ -658,6 +703,8 @@ class TestLabActivity : Activity() {
             appendLine(prefs.getString("last_hwc_device_evidence", "not-run").orEmpty())
             appendLine("hwcProductionVideoLayerEvidence:")
             appendLine(prefs.getString("last_hwc_production_layer_evidence", "not-run").orEmpty())
+            appendLine("hwcAppSurfaceLayerInventory:")
+            appendLine(prefs.getString("last_hwc_app_surface_layers", "not-run").orEmpty())
             appendLine("hwcSurfaceFlingerCapture:")
             appendLine("status=" + prefs.getString("last_hwc_surfaceflinger_capture_status", "not-run"))
             appendLine("deviceResult=" + prefs.getString("last_hwc_device_evidence_result", "not-run"))
