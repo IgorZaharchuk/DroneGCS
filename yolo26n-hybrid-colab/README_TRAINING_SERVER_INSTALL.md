@@ -8,14 +8,16 @@ not stop or start training, and does not install Android SDK/Gradle or build APK
 
 - Ubuntu 22.04/24.04, Python 3.10 or newer.
 - NVIDIA driver already installed by the cloud provider.
-- At least 14 GiB system RAM, 14 GiB GPU VRAM and 25 GiB free disk by default.
+- At least 14 GiB system RAM, 14 GiB GPU VRAM and 25 GiB free disk by default. The disk threshold covers environment/bootstrap headroom only; dataset and checkpoint storage must be sized separately.
 - The 10-class trainer accepts CUDA GPUs with at least 14 GiB VRAM. Default
   training profile is batch 4 / workers 4 for the budget 16-GiB VRAM tier.
 - Recovery channel uses the existing SSH key at
   `~/.ssh/dronegcs_backup`; the installer never creates, prints, or replaces it.
 
 Thresholds can be overridden with `DRONEGCS_MIN_RAM_GIB`,
-`DRONEGCS_MIN_VRAM_MIB`, and `DRONEGCS_MIN_DISK_GIB`.
+`DRONEGCS_MIN_VRAM_MIB`, and `DRONEGCS_MIN_DISK_GIB`. Prepared datasets are not
+downloaded or copied by the installer; they must already exist or be transferred
+to the paths listed in `README_10CLASS_COCO.md`.
 
 ## Install
 
