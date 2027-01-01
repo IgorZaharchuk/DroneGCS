@@ -86,16 +86,19 @@ class AdaptiveWorkloadControllerTest {
     @Test
     fun workloadsKeepIndependentStatisticsAndShareOneDecision() {
         val controller = controller()
-        controller.record(sample(processingMs = 12L, frameAgeMs = 30L))
-        val decision = controller.record(
-            sample(
-                id = AdaptiveWorkloadController.YOLO,
-                atNs = 1_020_000_000L,
-                processingMs = 42L,
-                frameAgeMs = 90L,
-                cpuMs = 8L,
-                gpuMs = 20L,
+        val decision = controller.recordAll(
+            listOf(
+                sample(processingMs = 12L, frameAgeMs = 30L),
+                sample(
+                    id = AdaptiveWorkloadController.YOLO,
+                    atNs = 1_020_000_000L,
+                    processingMs = 42L,
+                    frameAgeMs = 90L,
+                    cpuMs = 8L,
+                    gpuMs = 20L,
+                ),
             ),
+            nowUptimeNs = 1_020_000_000L,
         )
 
         assertEquals(
