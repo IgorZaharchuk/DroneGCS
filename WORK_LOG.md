@@ -5937,3 +5937,13 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Kept `NativeYuvPreprocessor` as the active shared-library loader used by `VulkanYuvPreprocessor` and the active NEON YOLO score reducer. Kept `NativeYoloScoreReducer` because `YoloDecoder` calls it.
 - Extended `scripts/check_vulkan_queue_contract.py` to fail if the removed smoke/presentation sources or CMake references return.
 - This is a source-reference audit, not a claim that the full repository dead-code audit is complete.
+
+
+### 2027-01-01 — CI #1818 feedback and test correction
+
+- Android CI run #1818 (`53116758349`) checked out source snapshot `a06252d1`.
+- Python syntax and the Vulkan queue-contract check passed, along with the other pre-build static contract checks.
+- Gradle reached `:testlab:compileDebugUnitTestKotlin` and failed because `VideoPresentationRotationTest.kt` still used the old `swapchainWidth/swapchainHeight` constructor names after the SurfaceView geometry rename.
+- Corrected the test to use `surfaceViewWidth/surfaceViewHeight`.
+- This run predates the subsequent orphan Vulkan smoke-backend removal and latest queue-contract guard; a fresh CI run against the current branch head is still required.
+- No APK was assembled; no CI pass or device verification is claimed.
