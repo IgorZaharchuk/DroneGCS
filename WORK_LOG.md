@@ -1,3 +1,17 @@
+## 2027-01-01 — Camera viewing orientation and object-control hit area
+
+### Implemented
+- CameraAiTestActivity now requests fixed `SCREEN_ORIENTATION_LANDSCAPE` instead of `SCREEN_ORIENTATION_SENSOR_LANDSCAPE`; the Test Lab manifest also declares `screenOrientation="landscape"`. This disables sensor-driven switching between landscape directions and prevents portrait sensor rotation while viewing CameraX/UVC/file video.
+- Expanded the invisible tap hit area around each tracked detection independently of its visible bounding box. The minimum hit target is adaptive: max(72 dp, 12% of the shorter viewport side), capped at 20% of that side. The selected candidate is the hit target whose object centre is nearest the tap, reducing ambiguity when targets are close.
+- Existing visible detection boxes, selected-object highlight, video SurfaceControl output, AI input/cadence, GMC/LK and tracker are unchanged.
+- Changes are Test Lab-only; Production and `main` remain untouched.
+
+### Verification
+- Implemented: source changes on `feature/testlab-buffer-output-experimental`.
+- CI-passed: pending.
+- Physical-device-verified: pending on Galaxy Z Fold 7, both cover and inner displays. Need verify fixed landscape posture behavior and practical tap selection with small/nearby objects.
+- Camera rendering glitches are not diagnosed from this report alone; archive/log evidence is still needed to identify whether any remaining issue is source capture, SurfaceControl presentation, or overlay geometry.
+
 ## 2027-01-01 — Automatic rooted SurfaceFlinger capture for HWC diagnostics
 
 ### CI follow-up
