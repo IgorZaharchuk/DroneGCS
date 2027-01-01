@@ -1177,10 +1177,10 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
 
 
     /**
-     * Pick the smallest advertised YUV stream that can cover the active video
-     * viewport without upscaling. Prefer the closest aspect ratio; if the camera
-     * has no stream large enough, use its closest-aspect largest stream and log
-     * that it is undersized. The selected size is still requested exactly.
+     * Select a CameraX YUV stream for the canonical landscape AI field of view.
+     * Aspect ratio is prioritized over pixel area so a near-square Fold viewport
+     * cannot silently make the AI source 4:3. Within the closest aspect ratio,
+     * choose the advertised size nearest the 1920x1080 reference area.
      */
     private fun selectAdaptiveCameraYuvSize(
         outputSizes: List<Size>,
@@ -1191,12 +1191,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         val targetAspect = maxOf(viewport.width, viewport.height).toDouble() /
             minOf(viewport.width, viewport.height)
         val targetArea = viewport.width.toLong() * viewport.height.toLong()
-        val sufficient = outputSizes.filter {
-            it.width > 0 && it.height > 0 && it.width.toLong() * it.height.toLong() >= targetArea
-        }
-        val candidates = sufficient.ifEmpty {
-            outputSizes.filter { it.width > 0 && it.height > 0 }
-        }
+        val candidates = outputSizes.filter { it.width > 0 && it.height > 0 }
         return candidates.minWithOrNull(
             compareBy<Size> {
                 kotlin.math.abs(
@@ -1252,9 +1247,9 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     ?: supportedFpsRanges.maxByOrNull { it.upper * 1000 + it.lower }
                     ?: error("Camera does not advertise an AE FPS range")
 
-                // Size CameraX to the actual video viewport, not the camera's maximum
-                // sensor mode. SurfaceView dimensions are physical pixels and already
-                // reflect the active Fold display (inner or cover screen).
+                // Keep capture geometry independent of the physical Fold viewport.
+                // The display can be near-square when unfolded, but the AI source
+                // remains a landscape 16:9 stream matching the video-file profile.
                 val streamMap = camera2Info.getCameraCharacteristic(
                     CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP
                 )
@@ -1262,7 +1257,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 val viewportWidth = videoSurfaceView?.width?.takeIf { it > 0 } ?: activePresentationWidth
                 val viewportHeight = videoSurfaceView?.height?.takeIf { it > 0 } ?: activePresentationHeight
                 check(viewportWidth > 0 && viewportHeight > 0) {
-                    "CameraX cannot select an adaptive stream before the video viewport has a measured size"
+                    "CameraX cannot select an analysis stream before the video viewport has a measured size"
                 }
                 // Camera analysis must keep the same landscape field-of-view profile
                 // as the validated 1920x1080 video source. Do not select a 4:3/high
@@ -1286,7 +1281,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     "sizes_by_area_desc=$availableYuvSizes; display_viewport=${viewportWidth}x${viewportHeight}; " +
                         "analysis_target=${analysisTargetSize.width}x${analysisTargetSize.height}; " +
                         "target_area=$targetArea; selected=${selectedYuvSize.width}x${selectedYuvSize.height}; " +
-                        "selected_area=$selectedArea; selection=closest_supported_at_or_above_1920x1080_then_aspect; " +
+                        "selected_area=$selectedArea; selection=closest_aspect_then_area_nearest_1920x1080; " +
                         "undersized=${selectedArea < targetArea}; preferred_camera_x_aspect=$preferredAspectRatio")
 
                 // Ask for the selected advertised size exactly. No CameraX fallback
@@ -1406,10 +1401,10 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                         "CameraX did not honor selected viewport-adaptive YUV_420_888 size $selectedYuvSize; negotiated $actualAnalysisSize"
                     }
                     cameraConfiguredViewportSize = displayViewportSize
-                    cameraModeDiagnostics = "Analysis=$actualAnalysisSize (viewport target=$targetViewportSize) | AE FPS=$requestedFpsRange | rotation=$cameraDisplayRotationDegrees°"
+                    cameraModeDiagnostics = "Analysis=$actualAnalysisSize (AI target=$analysisTargetSize; display viewport=$displayViewportSize) | AE FPS=$requestedFpsRange | rotation=$cameraDisplayRotationDegrees°"
                     AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_mode",
                         "analysis=$actualAnalysisSize; requested_analysis=landscape_16_9_profile; analysis_target=$analysisTargetSize; display_viewport=$displayViewportSize; " +
-                            "selected_yuv=$selectedYuvSize; selected_area=$selectedArea; target_area=$targetArea; undersized=${selectedArea < targetArea}; " +
+                            "selected_yuv=$selectedYuvSize; selected_area=$selectedArea; target_area=$targetArea; area_below_reference=${selectedArea < targetArea}; " +
                             "resolution_fallback=NONE; preferred_camera_x_aspect=$preferredAspectRatio; aspect_fallback=AUTO; ae_fps=$requestedFpsRange; " +
                             "timestamp_source=$cameraTimestampSource; sensor_orientation=$sensorOrientation; target_rotation=$targetRotationDegrees; " +
                             "surface_rotation=${currentVideoSurfaceRotationDegrees()}; presentation_offset=${landscapePresentationRotationOffsetDegrees()}; rotation=$cameraDisplayRotationDegrees")
