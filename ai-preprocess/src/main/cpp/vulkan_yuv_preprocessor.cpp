@@ -671,7 +671,7 @@ bool init(Runtime* r) {
         r->physical=d;
         r->queueFamily=0u;
         r->queueFamilyAvailableCount=q[0].queueCount;
-        r->queueCount=3u; // queue1 is allocated only because Vulkan queue indices are contiguous; it is never retrieved or submitted.
+        r->queueCount=3u; // queue0/queue1 are allocated only to obtain queue2; neither is retrieved or used.
         break;
     }
     if(!r->physical){
