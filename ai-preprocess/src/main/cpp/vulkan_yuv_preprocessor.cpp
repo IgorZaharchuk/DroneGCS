@@ -110,7 +110,7 @@ struct Runtime {
     VkPhysicalDevice physical=VK_NULL_HANDLE;
     VkPhysicalDeviceMemoryProperties memory{};
     VkDevice device=VK_NULL_HANDLE;
-    VkQueue queue=VK_NULL_HANDLE; // QF0/queue2: serialized temporal GMC compute context
+    VkQueue queue=VK_NULL_HANDLE; // QF0/queue0: serialized temporal GMC compute context
     VkQueue isolatedPreprocessQueue=VK_NULL_HANDLE; // experiment: prepared YOLO slots on dedicated compute-only family
     uint32_t isolatedPreprocessQueueFamily=UINT32_MAX;
     uint32_t isolatedPreprocessTimestampValidBits=0;
@@ -124,10 +124,10 @@ struct Runtime {
     std::mutex gmcQueueSubmitMutex;
     std::mutex isolatedPreprocessQueueSubmitMutex;
     uint32_t queueFamily=0;
-    uint32_t queueIndex=2; // GMC uses qf0/queue2
+    uint32_t queueIndex=0; // GMC uses qf0/queue0
     uint32_t isolatedPreprocessQueueIndex=0; // YOLO uses qf1/queue0
     uint32_t queueFamilyAvailableCount=0;
-    uint32_t queueCount=3; // contiguous QF0 queue allocation required to obtain queue2
+    uint32_t queueCount=1; // only QF0/queue0 is requested for GMC
     uint32_t apiVersion=VK_API_VERSION_1_0;
     std::string gmcGlobalPriority="UNAVAILABLE";
     VkCommandPool commandPool=VK_NULL_HANDLE;
@@ -664,19 +664,18 @@ bool init(Runtime* r) {
         if(qc<2) continue;
         std::vector<VkQueueFamilyProperties> q(qc);
         vkGetPhysicalDeviceQueueFamilyProperties(d,&qc,q.data());
-        // QF0/queue2 is GMC. Queue0 and queue1 are allocated in the contiguous range but unused.
-        // QF1/queue0 is the dedicated compute-only YOLO queue.
-        if(q[0].queueCount<3 || (q[0].queueFlags&VK_QUEUE_COMPUTE_BIT)==0) continue;
+        // GMC uses QF0/queue0; YOLO uses QF1/queue0. No unused QF0 queues are requested.
+        if(q[0].queueCount<1 || (q[0].queueFlags&VK_QUEUE_COMPUTE_BIT)==0) continue;
         if(q[1].queueCount<1 || (q[1].queueFlags&VK_QUEUE_COMPUTE_BIT)==0 ||
            (q[1].queueFlags&VK_QUEUE_GRAPHICS_BIT)!=0) continue;
         r->physical=d;
         r->queueFamily=0u;
         r->queueFamilyAvailableCount=q[0].queueCount;
-        r->queueCount=3u; // queue0/queue1 are allocated only to obtain queue2; neither is retrieved or used.
+        r->queueCount=1u; // only the GMC queue0 is requested from QF0.
         break;
     }
     if(!r->physical){
-        r->error="Vulkan compute queue contract failed: qf0 must expose three COMPUTE queues and qf1 must expose a dedicated COMPUTE-only queue";
+        r->error="Vulkan compute queue contract failed: qf0 must expose a COMPUTE queue and qf1 must expose a dedicated COMPUTE-only queue";
         return false;
     }
     vkGetPhysicalDeviceMemoryProperties(r->physical,&r->memory);
@@ -688,7 +687,7 @@ bool init(Runtime* r) {
     std::vector<VkQueueFamilyProperties> familyProperties(familyCount);
     vkGetPhysicalDeviceQueueFamilyProperties(r->physical,&familyCount,familyProperties.data());
     if(r->queueFamily<familyProperties.size())r->computeTimestampValidBits=familyProperties[r->queueFamily].timestampValidBits;
-    // YOLO uses qf1/queue0; GMC uses qf0/queue2. QF0/queue1 is allocated but unused.
+    // GMC uses qf0/queue0; YOLO uses qf1/queue0. Only one QF0 queue is requested.
     // QF0 is the GMC compute family; QF1 remains the dedicated YOLO compute family.
     // No queue-family fallback is permitted.
     r->isolatedPreprocessQueueFamily=UINT32_MAX;
@@ -698,21 +697,21 @@ bool init(Runtime* r) {
         r->isolatedPreprocessQueueFamily=1u;
     }
     if(r->isolatedPreprocessQueueFamily==UINT32_MAX || r->isolatedPreprocessQueueFamily>=familyProperties.size() ||
-       familyProperties[0].queueCount<3 ||
+       familyProperties[0].queueCount<1 ||
        (familyProperties[0].queueFlags&VK_QUEUE_COMPUTE_BIT)==0) {
-        r->error="GPU compute topology unsupported: YOLO requires qf1/queue0; GMC requires qf0/queue2";
+        r->error="GPU compute topology unsupported: YOLO requires qf1/queue0; GMC requires qf0/queue0";
         return false;
     }
-    r->queueFamily=0u; // GMC compute family; queue indices 0 and 1 remain unused.
+    r->queueFamily=0u; // GMC compute family.
     r->isolatedPreprocessQueueFamily=1u; // YOLO remains on the compute-only family.
-    r->queueIndex=2u;
+    r->queueIndex=0u;
     r->isolatedPreprocessQueueIndex=0u;
     r->queueFamilyAvailableCount=familyProperties[r->queueFamily].queueCount;
-    r->queueCount=3u;
+    r->queueCount=1u;
     r->isolatedPreprocessTimestampValidBits=familyProperties[r->isolatedPreprocessQueueFamily].timestampValidBits;
     r->computeTimestampValidBits=familyProperties[r->queueFamily].timestampValidBits;
     std::vector<uint32_t> requestedFamilies{r->queueFamily,r->isolatedPreprocessQueueFamily};
-    std::vector<uint32_t> requestedCounts{3u,1u};
+    std::vector<uint32_t> requestedCounts{1u,1u};
     std::vector<std::vector<float>> prioritiesByFamily;
     prioritiesByFamily.reserve(requestedFamilies.size());
     for(uint32_t requested:requestedCounts) prioritiesByFamily.emplace_back(requested,1.0f);
@@ -790,7 +789,7 @@ bool init(Runtime* r) {
     vkGetDeviceQueue(r->device,r->queueFamily,r->queueIndex,&r->queue);
     vkGetDeviceQueue(r->device,r->isolatedPreprocessQueueFamily,r->isolatedPreprocessQueueIndex,&r->isolatedPreprocessQueue);
     if(!r->queue || !r->isolatedPreprocessQueue || r->queue==r->isolatedPreprocessQueue) {
-        r->error="GPU queue topology failed: GMC qf0/queue2 and YOLO qf1/queue0 must be distinct";
+        r->error="GPU queue topology failed: GMC qf0/queue0 and YOLO qf1/queue0 must be distinct";
         return false;
     }
     VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
@@ -995,8 +994,8 @@ bool initGmc(Runtime* r) {
     r->gmcHalfDescriptorSet=gmcSets[0]; r->gmcCornerDescriptorSet=gmcSets[1]; r->gmcCompactDescriptorSet=gmcSets[2];
     r->gmcSortDescriptorSet=gmcSets[3]; r->gmcSelectDescriptorSet=gmcSets[4];
     r->gmcPyrdownDescriptorSet=gmcSets[5]; r->gmcScharrDescriptorSet=gmcSets[6]; r->gmcLkDescriptorSet=gmcSets[7];
-    // GMC owns an independent command pool, command buffer and fence on qf0/queue2.
-    // YOLO submits to qf1/queue0; qf0/queue1 is allocated but never retrieved or used.
+    // GMC owns an independent command pool, command buffer and fence on qf0/queue0.
+    // YOLO submits to qf1/queue0; no additional QF0 queues are requested.
     VkCommandPoolCreateInfo gmcCommandPoolInfo{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     gmcCommandPoolInfo.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     gmcCommandPoolInfo.queueFamilyIndex=r->queueFamily;
@@ -3565,7 +3564,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGmcTimingInfo(JNIEnv*
           << ";lastYoloQueueFamily=" << lastYoloQueueFamily
           << ";yoloQueueIndex=" << r->isolatedPreprocessQueueIndex
           << ";yoloBufferSharing=CONCURRENT(qf" << r->queueFamily << ",qf" << r->isolatedPreprocessQueueFamily << ")"
-          << ";queueFamilyIsolation=ACTIVE_YOLO_QF1_QUEUE0_GMC_QF0_QUEUE2;QF0_QUEUE0_1=ALLOCATED_UNUSED"
+          << ";queueFamilyIsolation=ACTIVE_YOLO_QF1_QUEUE0_GMC_QF0_QUEUE0;QF0_EXTRA_QUEUES=NOT_REQUESTED"
           << ";gmcGpuIntervalMs=" << gmcMs
           << ";yoloGpuIntervalMs=" << yoloMs
           << ";gmcGpuHistoryEvents=" << gmcEvents.size()
