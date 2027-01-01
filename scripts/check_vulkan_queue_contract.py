@@ -102,7 +102,7 @@ test_lab_activity_required = {
     "queue topology trace action is wired": "runGpuQueueIsolationTrace()",
     "queue topology trace is persisted": "last_gpu_queue_isolation_trace",
     "trace records no Vulkan Present and unused QF0 queue1":
-        "gmcRoute=qf0/queue2;yoloRoute=qf1/queue0;vulkanPresent=REMOVED;qf0Queue1=allocated_unused;gmcPriorityScope=qf0-family",
+        "gmcRoute=qf0/queue2;yoloRoute=qf1/queue0;vulkanPresent=REMOVED;qf0Queue0_1=allocated_unused;gmcPriorityScope=qf0-family",
     "SurfaceControl diagnostic remains available": "runHwcSurfaceControlProbe()",
 }
 missing.extend(label for label, token in test_lab_activity_required.items() if token not in test_lab_activity)
