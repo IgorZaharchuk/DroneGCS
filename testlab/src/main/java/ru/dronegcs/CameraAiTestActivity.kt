@@ -1121,9 +1121,9 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                         if (selected == 1L || progressNowMs - lastUiProgressAtMs >= 500L) {
                             lastUiProgressAtMs = progressNowMs
                             val progressText =
-                                "Video file · MediaCodec → ${if (true) "BUFFER / SurfaceControl" else "AI-only · Display OFF"}\n" +
+                                "Video file · MediaCodec → BUFFER / SurfaceControl\n" +
                                 "Decode: ${source.decodedFrames} frames | selected: $selected | published: $submitted\n" +
-                                "Display: ${if (true) "presented=${displaySubmittedFrames.get()} | dropped=${displayDroppedFrames.get()} | failed=${displayFailedFrames.get()}" else "DISABLED (no display subscriber / no SurfaceControl submission)"}\n" +
+                                "Display: presented=${displaySubmittedFrames.get()} | dropped=${displayDroppedFrames.get()} | failed=${displayFailedFrames.get()}\n" +
                                 "AI: ${if (detectorReady) "ready" else detectorInitializationStage} | results=$receivedFrames\n" +
                                 "Frame: ${frame.width}×${frame.height} | PTS=${ptsNs / 1_000_000L} ms"
                             runOnUiThread {
@@ -1136,7 +1136,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                                     sourceStatusView.text =
                                         "Source: VIDEO_PTS · YUV_420_888\n" +
                                         "Decoded=${source.decodedFrames} · published=$submitted · stale=$stale\n" +
-                                        "Display: ${if (true) "presented=${displaySubmittedFrames.get()} · dropped=${displayDroppedFrames.get()} · failed=${displayFailedFrames.get()}" else "DISABLED · AI compute/tracker active"}\n" +
+                                        "Display: presented=${displaySubmittedFrames.get()} · dropped=${displayDroppedFrames.get()} · failed=${displayFailedFrames.get()}\n" +
                                         "AI init: $detectorInitializationStage"
                                 }
                             }
