@@ -59,6 +59,35 @@ data class SourcePixelCrop(
         )
     }
 
+    /**
+     * Preserve the VisDrone training field of view when the source stream is not
+     * the canonical 1920x1080 video size. The crop is scaled in source pixels,
+     * then Vulkan resizes that square to the fixed 1024x1024 model input.
+     */
+    fun visDroneProfileCrop(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        modelInputSize: Int = 1024,
+        referenceWidth: Int = 1920,
+        referenceHeight: Int = 1080,
+    ): SourcePixelCrop {
+        require(sourceWidth > 0 && sourceHeight > 0)
+        require(modelInputSize > 0 && modelInputSize % 2 == 0)
+        require(referenceWidth > 0 && referenceHeight > 0)
+        require(sourceWidth % 2 == 0 && sourceHeight % 2 == 0) {
+            "4:2:0 source dimensions must be even"
+        }
+        val scale = minOf(
+            sourceWidth.toDouble() / referenceWidth,
+            sourceHeight.toDouble() / referenceHeight,
+        )
+        val maxCrop = minOf(sourceWidth, sourceHeight) and -2
+        val scaledCrop = (modelInputSize * scale).toInt() and -2
+        val cropSize = scaledCrop.coerceAtMost(maxCrop)
+        require(cropSize >= 2) { "Source is too small for a chroma-aligned VisDrone crop" }
+        return bottomCenteredSquare(sourceWidth, sourceHeight, cropSize)
+    }
+
     private fun checkedOffset(value: Long, validStrides: Boolean): Int {
         require(validStrides) { "Plane strides must be positive" }
         require(value in 0..Int.MAX_VALUE.toLong()) { "Crop byte offset exceeds the supported range" }
