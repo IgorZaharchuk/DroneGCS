@@ -47,7 +47,10 @@ python /home/ubuntu/DroneGCS/yolo26n-hybrid-colab/prepare_train_yolo26n_hybrid_1
 Do not run checkpoint expansion or start the next training stage until the
 current run has exited and its final `best.pt`/`last.pt` has been inspected
 and backed up. Follow `README_10CLASS_COCO.md` for the stage transition and
-resume commands.
+resume commands. After the 60-epoch 10-class run completes, `--finetune` starts
+a separate 20-epoch stage from that run's `best.pt`, with a fresh AdamW optimizer
+and independent checkpoint/metrics/backup names. If interrupted, resume that
+stage with `--resume --resume-run-name yolo26n_hybrid_10class_coco_finetune_01`.
 
 ## Explicit exclusions
 
