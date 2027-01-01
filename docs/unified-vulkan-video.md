@@ -21,6 +21,8 @@
 - Each workload reports processing time, frame age, CPU time, GPU time and independent deadline misses; p50/p90/p95 are retained.
 - Processing time is the primary compute feedback. Frame age is an independent urgency/backlog signal. High frame age with low processing time triggers queue/capture/buffer-wait diagnosis, not a blind performance boost.
 - `frameAge` is never passed as ADPF `targetWorkDuration`; target work duration describes measured execution work.
+- APM logs `upstreamDelayEstimate = max(frameAge - processingTime, 0)` as a diagnostic residual for capture/queue/buffer delay; it is not used as a work-duration target.
+- API 35 `WorkDuration` receives total processing wall time and frame-correlated GPU duration. CPU thread-time remains telemetry and is not mislabeled as CPU wall duration; the WorkDuration CPU component stays unavailable until wall intervals are measured.
 - Future Segmentation, Orientation and Depth workloads are deliberately out of scope for this build. Only the generic workload registration contract is extensible for them.
 
 ## Current validation status
