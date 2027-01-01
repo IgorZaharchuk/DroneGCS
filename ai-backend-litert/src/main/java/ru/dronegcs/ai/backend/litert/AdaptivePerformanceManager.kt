@@ -165,13 +165,15 @@ internal class AdaptivePerformanceManager(context: Context) : AutoCloseable {
                 val work = WorkDuration().apply {
                     setWorkPeriodStartTimestampNanos(frameStartUptimeNs)
                     setActualTotalDurationNanos(processingNs)
-                    setActualCpuDurationNanos(measuredCpuNs)
+                    // Thread CPU clocks are retained in telemetry, but WorkDuration requires wall-time components.
+                    // Until per-workload CPU wall intervals are available, report CPU as unavailable rather than mislabel thread CPU time.
+                    setActualCpuDurationNanos(0L)
                     setActualGpuDurationNanos(reportedGpuNs)
                 }
                 active.reportActualWorkDuration(work)
                 reportCount++
                 "REPORTED;api=35+;processingNs=$processingNs;cpuNs=$measuredCpuNs;gpuNs=$reportedGpuNs;" +
-                    "gpuTimingCorrelated=$correlated;frameAgeNs=$frameAgeNs;preferredUpdateRateNs=$preferredUpdateRateNs;" +
+                    "adpfCpuNs=0;cpuTelemetryNs=$measuredCpuNs;gpuTimingCorrelated=$correlated;frameAgeNs=$frameAgeNs;preferredUpdateRateNs=$preferredUpdateRateNs;" +
                     "reports=$reportCount;skipped=$skippedCount;workerTids=${threadIds.joinToString(",")};" +
                     "inferenceTid=$inferenceThreadId;${formatDecision(decision)}"
             } catch (error: Throwable) {
