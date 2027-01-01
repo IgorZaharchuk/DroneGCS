@@ -157,10 +157,6 @@ internal class AdaptivePerformanceManager(context: Context) : AutoCloseable {
         }
 
         if (Build.VERSION.SDK_INT >= 35) {
-            if (measuredCpuNs == 0L && reportedGpuNs == 0L) {
-                skippedCount++
-                return "SKIPPED_NO_MEASURED_CPU_OR_GPU;processingNs=$processingNs;gpuTimingCorrelated=$correlated"
-            }
             return try {
                 val work = WorkDuration().apply {
                     setWorkPeriodStartTimestampNanos(frameStartUptimeNs)
@@ -211,7 +207,6 @@ internal class AdaptivePerformanceManager(context: Context) : AutoCloseable {
         append(";activeWorkloads=").append(decision.activeWorkloads.joinToString(","))
         decision.workloadStats.forEach { stats ->
             val prefix = ";workload.${stats.workloadId}."
-            append(prefix).append("samples=").append(stats.sampleCount)
             append(prefix).append("processingP50Ms=").append(ms(stats.processingP50Ns))
             append(prefix).append("processingP90Ms=").append(ms(stats.processingP90Ns))
             append(prefix).append("processingP95Ms=").append(ms(stats.processingP95Ns))
