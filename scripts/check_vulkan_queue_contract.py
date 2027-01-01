@@ -8,6 +8,7 @@ source = Path("ai-preprocess/src/main/cpp/vulkan_yuv_preprocessor.cpp").read_tex
 preprocessor_kt = Path("ai-preprocess/src/main/java/ru/dronegcs/ai/preprocess/VulkanYuvPreprocessor.kt").read_text(encoding="utf-8")
 test_lab = Path("testlab/src/main/java/ru/dronegcs/CameraAiTestActivity.kt").read_text(encoding="utf-8")
 test_lab_activity = Path("testlab/src/main/java/ru/dronegcs/testlab/TestLabActivity.kt").read_text(encoding="utf-8")
+cmake = Path("ai-preprocess/src/main/cpp/CMakeLists.txt").read_text(encoding="utf-8")
 
 required = {
     "QF0 exposes three contiguous queues for queue2": "familyProperties[0].queueCount<3",
@@ -65,6 +66,27 @@ forbidden_kotlin = {
 }
 present.extend(label for label, token in forbidden_kotlin.items() if token in preprocessor_kt)
 
+forbidden_build = {
+    "obsolete Vulkan presentation probe source": "vulkan_video_presentation_probe.cpp",
+    "obsolete Vulkan presentation shader": "vulkan_video.vert",
+    "obsolete Vulkan presentation fragment shader": "vulkan_video.frag",
+    "unused standalone Vulkan compute smoke backend": "vulkan_compute_backend.cpp",
+    "unused Vulkan smoke shader": "vulkan_smoke.comp",
+    "obsolete smoke shader build variables": "VULKAN_SMOKE_",
+}
+present.extend(label for label, token in forbidden_build.items() if token in cmake)
+for obsolete_path in (
+    "ai-preprocess/src/main/java/ru/dronegcs/ai/preprocess/VulkanPresentationProbe.kt",
+    "ai-preprocess/src/main/java/ru/dronegcs/ai/preprocess/VulkanComputeBackend.kt",
+    "ai-preprocess/src/main/cpp/vulkan_video_presentation_probe.cpp",
+    "ai-preprocess/src/main/cpp/vulkan_compute_backend.cpp",
+    "ai-preprocess/src/main/cpp/shaders/vulkan_video.vert",
+    "ai-preprocess/src/main/cpp/shaders/vulkan_video.frag",
+    "ai-preprocess/src/main/cpp/shaders/vulkan_smoke.comp",
+):
+    if Path(obsolete_path).exists():
+        present.append(f"obsolete source file still exists: {obsolete_path}")
+
 test_lab_required = {
     "HWC SurfaceControl output remains in Test Lab": "SurfaceControlVideoOutput",
     "SurfaceControl recovery is implemented": "restoreSurfaceControlOutput",
@@ -108,4 +130,4 @@ if missing or present:
     raise SystemExit(1)
 
 print("PASS: GMC=QF0/queue2; YOLO=QF1/queue0; QF0/queue1 allocated but unused")
-print("PASS: Vulkan Present/swapchain path removed; Test Lab SurfaceControl diagnostics retained")
+print("PASS: Vulkan Present/swapchain and orphan smoke backends removed; Test Lab SurfaceControl diagnostics retained")
