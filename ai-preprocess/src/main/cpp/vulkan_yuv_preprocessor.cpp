@@ -127,6 +127,7 @@ struct Runtime {
     uint32_t queueIndex=2; // GMC uses qf0/queue2
     uint32_t isolatedPreprocessQueueIndex=0; // YOLO uses qf1/queue0
     uint32_t queueFamilyAvailableCount=0;
+    uint32_t queueCount=3; // contiguous QF0 queue allocation required to obtain queue2
     uint32_t apiVersion=VK_API_VERSION_1_0;
     std::string gmcGlobalPriority="UNAVAILABLE";
     VkCommandPool commandPool=VK_NULL_HANDLE;
@@ -3720,7 +3721,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInfo(JNIEnv* env,jobj
             if(vkEnumerateDeviceExtensionProperties(r->physical,nullptr,&extensionCount,extensions.data())==VK_SUCCESS) {
                 for(const auto& extension:extensions) {
                     ahwbInterop = ahwbInterop || std::strcmp(extension.extensionName,
-                        VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME)==0;
+                        "VK_ANDROID_external_memory_android_hardware_buffer")==0;
                     dmaBufInterop = dmaBufInterop || std::strcmp(extension.extensionName,
                         "VK_EXT_external_memory_dma_buf")==0;
                     externalMemoryFd = externalMemoryFd || std::strcmp(extension.extensionName,
@@ -3736,7 +3737,6 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeInfo(JNIEnv* env,jobj
     }
     return env->NewStringUTF(s.c_str());
 }
-extern "C" JNIEXPORT jstring JNICALL
 namespace {
 bool getDirectPlane(JNIEnv* env,jobject buffer,jint position,jint limit,jint rowStride,jint pixelStride,
                     int width,int height,const uint8_t** data,size_t* byteCount,std::string* error) {
@@ -3765,10 +3765,6 @@ bool getDirectPlane(JNIEnv* env,jobject buffer,jint position,jint limit,jint row
 
 }
 
-extern "C" JNIEXPORT jstring JNICALL
-extern "C" JNIEXPORT jstring JNICALL
-extern "C" JNIEXPORT jstring JNICALL
-extern "C" JNIEXPORT void JNICALL
 extern "C" JNIEXPORT void JNICALL
 Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeShutdown(JNIEnv*,jobject) {
     std::unique_lock<std::shared_mutex> lifetimeLock(gRuntimeLifetimeMutex);
