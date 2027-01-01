@@ -106,16 +106,34 @@ class AdaptiveWorkloadController(
     }
 
     @Synchronized
-    fun record(sample: AdaptiveWorkloadSample, thermalStatus: Int = 0): AdaptivePerformanceDecision {
-        val state = states[sample.workloadId]
-            ?: error("Workload is not registered: ${sample.workloadId}")
-        state.samples.addLast(sample)
-        while (state.samples.size > windowSize) state.samples.removeFirst()
-        return decideLocked(sample.completedUptimeNs, thermalStatus)
-    }
+    fun record(sample: AdaptiveWorkloadSample, thermalStatus: Int = 0): AdaptivePerformanceDecision =
+        recordAllLocked(listOf(sample), sample.completedUptimeNs, thermalStatus)
+
+    /** Adds all completed workloads for one frame before evaluating the shared controller once. */
+    @Synchronized
+    fun recordAll(
+        samples: List<AdaptiveWorkloadSample>,
+        nowUptimeNs: Long,
+        thermalStatus: Int = 0,
+    ): AdaptivePerformanceDecision = recordAllLocked(samples, nowUptimeNs, thermalStatus)
 
     @Synchronized
-    fun snapshot(nowUptimeNs: Long, thermalStatus: Int = 0): AdaptivePerformanceDecision = decideLocked(nowUptimeNs, thermalStatus)
+    fun snapshot(nowUptimeNs: Long, thermalStatus: Int = 0): AdaptivePerformanceDecision =
+        decideLocked(nowUptimeNs, thermalStatus)
+
+    private fun recordAllLocked(
+        samples: List<AdaptiveWorkloadSample>,
+        nowUptimeNs: Long,
+        thermalStatus: Int,
+    ): AdaptivePerformanceDecision {
+        samples.forEach { sample ->
+            val state = states[sample.workloadId]
+                ?: error("Workload is not registered: ${sample.workloadId}")
+            state.samples.addLast(sample)
+            while (state.samples.size > windowSize) state.samples.removeFirst()
+        }
+        return decideLocked(nowUptimeNs, thermalStatus)
+    }
 
     private fun decideLocked(nowUptimeNs: Long, thermalStatus: Int): AdaptivePerformanceDecision {
         require(nowUptimeNs > 0L)
