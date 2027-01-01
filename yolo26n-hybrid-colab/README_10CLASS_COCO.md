@@ -99,11 +99,38 @@ classification parameter shapes changed. The 10-class run starts a fresh
 AdamW optimizer with the learned model weights; its own later resumes preserve
 the new optimizer state normally.
 
-Training is restricted to Ultralytics 8.4.90 and a Tesla A10. CPU training is
-disabled. Checkpoints are saved every epoch and the latest/best files are
-backed up to the configured VDS recovery host. The launcher checks
-`/proc` and refuses checkpoint expansion/training while the old 5-class
-launcher process is still alive. It never stops that process.
+Training is restricted to Ultralytics 8.4.90 and a CUDA GPU with at least
+14 GiB VRAM. CPU training is disabled. The default budget profile is batch 4 /
+workers 4; override with DRONEGCS_BATCH and DRONEGCS_WORKERS only after
+measuring peak VRAM. Checkpoints are saved every epoch and stage-specific
+latest/best files are backed up to the configured VDS recovery host. The launcher checks
+`/proc` and refuses checkpoint expansion/training while another 5-class or
+10-class training process is still alive. It never stops that process.
+
+## Fine-tuning after the first 60-epoch stage
+
+After the first 10-class run has exited, review its validation report and
+`runs/yolo26n_hybrid_10class_coco/weights/best.pt`. Fine-tuning starts from
+that best checkpoint, creates a new run directory, and uses a fresh AdamW
+optimizer. It never overwrites the original 60-epoch run:
+
+```bash
+python prepare_train_yolo26n_hybrid_10class_coco.py --finetune \
+  --finetune-source-checkpoint /home/ubuntu/dronegcs-work/yolo26n_hybrid_10class_coco/runs/yolo26n_hybrid_10class_coco/weights/best.pt \
+  --finetune-epochs 20 \
+  --finetune-run-name yolo26n_hybrid_10class_coco_finetune_01
+```
+
+If that fine-tune stage is interrupted, resume its own optimizer/checkpoint
+state without touching the original stage:
+
+```bash
+python prepare_train_yolo26n_hybrid_10class_coco.py --resume \
+  --resume-run-name yolo26n_hybrid_10class_coco_finetune_01
+```
+
+Each stage has a distinct local run directory, validation report and VDS backup
+namespace. The default `--resume` target remains the original 10-class run.
 
 ## Verification status
 
