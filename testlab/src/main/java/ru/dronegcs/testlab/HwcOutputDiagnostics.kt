@@ -174,7 +174,7 @@ object HwcOutputDiagnostics {
             // Notify Test Lab while the layer is live so RootCore can capture SurfaceFlinger.
             onLayerReady(layerName)
             // Keep the layer visible throughout the privileged capture window.
-            SystemClock.sleep(22_000L)
+            SystemClock.sleep(500L)
 
             // Replacing the buffer with null asks SurfaceFlinger to release it.
             // The release callback waits its fence before closing the buffer.
