@@ -383,6 +383,17 @@ class TestLabActivity : Activity() {
                     if (captureComplete) {
                         val evidence = analyzeHwcDeviceEvidence(dumpText, layerName)
                         evidenceResult = Regex("result=([^;]+)").find(evidence)?.groupValues?.getOrNull(1) ?: "UNKNOWN"
+                        val productionLayerName = "DroneGCS-TestLab-BufferVideo"
+                        val productionEvidence = if (dumpText.contains(productionLayerName)) {
+                            analyzeHwcDeviceEvidence(dumpText, productionLayerName)
+                                .replace("HWC_DEVICE_EVIDENCE", "HWC_PRODUCTION_LAYER_EVIDENCE")
+                        } else {
+                            "HWC_PRODUCTION_LAYER_EVIDENCE | result=INCONCLUSIVE_PRODUCTION_LAYER_NOT_PRESENT;layer=$productionLayerName;probeLayerResult=$evidenceResult"
+                        }
+                        prefs.edit().putString("last_hwc_production_layer_evidence", productionEvidence).apply()
+                        appendLog(if (productionEvidence.contains("COMPOSITION_CONFIRMED")) "INFO" else "WARN", productionEvidence)
+                        AppFileLogger.log(this, "hwc_production_layer_evidence", productionEvidence.take(3000),
+                            if (productionEvidence.contains("COMPOSITION_CONFIRMED")) "INFO" else "WARN")
                     } else {
                         evidenceResult = "CAPTURE_INCOMPLETE"
                         appendLog("WARN", "HWC_DEVICE_EVIDENCE | result=CAPTURE_INCOMPLETE;layer=$layerName;doNotInferComposition=true")
@@ -640,8 +651,10 @@ class TestLabActivity : Activity() {
             appendLine(prefs.getString("last_hwc_buffer_probe", "not-run").orEmpty())
             appendLine("hwcSurfaceControlSubmissionProbe:")
             appendLine(prefs.getString("last_hwc_surfacecontrol_probe", "not-run").orEmpty())
-            appendLine("hwcDeviceEvidence:")
+            appendLine("hwcProbeLayerEvidence:")
             appendLine(prefs.getString("last_hwc_device_evidence", "not-run").orEmpty())
+            appendLine("hwcProductionVideoLayerEvidence:")
+            appendLine(prefs.getString("last_hwc_production_layer_evidence", "not-run").orEmpty())
             appendLine("hwcSurfaceFlingerCapture:")
             appendLine("status=" + prefs.getString("last_hwc_surfaceflinger_capture_status", "not-run"))
             appendLine("deviceResult=" + prefs.getString("last_hwc_device_evidence_result", "not-run"))
