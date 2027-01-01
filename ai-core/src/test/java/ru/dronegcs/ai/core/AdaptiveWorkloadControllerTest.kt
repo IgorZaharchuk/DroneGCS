@@ -64,6 +64,7 @@ class AdaptiveWorkloadControllerTest {
         val stats = decision.workloadStats.first()
 
         assertEquals("DEADLINE_MISSES", decision.urgency)
+        assertEquals(2, stats.sampleCount)
         assertEquals(1, stats.deadlineMisses)
         assertEquals(1L, stats.totalDeadlineMisses)
         assertEquals(1.0, stats.deadlineMissRate, 0.0)
