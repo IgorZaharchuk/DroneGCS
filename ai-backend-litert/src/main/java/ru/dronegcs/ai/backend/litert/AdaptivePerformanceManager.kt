@@ -120,6 +120,7 @@ internal class AdaptivePerformanceManager(context: Context) : AutoCloseable {
         val gmcGpuNs = if (correlated) metric(gpuTimingForFrame, "gmcNs") else 0L
         val yoloGpuNs = if (correlated) metric(gpuTimingForFrame, "yoloNs") else 0L
 
+        val upstreamDelayEstimateNs = (frameAgeNs - processingNs).coerceAtLeast(0L)
         val completedUptimeNs = frameEndUptimeNs
         val thermalStatus = currentThermalStatus()
         val workloadSamples = ArrayList<AdaptiveWorkloadSample>(2)
@@ -155,7 +156,7 @@ internal class AdaptivePerformanceManager(context: Context) : AutoCloseable {
         if (active == null || Build.VERSION.SDK_INT < 31) {
             skippedCount++
             return "NO_ADPF_SESSION;processingNs=$processingNs;frameAgeNs=$frameAgeNs;" +
-                "cpuNs=$measuredCpuNs;gpuNs=$reportedGpuNs;gpuTimingCorrelated=$correlated;" +
+                "cpuNs=$measuredCpuNs;gpuNs=$reportedGpuNs;upstreamDelayEstimateNs=$upstreamDelayEstimateNs;gpuTimingCorrelated=$correlated;" +
                 "skipped=$skippedCount;${formatDecision(decision)}"
         }
 
@@ -173,7 +174,7 @@ internal class AdaptivePerformanceManager(context: Context) : AutoCloseable {
                 status = "ACTIVE_UNIFIED_APM"
                 reportCount++
                 "REPORTED;api=35+;processingNs=$processingNs;cpuNs=$measuredCpuNs;gpuNs=$reportedGpuNs;" +
-                    "adpfCpuNs=0;cpuTelemetryNs=$measuredCpuNs;gpuTimingCorrelated=$correlated;frameAgeNs=$frameAgeNs;preferredUpdateRateNs=$preferredUpdateRateNs;" +
+                    "adpfCpuNs=0;cpuTelemetryNs=$measuredCpuNs;gpuTimingCorrelated=$correlated;frameAgeNs=$frameAgeNs;upstreamDelayEstimateNs=$upstreamDelayEstimateNs;preferredUpdateRateNs=$preferredUpdateRateNs;" +
                     "reports=$reportCount;skipped=$skippedCount;workerTids=${threadIds.joinToString(",")};" +
                     "inferenceTid=$inferenceThreadId;${formatDecision(decision)}"
             } catch (error: Throwable) {
@@ -187,7 +188,7 @@ internal class AdaptivePerformanceManager(context: Context) : AutoCloseable {
             status = "ACTIVE_UNIFIED_APM"
             reportCount++
             "REPORTED;api=31-34;processingNs=$processingNs;cpuNs=$measuredCpuNs;" +
-                "frameAgeNs=$frameAgeNs;preferredUpdateRateNs=$preferredUpdateRateNs;" +
+                "frameAgeNs=$frameAgeNs;upstreamDelayEstimateNs=$upstreamDelayEstimateNs;preferredUpdateRateNs=$preferredUpdateRateNs;" +
                 "reports=$reportCount;skipped=$skippedCount;${formatDecision(decision)}"
         } catch (error: Throwable) {
             status = "REPORT_FAILED:${error.javaClass.simpleName}"
