@@ -1,0 +1,289 @@
+package ru.dronegcs.ai.core
+
+import java.util.ArrayDeque
+
+/** Configuration for one periodic workload. Work budget and end-to-end age budget are distinct. */
+data class AdaptiveWorkloadProfile(
+    val id: String,
+    val cadenceNs: Long,
+    val processingDeadlineNs: Long,
+    val frameAgeBudgetNs: Long,
+    val targetWorkDurationNs: Long,
+    val priority: Int,
+) {
+    init {
+        require(id.isNotBlank())
+        require(cadenceNs > 0L)
+        require(processingDeadlineNs > 0L)
+        require(frameAgeBudgetNs > 0L)
+        require(targetWorkDurationNs > 0L)
+        require(priority >= 0)
+    }
+}
+
+/** One completed workload sample; all durations are measured, never inferred from frame age. */
+data class AdaptiveWorkloadSample(
+    val workloadId: String,
+    val completedUptimeNs: Long,
+    val processingTimeNs: Long,
+    val frameAgeNs: Long,
+    val cpuTimeNs: Long,
+    val gpuTimeNs: Long,
+) {
+    init {
+        require(workloadId.isNotBlank())
+        require(completedUptimeNs > 0L)
+        require(processingTimeNs >= 0L)
+        require(frameAgeNs >= 0L)
+        require(cpuTimeNs >= 0L)
+        require(gpuTimeNs >= 0L)
+    }
+}
+
+data class AdaptiveWorkloadStats(
+    val workloadId: String,
+    val sampleCount: Int,
+    val processingP50Ns: Long,
+    val processingP90Ns: Long,
+    val processingP95Ns: Long,
+    val frameAgeP50Ns: Long,
+    val frameAgeP90Ns: Long,
+    val frameAgeP95Ns: Long,
+    val cpuP90Ns: Long,
+    val gpuP90Ns: Long,
+    val deadlineMisses: Int,
+    val deadlineMissRate: Double,
+    val processingDeadlineNs: Long,
+    val frameAgeBudgetNs: Long,
+    val priority: Int,
+)
+
+data class AdaptivePerformanceDecision(
+    val targetWorkDurationNs: Long,
+    val urgency: String,
+    val reason: String,
+    val activeWorkloads: List<String>,
+    val workloadStats: List<AdaptiveWorkloadStats>,
+)
+
+/**
+ * One coordinator for all registered workloads. Per-workload windows/deadlines remain
+ * independent; the returned target is a single coordinated ADPF target.
+ */
+class AdaptiveWorkloadController(
+    profiles: List<AdaptiveWorkloadProfile> = emptyList(),
+    private val windowSize: Int = 64,
+    private val minimumTargetWorkDurationNs: Long = 5_000_000L,
+    private val staleAfterCadences: Long = 2L,
+) {
+    private data class State(
+        val profile: AdaptiveWorkloadProfile,
+        val samples: ArrayDeque<AdaptiveWorkloadSample> = ArrayDeque(),
+        var previousFrameAgeP90Ns: Long = -1L,
+        var improvingAgeWindows: Int = 0,
+    )
+
+    private val states = LinkedHashMap<String, State>()
+    private var currentTargetWorkDurationNs = 0L
+
+    init {
+        require(windowSize >= 8)
+        require(minimumTargetWorkDurationNs > 0L)
+        require(staleAfterCadences >= 1L)
+        profiles.forEach(::register)
+    }
+
+    @Synchronized
+    fun register(profile: AdaptiveWorkloadProfile) {
+        require(profile.id !in states) { "Workload already registered: ${profile.id}" }
+        states[profile.id] = State(profile)
+        val base = states.values.minOfOrNull { it.profile.targetWorkDurationNs } ?: profile.targetWorkDurationNs
+        currentTargetWorkDurationNs = if (currentTargetWorkDurationNs <= 0L) base
+            else minOf(currentTargetWorkDurationNs, base)
+    }
+
+    @Synchronized
+    fun record(sample: AdaptiveWorkloadSample): AdaptivePerformanceDecision {
+        val state = states[sample.workloadId]
+            ?: error("Workload is not registered: ${sample.workloadId}")
+        state.samples.addLast(sample)
+        while (state.samples.size > windowSize) state.samples.removeFirst()
+        return decideLocked(sample.completedUptimeNs)
+    }
+
+    @Synchronized
+    fun snapshot(nowUptimeNs: Long): AdaptivePerformanceDecision = decideLocked(nowUptimeNs)
+
+    private fun decideLocked(nowUptimeNs: Long): AdaptivePerformanceDecision {
+        require(nowUptimeNs > 0L)
+        if (states.isEmpty()) {
+            return AdaptivePerformanceDecision(
+                minimumTargetWorkDurationNs, "IDLE", "no_registered_workloads", emptyList(), emptyList(),
+            )
+        }
+
+        val allStats = states.values.mapNotNull { state -> statsLocked(state) }
+        val activeStates = states.values.filter { state ->
+            val latest = state.samples.peekLast() ?: return@filter false
+            val staleNs = state.profile.cadenceNs * staleAfterCadences
+            nowUptimeNs >= latest.completedUptimeNs &&
+                nowUptimeNs - latest.completedUptimeNs <= maxOf(staleNs, 500_000_000L)
+        }
+        val baseTarget = activeStates.minOfOrNull { it.profile.targetWorkDurationNs }
+            ?: states.values.minOf { it.profile.targetWorkDurationNs }
+        if (currentTargetWorkDurationNs <= 0L) currentTargetWorkDurationNs = baseTarget
+        currentTargetWorkDurationNs = minOf(
+            currentTargetWorkDurationNs.coerceAtLeast(minimumTargetWorkDurationNs),
+            maxOf(baseTarget, minimumTargetWorkDurationNs),
+        )
+
+        val activeStats = activeStates.mapNotNull { statsLocked(it) }
+        val missState = activeStats.filter { it.deadlineMisses > 0 }
+            .maxWithOrNull(compareBy<AdaptiveWorkloadStats> { it.deadlineMissRate }
+                .thenBy { it.priority })
+        val computePressure = activeStats
+            .filter { it.processingP90Ns >= it.processingDeadlineNs * 0.85 }
+            .maxWithOrNull(compareBy<AdaptiveWorkloadStats> {
+                it.processingP90Ns.toDouble() / it.processingDeadlineNs.toDouble()
+            }.thenBy { it.priority })
+        val backlog = activeStats
+            .filter {
+                it.frameAgeP90Ns >= it.frameAgeBudgetNs &&
+                    it.processingP90Ns < it.processingDeadlineNs * 0.65
+            }
+            .maxWithOrNull(compareBy<AdaptiveWorkloadStats> {
+                it.frameAgeP90Ns.toDouble() / it.frameAgeBudgetNs.toDouble()
+            }.thenBy { it.priority })
+
+        val urgency: String
+        val reason: String
+        when {
+            missState != null -> {
+                currentTargetWorkDurationNs = maxOf(
+                    minimumTargetWorkDurationNs,
+                    minOf(currentTargetWorkDurationNs, baseTarget * 0.80).toLong(),
+                )
+                urgency = "DEADLINE_MISSES"
+                reason = "${missState.workloadId}_processing_deadline_misses=${missState.deadlineMisses}"
+            }
+            computePressure != null -> {
+                currentTargetWorkDurationNs = maxOf(
+                    minimumTargetWorkDurationNs,
+                    minOf(currentTargetWorkDurationNs, baseTarget * 0.90).toLong(),
+                )
+                urgency = "COMPUTE_PRESSURE"
+                reason = "${computePressure.workloadId}_processing_p90_near_deadline"
+            }
+            backlog != null -> {
+                // Aged frames with cheap processing indicate queue/capture/buffer delay,
+                // not a compute deficit. Do not tighten the ADPF target.
+                urgency = "PIPELINE_BACKLOG"
+                reason = "${backlog.workloadId}_frame_age_high_processing_time_low"
+            }
+            activeStats.isNotEmpty() && activeStats.all {
+                it.processingP90Ns < it.processingDeadlineNs * 0.60
+            } -> {
+                val improving = activeStates.any { state ->
+                    val stats = statsLocked(state) ?: return@any false
+                    val previous = state.previousFrameAgeP90Ns
+                    val isImproving = previous > 0L &&
+                        stats.frameAgeP90Ns <= (previous * 0.95).toLong()
+                    state.previousFrameAgeP90Ns = stats.frameAgeP90Ns
+                    if (isImproving) state.improvingAgeWindows++ else state.improvingAgeWindows = 0
+                    isImproving
+                }
+                if (improving && activeStates.all { it.improvingAgeWindows >= 3 }) {
+                    currentTargetWorkDurationNs = minOf(
+                        baseTarget,
+                        maxOf(minimumTargetWorkDurationNs, (currentTargetWorkDurationNs * 1.05).toLong()),
+                    )
+                    urgency = "HEADROOM"
+                    reason = "processing_below_budget_and_frame_age_falling_relax_hint"
+                } else {
+                    urgency = "ON_TARGET"
+                    reason = "processing_has_headroom_waiting_for_stable_age_trend"
+                    activeStates.forEach { state ->
+                        val stats = statsLocked(state)
+                        if (stats != null && state.previousFrameAgeP90Ns <= 0L) {
+                            state.previousFrameAgeP90Ns = stats.frameAgeP90Ns
+                        }
+                    }
+                }
+            }
+            else -> {
+                urgency = "ON_TARGET"
+                reason = "no_sustained_compute_pressure"
+                activeStates.forEach { state ->
+                    state.improvingAgeWindows = 0
+                    statsLocked(state)?.let { state.previousFrameAgeP90Ns = it.frameAgeP90Ns }
+                }
+            }
+        }
+
+        return AdaptivePerformanceDecision(
+            targetWorkDurationNs = currentTargetWorkDurationNs.coerceAtLeast(minimumTargetWorkDurationNs),
+            urgency = urgency,
+            reason = reason,
+            activeWorkloads = activeStates.sortedByDescending { it.profile.priority }.map { it.profile.id },
+            workloadStats = allStats.sortedByDescending { it.priority },
+        )
+    }
+
+    private fun statsLocked(state: State): AdaptiveWorkloadStats? {
+        if (state.samples.isEmpty()) return null
+        val samples = state.samples.toList()
+        val processing = samples.map { it.processingTimeNs }
+        val ages = samples.map { it.frameAgeNs }
+        val cpu = samples.map { it.cpuTimeNs }
+        val gpu = samples.map { it.gpuTimeNs }
+        val misses = samples.count { it.processingTimeNs > state.profile.processingDeadlineNs }
+        return AdaptiveWorkloadStats(
+            workloadId = state.profile.id,
+            sampleCount = samples.size,
+            processingP50Ns = percentile(processing, 0.50),
+            processingP90Ns = percentile(processing, 0.90),
+            processingP95Ns = percentile(processing, 0.95),
+            frameAgeP50Ns = percentile(ages, 0.50),
+            frameAgeP90Ns = percentile(ages, 0.90),
+            frameAgeP95Ns = percentile(ages, 0.95),
+            cpuP90Ns = percentile(cpu, 0.90),
+            gpuP90Ns = percentile(gpu, 0.90),
+            deadlineMisses = misses,
+            deadlineMissRate = misses.toDouble() / samples.size.toDouble(),
+            processingDeadlineNs = state.profile.processingDeadlineNs,
+            frameAgeBudgetNs = state.profile.frameAgeBudgetNs,
+            priority = state.profile.priority,
+        )
+    }
+
+    private fun percentile(values: List<Long>, fraction: Double): Long {
+        if (values.isEmpty()) return 0L
+        val sorted = values.sorted()
+        val index = kotlin.math.ceil((sorted.size - 1) * fraction).toInt().coerceIn(0, sorted.lastIndex)
+        return sorted[index]
+    }
+
+    companion object {
+        const val GMC_LK_TRACKER = "GMC_LK_TRACKER"
+        const val YOLO = "YOLO"
+
+        fun currentBuildProfiles() = listOf(
+            AdaptiveWorkloadProfile(
+                id = GMC_LK_TRACKER,
+                cadenceNs = 50_000_000L,
+                processingDeadlineNs = 50_000_000L,
+                frameAgeBudgetNs = 100_000_000L,
+                targetWorkDurationNs = 20_000_000L,
+                priority = 100,
+            ),
+            AdaptiveWorkloadProfile(
+                id = YOLO,
+                cadenceNs = 100_000_000L,
+                processingDeadlineNs = 100_000_000L,
+                frameAgeBudgetNs = 200_000_000L,
+                targetWorkDurationNs = 50_000_000L,
+                priority = 80,
+            ),
+        )
+    }
+}
