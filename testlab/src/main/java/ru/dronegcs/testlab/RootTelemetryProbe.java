@@ -164,7 +164,7 @@ public final class RootTelemetryProbe {
     /** Read-only SurfaceFlinger dump executed under the RootCore privileged identity. */
     public String surfaceFlingerDump() {
         File output = null;
-        Process process = null;
+        java.lang.Process process = null;
         JSONObject result = new JSONObject();
         try {
             if (Process.myUid() != 0) {
