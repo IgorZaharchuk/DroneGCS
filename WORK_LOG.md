@@ -6069,3 +6069,24 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Added an HWC DEVICE evidence input/analyzer. It correlates pasted SurfaceFlinger/Perfetto text with the exact generated `DroneGCS-HWC-Probe-*` layer and only marks DEVICE evidence when an explicit composition-type field says `DEVICE`; CLIENT/MIXED or missing layer/type remain unproven/inconclusive.
 - Existing HardwareBuffer allocation and SurfaceControl submission probes remain separate prerequisites; neither is treated as proof of DEVICE composition. Evidence and reports are included in Test Lab logs/ZIP.
 - Source changes only; CI/build and Fold 7 runtime verification pending. No ADPF Power HAL response or HWC DEVICE composition is claimed yet.
+
+
+## 2027-01-01 — Camera AI field-of-view regression correction
+
+### Findings
+- The camera analysis stream was selected against the physical Fold viewport dimensions/aspect ratio. On the unfolded near-square display this could select a higher-resolution or 4:3 YUV stream than the 1920x1080 video-file path.
+- VisDroneDetector used a fixed 1024x1024 source-pixel crop for every source resolution. The crop is passed to the actual Vulkan YUV/YUYV prepared-slot preprocessing path; it is not merely an overlay marker. At higher camera resolutions this reduced the normalized scene area seen by YOLO, while the video file retained its expected 1920x1080 field of view.
+- The overlay independently recomputed the same crop and therefore displayed the reduced camera ROI accurately; enlarging the drawn box would not have fixed inference coverage.
+
+### Implemented
+- CameraX analysis resolution selection is now anchored to a landscape 1920x1080 reference profile, not the physical Fold display viewport. The measured display viewport is still tracked separately for reconfiguration and presentation.
+- Added SourcePixelCrop.visDroneProfileCrop: source crop dimensions scale with the source resolution while preserving the canonical 1920x1080 field of view, then the existing Vulkan preprocessing resizes the crop to the fixed 1024x1024 model tensor.
+- Both the detector actual YUV/YUYV input crop and the visible ROI overlay use the same helper, preventing geometry drift.
+- Added unit tests for 3840x2160 and 1280x720 sources, including normalized crop-coordinate equivalence to the canonical 1920x1080 profile.
+- No changes to YOLO model/tensor contract, HTP, P3, GMC/LK point cap, tracker, cadence, Vulkan queues or Production app.
+
+### Verification
+- Implemented: source and unit-test changes on feature/testlab-buffer-output-experimental.
+- CI-passed: pending.
+- Physical-device-verified: pending; confirm camera stream selection, full ROI coverage and detection response across the unfolded/cover displays on Galaxy Z Fold 7.
+- main untouched; PR #43 remains Draft and unmerged.
