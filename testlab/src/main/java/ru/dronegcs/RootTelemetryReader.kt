@@ -150,7 +150,7 @@ class RootTelemetryReader {
         const val MAX_SURFACEFLINGER_CHARS = 4 * 1024 * 1024
         const val MAX_SURFACEFLINGER_EXCERPT_CHARS = 12 * 1024
         const val SURFACEFLINGER_TIMEOUT_SECONDS = 5L
-        val COMPOSITION_PATTERN = Regex("(?i)composition(?:type)?\\s*[:=]\\s*(DEVICE|CLIENT|MIXED|SOLID_COLOR|CURSOR|SIDEBAND)")
+        val COMPOSITION_PATTERN = Regex("(?i)composition\\s*(?:type)?\\s*[:=]\\s*(DEVICE|CLIENT|MIXED|SOLID_COLOR|CURSOR|SIDEBAND)")
         const val MAX_VALUE_CHARS = 2048
         const val MAX_DEVFREQ_DEVICES = 32
         const val MAX_THERMAL_ZONES = 64
