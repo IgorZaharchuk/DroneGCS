@@ -27,6 +27,7 @@ object DeviceTelemetryManager {
     private const val TAG = "DeviceTelemetry"
     private const val SAMPLE_INTERVAL_SECONDS = 1L
     private const val ROOT_RETRY_INTERVAL_MS = 30_000L
+    private const val SURFACEFLINGER_INTERVAL_MS = 10_000L
 
     private val lock = Any()
     private var executor: ScheduledExecutorService? = null
@@ -39,6 +40,7 @@ object DeviceTelemetryManager {
     private var lastAppCpuMs = 0L
     private var lastSampleAtMs = 0L
     private var previousDevfreqCounters = mutableMapOf<String, Pair<Long, Long>>()
+    private var lastSurfaceFlingerSampleAtMs = 0L
 
     fun start(context: Context) {
         val appContext = context.applicationContext
@@ -49,6 +51,7 @@ object DeviceTelemetryManager {
             lastAppCpuMs = Process.getElapsedCpuTime()
             lastSampleAtMs = SystemClock.elapsedRealtime()
             previousDevfreqCounters.clear()
+            lastSurfaceFlingerSampleAtMs = 0L
             if (executor == null || executor?.isShutdown == true || executor?.isTerminated == true) {
                 executor = Executors.newSingleThreadScheduledExecutor { runnable ->
                     Thread(runnable, "dronegcs-device-telemetry").apply { isDaemon = true }
@@ -95,6 +98,12 @@ object DeviceTelemetryManager {
         try {
             val now = SystemClock.elapsedRealtime()
             val rootData = readRootSnapshot(now)
+            val surfaceFlingerSnapshot = if (
+                now - lastSurfaceFlingerSampleAtMs >= SURFACEFLINGER_INTERVAL_MS
+            ) {
+                lastSurfaceFlingerSampleAtMs = now
+                readSurfaceFlingerLayerSnapshot()
+            } else null
             val cpu = parseCpu(rootData["proc_stat"].orEmpty())
             val cpuText = cpu?.let { formatCpu(it, lastCpuSnapshot) } ?: "cpu_pct=unavailable"
             lastCpuSnapshot = cpu
@@ -126,6 +135,14 @@ object DeviceTelemetryManager {
             )
             parts += formatRootMetrics(rootData)
             AppFileLogger.log(appContext, "device_telemetry", parts.joinToString(";"))
+            surfaceFlingerSnapshot?.let { snapshot ->
+                AppFileLogger.log(
+                    appContext,
+                    "surfaceflinger_layer",
+                    "sample_elapsed_realtime_ms=$now;interval_ms=$SURFACEFLINGER_INTERVAL_MS;read_only=true;$snapshot",
+                    if (snapshot.contains("composition=CLIENT") || snapshot.contains("composition=MIXED")) "WARN" else "INFO",
+                )
+            }
         } catch (error: Throwable) {
             Log.e(TAG, "Telemetry sample failed", error)
             AppFileLogger.log(
@@ -183,6 +200,20 @@ object DeviceTelemetryManager {
                 "WARN",
             )
             emptyMap()
+        }
+    }
+
+    /** SurfaceFlinger is sampled read-only every 10 seconds through the fixed RootCore probe method. */
+    private fun readSurfaceFlingerLayerSnapshot(): String {
+        val reader = rootReader ?: return "status=ROOTCORE_UNAVAILABLE;layer=DroneGCS-TestLab-BufferVideo"
+        return runCatching {
+            reader.invoke(
+                "readSurfaceFlingerLayerSnapshot",
+                String::class.java,
+                RootCoreArguments.empty(),
+            ).orEmpty()
+        }.getOrElse {
+            "status=READ_FAILED;type=${it.javaClass.simpleName};message=${clean(it.message ?: "unknown")}"
         }
     }
 
