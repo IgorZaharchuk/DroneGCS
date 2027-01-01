@@ -2,11 +2,7 @@ package ru.dronegcs.ai.preprocess
 
 import ru.dronegcs.ai.core.NormalizedBox
 
-/**
- * Pixel crop expressed in the coordinate system of the unrotated source frame.
- * The initial VisDrone Test Lab profile uses a bottom-centred square so the
- * complete lower edge of a landscape FPV frame remains visible.
- */
+/** Pixel crop expressed in the coordinate system of the unrotated source frame. */
 data class SourcePixelCrop(
     val sourceWidth: Int,
     val sourceHeight: Int,
@@ -67,32 +63,20 @@ data class SourcePixelCrop(
 
     companion object {
     /**
-     * Preserve the VisDrone training field of view when the source stream is not
-     * the canonical 1920x1080 video size. The crop is scaled in source pixels,
-     * then Vulkan resizes that square to the fixed 1024x1024 model input.
+     * Full-height square ROI shared by CameraX, video-file and USB/UVC sources.
+     * Landscape frames use the entire source height and are centred horizontally.
+     * Portrait frames use the full source width and are centred vertically.
+     * Vulkan then resizes this source-pixel square to the fixed model tensor size.
      */
-    fun visDroneProfileCrop(
-        sourceWidth: Int,
-        sourceHeight: Int,
-        modelInputSize: Int = 1024,
-        referenceWidth: Int = 1920,
-        referenceHeight: Int = 1080,
-    ): SourcePixelCrop {
+    fun fullHeightCenteredSquare(sourceWidth: Int, sourceHeight: Int): SourcePixelCrop {
         require(sourceWidth > 0 && sourceHeight > 0)
-        require(modelInputSize > 0 && modelInputSize % 2 == 0)
-        require(referenceWidth > 0 && referenceHeight > 0)
         require(sourceWidth % 2 == 0 && sourceHeight % 2 == 0) {
             "4:2:0 source dimensions must be even"
         }
-        val scale = minOf(
-            sourceWidth.toDouble() / referenceWidth,
-            sourceHeight.toDouble() / referenceHeight,
-        )
-        val maxCrop = minOf(sourceWidth, sourceHeight) and -2
-        val scaledCrop = (modelInputSize * scale).toInt() and -2
-        val cropSize = scaledCrop.coerceAtMost(maxCrop)
-        require(cropSize >= 2) { "Source is too small for a chroma-aligned VisDrone crop" }
-        return bottomCenteredSquare(sourceWidth, sourceHeight, cropSize)
+        val size = minOf(sourceWidth, sourceHeight)
+        val left = if (sourceWidth >= sourceHeight) ((sourceWidth - size) / 2) and -2 else 0
+        val top = if (sourceHeight > sourceWidth) ((sourceHeight - size) / 2) and -2 else 0
+        return SourcePixelCrop(sourceWidth, sourceHeight, left, top, size, size)
     }
 
         /** Build a square crop centred horizontally and anchored to the bottom. */
