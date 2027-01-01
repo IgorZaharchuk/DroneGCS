@@ -6,21 +6,19 @@ import android.os.PerformanceHintManager
 import android.os.Process
 import android.os.SystemClock
 import android.os.WorkDuration
+import ru.dronegcs.ai.core.AdaptivePerformanceDecision
+import ru.dronegcs.ai.core.AdaptiveWorkloadController
+import ru.dronegcs.ai.core.AdaptiveWorkloadSample
 
 /**
- * Experimental ADPF workload session for the measured CV path.
- *
- * GPU duration covers only GMC + YOLO Vulkan timestamps. Present is not part
- * of this session yet and is explicitly reported as excluded.
- * CPU duration is temporarily zero until per-frame CPU wall-work spans can be
- * measured without counting GPU/HTP waits as CPU work.
+ * One ADPF session coordinated by one manager. Workload statistics remain separate;
+ * only the selected target is shared with Android's performance hint session.
  */
-internal class AdpfGpuWorkloadSession(context: Context) : AutoCloseable {
-    companion object {
-        const val TARGET_WORK_DURATION_NS = 5_000_000L // aggressive mechanism test; not product target
-    }
-
+internal class AdaptivePerformanceManager(context: Context) : AutoCloseable {
     private val lock = Any()
+    private val controller = AdaptiveWorkloadController(
+        profiles = AdaptiveWorkloadController.currentBuildProfiles(),
+    )
     private val manager = if (Build.VERSION.SDK_INT >= 31) {
         context.getSystemService(PerformanceHintManager::class.java)
     } else null
@@ -30,38 +28,36 @@ internal class AdpfGpuWorkloadSession(context: Context) : AutoCloseable {
     private var inferenceThreadId = 0
     private var reportCount = 0L
     private var skippedCount = 0L
+    private var lastTargetWorkDurationNs = 0L
     private val preferredUpdateRateNs: Long
         get() = if (Build.VERSION.SDK_INT >= 31) {
             runCatching { manager?.getPreferredUpdateRateNanos() ?: 0L }.getOrDefault(0L)
         } else 0L
 
     @Volatile private var status = when {
-        Build.VERSION.SDK_INT < 35 -> "UNSUPPORTED_API"
+        Build.VERSION.SDK_INT < 31 -> "UNSUPPORTED_API"
         manager == null -> "UNAVAILABLE_MANAGER"
         else -> "NOT_INITIALIZED"
     }
 
     fun initialize(workerThreadIds: IntArray): String = synchronized(lock) {
-        if (Build.VERSION.SDK_INT < 35 || manager == null) return status
+        if (Build.VERSION.SDK_INT < 31 || manager == null) return status
         threadIds.clear()
         workerThreadIds.filter { it > 0 }.forEach(threadIds::add)
         if (threadIds.isEmpty()) {
             status = "FAIL_NO_WORKER_THREADS"
             return status
         }
-        val hintManager = manager ?: return status
+        val initialTargetNs = controller.snapshot(SystemClock.uptimeNanos()).targetWorkDurationNs
         session = runCatching {
-            hintManager.createHintSession(threadIds.toIntArray(), TARGET_WORK_DURATION_NS)
+            manager?.createHintSession(threadIds.toIntArray(), initialTargetNs)
         }.getOrNull()
-        status = if (session != null) "ACTIVE_EXPERIMENTAL_5MS" else "UNAVAILABLE_SESSION"
+        lastTargetWorkDurationNs = initialTargetNs
+        status = if (session != null) "ACTIVE_UNIFIED_APM" else "UNAVAILABLE_SESSION"
         status
     }
 
-    /**
-     * Registers the inference caller with the hint session. CPU duration is
-     * intentionally not reported until per-frame CPU wall-work spans can be
-     * correlated; GPU wait time is never mislabelled as CPU work.
-     */
+    /** Registers the inference caller with the same session; no second controller/session is created. */
     fun includeCurrentInferenceThread(): String = synchronized(lock) {
         val active = session ?: return status
         if (Build.VERSION.SDK_INT < 34) return status
@@ -79,49 +75,145 @@ internal class AdpfGpuWorkloadSession(context: Context) : AutoCloseable {
         status
     }
 
+    /**
+     * Reports measured processing duration to ADPF. frameAge is fed only to the
+     * urgency/backlog policy; it is never used as targetWorkDuration.
+     */
     fun reportFrame(
         frameStartUptimeNs: Long,
         frameEndUptimeNs: Long,
+        frameReceivedElapsedNs: Long,
+        frameCompletedElapsedNs: Long,
         measuredCpuNs: Long,
         gpuTimingForFrame: String,
+        gmcProcessingNs: Long,
+        gmcCpuNs: Long,
+        yoloProcessingNs: Long,
+        yoloCpuNs: Long,
+        yoloExecuted: Boolean,
     ): String = synchronized(lock) {
         val active = session ?: return status
-        if (Build.VERSION.SDK_INT < 35) return status
-        val totalNs = frameEndUptimeNs - frameStartUptimeNs
-        if (frameStartUptimeNs <= 0L || totalNs <= 0L || measuredCpuNs < 0L) {
+        val processingNs = frameEndUptimeNs - frameStartUptimeNs
+        val frameAgeNs = if (frameReceivedElapsedNs > 0L &&
+            frameCompletedElapsedNs >= frameReceivedElapsedNs
+        ) frameCompletedElapsedNs - frameReceivedElapsedNs else 0L
+
+        if (frameStartUptimeNs <= 0L || frameEndUptimeNs <= frameStartUptimeNs ||
+            measuredCpuNs < 0L || gmcProcessingNs < 0L || yoloProcessingNs < 0L
+        ) {
             skippedCount++
-            return "SKIPPED_INVALID_UPTIME_PERIOD"
+            return "SKIPPED_INVALID_WORK_PERIOD;processingNs=$processingNs;frameAgeNs=$frameAgeNs"
         }
-        val gpuNs = Regex("(?:^|;)gpuNs=([0-9]+)")
-            .find(gpuTimingForFrame)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
-        val frameSequence = Regex("(?:^|;)sequence=([0-9]+)")
-            .find(gpuTimingForFrame)?.groupValues?.getOrNull(1) ?: "unknown"
-        if (!gpuTimingForFrame.startsWith("GPU_TIMING_FRAME;") || gpuNs <= 0L || frameSequence == "unknown") {
-            skippedCount++
-            return "SKIPPED_UNCORRELATED_GPU_TIMING;reason=$gpuTimingForFrame"
+
+        val gpuNs = metric(gpuTimingForFrame, "gpuNs")
+        val gmcGpuNs = metric(gpuTimingForFrame, "gmcNs")
+        val yoloGpuNs = metric(gpuTimingForFrame, "yoloNs")
+        val sequence = Regex("(?:^|;)sequence=([0-9]+)")
+            .find(gpuTimingForFrame)?.groupValues?.getOrNull(1)
+        val correlated = gpuTimingForFrame.startsWith("GPU_TIMING_FRAME;") &&
+            sequence != null && gpuNs >= 0L
+
+        val completedUptimeNs = frameEndUptimeNs
+        if (gmcProcessingNs > 0L) {
+            controller.record(
+                AdaptiveWorkloadSample(
+                    workloadId = AdaptiveWorkloadController.GMC_LK_TRACKER,
+                    completedUptimeNs = completedUptimeNs,
+                    processingTimeNs = gmcProcessingNs,
+                    frameAgeNs = frameAgeNs,
+                    cpuTimeNs = gmcCpuNs,
+                    gpuTimeNs = gmcGpuNs,
+                ),
+            )
         }
-        if (gpuNs > totalNs) {
-            skippedCount++
-            return "SKIPPED_GPU_EXCEEDS_WORK_PERIOD;gpuNs=$gpuNs;totalNs=$totalNs"
+        if (yoloExecuted && yoloProcessingNs > 0L) {
+            controller.record(
+                AdaptiveWorkloadSample(
+                    workloadId = AdaptiveWorkloadController.YOLO,
+                    completedUptimeNs = completedUptimeNs,
+                    processingTimeNs = yoloProcessingNs,
+                    frameAgeNs = frameAgeNs,
+                    cpuTimeNs = yoloCpuNs,
+                    gpuTimeNs = yoloGpuNs,
+                ),
+            )
         }
-        return try {
-            val work = WorkDuration().apply {
-                setWorkPeriodStartTimestampNanos(frameStartUptimeNs)
-                setActualTotalDurationNanos(totalNs)
-                setActualCpuDurationNanos(measuredCpuNs)
-                setActualGpuDurationNanos(gpuNs)
+        val decision = controller.snapshot(completedUptimeNs)
+        if (decision.targetWorkDurationNs != lastTargetWorkDurationNs) {
+            runCatching { active.updateTargetWorkDuration(decision.targetWorkDurationNs) }
+            lastTargetWorkDurationNs = decision.targetWorkDurationNs
+        }
+
+        if (Build.VERSION.SDK_INT >= 35) {
+            if (!correlated || gpuNs <= 0L || gpuNs > processingNs) {
+                skippedCount++
+                return "SKIPPED_GPU_TIMING_UNCORRELATED;processingNs=$processingNs;frameAgeNs=$frameAgeNs;" +
+                    "targetNs=${decision.targetWorkDurationNs};urgency=${decision.urgency};reason=${decision.reason};" +
+                    "gpuTiming=$gpuTimingForFrame;${formatDecision(decision)}"
             }
-            active.reportActualWorkDuration(work)
+            if (measuredCpuNs == 0L && gpuNs == 0L) {
+                skippedCount++
+                return "SKIPPED_NO_MEASURED_CPU_OR_GPU;processingNs=$processingNs"
+            }
+            return try {
+                val work = WorkDuration().apply {
+                    setWorkPeriodStartTimestampNanos(frameStartUptimeNs)
+                    setActualTotalDurationNanos(processingNs)
+                    setActualCpuDurationNanos(measuredCpuNs)
+                    setActualGpuDurationNanos(gpuNs)
+                }
+                active.reportActualWorkDuration(work)
+                reportCount++
+                "REPORTED;api=35+;processingNs=$processingNs;cpuNs=$measuredCpuNs;gpuNs=$gpuNs;" +
+                    "frameAgeNs=$frameAgeNs;preferredUpdateRateNs=$preferredUpdateRateNs;" +
+                    "reports=$reportCount;skipped=$skippedCount;workerTids=${threadIds.joinToString(",")};" +
+                    "inferenceTid=$inferenceThreadId;${formatDecision(decision)}"
+            } catch (error: Throwable) {
+                status = "REPORT_FAILED:${error.javaClass.simpleName}"
+                status
+            }
+        }
+
+        return try {
+            active.reportActualWorkDuration(processingNs)
             reportCount++
-            "REPORTED;profile=EXPERIMENTAL_5MS;targetNs=$TARGET_WORK_DURATION_NS;" +
-                "preferredUpdateRateNs=$preferredUpdateRateNs;totalNs=$totalNs;cpuNs=$measuredCpuNs;cpuCoverage=MEASURED_THREAD_CPU_SUM;" +
-                "gpuNs=$gpuNs;gpuCoverage=GMC+YOLO_PER_FRAME_UNION;gpuTimingCorrelation=EXACT_FRAME_SEQUENCE;sequence=$frameSequence;" +
-                "presentGpu=EXCLUDED_NOT_FRAME_CORRELATED;reports=$reportCount;skipped=$skippedCount;workerTids=${threadIds.joinToString(",")};inferenceTid=$inferenceThreadId"
+            "REPORTED;api=31-34;processingNs=$processingNs;cpuNs=$measuredCpuNs;" +
+                "frameAgeNs=$frameAgeNs;preferredUpdateRateNs=$preferredUpdateRateNs;" +
+                "reports=$reportCount;skipped=$skippedCount;${formatDecision(decision)}"
         } catch (error: Throwable) {
             status = "REPORT_FAILED:${error.javaClass.simpleName}"
             status
         }
     }
+
+    private fun metric(report: String, name: String): Long =
+        Regex("(?:^|;)${Regex.escape(name)}=([0-9]+)")
+            .find(report)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
+
+    private fun formatDecision(decision: AdaptivePerformanceDecision): String = buildString {
+        append("apm=UNIFIED;targetWorkDurationNs=").append(decision.targetWorkDurationNs)
+        append(";urgency=").append(decision.urgency)
+        append(";reason=").append(decision.reason)
+        append(";activeWorkloads=").append(decision.activeWorkloads.joinToString(","))
+        decision.workloadStats.forEach { stats ->
+            val prefix = ";workload.${stats.workloadId}."
+            append(prefix).append("samples=").append(stats.sampleCount)
+            append(prefix).append("processingP50Ms=").append(ms(stats.processingP50Ns))
+            append(prefix).append("processingP90Ms=").append(ms(stats.processingP90Ns))
+            append(prefix).append("processingP95Ms=").append(ms(stats.processingP95Ns))
+            append(prefix).append("frameAgeP50Ms=").append(ms(stats.frameAgeP50Ns))
+            append(prefix).append("frameAgeP90Ms=").append(ms(stats.frameAgeP90Ns))
+            append(prefix).append("frameAgeP95Ms=").append(ms(stats.frameAgeP95Ns))
+            append(prefix).append("cpuP90Ms=").append(ms(stats.cpuP90Ns))
+            append(prefix).append("gpuP90Ms=").append(ms(stats.gpuP90Ns))
+            append(prefix).append("deadlineMisses=").append(stats.deadlineMisses)
+            append(prefix).append("deadlineMissRate=").append(stats.deadlineMissRate)
+            append(prefix).append("processingDeadlineMs=").append(ms(stats.processingDeadlineNs))
+            append(prefix).append("frameAgeBudgetMs=").append(ms(stats.frameAgeBudgetNs))
+        }
+    }
+
+    private fun ms(valueNs: Long): String = "%.3f".format(java.util.Locale.US, valueNs / 1_000_000.0)
 
     fun status(): String = status
 
