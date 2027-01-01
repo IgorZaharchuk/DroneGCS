@@ -444,8 +444,9 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         // Keep the Activity-owned diagnostics panel common to CameraX, file and UVC.
 
         setContentView(root)
+    }
 
-    /** Reattaches the current Surface after an SurfaceControl buffer submission error. */
+    /** Recreates the Test Lab SurfaceControl child layer after a buffer-output failure. */
     /** Recreates the Test Lab SurfaceControl child layer after a buffer-output failure. */
     private fun restoreSurfaceControlOutput(): String {
         val surface = activePresentationSurface
