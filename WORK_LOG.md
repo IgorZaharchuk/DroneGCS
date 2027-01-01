@@ -6002,3 +6002,19 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Production and Test Lab Release APK assembly is currently in progress.
 - The run is not marked CI-passed until release assembly, native compile-flag inspection, HTP packaging checks, tracker-binary parity checks and artifact uploads all complete successfully.
 - Workflow trigger was restored to `workflow_dispatch` after the one-off push validation.
+
+
+## 2027-01-01 — GMC queue simplification: QF0/queue0
+
+### Implemented in source (CI pending)
+- GMC now uses **QF0/queue0**. YOLO remains on **QF1/queue0**.
+- Device creation requests exactly one queue from QF0 and one from QF1. Unused QF0 queue1/queue2 are no longer allocated.
+- Separate queue handles, command pools, fences and submit mutexes remain. QF0 family-scoped global-priority request remains attached to the GMC family create info; QF1 remains dedicated compute-only.
+- Updated native topology diagnostics, Test Lab queue trace and scripts/check_vulkan_queue_contract.py to enforce the new contract.
+- No changes to GMC/LK algorithms, shader work, YOLO cadence, cross-queue synchronization, HTP, Production or main.
+
+### Rationale and verification
+- The previous QF0/queue2 assignment only existed because the former Vulkan Present path used queue1. After Present removal, requesting three QF0 queues solely to reach queue2 had no demonstrated benefit. Queue0 is not inherently faster than queue2; this is a queue-allocation simplification, not a performance claim.
+- CI/static contract and release APK build: pending.
+- Fold 7 runtime verification: pending. Confirm gmcQueueIndex=0, yoloQueueIndex=0 with different family IDs; compare GMC/LK GPU time, YOLO GPU time, queue wait and frame age. No device result or speedup is claimed.
+- PR #43 remains Draft and unmerged; main remains untouched.
