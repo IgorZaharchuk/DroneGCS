@@ -1809,9 +1809,9 @@ private class DetectionOverlayView(context: Context) : View(context) {
             AppFileLogger.log(appContext, "video_overlay_geometry", signature)
         }
 
-        // Match the exact same bottom-centred crop policy and model input size used by VisDroneDetector.
+        // Match the exact same full-height square crop used by VisDroneDetector.
         val crop = runCatching {
-            SourcePixelCrop.visDroneProfileCrop(sourceWidth, sourceHeight, 1024)
+            SourcePixelCrop.fullHeightCenteredSquare(sourceWidth, sourceHeight)
         }.getOrNull()
         if (crop != null) {
             val roiBox = NormalizedBox(
