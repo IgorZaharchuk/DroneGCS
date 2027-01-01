@@ -71,7 +71,7 @@ python /home/ubuntu/dronegcs-work/prepare_train_yolo26n_hybrid_10class_coco.py
 ```
 
 Review `/home/ubuntu/dronegcs-work/yolo26n_hybrid_10class_coco/prepared/dataset_10class_report.json`
-and the expanded checkpoint under `checkpoints/`. Then start the new A10 run:
+and the expanded checkpoint under `checkpoints/`. Then start the new 10-class CUDA run:
 
 ```bash
 python /home/ubuntu/dronegcs-work/prepare_train_yolo26n_hybrid_10class_coco.py --train
@@ -113,6 +113,6 @@ launcher process is still alive. It never stops that process.
 - Static review performed: classifier state-dict key matching checked against the
   observed YOLO26 names (`cv3.0.2.weight`, `one2one_cv3.0.2.weight`, etc.); the
   partial-label mask follows the Ultralytics 8.4.90 E2E loss entry points.
-- Not yet run on the A10: Python compile, data-only preflight, actual checkpoint
+- Not yet run on a live training GPU: Python compile, data-only preflight, actual checkpoint
   expansion/reload, training smoke test, CI, or full training.
 - No training was started and no existing checkpoint was changed by this branch.
