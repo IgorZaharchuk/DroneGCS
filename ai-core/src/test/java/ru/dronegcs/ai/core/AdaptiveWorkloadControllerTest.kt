@@ -46,6 +46,18 @@ class AdaptiveWorkloadControllerTest {
     }
 
     @Test
+    fun risingFrameAgeRaisesUrgencyWithoutTighteningTarget() {
+        val controller = controller()
+        controller.record(sample(atNs = 1_000_000_000L, processingMs = 10L, frameAgeMs = 30L))
+        val decision = controller.record(
+            sample(atNs = 1_050_000_000L, processingMs = 11L, frameAgeMs = 42L),
+        )
+
+        assertEquals("PIPELINE_BACKLOG", decision.urgency)
+        assertEquals(20_000_000L, decision.targetWorkDurationNs)
+    }
+
+    @Test
     fun deadlineMissesAreCountedSeparatelyFromPercentiles() {
         val controller = controller()
         val decision = controller.record(sample(processingMs = 55L, frameAgeMs = 65L))
