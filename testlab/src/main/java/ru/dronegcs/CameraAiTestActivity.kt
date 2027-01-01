@@ -1264,12 +1264,16 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 check(viewportWidth > 0 && viewportHeight > 0) {
                     "CameraX cannot select an adaptive stream before the video viewport has a measured size"
                 }
-                val targetViewportSize = Size(viewportWidth, viewportHeight)
+                // Camera analysis must keep the same landscape field-of-view profile
+                // as the validated 1920x1080 video source. Do not select a 4:3/high
+                // resolution stream merely because the Fold inner viewport is near-square.
+                val displayViewportSize = Size(viewportWidth, viewportHeight)
+                val analysisTargetSize = Size(1920, 1080)
                 val selectedYuvSize = selectAdaptiveCameraYuvSize(
-                    yuvOutputSizes.toList(), targetViewportSize,
+                    yuvOutputSizes.toList(), analysisTargetSize,
                 )
                 val selectedArea = selectedYuvSize.width.toLong() * selectedYuvSize.height.toLong()
-                val targetArea = viewportWidth.toLong() * viewportHeight.toLong()
+                val targetArea = analysisTargetSize.width.toLong() * analysisTargetSize.height.toLong()
                 val availableYuvSizes = yuvOutputSizes
                     .sortedByDescending { it.width.toLong() * it.height.toLong() }
                     .joinToString(",") { "${it.width}x${it.height}" }
@@ -1279,9 +1283,10 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     kotlin.math.abs(selectedAspectRatio - 16.0 / 9.0)
                 ) AspectRatio.RATIO_4_3 else AspectRatio.RATIO_16_9
                 AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_yuv_output_sizes",
-                    "sizes_by_area_desc=$availableYuvSizes; viewport=${viewportWidth}x${viewportHeight}; " +
+                    "sizes_by_area_desc=$availableYuvSizes; display_viewport=${viewportWidth}x${viewportHeight}; " +
+                        "analysis_target=${analysisTargetSize.width}x${analysisTargetSize.height}; " +
                         "target_area=$targetArea; selected=${selectedYuvSize.width}x${selectedYuvSize.height}; " +
-                        "selected_area=$selectedArea; selection=closest_supported_at_or_above_viewport_area_then_aspect; " +
+                        "selected_area=$selectedArea; selection=closest_supported_at_or_above_1920x1080_then_aspect; " +
                         "undersized=${selectedArea < targetArea}; preferred_camera_x_aspect=$preferredAspectRatio")
 
                 // Ask for the selected advertised size exactly. No CameraX fallback
@@ -1400,15 +1405,15 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                     check(actualAnalysisSize == selectedYuvSize) {
                         "CameraX did not honor selected viewport-adaptive YUV_420_888 size $selectedYuvSize; negotiated $actualAnalysisSize"
                     }
-                    cameraConfiguredViewportSize = targetViewportSize
+                    cameraConfiguredViewportSize = displayViewportSize
                     cameraModeDiagnostics = "Analysis=$actualAnalysisSize (viewport target=$targetViewportSize) | AE FPS=$requestedFpsRange | rotation=$cameraDisplayRotationDegrees°"
                     AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_mode",
-                        "analysis=$actualAnalysisSize; requested_analysis=viewport_adaptive; target_viewport=$targetViewportSize; " +
+                        "analysis=$actualAnalysisSize; requested_analysis=landscape_16_9_profile; analysis_target=$analysisTargetSize; display_viewport=$displayViewportSize; " +
                             "selected_yuv=$selectedYuvSize; selected_area=$selectedArea; target_area=$targetArea; undersized=${selectedArea < targetArea}; " +
                             "resolution_fallback=NONE; preferred_camera_x_aspect=$preferredAspectRatio; aspect_fallback=AUTO; ae_fps=$requestedFpsRange; " +
                             "timestamp_source=$cameraTimestampSource; sensor_orientation=$sensorOrientation; target_rotation=$targetRotationDegrees; " +
                             "surface_rotation=${currentVideoSurfaceRotationDegrees()}; presentation_offset=${landscapePresentationRotationOffsetDegrees()}; rotation=$cameraDisplayRotationDegrees")
-                    statusView.text = "Phone camera AI test\nViewport-adaptive YUV source: $actualAnalysisSize for $targetViewportSize; AI crop remains independent; AE FPS range=$requestedFpsRange."
+                    statusView.text = "Phone camera AI test\nLandscape 16:9 YUV source: $actualAnalysisSize; display viewport=$displayViewportSize; AI field-of-view matched to 1920x1080; AE FPS range=$requestedFpsRange."
                 } catch (error: Exception) {
                     AppFileLogger.log(this@CameraAiTestActivity, "phone_camera_bind_failed", "error=${error.javaClass.simpleName}: ${error.message}", "ERROR")
                     statusView.text = "Camera bind failed: ${error.message}"
@@ -1811,7 +1816,7 @@ private class DetectionOverlayView(context: Context) : View(context) {
 
         // Match the exact same bottom-centred crop policy and model input size used by VisDroneDetector.
         val crop = runCatching {
-            SourcePixelCrop.bottomCenteredSquare(sourceWidth, sourceHeight, 1024)
+            SourcePixelCrop.visDroneProfileCrop(sourceWidth, sourceHeight, 1024)
         }.getOrNull()
         if (crop != null) {
             val roiBox = NormalizedBox(
