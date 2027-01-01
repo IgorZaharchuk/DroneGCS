@@ -82,6 +82,7 @@ internal class AdaptivePerformanceManager(context: Context) : AutoCloseable {
     fun reportFrame(
         frameStartUptimeNs: Long,
         frameEndUptimeNs: Long,
+        expectedFrameSequenceNumber: Long,
         frameReceivedElapsedNs: Long,
         frameCompletedElapsedNs: Long,
         measuredCpuNs: Long,
@@ -111,7 +112,7 @@ internal class AdaptivePerformanceManager(context: Context) : AutoCloseable {
         val sequence = Regex("(?:^|;)sequence=([0-9]+)")
             .find(gpuTimingForFrame)?.groupValues?.getOrNull(1)
         val correlated = gpuTimingForFrame.startsWith("GPU_TIMING_FRAME;") &&
-            sequence != null && gpuNs >= 0L
+            sequence?.toLongOrNull() == expectedFrameSequenceNumber && gpuNs >= 0L
 
         val completedUptimeNs = frameEndUptimeNs
         if (gmcProcessingNs > 0L) {
