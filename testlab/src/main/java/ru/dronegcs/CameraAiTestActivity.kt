@@ -250,12 +250,11 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // This Activity is the video-viewing mode for CameraX, UVC and files.
-        // Lock the device display to either landscape direction; do not let a
-        // portrait sensor reading rotate the phone while video is on screen.
-        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        // Camera/video viewing is fixed to landscape. Do not follow either
+        // portrait or reverse-landscape sensor changes while the camera is active.
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
         AppFileLogger.log(this, "video_activity_orientation",
-            "requested=${ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE}; policy=SENSOR_LANDSCAPE; sources=camerax,uvc,file")
+            "requested=${ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE}; policy=FIXED_LANDSCAPE; sensor_auto_rotation=disabled; sources=camerax,uvc,file")
         selectedVideoUri = intent.data
         val restoredViewingStartedAtMs = savedInstanceState?.getLong(STATE_VIDEO_VIEWING_STARTED_AT_MS) ?: 0L
         val restoredViewingPhase = savedInstanceState?.getString(STATE_VIDEO_VIEWING_PHASE) ?: "single_test"
@@ -1723,14 +1722,31 @@ private class DetectionOverlayView(context: Context) : View(context) {
                         "event=tap_ignored;reason=geometry_unavailable;view=${width}x${height};source=${sourceWidth}x${sourceHeight}", "WARN")
                     return true
                 }
+                // The visible detection rectangle can be tiny, especially on the Fold
+                // inner display. Expand the tap target independently of the drawn box.
+                // Scale the target with the viewport so it remains usable on both displays.
+                val shortSide = minOf(width, height).toFloat().coerceAtLeast(1f)
+                val minTapTarget = maxOf(72f * resources.displayMetrics.density, shortSide * 0.12f)
+                    .coerceAtMost(shortSide * 0.20f)
                 val hit = detections.mapNotNull { detection ->
                     if (detection.trackId == null) return@mapNotNull null
                     val mapped = mapDetectionBoxToPresentationViewport(
                         detection.box, geometry, sourceWidth, sourceHeight, width, height,
                     ) ?: return@mapNotNull null
-                    if (event.x < mapped.left || event.x > mapped.right || event.y < mapped.top || event.y > mapped.bottom) return@mapNotNull null
-                    val area = ((mapped.right - mapped.left).coerceAtLeast(0f) * (mapped.bottom - mapped.top).coerceAtLeast(0f)).toDouble()
-                    Triple(detection, mapped, area).takeIf { area > 0.0 }
+                    val centerX = (mapped.left + mapped.right) * 0.5f
+                    val centerY = (mapped.top + mapped.bottom) * 0.5f
+                    val hitWidth = maxOf(mapped.right - mapped.left, minTapTarget)
+                    val hitHeight = maxOf(mapped.bottom - mapped.top, minTapTarget)
+                    val hitLeft = (centerX - hitWidth * 0.5f).coerceAtLeast(0f)
+                    val hitTop = (centerY - hitHeight * 0.5f).coerceAtLeast(0f)
+                    val hitRight = (centerX + hitWidth * 0.5f).coerceAtMost(width.toFloat())
+                    val hitBottom = (centerY + hitHeight * 0.5f).coerceAtMost(height.toFloat())
+                    if (event.x < hitLeft || event.x > hitRight ||
+                        event.y < hitTop || event.y > hitBottom) return@mapNotNull null
+                    val dx = event.x - centerX
+                    val dy = event.y - centerY
+                    val distanceSquared = dx * dx + dy * dy
+                    Triple(detection, mapped, distanceSquared).takeIf { hitRight > hitLeft && hitBottom > hitTop }
                 }.minByOrNull { it.third }
                 val previous = selectedTrackId
                 selectedTrackId = hit?.first?.trackId
@@ -1742,7 +1758,7 @@ private class DetectionOverlayView(context: Context) : View(context) {
                     if (detection == null) {
                         "event=${if (previous == null) "tap_empty" else "selection_cleared"};previous_track_id=${previous ?: "none"};tap=${event.x},${event.y};view=${width}x${height}"
                     } else {
-                        "event=selected;previous_track_id=${previous ?: "none"};track_id=${detection.trackId};class_id=${detection.classId};label=${detection.label};confidence=${detection.confidence};box=${detection.box.left},${detection.box.top},${detection.box.right},${detection.box.bottom};mapped_box=${hit?.second?.let { "${it.left},${it.top},${it.right},${it.bottom}" } ?: "UNAVAILABLE"};tap=${event.x},${event.y};view=${width}x${height}"
+                        "event=selected;previous_track_id=${previous ?: "none"};track_id=${detection.trackId};class_id=${detection.classId};label=${detection.label};confidence=${detection.confidence};box=${detection.box.left},${detection.box.top},${detection.box.right},${detection.box.bottom};mapped_box=${hit?.second?.let { "${it.left},${it.top},${it.right},${it.bottom}" } ?: "UNAVAILABLE"};tap=${event.x},${event.y};view=${width}x${height};hit_policy=expanded_min_72dp_or_12pct_viewport_nearest_center"
                     },
                 )
                 invalidate()
