@@ -111,6 +111,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private var aiFrameSubscription: AutoCloseable? = null
     private var videoSurfaceView: SurfaceView? = null
     @Volatile private var bufferVideoOutput: SurfaceControlVideoOutput? = null
+    @Volatile private var rawLandscapeOutput = false
     @Volatile private var activePresentationSurface: Surface? = null
     @Volatile private var activePresentationWidth = 0
     @Volatile private var activePresentationHeight = 0
@@ -160,6 +161,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             }.getOrNull()
             bufferVideoOutput?.close()
             bufferVideoOutput = renderer
+            renderer?.setRawLandscapeOutput(rawLandscapeOutput)
             AppFileLogger.log(this@CameraAiTestActivity, "buffer_surface_attach",
                 if (renderer != null) "READY | backend=SurfaceControl;format=RGBA_8888;source=shared_video_router"
                 else "FAIL | renderer_unavailable;gpu_fallback=disabled", if (renderer != null) "INFO" else "ERROR")
@@ -299,6 +301,27 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 else replaceCaptureSource(null, useUsb = true)
             }
         }
+        val rawOutputButton = Button(this).apply {
+            text = "RAW 1:1"
+            textSize = 10f
+            minHeight = (34 * resources.displayMetrics.density).toInt()
+            setPadding(8, 0, 8, 0)
+            setOnClickListener {
+                rawLandscapeOutput = !rawLandscapeOutput
+                bufferVideoOutput?.setRawLandscapeOutput(rawLandscapeOutput)
+                text = if (rawLandscapeOutput) "RAW: ON" else "RAW 1:1"
+                if (::detectionOverlay.isInitialized) {
+                    detectionOverlay.visibility = if (rawLandscapeOutput) View.GONE else View.VISIBLE
+                }
+                AppFileLogger.log(this@CameraAiTestActivity, "video_raw_landscape_test",
+                    "enabled=$rawLandscapeOutput;requested_orientation=LANDSCAPE;geometry=" +
+                        if (rawLandscapeOutput) "source_pixels_1_to_1;rotation=0;scale=1;crop=none" else "normal_center_crop",
+                    "INFO")
+                statusView.text = if (rawLandscapeOutput)
+                    "RAW landscape test: source frame at 1:1, rotation=0, scale=1. AI pipeline unchanged."
+                else "Normal video presentation restored."
+            }
+        }
         val copyButton = Button(this).apply {
             text = "Копировать"
             textSize = 10f
@@ -320,6 +343,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
             addView(sourceButton)
             addView(usbButton)
+            addView(rawOutputButton)
             addView(copyButton)
             addView(collapseButton)
         }
