@@ -52,6 +52,7 @@ data class AdaptiveWorkloadStats(
     val cpuP90Ns: Long,
     val gpuP90Ns: Long,
     val deadlineMisses: Int,
+    val totalDeadlineMisses: Long,
     val deadlineMissRate: Double,
     val cadenceNs: Long,
     val processingDeadlineNs: Long,
@@ -84,6 +85,7 @@ class AdaptiveWorkloadController(
         val samples: ArrayDeque<AdaptiveWorkloadSample> = ArrayDeque(),
         var previousFrameAgeP90Ns: Long = -1L,
         var improvingAgeWindows: Int = 0,
+        var totalDeadlineMisses: Long = 0L,
     )
 
     private val states = LinkedHashMap<String, State>()
@@ -130,6 +132,7 @@ class AdaptiveWorkloadController(
             val state = states[sample.workloadId]
                 ?: error("Workload is not registered: ${sample.workloadId}")
             state.samples.addLast(sample)
+            if (sample.processingTimeNs > state.profile.processingDeadlineNs) state.totalDeadlineMisses++
             while (state.samples.size > windowSize) state.samples.removeFirst()
         }
         return decideLocked(nowUptimeNs, thermalStatus)
@@ -285,6 +288,7 @@ class AdaptiveWorkloadController(
             cpuP90Ns = percentile(cpu, 0.90),
             gpuP90Ns = percentile(gpu, 0.90),
             deadlineMisses = misses,
+            totalDeadlineMisses = state.totalDeadlineMisses,
             deadlineMissRate = misses.toDouble() / samples.size.toDouble(),
             cadenceNs = state.profile.cadenceNs,
             processingDeadlineNs = state.profile.processingDeadlineNs,
