@@ -298,7 +298,7 @@ def active_legacy_training_pids():
             )
         except (FileNotFoundError, PermissionError, ProcessLookupError):
             continue
-        if LEGACY_LAUNCHER_MARKER in cmdline:
+        if LEGACY_LAUNCHER_MARKER in cmdline or Path(__file__).name in cmdline:
             found.append({"pid": pid, "cmdline": cmdline[:300]})
     return found
 
@@ -498,7 +498,11 @@ def sync_to_vds(path: Path):
         raise RuntimeError("rsync is required for durable VDS checkpoint backups")
     if not VDS_KEY.is_file():
         raise RuntimeError(f"VDS SSH key missing: {VDS_KEY}")
-    remote_name = VDS_PREFIX + "__" + path.name
+    try:
+        relative_name = path.relative_to(WORK).as_posix()
+    except ValueError:
+        relative_name = path.name
+    remote_name = VDS_PREFIX + "__" + relative_name.replace("/", "__")
     remote = f"{VDS_USER}@{VDS_HOST}:/{remote_name}"
     ssh_cmd = (
         f"ssh -i {VDS_KEY} -o IdentitiesOnly=yes -o BatchMode=yes "
@@ -510,7 +514,14 @@ def sync_to_vds(path: Path):
     )
 
 
-def train_model(checkpoint_path: Path, data_yaml: Path, source_val_yaml: dict, resume: bool = False):
+def train_model(
+    checkpoint_path: Path,
+    data_yaml: Path,
+    source_val_yaml: dict,
+    resume: bool = False,
+    run_name: str = "yolo26n_hybrid_10class_coco",
+    epochs: int = EPOCHS,
+):
     import torch
     import ultralytics
     from ultralytics import YOLO
@@ -603,15 +614,19 @@ def train_model(checkpoint_path: Path, data_yaml: Path, source_val_yaml: dict, r
         raise FileNotFoundError(f"Training checkpoint missing: {checkpoint_path}")
     if resume:
         model = YOLO(str(checkpoint_path))
-        if list(model.model.names.values()) != CLASSES:
-            raise RuntimeError("10-class resume checkpoint has a class-name mismatch")
-        if int(model.model.model[-1].nc) != len(CLASSES):
-            raise RuntimeError("10-class resume checkpoint has an invalid Detect head")
     else:
         sync_to_vds(checkpoint_path)
         model = YOLO(str(checkpoint_path))
+    if list(model.model.names.values()) != CLASSES:
+        raise RuntimeError("10-class checkpoint has a class-name mismatch")
+    if int(model.model.model[-1].nc) != len(CLASSES):
+        raise RuntimeError("10-class checkpoint has an invalid Detect head")
+    if Path(run_name).name != run_name or not run_name or run_name.startswith("."):
+        raise RuntimeError(f"Invalid run name: {run_name!r}")
+    if epochs < 1:
+        raise RuntimeError(f"Epoch count must be positive; found {epochs}")
 
-    epoch_validation_path = METRICS / "epoch_source_validation.json"
+    epoch_validation_path = METRICS / f"{run_name}_epoch_source_validation.json"
 
     def metric_values(values):
         return {
@@ -652,7 +667,7 @@ def train_model(checkpoint_path: Path, data_yaml: Path, source_val_yaml: dict, r
                 plots=False,
                 verbose=False,
                 project=str(METRICS / "epoch_validation"),
-                name=f"epoch_{epoch_number:03d}_{source}",
+                name=f"{run_name}_epoch_{epoch_number:03d}_{source}",
                 exist_ok=True,
             )
             epoch_result["sources"][source] = metric_values(metrics.results_dict)
@@ -679,7 +694,7 @@ def train_model(checkpoint_path: Path, data_yaml: Path, source_val_yaml: dict, r
             "data": str(data_yaml),
             "classes": CLASS_NAMES,
             "sources": list(SOURCES),
-            "epochs": EPOCHS,
+            "epochs": epochs,
             "batch": BATCH,
             "workers": WORKERS,
             "imgsz": IMGSZ,
@@ -697,7 +712,7 @@ def train_model(checkpoint_path: Path, data_yaml: Path, source_val_yaml: dict, r
     model.train(
         data=str(data_yaml),
         imgsz=IMGSZ,
-        epochs=EPOCHS,
+        epochs=epochs,
         batch=BATCH,
         workers=WORKERS,
         device=0,
@@ -717,7 +732,7 @@ def train_model(checkpoint_path: Path, data_yaml: Path, source_val_yaml: dict, r
         seed=SEED,
         deterministic=True,
         project=str(RUNS),
-        name="yolo26n_hybrid_10class_coco",
+        name=run_name,
         exist_ok=bool(resume),
         pretrained=False,
         resume=bool(resume),
@@ -725,7 +740,7 @@ def train_model(checkpoint_path: Path, data_yaml: Path, source_val_yaml: dict, r
         verbose=True,
     )
 
-    run_dir = RUNS / "yolo26n_hybrid_10class_coco"
+    run_dir = RUNS / run_name
     best = run_dir / "weights" / "best.pt"
     last = run_dir / "weights" / "last.pt"
     selected = best if best.is_file() else last
@@ -760,7 +775,7 @@ def train_model(checkpoint_path: Path, data_yaml: Path, source_val_yaml: dict, r
             "recall": float(values.get("metrics/recall(B)", 0.0)),
         }
     METRICS.mkdir(parents=True, exist_ok=True)
-    report_path = METRICS / "final_source_validation.json"
+    report_path = METRICS / f"final_source_validation_{run_name}.json"
     atomic_text(report_path, json.dumps(results, indent=2))
     sync_to_vds(report_path)
     print("TRAINING_10CLASS_COMPLETE", json.dumps(results, sort_keys=True))
@@ -768,29 +783,32 @@ def train_model(checkpoint_path: Path, data_yaml: Path, source_val_yaml: dict, r
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--source-checkpoint",
-        type=Path,
-        default=SOURCE_CHECKPOINT_DEFAULT,
-    )
-    parser.add_argument(
-        "--data-only",
-        action="store_true",
-        help="Build and validate manifests only; safe while the 5-class run is active.",
-    )
-    parser.add_argument(
-        "--train",
-        action="store_true",
-        help="Expand the final 5-class checkpoint and start the isolated 10-class CUDA training run.",
-    )
-    parser.add_argument(
-        "--resume",
-        action="store_true",
-        help="Resume the separate 10-class run from its own last.pt and optimizer state.",
-    )
+    parser.add_argument("--source-checkpoint", type=Path, default=SOURCE_CHECKPOINT_DEFAULT)
+    parser.add_argument("--data-only", action="store_true",
+                        help="Build and validate manifests only; safe while training is active.")
+    parser.add_argument("--train", action="store_true",
+                        help="Expand the final 5-class checkpoint and start the first 10-class run.")
+    parser.add_argument("--resume", action="store_true",
+                        help="Resume a 10-class run from its own last.pt, preserving optimizer state.")
+    parser.add_argument("--resume-run-name", default="yolo26n_hybrid_10class_coco",
+                        help="Run directory to resume; use the fine-tune run name to resume that stage.")
+    parser.add_argument("--finetune", action="store_true",
+                        help="Start a separate fine-tuning stage from a completed 10-class best.pt.")
+    parser.add_argument("--finetune-source-checkpoint", type=Path,
+                        default=RUNS / "yolo26n_hybrid_10class_coco" / "weights" / "best.pt")
+    parser.add_argument("--finetune-epochs", type=int, default=20)
+    parser.add_argument("--finetune-run-name", default="yolo26n_hybrid_10class_coco_finetune_01")
     args = parser.parse_args()
-    if sum((args.data_only, args.train, args.resume)) > 1:
-        parser.error("Choose only one of --data-only, --train, or --resume")
+
+    modes = (args.data_only, args.train, args.resume, args.finetune)
+    if sum(modes) > 1:
+        parser.error("Choose only one of --data-only, --train, --resume, or --finetune")
+    if Path(args.resume_run_name).name != args.resume_run_name:
+        parser.error("--resume-run-name must be a simple run directory name")
+    if Path(args.finetune_run_name).name != args.finetune_run_name:
+        parser.error("--finetune-run-name must be a simple run directory name")
+    if args.finetune_epochs < 1:
+        parser.error("--finetune-epochs must be positive")
 
     data_yaml, source_val_yaml, report = build_dataset()
     if args.data_only:
@@ -799,17 +817,54 @@ def main():
 
     assert_legacy_training_stopped()
     if args.resume:
-        resume_checkpoint = RUNS / "yolo26n_hybrid_10class_coco" / "weights" / "last.pt"
+        resume_checkpoint = RUNS / args.resume_run_name / "weights" / "last.pt"
         if not resume_checkpoint.is_file():
             raise FileNotFoundError(f"10-class resume checkpoint missing: {resume_checkpoint}")
-        print("RESUMING_10CLASS_RUN", resume_checkpoint)
-        train_model(resume_checkpoint, data_yaml, source_val_yaml, resume=True)
+        print("RESUMING_10CLASS_RUN", args.resume_run_name, resume_checkpoint)
+        train_model(
+            resume_checkpoint, data_yaml, source_val_yaml,
+            resume=True, run_name=args.resume_run_name, epochs=EPOCHS,
+        )
+        return
+
+    if args.finetune:
+        source_checkpoint = args.finetune_source_checkpoint
+        if not source_checkpoint.is_file():
+            raise FileNotFoundError(f"Fine-tune source best.pt missing: {source_checkpoint}")
+        new_run_dir = RUNS / args.finetune_run_name
+        if new_run_dir.exists():
+            raise FileExistsError(
+                f"Fine-tune run already exists: {new_run_dir}. Choose a new --finetune-run-name; "
+                "use --resume --resume-run-name for an interrupted stage."
+            )
+        from ultralytics import YOLO
+        source_model = YOLO(str(source_checkpoint))
+        if list(source_model.model.names.values()) != CLASSES:
+            raise RuntimeError("Fine-tune source checkpoint is not the expected 10-class model")
+        if int(source_model.model.model[-1].nc) != len(CLASSES):
+            raise RuntimeError("Fine-tune source checkpoint has an invalid Detect head")
+        print(
+            "FINETUNE_10CLASS_START",
+            json.dumps({
+                "source_checkpoint": str(source_checkpoint),
+                "run_name": args.finetune_run_name,
+                "epochs": args.finetune_epochs,
+                "optimizer_policy": "fresh AdamW; source best.pt weights retained",
+            }, sort_keys=True),
+        )
+        train_model(
+            source_checkpoint, data_yaml, source_val_yaml,
+            resume=False, run_name=args.finetune_run_name, epochs=args.finetune_epochs,
+        )
         return
 
     checkpoint_path = expand_checkpoint(args.source_checkpoint, data_yaml)
     print("PREPARED_10CLASS_CHECKPOINT", checkpoint_path)
     if args.train:
-        train_model(checkpoint_path, data_yaml, source_val_yaml, resume=False)
+        train_model(
+            checkpoint_path, data_yaml, source_val_yaml,
+            resume=False, run_name="yolo26n_hybrid_10class_coco", epochs=EPOCHS,
+        )
     else:
         print("PREPARATION_COMPLETE; training was not started. Use --train after reviewing the report.")
 
