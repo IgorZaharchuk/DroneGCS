@@ -65,6 +65,7 @@ import ru.dronegcs.ai.core.VideoFrameRouter
 import ru.dronegcs.ai.core.VideoColorMetadata
 import ru.dronegcs.testlab.VirtualVideoSource
 import ru.dronegcs.testlab.SurfaceControlVideoOutput
+import ru.dronegcs.testlab.RootCoreTelemetry
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -72,6 +73,10 @@ import java.util.Locale
 import java.util.TreeMap
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
+import java.io.ByteArrayInputStream
+import java.util.Base64
+import java.util.zip.GZIPInputStream
+import org.json.JSONObject
 
 /**
  * Temporary phone-camera input for validating real YOLO inference independently
@@ -95,6 +100,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private lateinit var expandDiagnosticsButton: Button
     private var diagnosticsCollapsed = false
     private val cameraExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val hwcCaptureExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private var frameProcessor: SharedAiPipeline? = null
     @Volatile private var uvcPipelineClosePending = false
     @Volatile private var uvcRestartPending = false
@@ -321,6 +327,13 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
             addView(sourceButton)
             addView(usbButton)
             addView(copyButton)
+            addView(Button(this@CameraAiTestActivity).apply {
+                text = "HWC"
+                textSize = 10f
+                minHeight = (34 * resources.displayMetrics.density).toInt()
+                setPadding(8, 0, 8, 0)
+                setOnClickListener { captureLiveVideoHwcComposition(this) }
+            })
             addView(collapseButton)
         }
         diagnosticsPanel = LinearLayout(this).apply {
@@ -437,6 +450,79 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         // Keep this subscription unconditional; AI applies its own adaptive cadence separately.
         displayFrameSubscription = sharedVideoFrameRouter.subscribe { frame -> offerDisplayFrame(frame) }
         AppFileLogger.log(this, "surfacecontrol_display_subscription", "active=true;source=shared_video_router;cadence=source_rate")
+    }
+
+    /**
+     * Captures HWC composition while this Activity's real video SurfaceView and
+     * SurfaceControl child are live. Unlike the Test Lab home-screen probe, this
+     * is tied to the active video Activity and its actual layer names.
+     */
+    private fun captureLiveVideoHwcComposition(button: Button) {
+        if (!button.isEnabled) return
+        button.isEnabled = false
+        sourceStatusView.text = "HWC: снимаю полный SurfaceFlinger dump активного видеослоя…"
+        hwcCaptureExecutor.execute {
+            val report = runCatching {
+                val root = RootCoreTelemetry(this)
+                val raw = try { root.surfaceFlingerDump() } finally { root.close() }
+                val parsed = JSONObject(raw)
+                val encoded = parsed.optString("textGzipBase64", "")
+                val dump = runCatching {
+                    val compressed = Base64.getDecoder().decode(encoded)
+                    GZIPInputStream(ByteArrayInputStream(compressed)).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                }.getOrElse { "" }
+                val status = parsed.optString("status", "UNKNOWN")
+                val exitCode = parsed.optInt("exitCode", -1)
+                val truncated = parsed.optBoolean("truncated", true)
+                val filtered = parsed.optBoolean("filtered", true)
+                val complete = status == "CAPTURED" && exitCode == 0 && !truncated && !filtered && dump.isNotBlank()
+                if (dump.isNotBlank()) File(filesDir, "surfaceflinger-dump.txt").writeText(dump, Charsets.UTF_8)
+
+                val lines = dump.lineSequence().toList()
+                val targetRows = mutableListOf<String>()
+                val types = linkedSetOf<String>()
+                val typeToken = Regex("(?i)\\b(DEVICE|CLIENT|MIXED|CURSOR|SIDEBAND|SOLID_COLOR|DISPLAY_DECORATION|INVALID)\\b")
+                for (index in lines.indices) {
+                    val line = lines[index]
+                    val isVideoLayer = line.contains("DroneGCS-TestLab-BufferVideo", ignoreCase = true) ||
+                        (line.contains("SurfaceView", ignoreCase = true) &&
+                         (line.contains("ru.dronegcs", ignoreCase = true) ||
+                          line.contains("CameraAiTestActivity", ignoreCase = true)))
+                    if (!isVideoLayer) continue
+                    val headerStart = (index - 40).coerceAtLeast(0)
+                    val inHwcTable = lines.subList(headerStart, index).any {
+                        it.contains("HWC layers", ignoreCase = true) ||
+                            (it.contains("Layer name", ignoreCase = true) &&
+                             (it.contains("Comp Type", ignoreCase = true) || it.contains("Composition", ignoreCase = true)))
+                    }
+                    val type = if (inHwcTable) typeToken.findAll(line)
+                        .map { it.groupValues[1].uppercase(Locale.US) }.firstOrNull() else null
+                    if (type != null) types += type
+                    targetRows += "composition=${type ?: "NOT_EXPOSED"};row=${line.trim().take(500)}"
+                }
+                val result = when {
+                    !complete -> "CAPTURE_INCOMPLETE"
+                    targetRows.isEmpty() -> "VIDEO_LAYER_NOT_FOUND"
+                    "DEVICE" in types && "CLIENT" in types -> "MIXED"
+                    "DEVICE" in types -> "DEVICE"
+                    "CLIENT" in types -> "CLIENT"
+                    types.isNotEmpty() -> "OTHER_COMPOSITION"
+                    else -> "VIDEO_LAYER_FOUND_COMPOSITION_NOT_EXPOSED"
+                }
+                "LIVE_VIDEO_HWC | result=$result;captureStatus=$status;exitCode=$exitCode;" +
+                    "outputBytes=${parsed.optLong("outputBytes", 0L)};rawBytesReturned=${parsed.optLong("rawBytesReturned", 0L)};" +
+                    "truncated=$truncated;filtered=$filtered;source=$cameraTimestampSource;" +
+                    "bufferRenderer=${bufferVideoOutput?.diagnostics() ?: "not-active"};" +
+                    "layerRows=${targetRows.size};compositionTypes=${types.joinToString(",").ifBlank { "none" }};" +
+                    "samples=${targetRows.take(6).joinToString(" || ").take(2500)}"
+            }.getOrElse { "LIVE_VIDEO_HWC_ERROR | ${it.javaClass.simpleName}:${it.message}" }
+            AppFileLogger.log(this, "live_video_hwc_composition", report.take(5000),
+                if (report.contains("result=DEVICE") || report.contains("result=CLIENT")) "INFO" else "WARN")
+            runOnUiThread {
+                sourceStatusView.text = report
+                button.isEnabled = true
+            }
+        }
     }
 
     /** Recreates the Test Lab SurfaceControl child layer after a buffer-output failure. */
