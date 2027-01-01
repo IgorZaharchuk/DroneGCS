@@ -174,7 +174,7 @@ public final class RootTelemetryProbe {
             }
             output = new File("/data/local/tmp/dronegcs-surfaceflinger-" +
                     Process.myPid() + "-" + System.nanoTime() + ".txt");
-            process = new ProcessBuilder("dumpsys", "SurfaceFlinger")
+            process = new ProcessBuilder("/system/bin/dumpsys", "SurfaceFlinger")
                     .redirectErrorStream(true)
                     .redirectOutput(output)
                     .start();
