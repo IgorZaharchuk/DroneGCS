@@ -7,7 +7,7 @@
 - The shared native Vulkan runtime is **compute-only**. It no longer creates an Android Vulkan surface or swapchain and contains no `vkQueuePresentKHR` path.
 - Removed the orphan standalone Vulkan compute smoke backend/shader and the presentation probe/shaders after checking current source references; the active shared runtime is the YUV/GMC compute path.
 - GMC runs on QF0/queue2. YOLO preprocessing runs on QF1/queue0.
-- QF0/queue1 is allocated as part of the contiguous QF0 queue range needed to obtain queue2, but the application never retrieves it or submits work to it. QF0/queue0 is also reserved/unused.
+- QF0/queue0 and QF0/queue1 are allocated only as part of the contiguous QF0 queue range needed to obtain queue2; the application never retrieves either queue or submits work to them.
 - QF0 global priority is a queue-family creation property. If HIGH is requested and accepted, all QF0 queue slots share that family priority; do not describe it as a per-queue-only setting. Logs must distinguish requested, accepted and applied priority.
 - The production AI/GMC preprocessing contract remains GPU/Vulkan with the existing FastRPC/HTP handoff. This change does not authorize a Production display migration to SurfaceControl/HWC.
 - Test Lab's display experiment uses its separate `SurfaceControl.Transaction.setBuffer` child layer `DroneGCS-TestLab-BufferVideo`. It is diagnostic-only; a successful buffer submission is not proof of HWC DEVICE composition.
