@@ -1,5 +1,9 @@
 ## 2027-01-01 — Automatic rooted SurfaceFlinger capture for HWC diagnostics
 
+### CI follow-up
+- Android CI #1825 failed at `:testlab:compileDebugKotlin` because the prior Test Lab cleanup had emptied `CameraAiTestActivity.companion object` while the activity still referenced its video-viewing timeout and saved-state constants. Restored only the three still-required constants; obsolete A/B cadence constants were not restored.
+- This compile fix and the automatic SurfaceFlinger capture implementation are awaiting the next CI run.
+
 ### Implemented
 - Removed the manual SurfaceFlinger/Perfetto paste field from Test Lab.
 - The SurfaceControl probe now exposes its exact generated layer name while the layer is still attached and visible.
