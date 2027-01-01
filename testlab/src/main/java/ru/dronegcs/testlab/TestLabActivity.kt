@@ -25,6 +25,9 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import java.io.File
+import java.io.ByteArrayInputStream
+import java.util.Base64
+import java.util.zip.GZIPInputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -354,24 +357,29 @@ class TestLabActivity : Activity() {
                         .getOrElse { "ROOTCORE_SURFACEFLINGER_ERROR | ${it.javaClass.simpleName}:${it.message}" }
                     val parsed = runCatching { JSONObject(raw) }.getOrNull()
                     rootCaptureStatus = parsed?.optString("status", "UNKNOWN") ?: "ROOTCORE_ERROR"
-                    val dumpText = parsed?.optString("text", "").orEmpty()
+                    val encodedDump = parsed?.optString("textGzipBase64", "").orEmpty()
+                    val dumpText = runCatching {
+                        val compressed = Base64.getDecoder().decode(encodedDump)
+                        GZIPInputStream(ByteArrayInputStream(compressed)).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    }.getOrElse { "" }
                     val exitCode = parsed?.optInt("exitCode", -1) ?: -1
                     val truncated = parsed?.optBoolean("truncated", false) ?: false
-                    val filtered = parsed?.optBoolean("filtered", false) ?: false
-                    val layerFound = parsed?.optBoolean("layerFound", false) ?: false
+                    val filtered = parsed?.optBoolean("filtered", true) ?: true
                     val returnedBytes = parsed?.optLong("returnedBytes", 0L) ?: 0L
-                    val captureComplete = rootCaptureStatus == "CAPTURED" && exitCode == 0 && !truncated && filtered
+                    val captureComplete = rootCaptureStatus == "CAPTURED" && exitCode == 0 &&
+                        !truncated && !filtered && dumpText.isNotBlank()
                     val captureSummary = buildString {
                         append("HWC_SURFACEFLINGER_CAPTURE | status=$rootCaptureStatus;")
                         append("uid=${parsed?.optInt("uid", -1) ?: -1};")
                         append("exitCode=$exitCode;")
                         append("outputBytes=${parsed?.optLong("outputBytes", 0L) ?: 0L};")
-                        append("returnedBytes=$returnedBytes;filtered=$filtered;layerFound=$layerFound;")
+                        append("rawBytesReturned=${parsed?.optLong("rawBytesReturned", 0L) ?: 0L};")
+                        append("compressedBase64Bytes=$returnedBytes;filtered=$filtered;")
                         append("truncated=$truncated;complete=$captureComplete")
                     }
                     appendLog(if (captureComplete) "INFO" else "WARN", captureSummary)
-                    val persistedText = if (dumpText.isNotBlank()) dumpText else raw.take(12000)
-                    File(filesDir, "surfaceflinger-dump.txt").writeText(persistedText, Charsets.UTF_8)
+                    File(filesDir, "surfaceflinger-dump.txt").writeText(
+                        if (dumpText.isNotBlank()) dumpText else raw.take(12000), Charsets.UTF_8)
                     if (captureComplete) {
                         val evidence = analyzeHwcDeviceEvidence(dumpText, layerName)
                         evidenceResult = Regex("result=([^;]+)").find(evidence)?.groupValues?.getOrNull(1) ?: "UNKNOWN"
@@ -394,34 +402,91 @@ class TestLabActivity : Activity() {
                 statusView.text = when {
                     !successful -> "SurfaceControl probe не выполнен; см. журнал"
                     rootCaptureStatus != "CAPTURED" -> "Буфер отправлен; RootCore capture: $rootCaptureStatus"
-                    evidenceResult == "DEVICE_EVIDENCE_FOUND" -> "Найдено явное DEVICE для probe layer; проверь временной интервал"
-                    else -> "SurfaceFlinger собран автоматически; DEVICE не подтверждён: $evidenceResult"
+                    evidenceResult == "DEVICE_COMPOSITION_CONFIRMED" -> "Подтверждена DEVICE-композиция probe layer"
+                    else -> "SurfaceFlinger собран полностью; результат композиции: $evidenceResult"
                 }
             }
         }
     }
 
     /**
-     * Strictly checks the exact generated probe layer in a privileged SurfaceFlinger dump.
-     * A missing DEVICE token is inconclusive, never proof that HWC is unused.
+     * Extracts the actual per-display composition type for the exact generated layer.
+     * Accepts both explicit layer fields and the SurfaceFlinger's "HWC layers" table.
+     * No inference is made from buffer usage, submission success, or unrelated layers.
      */
     private fun analyzeHwcDeviceEvidence(evidence: String, layerName: String): String {
-        val layerIndex = evidence.indexOf(layerName)
-        val window = if (layerIndex >= 0)
-            evidence.substring(layerIndex, (layerIndex + 12000).coerceAtMost(evidence.length)) else ""
-        val hasDevice = Regex("(?i)(composition[_ ]?type|hwcCompositionType)\\s*[:=]\\s*DEVICE|compositionType\\s+DEVICE").containsMatchIn(window)
-        val hasClient = Regex("(?i)(composition[_ ]?type|hwcCompositionType)\\s*[:=]\\s*(CLIENT|MIXED)|compositionType\\s+(CLIENT|MIXED)").containsMatchIn(window)
-        val result = when {
-            layerIndex < 0 -> "INCONCLUSIVE_LAYER_NOT_FOUND"
-            hasDevice && !hasClient -> "DEVICE_EVIDENCE_FOUND"
-            hasDevice && hasClient -> "INCONCLUSIVE_MIXED_OR_CLIENT_ALSO_PRESENT"
-            else -> "DEVICE_NOT_PROVEN"
+        val lines = evidence.lineSequence().toList()
+        val targetIndices = lines.indices.filter { lines[it].contains(layerName) }
+        if (targetIndices.isEmpty()) {
+            val report = "HWC_DEVICE_EVIDENCE | result=INCONCLUSIVE_LAYER_NOT_FOUND;layer=$layerName;dumpLines=${lines.size};sourceTextBytes=${evidence.length}"
+            prefs.edit().putString("last_hwc_device_evidence", report).apply()
+            appendLog("WARN", report)
+            AppFileLogger.log(this, "hwc_device_evidence", report, "WARN")
+            return report
         }
-        val report = "HWC_DEVICE_EVIDENCE | result=$result;layer=$layerName;layerFound=${layerIndex >= 0};deviceToken=$hasDevice;clientOrMixedToken=$hasClient;sourceTextBytes=${evidence.length}"
+
+        val foundTypes = linkedSetOf<String>()
+        val matchedLines = mutableListOf<String>()
+        val explicitType = Regex(
+            "(?i)(?:composition(?:\\s+type)?|comp(?:osition)?\\s*type|hwcCompositionType)\\s*[:=]\\s*(DEVICE|CLIENT|MIXED|CURSOR|SIDEBAND|SOLID[_ ]?COLOR|DISPLAY[_ ]?DECORATION|INVALID)"
+        )
+        val tokenType = Regex("(?i)\\b(DEVICE|CLIENT|MIXED|CURSOR|SIDEBAND|SOLID_COLOR|DISPLAY_DECORATION|INVALID)\\b")
+
+        for (index in targetIndices) {
+            val line = lines[index]
+            explicitType.findAll(line).forEach {
+                foundTypes += it.groupValues[1].uppercase(Locale.US).replace(' ', '_')
+                matchedLines += line.trim().take(500)
+            }
+
+            // Some Android builds print a tabular "HWC layers" section. Only
+            // interpret a token on the target row when its nearby header names
+            // the composition column; never scan arbitrary neighboring words.
+            val headerStart = (index - 40).coerceAtLeast(0)
+            val hasHwcCompositionHeader = lines.subList(headerStart, index).any {
+                it.contains("HWC layers", ignoreCase = true) ||
+                    (it.contains("Layer name", ignoreCase = true) &&
+                     (it.contains("Comp Type", ignoreCase = true) ||
+                      it.contains("Composition", ignoreCase = true)))
+            }
+            if (hasHwcCompositionHeader) {
+                val rowType = tokenType.findAll(line).map { it.groupValues[1].uppercase(Locale.US) }.firstOrNull()
+                if (rowType != null) {
+                    foundTypes += rowType
+                    matchedLines += line.trim().take(500)
+                }
+            }
+
+            // Detailed layer dumps may put the composition field a few lines
+            // after the layer header. Require an explicit field label.
+            val end = (index + 24).coerceAtMost(lines.size)
+            for (nearby in index + 1 until end) {
+                val candidate = lines[nearby]
+                if (candidate.contains("Layer ", ignoreCase = true) &&
+                    candidate.contains(":", ignoreCase = true) &&
+                    !candidate.contains(layerName)) break
+                explicitType.findAll(candidate).forEach {
+                    foundTypes += it.groupValues[1].uppercase(Locale.US).replace(' ', '_')
+                    matchedLines += candidate.trim().take(500)
+                }
+            }
+        }
+
+        val hasDevice = "DEVICE" in foundTypes
+        val hasClient = "CLIENT" in foundTypes
+        val result = when {
+            hasDevice && hasClient -> "MIXED_COMPOSITION"
+            hasDevice -> "DEVICE_COMPOSITION_CONFIRMED"
+            hasClient -> "CLIENT_COMPOSITION_CONFIRMED"
+            "MIXED" in foundTypes -> "MIXED_COMPOSITION"
+            foundTypes.isNotEmpty() -> "OTHER_COMPOSITION"
+            else -> "INCONCLUSIVE_COMPOSITION_NOT_EXPOSED"
+        }
+        val report = "HWC_DEVICE_EVIDENCE | result=$result;layer=$layerName;layerMatches=${targetIndices.size};compositionTypes=${foundTypes.joinToString(",").ifBlank { "none" }};evidenceLines=${matchedLines.distinct().size};sourceTextBytes=${evidence.length};samples=${matchedLines.distinct().take(4).joinToString(" || ").take(1400)}"
         prefs.edit().putString("last_hwc_device_evidence", report).apply()
-        appendLog(if (result == "DEVICE_EVIDENCE_FOUND") "INFO" else "WARN", report)
+        appendLog(if (result == "DEVICE_COMPOSITION_CONFIRMED") "INFO" else "WARN", report)
         AppFileLogger.log(this, "hwc_device_evidence", report,
-            if (result == "DEVICE_EVIDENCE_FOUND") "INFO" else "WARN")
+            if (result == "DEVICE_COMPOSITION_CONFIRMED") "INFO" else "WARN")
         return report
     }
 
