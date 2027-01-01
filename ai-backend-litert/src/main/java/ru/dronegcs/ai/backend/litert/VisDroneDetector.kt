@@ -64,11 +64,12 @@ class VisDroneDetector(
         Thread(runnable, "dronegcs-cpu-postprocess").apply { isDaemon = true }
     }
     private data class GmcTaskResult(val validCount: Int, val wallMs: Double, val cpuNs: Long)
-    private data class YoloTaskResult(val slotToken: Long?, val cpuNs: Long)
+    private data class YoloTaskResult(val slotToken: Long?, val cpuNs: Long, val wallNs: Long)
     private data class TrackedTaskResult(val detections: List<NativeTrackedDetection>, val cpuNs: Long)
     private data class ParallelPreprocessResult(
         val gmc: GmcTaskResult,
         val yoloCpuNs: Long,
+        val yoloWallNs: Long,
         val slotToken: Long?,
         val prepareFailure: String?,
     )
@@ -196,6 +197,7 @@ class VisDroneDetector(
         val gmcWallMs: Double,
         val gmcCpuNs: Long,
         val yoloCpuNs: Long,
+        val yoloWallNs: Long,
         val gmcTiming: String,
         val resetTrackerBeforeUpdate: Boolean,
         val slotToken: Long?,
@@ -273,6 +275,7 @@ class VisDroneDetector(
                 gmcWallMs = 0.0,
                 gmcCpuNs = 0L,
                 yoloCpuNs = 0L,
+                yoloWallNs = 0L,
                 gmcTiming = VulkanYuvPreprocessor.gmcTimingInfo(),
                 resetTrackerBeforeUpdate = true,
                 slotToken = null,
@@ -305,6 +308,7 @@ class VisDroneDetector(
             gmcWallMs = parallel.gmc.wallMs,
             gmcCpuNs = parallel.gmc.cpuNs,
             yoloCpuNs = parallel.yoloCpuNs,
+            yoloWallNs = parallel.yoloWallNs,
             gmcTiming = VulkanYuvPreprocessor.gmcTimingInfo(),
             resetTrackerBeforeUpdate = false,
             slotToken = parallel.slotToken,
@@ -335,10 +339,16 @@ class VisDroneDetector(
         val yoloFuture: Future<YoloTaskResult>? = if (runNeuralInference) {
             try {
                 yoloPreprocessExecutor.submit<YoloTaskResult> {
+                    val wallStartedNs = SystemClock.elapsedRealtimeNanos()
                     val cpuStartedNs = Debug.threadCpuTimeNanos()
                     val token = prepareYoloTensor(frame, crop)
                     val cpuEndedNs = Debug.threadCpuTimeNanos()
-                    YoloTaskResult(token, if (cpuStartedNs > 0L && cpuEndedNs >= cpuStartedNs) cpuEndedNs - cpuStartedNs else 0L)
+                    val wallEndedNs = SystemClock.elapsedRealtimeNanos()
+                    YoloTaskResult(
+                        token,
+                        if (cpuStartedNs > 0L && cpuEndedNs >= cpuStartedNs) cpuEndedNs - cpuStartedNs else 0L,
+                        (wallEndedNs - wallStartedNs).coerceAtLeast(0L),
+                    )
                 }
             } catch (error: Throwable) {
                 yoloSubmissionFailure = error
@@ -356,6 +366,7 @@ class VisDroneDetector(
 
         var slotToken: Long? = null
         var yoloCpuNs = 0L
+        var yoloWallNs = 0L
         var prepareFailure: String? = yoloSubmissionFailure?.let {
             it.message ?: it.javaClass.simpleName
         }
@@ -364,6 +375,7 @@ class VisDroneDetector(
                 val yoloResult = yoloFuture.get()
                 slotToken = yoloResult.slotToken
                 yoloCpuNs = yoloResult.cpuNs
+                yoloWallNs = yoloResult.wallNs
             } catch (error: Throwable) {
                 val cause = (error as? ExecutionException)?.cause ?: error
                 prepareFailure = cause.message ?: cause.javaClass.simpleName
@@ -379,7 +391,7 @@ class VisDroneDetector(
             slotToken?.let { VulkanYuvPreprocessor.releasePreparedPreprocessSlot(it) }
             error("GPU GMC failed")
         }
-        return ParallelPreprocessResult(completedGmc, yoloCpuNs, slotToken, prepareFailure)
+        return ParallelPreprocessResult(completedGmc, yoloCpuNs, yoloWallNs, slotToken, prepareFailure)
     }
 
     private fun runGmc(frame: VideoFrame, flowOutput: FloatArray): Int = when (frame.pixelFormat) {
@@ -615,8 +627,8 @@ class VisDroneDetector(
         val gmcProcessingNs = ((prepared.gmcWallMs + trackerWallMs) * 1_000_000.0)
             .toLong().coerceAtLeast(0L)
         val gmcCpuNs = prepared.gmcCpuNs + trackedTask.cpuNs
-        val yoloProcessingNs = ((htpWallMs + decodeWallMs + p3WallMs) * 1_000_000.0)
-            .toLong().coerceAtLeast(0L)
+        val yoloProcessingNs = prepared.yoloWallNs + ((htpWallMs + decodeWallMs + p3WallMs) * 1_000_000.0).toLong()
+            .coerceAtLeast(0L)
         val yoloCpuNs = prepared.yoloCpuNs + inferenceCpuNs
         val apmReport = performanceManager.reportFrame(
             frameStartUptimeNs = prepared.preprocessStartedUptimeNs,
