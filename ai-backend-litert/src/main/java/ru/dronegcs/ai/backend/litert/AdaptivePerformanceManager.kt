@@ -97,7 +97,7 @@ internal class AdaptivePerformanceManager(context: Context) : AutoCloseable {
         yoloCpuNs: Long,
         yoloExecuted: Boolean,
     ): String = synchronized(lock) {
-        val active = session ?: return status
+        val active = session
         val processingNs = frameEndUptimeNs - frameStartUptimeNs
         val frameAgeNs = if (frameReceivedElapsedNs > 0L &&
             frameCompletedElapsedNs >= frameReceivedElapsedNs
@@ -144,9 +144,16 @@ internal class AdaptivePerformanceManager(context: Context) : AutoCloseable {
             )
         }
         val decision = controller.recordAll(workloadSamples, completedUptimeNs, thermalStatus)
-        if (decision.targetWorkDurationNs != lastTargetWorkDurationNs) {
+        if (active != null && decision.targetWorkDurationNs != lastTargetWorkDurationNs) {
             runCatching { active.updateTargetWorkDuration(decision.targetWorkDurationNs) }
-            lastTargetWorkDurationNs = decision.targetWorkDurationNs
+                .onSuccess { lastTargetWorkDurationNs = decision.targetWorkDurationNs }
+                .onFailure { status = "TARGET_UPDATE_FAILED:${it.javaClass.simpleName}" }
+        }
+        if (active == null || Build.VERSION.SDK_INT < 31) {
+            skippedCount++
+            return "NO_ADPF_SESSION;processingNs=$processingNs;frameAgeNs=$frameAgeNs;" +
+                "cpuNs=$measuredCpuNs;gpuNs=$reportedGpuNs;gpuTimingCorrelated=$correlated;" +
+                "skipped=$skippedCount;${formatDecision(decision)}"
         }
 
         if (Build.VERSION.SDK_INT >= 35) {
