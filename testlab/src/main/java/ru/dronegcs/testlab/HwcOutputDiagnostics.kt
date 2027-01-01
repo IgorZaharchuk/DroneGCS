@@ -216,7 +216,9 @@ object HwcOutputDiagnostics {
         HardwareBuffer allocation and SurfaceControl submission alone do not prove
         DEVICE composition. For production video, repeat the capture while the actual
         1920x1080 production layer is active; the synthetic probe result is not production
-        video evidence. Perfetto SurfaceFlinger/FrameTimeline/HWC tracks can add per-frame
-        correlation when dumpsys does not expose a composition field.
+        video evidence. Use the HWC button inside the active CameraAiTestActivity while
+        the video is playing to capture its actual SurfaceView/SurfaceControl layer rows.
+        Perfetto SurfaceFlinger/FrameTimeline/HWC tracks can add per-frame correlation
+        when dumpsys does not expose a composition field.
     """.trimIndent()
 }
