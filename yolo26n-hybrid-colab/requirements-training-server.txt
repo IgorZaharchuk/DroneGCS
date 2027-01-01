@@ -1,0 +1,8 @@
+# Training-only Python dependencies. PyTorch/CUDA is installed separately by the installer.
+ultralytics==8.4.90
+numpy==1.26.4
+Pillow==12.1.0
+PyYAML==6.0.3
+tqdm==4.67.1
+requests==2.32.5
+psutil==7.1.3
