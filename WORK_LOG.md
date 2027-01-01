@@ -5959,3 +5959,12 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Corrections on the current branch: restored the QF0 queue-count metadata field; use the literal AHWB extension name for extension enumeration without re-enabling Android surface declarations; removed the orphan JNI declarations while retaining the valid `nativeShutdown` export.
 - The CI #1819 snapshot predates the latest QF0 queue0/queue1 diagnostic wording and final deadline-miss sample-window safeguards. A fresh CI run against the current branch head is required.
 - No APK from #1819 is considered a validated release; no physical-device verification is claimed.
+
+
+### 2027-01-01 — CI #1820 Kotlin feedback and correction
+
+- Android CI run #1820 (`53117994852`) passed the Python/static contract checks and setup stages, then failed at `:ai-core:compileDebugKotlin`.
+- The new `AdaptiveWorkloadStats.sampleCount` field had been inserted twice in the data class and twice in its named constructor arguments, causing conflicting declarations and ambiguous references.
+- Removed the duplicate property and duplicate constructor argument. The single `sampleCount` remains in stats and is logged once per workload.
+- This correction is on the current branch; CI #1821 is required to validate it together with the latest APM WorkDuration, thermal, cadence and upstream-delay changes.
+- No APK was assembled and no device verification is claimed from #1820.
