@@ -743,15 +743,62 @@ def train_model(
         verbose=True,
     )
 
-    run_dir = RUNS / run_name
+    # Ultralytics may append "-2", "-3", ... when the requested run name
+    # already exists (exist_ok=False). Always use the actual trainer save_dir;
+    # reconstructing RUNS/run_name can point at an older/incomplete run.
+    trainer = getattr(model, "trainer", None)
+    actual_save_dir = getattr(trainer, "save_dir", None)
+    if actual_save_dir is None:
+        raise RuntimeError(
+            "Training returned without exposing trainer.save_dir; "
+            "cannot safely identify the completed run directory."
+        )
+    run_dir = Path(actual_save_dir).resolve()
     best = run_dir / "weights" / "best.pt"
     last = run_dir / "weights" / "last.pt"
-    selected = best if best.is_file() else last
-    if not selected.is_file():
-        raise RuntimeError("Training finished without a verified best.pt or last.pt")
+
+    def verified_checkpoint(path: Path):
+        if not path.is_file() or path.stat().st_size == 0:
+            return None
+        try:
+            candidate = YOLO(str(path))
+            names = list(candidate.model.names.values())
+            nc = int(candidate.model.model[-1].nc)
+            if names != CLASSES or nc != len(CLASSES):
+                raise RuntimeError(
+                    f"class contract mismatch: names={names!r}, nc={nc}"
+                )
+            return candidate
+        except Exception as exc:
+            print("CHECKPOINT_REJECTED", str(path), repr(exc))
+            return None
+
+    selected = best
+    final_model = verified_checkpoint(best)
+    if final_model is None:
+        selected = last
+        final_model = verified_checkpoint(last)
+    if final_model is None:
+        raise RuntimeError(
+            "Training finished, but neither checkpoint passed reload and "
+            f"10-class validation: best={best} exists={best.is_file()}, "
+            f"last={last} exists={last.is_file()}"
+        )
+    print(
+        "TRAINING_CHECKPOINT_VERIFIED",
+        json.dumps({
+            "run_dir": str(run_dir),
+            "selected": str(selected),
+            "best_exists": best.is_file(),
+            "last_exists": last.is_file(),
+            "classes": CLASSES,
+            "nc": len(CLASSES),
+            "size_bytes": selected.stat().st_size,
+            "sha256": hashlib.sha256(selected.read_bytes()).hexdigest(),
+        }, sort_keys=True),
+    )
     sync_to_vds(selected)
 
-    final_model = YOLO(str(selected))
     results = {
         "schema_version": 1,
         "checkpoint": str(selected),
