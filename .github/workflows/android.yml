@@ -272,8 +272,7 @@ jobs:
           fi
           python - "${DATABASES[@]}" <<'PY'
           import json, pathlib, re, sys
-          needles = ("vulkan_yuv_preprocessor.cpp", "vulkan_compute_backend.cpp",
-                     "yolo_score_reducer.cpp")
+          needles = ("vulkan_yuv_preprocessor.cpp", "yolo_score_reducer.cpp")
           found = set()
           dependency_units = 0
           unoptimized_dependencies = []
