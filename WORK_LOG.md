@@ -5860,3 +5860,70 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - **Physical-device-verified:** not verified by this entry.
 - Journal update is on `feature/testlab-buffer-output-experimental`; `main` remains untouched. PR #43 remains Draft and is not merged.
 - Next: execute the focused source audits and implementations tracked by issues #39, #45 and #44 in the agreed order. Do not change workflow triggers or dispatch a build without separate approval.
+
+
+### 2027-01-01 — Implementation pass through current-build stages 1–6
+
+#### 1. Vulkan compute-only runtime / Present removal
+
+- Removed Android Vulkan surface and swapchain ownership from `ai-preprocess/src/main/cpp/vulkan_yuv_preprocessor.cpp`.
+- Removed `vkQueuePresentKHR`, presentation resources, presentation queue/submit lock, Android native-window JNI attach/detach/present entry points and the Kotlin Surface API.
+- Removed the standalone Vulkan presentation probe, its Kotlin wrapper, presentation shaders and CMake references.
+- Target queues: GMC QF0/queue2; YOLO QF1/queue0.
+- QF0/queue1 is allocated but never retrieved or used because Vulkan queue indices are contiguous and QF0/queue2 requires requesting queueCount=3. QF0/queue0 is also reserved/unused.
+- QF0 global priority is family-scoped. HIGH is requested only when advertised and accepted; do not describe it as a per-queue-only property.
+- Updated the static queue contract script, Test Lab queue trace and CI compile-command audit to match the compute-only runtime.
+
+#### 2. Dead-code cleanup
+
+- Removed the proven-obsolete Vulkan presentation implementation, presentation JNI/API, presentation shaders and presentation probe.
+- Removed the old Test Lab Vulkan Surface recovery path; SurfaceControl recovery now recreates only the Test Lab child layer.
+- Renamed SurfaceControl submission status to `DISPLAY_SUBMITTED` and removed stale swapchain geometry terminology.
+- Broader repository audit remains open: JNI/reflection/manifest reachability, duplicate GMC/LK/tracker paths, unused dependencies and Production/Test Lab APK contents still require review.
+
+#### 3. Unified Adaptive Performance Manager
+
+- Added `AdaptiveWorkloadController` in `:ai-core` and one `AdaptivePerformanceManager` in `:ai-backend-litert`; only one Android ADPF session is created.
+- Current profiles: GMC/LK/Rust tracker and YOLO. Their cadence, work budget, processing deadline, frame-age budget and p50/p90/p95 remain independent.
+- Added per-workload processing time, frame age, CPU/GPU timings, rolling and cumulative deadline misses, cadence, target budget and priority to APM telemetry.
+- GMC and YOLO samples from one completed frame are batched before one controller decision. Age-trend hysteresis advances only when that workload supplies a new sample.
+- Processing p90/deadline pressure and deadline misses tighten target work duration. Rising/high frame age with low processing time raises pipeline-backlog urgency without blindly tightening the ADPF target.
+- `frameAge` is never passed to `targetWorkDuration`; ADPF receives measured execution work.
+- GPU timing is accepted only when correlated to the exact frame sequence and within the measured processing interval. Missing GPU timestamps do not suppress CPU/total-work reporting.
+- Android `PowerManager` thermal status is a controller input. Moderate status reduces boost aggressiveness; SEVERE or higher prevents more aggressive hints and returns to the workload baseline.
+- Added unit tests for compute pressure, backlog-only age, rising age, deadline accounting, thermal limit, independent workloads and future registry extensibility.
+
+#### 4. GMC / LK / YOLO / Rust tracker
+
+- Existing adaptive cadence remains: GMC/LK/tracker 20 Hz search / 15 Hz stable; YOLO 10 Hz search / 5 Hz stable.
+- APM receives GMC wall + tracker wall/CPU/GPU and YOLO preprocessing wall + HTP/decode/P3 wall/CPU/GPU separately.
+- Existing explicit GMC/LK/Rust/YOLO stage timing and selected-track overlay work remains in the feature branch.
+- Runtime cadence and timing improvements are not yet CI/device-verified.
+
+#### 5. HWC / SurfaceFlinger diagnostics
+
+- Test Lab SurfaceControl child-layer output remains diagnostic-only; Production display routing was not migrated to HWC.
+- Added read-only RootCore `dumpsys SurfaceFlinger` capture for `DroneGCS-TestLab-BufferVideo` every 10 seconds while Test Lab device telemetry/logging is active.
+- Log records layer presence, parseable DEVICE/CLIENT/MIXED composition hint and bounded raw context. No DEVICE result is claimed without device evidence.
+
+#### 6. Walksnail UVC validation instrumentation
+
+- Existing 60-second Test Lab viewing limit and UVC capture/AI/thermal logging remain the validation path.
+- Periodic SurfaceFlinger snapshots are added to the same device telemetry log.
+- The 60-second Fold 7 session and archive inspection have **not** been run in this implementation pass.
+
+#### GitHub tracking
+
+- Updated #39 Vulkan compute-only queue / Present removal.
+- Updated #41 Test Lab SurfaceControl / HWC and SurfaceFlinger verification.
+- Updated #44 unified APM / workload-aware ADPF.
+- Updated #45 partial dead-code cleanup; full audit remains open.
+- Created #46 for 60-second Walksnail UVC and complete device validation.
+- Updated Draft PR #43 description; PR remains Draft and unmerged.
+
+#### Evidence status
+
+- **Implemented in source:** stages 1, the specified portion of 2, APM instrumentation in 3, telemetry integration in 4, and periodic SurfaceFlinger sampling in 5/6.
+- **CI-passed:** not yet; a fresh run against the latest source is required.
+- **Physical-device-verified:** not yet; no new Fold 7 archive is available.
+- `main` untouched. No merge performed.
