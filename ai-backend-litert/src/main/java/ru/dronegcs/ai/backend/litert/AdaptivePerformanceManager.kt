@@ -213,6 +213,7 @@ internal class AdaptivePerformanceManager(context: Context) : AutoCloseable {
             append(prefix).append("gpuP90Ms=").append(ms(stats.gpuP90Ns))
             append(prefix).append("cadenceMs=").append(ms(stats.cadenceNs))
             append(prefix).append("targetWorkBudgetMs=").append(ms(stats.targetWorkDurationNs))
+            append(prefix).append("sampleCount=").append(stats.sampleCount)
             append(prefix).append("deadlineMissesWindow=").append(stats.deadlineMisses)
             append(prefix).append("deadlineMissesTotal=").append(stats.totalDeadlineMisses)
             append(prefix).append("deadlineMissRate=").append(stats.deadlineMissRate)
