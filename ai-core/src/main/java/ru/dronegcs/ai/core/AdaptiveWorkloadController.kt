@@ -53,8 +53,10 @@ data class AdaptiveWorkloadStats(
     val gpuP90Ns: Long,
     val deadlineMisses: Int,
     val deadlineMissRate: Double,
+    val cadenceNs: Long,
     val processingDeadlineNs: Long,
     val frameAgeBudgetNs: Long,
+    val targetWorkDurationNs: Long,
     val priority: Int,
 )
 
@@ -250,8 +252,10 @@ class AdaptiveWorkloadController(
             gpuP90Ns = percentile(gpu, 0.90),
             deadlineMisses = misses,
             deadlineMissRate = misses.toDouble() / samples.size.toDouble(),
+            cadenceNs = state.profile.cadenceNs,
             processingDeadlineNs = state.profile.processingDeadlineNs,
             frameAgeBudgetNs = state.profile.frameAgeBudgetNs,
+            targetWorkDurationNs = state.profile.targetWorkDurationNs,
             priority = state.profile.priority,
         )
     }
