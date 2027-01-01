@@ -70,6 +70,19 @@ class AdaptiveWorkloadControllerTest {
     }
 
     @Test
+    fun severeThermalStatusPreventsMoreAggressivePerformanceHints() {
+        val controller = controller()
+        val decision = controller.record(
+            sample(processingMs = 55L, frameAgeMs = 75L),
+            thermalStatus = AdaptiveWorkloadController.THERMAL_STATUS_SEVERE,
+        )
+
+        assertEquals("THERMAL_LIMITED", decision.urgency)
+        assertEquals(20_000_000L, decision.targetWorkDurationNs)
+        assertEquals(1, decision.workloadStats.first().deadlineMisses)
+    }
+
+    @Test
     fun workloadsKeepIndependentStatisticsAndShareOneDecision() {
         val controller = controller()
         controller.record(sample(processingMs = 12L, frameAgeMs = 30L))
