@@ -51,6 +51,7 @@ data class AdaptiveWorkloadStats(
     val frameAgeP95Ns: Long,
     val cpuP90Ns: Long,
     val gpuP90Ns: Long,
+    val sampleCount: Int,
     val deadlineMisses: Int,
     val totalDeadlineMisses: Long,
     val deadlineMissRate: Double,
@@ -186,7 +187,10 @@ class AdaptiveWorkloadController(
             if (falling) state.improvingAgeWindows++ else state.improvingAgeWindows = 0
             rising
         }.map { it.profile.id }.toSet()
-        val missState = activeStats.filter { it.deadlineMissRate >= DEADLINE_MISS_RATE_THRESHOLD || it.deadlineMisses >= 3 }
+        val missState = activeStats.filter {
+            (it.sampleCount >= MIN_SAMPLES_FOR_MISS_RATE && it.deadlineMissRate >= DEADLINE_MISS_RATE_THRESHOLD) ||
+                it.deadlineMisses >= 3
+        }
             .maxWithOrNull(compareBy<AdaptiveWorkloadStats> { it.deadlineMissRate }
                 .thenBy { it.priority })
         val computePressure = activeStats
@@ -302,6 +306,7 @@ class AdaptiveWorkloadController(
             frameAgeP95Ns = percentile(ages, 0.95),
             cpuP90Ns = percentile(cpu, 0.90),
             gpuP90Ns = percentile(gpu, 0.90),
+            sampleCount = samples.size,
             deadlineMisses = misses,
             totalDeadlineMisses = state.totalDeadlineMisses,
             deadlineMissRate = misses.toDouble() / samples.size.toDouble(),
@@ -326,6 +331,7 @@ class AdaptiveWorkloadController(
         const val THERMAL_STATUS_MODERATE = 2
         const val THERMAL_STATUS_SEVERE = 3
         const val DEADLINE_MISS_RATE_THRESHOLD = 0.05
+        const val MIN_SAMPLES_FOR_MISS_RATE = 4
 
         fun currentBuildProfiles() = listOf(
             AdaptiveWorkloadProfile(
