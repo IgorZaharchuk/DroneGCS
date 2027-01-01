@@ -155,6 +155,17 @@ class AdaptiveWorkloadController(
         }
         val baseTarget = activeStates.minOfOrNull { it.profile.targetWorkDurationNs }
             ?: states.values.minOf { it.profile.targetWorkDurationNs }
+        if (activeStates.isEmpty()) {
+            currentTargetWorkDurationNs = baseTarget
+            return AdaptivePerformanceDecision(
+                targetWorkDurationNs = baseTarget,
+                urgency = "IDLE",
+                reason = "no_recent_workload_samples",
+                thermalStatus = thermalStatus,
+                activeWorkloads = emptyList(),
+                workloadStats = allStats.sortedByDescending { it.priority },
+            )
+        }
         if (currentTargetWorkDurationNs <= 0L) currentTargetWorkDurationNs = baseTarget
         currentTargetWorkDurationNs = minOf(
             currentTargetWorkDurationNs.coerceAtLeast(minimumTargetWorkDurationNs),
