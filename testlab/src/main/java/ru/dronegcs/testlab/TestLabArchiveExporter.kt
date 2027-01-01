@@ -74,6 +74,7 @@ internal object TestLabArchiveExporter {
                     zip.closeEntry()
                     addFile(zip, "full-session.log", logFile)
                     addFile(zip, "telemetry.jsonl", telemetryFile)
+                    addFile(zip, "surfaceflinger-dump.txt", File(context.filesDir, "surfaceflinger-dump.txt"))
                     AppFileLogger.writeArchiveEntries(context, zip)
                     trackerCsvFile?.takeIf { it.isFile }?.let { addFile(zip, "ultralytics-tracker-video.csv", it) }
                     gmcCsvFile?.takeIf { it.isFile }?.let { addFile(zip, "gmc-lk-microbenchmark.csv", it) }
