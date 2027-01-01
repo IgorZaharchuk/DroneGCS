@@ -6,6 +6,9 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
+import java.io.ByteArrayOutputStream;
+import java.util.Base64;
+import java.util.zip.GZIPOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
@@ -163,7 +166,7 @@ public final class RootTelemetryProbe {
     }
 
     /** One read-only sample for staged GPU load tests; no sysfs writes are performed. */
-    /** Read-only SurfaceFlinger dump executed under the RootCore privileged identity. */
+    /** Read-only, complete SurfaceFlinger dump compressed for safe RootCore Binder transport. */
     public String surfaceFlingerDump() {
         File output = null;
         java.lang.Process process = null;
@@ -187,43 +190,35 @@ public final class RootTelemetryProbe {
                 result.put("timeoutMs", 18000);
                 return result.toString();
             }
-            long length = output.isFile() ? output.length() : 0L;
-            // Do not return the full dumpsys payload through RootCore Binder.
-            // Keep only a bounded excerpt around the unique Test Lab probe layer.
-            final int maxReturnedChars = 12 * 1024;
-            final int contextLines = 64;
-            StringBuilder excerpt = new StringBuilder();
-            boolean layerFound = false;
-            boolean excerptTruncated = false;
-            int remainingLines = 0;
-            try (BufferedReader reader = new BufferedReader(
-                    new InputStreamReader(new java.io.FileInputStream(output), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    if (!layerFound && line.contains("DroneGCS-HWC-Probe-")) {
-                        layerFound = true;
-                        remainingLines = contextLines;
-                    }
-                    if (!layerFound || remainingLines <= 0) continue;
-                    String safeLine = line.length() > 2048 ? line.substring(0, 2048) : line;
-                    int required = safeLine.length() + 1;
-                    if (excerpt.length() + required > maxReturnedChars) {
-                        excerptTruncated = true;
-                        break;
-                    }
-                    excerpt.append(safeLine).append('\n');
-                    remainingLines--;
+
+            long outputBytes = output.isFile() ? output.length() : 0L;
+            final int maxRawBytes = 4 * 1024 * 1024;
+            ByteArrayOutputStream raw = new ByteArrayOutputStream();
+            try (java.io.InputStream input = Files.newInputStream(output.toPath())) {
+                byte[] chunk = new byte[32 * 1024];
+                int count;
+                while (raw.size() < maxRawBytes &&
+                        (count = input.read(chunk, 0, Math.min(chunk.length, maxRawBytes - raw.size()))) > 0) {
+                    raw.write(chunk, 0, count);
                 }
             }
+            byte[] rawBytes = raw.toByteArray();
+            ByteArrayOutputStream compressed = new ByteArrayOutputStream();
+            try (GZIPOutputStream gzip = new GZIPOutputStream(compressed)) {
+                gzip.write(rawBytes);
+            }
+            String encoded = Base64.getEncoder().encodeToString(compressed.toByteArray());
+
             result.put("status", "CAPTURED");
             result.put("uid", Process.myUid());
             result.put("exitCode", process.exitValue());
-            result.put("outputBytes", length);
-            result.put("returnedBytes", excerpt.toString().getBytes(StandardCharsets.UTF_8).length);
-            result.put("filtered", true);
-            result.put("layerFound", layerFound);
-            result.put("truncated", excerptTruncated);
-            result.put("text", excerpt.toString());
+            result.put("outputBytes", outputBytes);
+            result.put("rawBytesReturned", rawBytes.length);
+            result.put("returnedBytes", encoded.length());
+            result.put("filtered", false);
+            result.put("truncated", outputBytes > rawBytes.length);
+            result.put("textEncoding", "gzip+base64");
+            result.put("textGzipBase64", encoded);
         } catch (Throwable error) {
             try {
                 result.put("status", "ERROR");
