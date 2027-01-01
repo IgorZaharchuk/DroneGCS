@@ -87,13 +87,15 @@ fi
 # the installed NVIDIA driver; record the exact resolved package versions below.
 if ! "$VENV/bin/python" -c 'import torch' >/dev/null 2>&1; then
   DRIVER_VERSION="$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -n1 | tr -d '[:space:]')"
-  DRIVER_MAJOR="${DRIVER_VERSION%%.*}"
+  IFS=. read -r DRIVER_MAJOR DRIVER_MINOR DRIVER_PATCH <<< "$DRIVER_VERSION"
+  DRIVER_MINOR="${DRIVER_MINOR:-0}"
+  DRIVER_PATCH="${DRIVER_PATCH:-0}"
   if [[ -z "$TORCH_INDEX" ]]; then
-    if (( DRIVER_MAJOR >= 580 )); then
+    if (( DRIVER_MAJOR > 580 || (DRIVER_MAJOR == 580 && DRIVER_MINOR >= 65) )); then
       TORCH_INDEX="https://download.pytorch.org/whl/cu130"
-    elif (( DRIVER_MAJOR >= 560 )); then
+    elif (( DRIVER_MAJOR > 560 || (DRIVER_MAJOR == 560 && DRIVER_MINOR >= 28) )); then
       TORCH_INDEX="https://download.pytorch.org/whl/cu126"
-    elif (( DRIVER_MAJOR >= 550 )); then
+    elif (( DRIVER_MAJOR > 550 || (DRIVER_MAJOR == 550 && DRIVER_MINOR >= 54) )); then
       TORCH_INDEX="https://download.pytorch.org/whl/cu124"
     else
       die "NVIDIA driver $DRIVER_VERSION is too old for the supported CUDA wheel profiles; update the provider driver or set a tested DRONEGCS_TORCH_INDEX_URL."
