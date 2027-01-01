@@ -3,7 +3,6 @@ project(dronegcs_yuv_preprocess LANGUAGES CXX)
 
 find_program(GLSLC_EXECUTABLE glslc REQUIRED)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
-set(VULKAN_SMOKE_SHADER ${CMAKE_CURRENT_SOURCE_DIR}/shaders/vulkan_smoke.comp)
 set(VULKAN_YUV_SHADER ${CMAKE_CURRENT_SOURCE_DIR}/shaders/vulkan_yuv.comp)
 set(VULKAN_YUV_SPV ${CMAKE_CURRENT_BINARY_DIR}/vulkan_yuv.comp.spv)
 set(VULKAN_YUV_HEADER ${CMAKE_CURRENT_BINARY_DIR}/vulkan_yuv_spv.h)
@@ -13,16 +12,6 @@ add_custom_command(
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py
             ${VULKAN_YUV_SPV} ${VULKAN_YUV_HEADER} VulkanYuvShaderSpirv
     DEPENDS ${VULKAN_YUV_SHADER} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py
-    VERBATIM
-)
-set(VULKAN_SMOKE_SPV ${CMAKE_CURRENT_BINARY_DIR}/vulkan_smoke.comp.spv)
-set(VULKAN_SMOKE_HEADER ${CMAKE_CURRENT_BINARY_DIR}/vulkan_smoke_spv.h)
-add_custom_command(
-    OUTPUT ${VULKAN_SMOKE_HEADER}
-    COMMAND ${GLSLC_EXECUTABLE} --target-env=vulkan1.0 -O ${VULKAN_SMOKE_SHADER} -o ${VULKAN_SMOKE_SPV}
-    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py
-            ${VULKAN_SMOKE_SPV} ${VULKAN_SMOKE_HEADER}
-    DEPENDS ${VULKAN_SMOKE_SHADER} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py
     VERBATIM
 )
 set(VULKAN_GMC_CORNER_SHADER ${CMAKE_CURRENT_SOURCE_DIR}/shaders/vulkan_gmc_corner_response.comp)
@@ -140,9 +129,9 @@ add_custom_command(
     DEPENDS ${VULKAN_GMC_LK_SUBGROUP_SHADER} ${CMAKE_CURRENT_SOURCE_DIR}/../../../../scripts/embed_spirv.py
     VERBATIM
 )
-add_custom_target(dronegcs_vulkan_shaders DEPENDS ${VULKAN_SMOKE_HEADER} ${VULKAN_YUV_HEADER} ${VULKAN_GMC_CORNER_HEADER} ${VULKAN_GMC_HALF_HEADER} ${VULKAN_GMC_COMPACT_HEADER} ${VULKAN_GMC_SORT_HEADER} ${VULKAN_GMC_SORT_LOCAL_HEADER} ${VULKAN_GMC_SELECT_HEADER} ${VULKAN_GMC_PYRDOWN_HEADER} ${VULKAN_GMC_SCHARR_HEADER} ${VULKAN_GMC_LK_HEADER} ${VULKAN_GMC_LK_32_HEADER} ${VULKAN_GMC_LK_128_HEADER} ${VULKAN_GMC_LK_SUBGROUP_HEADER})
+add_custom_target(dronegcs_vulkan_shaders DEPENDS ${VULKAN_YUV_HEADER} ${VULKAN_GMC_CORNER_HEADER} ${VULKAN_GMC_HALF_HEADER} ${VULKAN_GMC_COMPACT_HEADER} ${VULKAN_GMC_SORT_HEADER} ${VULKAN_GMC_SORT_LOCAL_HEADER} ${VULKAN_GMC_SELECT_HEADER} ${VULKAN_GMC_PYRDOWN_HEADER} ${VULKAN_GMC_SCHARR_HEADER} ${VULKAN_GMC_LK_HEADER} ${VULKAN_GMC_LK_32_HEADER} ${VULKAN_GMC_LK_128_HEADER} ${VULKAN_GMC_LK_SUBGROUP_HEADER})
 
-add_library(dronegcs_yuv_preprocess SHARED yolo_score_reducer.cpp vulkan_compute_backend.cpp vulkan_yuv_preprocessor.cpp)
+add_library(dronegcs_yuv_preprocess SHARED yolo_score_reducer.cpp vulkan_yuv_preprocessor.cpp)
 add_dependencies(dronegcs_yuv_preprocess dronegcs_vulkan_shaders)
 target_include_directories(dronegcs_yuv_preprocess PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 # This source relies on std::isfinite guards; fast-math may legally fold them away.
