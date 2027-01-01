@@ -72,6 +72,7 @@ import java.util.concurrent.TimeUnit
 import java.util.Locale
 import java.util.TreeMap
 import java.nio.ByteBuffer
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import java.io.ByteArrayInputStream
 import java.util.Base64
@@ -1538,6 +1539,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 "; display_dropped=" + displayDroppedFrames.get())
         fileSourceActive = false
         fileSourceExecutor.shutdownNow()
+        hwcCaptureExecutor.shutdownNow()
         runCatching { fileSourceExecutor.awaitTermination(2, TimeUnit.SECONDS) }
         AppFileLogger.log(this, "capture_ai_lifecycle", "state=destroyed; source=" + activeSourceId() + "; captured_frames=" + captureFrameCount.get() + "; ai_frames=" + receivedFrames)
         cameraAnalysisUseCase = null
