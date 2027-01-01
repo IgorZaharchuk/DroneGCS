@@ -9,8 +9,8 @@ not stop or start training, and does not install Android SDK/Gradle or build APK
 - Ubuntu 22.04/24.04, Python 3.10 or newer.
 - NVIDIA driver already installed by the cloud provider.
 - At least 14 GiB system RAM, 14 GiB GPU VRAM and 25 GiB free disk by default.
-- The current 10-class trainer still has a Tesla A10 guard. The installer warns
-  on other GPUs but does not bypass that code-level guard.
+- The 10-class trainer accepts CUDA GPUs with at least 14 GiB VRAM. Default
+  training profile is batch 4 / workers 4 for the budget 16-GiB VRAM tier.
 - Recovery channel uses the existing SSH key at
   `~/.ssh/dronegcs_backup`; the installer never creates, prints, or replaces it.
 
