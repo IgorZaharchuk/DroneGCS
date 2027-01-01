@@ -770,8 +770,8 @@ bool init(Runtime* r) {
     vr=vkCreateDevice(r->physical,&di,nullptr,&r->device);
     // Some Android drivers advertise HIGH but reject it under device policy.
     // Retry device creation without the optional priority pNext so the shared
-    // Vulkan device (and therefore video presentation) is not lost. The
-    // diagnostic remains explicit: this is not reported as HIGH_APPLIED.
+    // Compute-only Vulkan device remains available. The diagnostic remains
+    // explicit: this is not reported as HIGH_APPLIED.
     if(vr==VK_ERROR_NOT_PERMITTED_EXT && gmcPriorityPNext) {
         for(auto& queueInfo:queueCreateInfos)
             if(queueInfo.queueFamilyIndex==r->queueFamily) queueInfo.pNext=nullptr;
@@ -3653,7 +3653,7 @@ Java_ru_dronegcs_ai_preprocess_VulkanYuvPreprocessor_nativeGpuSchedulingProbe(JN
         vkGetPhysicalDeviceQueueFamilyProperties(active->physical,&familyCount,nullptr);
         std::vector<VkQueueFamilyProperties> families(familyCount);
         if(familyCount) vkGetPhysicalDeviceQueueFamilyProperties(active->physical,&familyCount,families.data());
-        const std::string report="GPU_SCHEDULING_PROBE | source=active_runtime;surface="+
+        const std::string report="GPU_SCHEDULING_PROBE | source=active_runtime;vulkanPresent=REMOVED;"+
             std::string("removed")+";"+
             buildGpuSchedulingProbe(active->physical,families)+
             ";lpacRuntimeStatus=not_exposed_by_public_android_vulkan_api";
