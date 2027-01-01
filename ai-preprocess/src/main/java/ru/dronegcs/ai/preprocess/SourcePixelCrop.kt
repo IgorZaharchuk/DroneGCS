@@ -59,6 +59,13 @@ data class SourcePixelCrop(
         )
     }
 
+    private fun checkedOffset(value: Long, validStrides: Boolean): Int {
+        require(validStrides) { "Plane strides must be positive" }
+        require(value in 0..Int.MAX_VALUE.toLong()) { "Crop byte offset exceeds the supported range" }
+        return value.toInt()
+    }
+
+    companion object {
     /**
      * Preserve the VisDrone training field of view when the source stream is not
      * the canonical 1920x1080 video size. The crop is scaled in source pixels,
@@ -88,13 +95,6 @@ data class SourcePixelCrop(
         return bottomCenteredSquare(sourceWidth, sourceHeight, cropSize)
     }
 
-    private fun checkedOffset(value: Long, validStrides: Boolean): Int {
-        require(validStrides) { "Plane strides must be positive" }
-        require(value in 0..Int.MAX_VALUE.toLong()) { "Crop byte offset exceeds the supported range" }
-        return value.toInt()
-    }
-
-    companion object {
         /** Build a square crop centred horizontally and anchored to the bottom. */
         fun bottomCenteredSquare(sourceWidth: Int, sourceHeight: Int, size: Int = 1024): SourcePixelCrop {
             require(sourceWidth > 0 && sourceHeight > 0)
