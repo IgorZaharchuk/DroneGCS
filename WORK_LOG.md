@@ -5968,3 +5968,10 @@ Keep device/source/resolution/scene and thermal starting conditions comparable. 
 - Removed the duplicate property and duplicate constructor argument. The single `sampleCount` remains in stats and is logged once per workload.
 - This correction is on the current branch; CI #1821 is required to validate it together with the latest APM WorkDuration, thermal, cadence and upstream-delay changes.
 - No APK was assembled and no device verification is claimed from #1820.
+
+
+### Production / Test Lab boundary audit clarification
+
+- Verified `app/src/main/java/ru/dronegcs/MainActivity.kt` is intentionally a minimal non-operational Production shell; its source comment explicitly gates Production integration on Test Lab validation. It is not dead code.
+- Production still depends on shared `:ai-core`, `:ai-preprocess`, `:ai-yolo` and `:ai-backend-litert`; Test Lab separately owns USB/UVC, CameraX diagnostics, RootCore and HWC/SurfaceFlinger tooling.
+- Preserve this boundary. The remaining cleanup audit must inspect actual release APK contents and ensure Test Lab-only diagnostics do not leak into Production; do not remove shared AI modules solely because the current shell does not invoke them.
