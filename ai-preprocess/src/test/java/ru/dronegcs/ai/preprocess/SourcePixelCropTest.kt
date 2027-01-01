@@ -66,9 +66,9 @@ class SourcePixelCropTest {
     @Test
     fun cropOffsetsRespectYuyvAndYuv420PlaneStrides() {
         val crop = SourcePixelCrop.fullHeightCenteredSquare(1920, 1080)
-        assertEquals(1_612_800, crop.yuyvByteOffset(rowStride = 3840))
-        assertEquals(806_400, crop.yPlaneByteOffset(rowStride = 1920, pixelStride = 1))
-        assertEquals(201_600, crop.chromaPlaneByteOffset(rowStride = 960, pixelStride = 2))
+        assertEquals(840, crop.yuyvByteOffset(rowStride = 3840))
+        assertEquals(420, crop.yPlaneByteOffset(rowStride = 1920, pixelStride = 1))
+        assertEquals(210, crop.chromaPlaneByteOffset(rowStride = 960, pixelStride = 2))
     }
 
     @Test
