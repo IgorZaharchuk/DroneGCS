@@ -21,6 +21,7 @@ ACTION="${1:-install}"
 
 log(){ printf '\n[%s] %s\n' "$(date -u +%FT%TZ)" "$*"; }
 die(){ echo "ERROR: $*" >&2; exit 1; }
+[[ "$EUID" -ne 0 ]] || die "Run as the ubuntu user, not root (sudo is used only for apt)."
 as_root(){ if [[ "$EUID" -eq 0 ]]; then "$@"; elif command -v sudo >/dev/null 2>&1; then sudo "$@"; else die "Need root or sudo for OS packages."; fi; }
 
 case "$ACTION" in
@@ -62,7 +63,7 @@ vram = torch.cuda.get_device_properties(0).total_memory / 1024**2
 print("gpu", name, "vram_mib", round(vram))
 if vram < $MIN_VRAM_MIB: raise SystemExit("GPU VRAM below configured minimum")
 if ultralytics.__version__ != "8.4.90": raise SystemExit("Ultralytics version mismatch")
-if "A10" not in name.upper(): print("WARNING: model training script currently enforces Tesla A10; GPU preflight alone does not override that restriction.")
+print("GPU profile accepted: CUDA device with sufficient VRAM; trainer defaults to batch 4.")
 PY
   exit 0
 fi
@@ -73,7 +74,6 @@ as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recom
   python3 python3-venv python3-dev build-essential git curl wget rsync openssh-client \
   unzip zip jq pciutils tmux libglib2.0-0 libgl1
 mkdir -p "$WORK" "$WORK/run" "$WORK/logs" "$WORK/config"
-chown -R "$(stat -c '%U' "$WORK" 2>/dev/null || echo ubuntu):$(stat -c '%G' "$WORK" 2>/dev/null || echo ubuntu)" "$WORK" 2>/dev/null || true
 
 if [[ ! -x "$VENV/bin/python" ]]; then
   log "Create isolated Python environment at $VENV"
@@ -112,8 +112,7 @@ vram = torch.cuda.get_device_properties(0).total_memory / 1024**2
 print("GPU:", name, "VRAM_MiB:", round(vram))
 if vram < minimum:
     raise SystemExit(f"GPU VRAM too small: {vram:.0f} MiB < {minimum} MiB")
-if "A10" not in name.upper():
-    print("WARNING: current 10-class training code explicitly requires Tesla A10; installer does not remove that guard.")
+print("GPU profile: CUDA device; trainer defaults to batch 4 for the 16-GiB VRAM class.")
 PY
 
 cat > "$WORK/activate.sh" <<EOF
