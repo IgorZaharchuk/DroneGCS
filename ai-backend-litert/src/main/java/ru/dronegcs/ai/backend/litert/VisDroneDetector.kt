@@ -16,8 +16,7 @@ import ru.dronegcs.ai.core.PixelFormat
 import ru.dronegcs.ai.core.VideoFrame
 import ru.dronegcs.ai.preprocess.SourcePixelCrop
 import ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor
-import ru.dronegcs.ai.yolo.VisDroneLabels
-import ru.dronegcs.ai.yolo.VisDroneYolo26Profile
+import ru.dronegcs.ai.yolo.Yolo26nHybridProfile
 import ru.dronegcs.ai.yolo.YoloOutputTensor
 import java.io.File
 import java.security.MessageDigest
@@ -29,14 +28,14 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Shared VisDrone YOLO26s backend. Test Lab supplies a privately imported model
+ * YOLO26n Hybrid 10-class backend. Test Lab supplies a privately imported model
  * path; Production can use the same implementation after its later acceptance gate.
  *
  * The active frame path stays packed YUYV or CameraX YUV420 -> Vulkan CHW FP32
  * -> persistent FastRPC HTP -> YOLO decode/NMS -> sampled spatial P3 -> Rust tracker.
  * No Bitmap conversion, CPU inference, or COCO fallback is used.
  */
-class VisDroneDetector(
+class Yolo26HybridDetector(
     private val modelPath: String,
     private val nativeLibraryDir: String,
     context: Context,
@@ -47,7 +46,7 @@ class VisDroneDetector(
     @Volatile private var initialized = false
     private var tracker: UltralyticsTrackerSession? = null
     private var detectionCoordinatesNormalized = false
-    private val decoder = VisDroneYolo26Profile.createDecoder()
+    private val decoder = Yolo26nHybridProfile.createDecoder()
     private val trackerLock = Any()
     // GMC keeps its temporal state on one ordered worker. YOLO Vulkan preparation
     // uses a different worker so both independent command buffers can be submitted
@@ -79,17 +78,17 @@ class VisDroneDetector(
     )
 
     override val backendName: String =
-        "VisDrone YOLO26s W8A8 / independent adaptive detector and confirmed-track cadence"
+        "YOLO26n Hybrid W8A8 / independent adaptive detector and confirmed-track cadence"
 
     override fun initialize() {
         check(!closed) { "VisDrone detector is closed" }
         check(!initialized) { "VisDrone detector is already initialized" }
         val model = File(modelPath)
         check(model.isFile && model.length() > 0L) {
-            "VisDrone W8A8 model is missing: $modelPath. Import the verified W8A8 model package (.zip) from the Test Lab panel."
+            "YOLO26n Hybrid W8A8 model is missing: $modelPath. Import the verified W8A8 model package (.zip) from the Test Lab panel."
         }
         detectionCoordinatesNormalized = validateW8a8Manifest(model)
-        onInitializationStage("VisDrone: validating 1024 W8A8 model and initializing two-output FastRPC HTP session")
+        onInitializationStage("YOLO26n Hybrid: validating 1024 W8A8 model and initializing two-output FastRPC HTP session")
         val report = VulkanYuvPreprocessor.initializeFastRpcReducedCopyHtpSessionWithP3(
             modelPath = model.absolutePath,
             nativeLibraryDir = nativeLibraryDir,
@@ -97,7 +96,7 @@ class VisDroneDetector(
             vtcmSizeMb = -1,
         )
         check(report.startsWith("PASS | ")) {
-            "VisDrone HTP/P3 initialization failed: $report"
+            "YOLO26n Hybrid HTP/P3 initialization failed: $report"
         }
         try {
             tracker = UltralyticsTrackerSession(confidenceThreshold = 0.25f)
@@ -127,13 +126,13 @@ class VisDroneDetector(
         }
         val manifest = JSONObject(manifestFile.readText(Charsets.UTF_8))
         check(manifest.optString("profile") == VisDroneYolo26Profile.W8A8_PROFILE_ID) {
-            "Unexpected VisDrone model profile: ${manifest.optString("profile")}"
+            "Unexpected YOLO26n Hybrid model profile: ${manifest.optString("profile")}"
         }
         check(manifest.optString("precision") == "w8a8") {
             "The live detector accepts only the W8A8 profile"
         }
         check(manifest.optString("checkpoint_sha256") == VisDroneYolo26Profile.SOURCE_CHECKPOINT_SHA256) {
-            "W8A8 model was exported from an unexpected VisDrone checkpoint"
+            "W8A8 model was exported from an unexpected YOLO26n Hybrid checkpoint"
         }
         val expectedModelSha = manifest.optString("model_sha256")
         check(expectedModelSha.matches(Regex("[0-9a-f]{64}")) && expectedModelSha == sha256(model)) {
@@ -582,7 +581,7 @@ class VisDroneDetector(
                     recoveryCandidates = recoveryCandidates,
                     p3Descriptors = p3Descriptors,
                     gmcFlowRows = gmcFlow,
-                    classGroupIds = VisDroneLabels.canonicalGroupIds,
+                    classGroupIds = Yolo26nHybridProfile.CANONICAL_GROUP_IDS,
                 )
             }
             val cpuEndedNs = Debug.threadCpuTimeNanos()
@@ -595,7 +594,7 @@ class VisDroneDetector(
             val sourceDetection = trackerCandidates.getOrNull(hit.detectionIndex)
             val sourceClassId = hit.sourceClassId ?: hit.sourceClassHistory.lastOrNull() ?: sourceDetection?.classId
                 ?: return@mapNotNull null
-            val label = VisDroneLabels.names.getOrNull(sourceClassId) ?: return@mapNotNull null
+            val label = Yolo26nHybridProfile.CLASS_NAMES.getOrNull(sourceClassId) ?: return@mapNotNull null
             if (!hit.confidence.isFinite()) return@mapNotNull null
             val box = runCatching {
                 NormalizedBox(
