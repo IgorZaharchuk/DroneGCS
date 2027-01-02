@@ -486,9 +486,16 @@ def main() -> int:
             "calibration_preprocessing": calibration_audit["preprocessing"] if calibration_audit else None,
             "calibration_frame_count": calibration_audit["frame_count"] if calibration_audit else 0,
             "calibration_source_counts": calibration_audit["source_counts"] if calibration_audit else {},
-            "calibration_frame_ids": [frame["id"] for frame in calibration_audit["frames"]] if calibration_audit else [],
+            # The v1 calibration manifest guarantees image + sha256, but optional
+            # descriptive fields (id/source/session_id) vary between producers.
+            "calibration_frame_ids": [
+                str(frame.get("id") or frame.get("image") or index)
+                for index, frame in enumerate(calibration_audit["frames"])
+            ] if calibration_audit else [],
             "calibration_sessions": sorted({
-                f"{frame['source']}:{frame['session_id']}" for frame in calibration_audit["frames"]
+                f"{frame['source']}:{frame['session_id']}"
+                for frame in calibration_audit["frames"]
+                if frame.get("source") is not None and frame.get("session_id") is not None
             }) if calibration_audit else [],
             "calibration_sequence_ids": calibration_audit["sequence_ids"] if calibration_audit else [],
             "calibration_sequence_count": calibration_audit["sequence_count"] if calibration_audit else 0,
