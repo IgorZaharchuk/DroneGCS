@@ -121,3 +121,12 @@
 - **Implemented in GitHub:** yes. Branch commits: `80b5835` (script), `0d8b86a` (usage docs), `7766133` (remove unused cache directory), `c06f4e8` (docs alignment).
 - **CI / execution:** not run. Script has not yet been executed on the actual T4 host; package installation and CUDA availability are unverified.
 - **Next:** run the one-command setup on the T4, inspect `~/dronegcs-work/logs/t4-setup-report.txt`, then inventory transferred model/data/video artifacts before downloading or duplicating anything. `main` unchanged; no merge.
+
+
+### T4 bootstrap correction: bare Linux / NVIDIA driver missing — 2027-01-02
+- User clarified that the replacement T4 host is a bare Linux installation with no NVIDIA driver; only the contents of the former T10 home directory were copied over. The earlier setup script incorrectly treated a missing driver as a warning and would proceed to install CUDA PyTorch anyway.
+- Updated `scripts/t4/setup.sh`: verifies NVIDIA PCI visibility first; if no NVIDIA PCI device is visible, stops and asks for GPU passthrough/instance assignment to be fixed. On Ubuntu, if the driver is absent or not loaded, installs Ubuntu's recommended driver via `ubuntu-drivers` and exits with code 10, requiring reboot and rerun before Python setup. On Debian, stops safely rather than modifying APT sources or guessing a driver version.
+- Updated `scripts/t4/README.md` to document driver stage and reboot sequence.
+- **Implemented in GitHub:** yes. Commits: `9f69153` (driver stage), `98a3555` (documentation).
+- **Execution/verification:** not run on the T4 host. Actual distribution, PCI passthrough, driver installation, reboot and CUDA availability remain unverified.
+- **Correction to prior scope note:** the bootstrap now intentionally installs the NVIDIA driver on Ubuntu when missing; it does not change drivers on Debian or other distributions.
