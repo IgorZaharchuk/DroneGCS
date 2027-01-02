@@ -31,14 +31,6 @@ internal object HybridModelStore {
     private const val EXPECTED_HYBRID_MODEL_SHA256 =
         "4c4b23909c3052a7596280fab2f735c5f00c26dcdf6a5902a74cfdadcc1d9feb"
 
-    private val expectedPreprocessing = mapOf(
-        "id" to "dronegcs.bottom-center-square-rgb1024.v1",
-        "crop" to "bottom-centred square",
-        "resize" to "bilinear half-pixel",
-        "size" to "1024",
-        "normalization" to "RGB float32 [0,1]",
-    )
-
     fun modelFile(context: Context): File =
         File(modelDirectory(context), W8A8_MODEL_NAME)
 
@@ -62,7 +54,7 @@ internal object HybridModelStore {
      */
     fun installBundledW8a8(context: Context): File? {
         if (hasW8a8Model(context)) return null
-        val bundledNames = context.assets.list("visdrone") ?: return null
+        val bundledNames = context.assets.list("hybrid") ?: return null
         if ("w8a8-package.zip" !in bundledNames) return null
         val parent = modelDirectory(context)
         check(parent.exists() || parent.mkdirs()) {
@@ -92,7 +84,7 @@ internal object HybridModelStore {
     fun importModel(context: Context, uri: Uri): File {
         val parent = modelDirectory(context)
         check(parent.exists() || parent.mkdirs()) {
-            "Unable to create private VisDrone model directory"
+            "Unable to create private Hybrid model directory"
         }
         val raw = requireNotNull(context.contentResolver.openInputStream(uri)) {
             "Unable to open selected model file"
