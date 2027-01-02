@@ -1,7 +1,9 @@
 name: Android CI
 
 on:
-  workflow_dispatch:
+  push:
+    branches:
+      - feature/yolo26n-hybrid-apk
 permissions:
   contents: read
 
@@ -77,7 +79,7 @@ jobs:
       - name: Bundle pinned YOLO26n Hybrid W8A8 package into Test Lab APK
         shell: bash
         env:
-          DRIVE_FILE_ID: "1k1rIGwfhDzNKdkfztjgdYvAAyaQ_yZKM"
+          DRIVE_FILE_ID: "1mZzaGrUWUJmYbwnEKfcZ5kbzKjLFekOG"
           EXPECTED_MODEL_SHA256: "4c4b23909c3052a7596280fab2f735c5f00c26dcdf6a5902a74cfdadcc1d9feb"
           EXPECTED_CHECKPOINT_SHA256: "e8c71ca6321f3bd5eb46e2a4c29e94522e7461a4d60b1e527baab396d55dc5ff"
         run: |
