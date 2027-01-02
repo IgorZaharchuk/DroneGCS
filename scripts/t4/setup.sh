@@ -91,44 +91,45 @@ fi
 log "NVIDIA driver is loaded:"
 nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
 
-if ! "$PYTHON_BIN" -m venv --help >/dev/null 2>&1; then
-  log "Python venv module is missing."
-  if have apt-get; then
-    if [[ "$EUID" -eq 0 ]]; then
-      APT=(apt-get)
-    elif have sudo; then
-      APT=(sudo apt-get)
-    else
-      die "Install python3-venv, python3-pip, git, ffmpeg, jq and build-essential, then rerun."
-    fi
-    "${APT[@]}" update
-    DEBIAN_FRONTEND=noninteractive "${APT[@]}" install -y python3-venv python3-pip git ffmpeg jq build-essential
-  else
-    die "Cannot install OS packages automatically; install python3-venv and retry."
+# Ubuntu's minimal/server images may have Python installed without ensurepip.
+# Checking "python -m venv --help" is insufficient: it succeeds even when the
+# pythonX.Y-venv package is absent. Install the matching venv package explicitly.
+if ! "$PYTHON_BIN" -c 'import ensurepip' >/dev/null 2>&1; then
+  log "Python ensurepip/venv support is missing; installing matching OS package..."
+  if ! have apt-get; then die "Install python${PYTHON_VERSION}-venv and retry."; fi
+  if [[ "$EUID" -eq 0 ]]; then APT=(apt-get); elif have sudo; then APT=(sudo apt-get); else
+    die "sudo/root is required to install python${PYTHON_VERSION}-venv."
   fi
-else
-  # Ensure common command-line tools exist; install only when apt is available.
-  missing=()
-  for cmd in git ffmpeg jq; do have "$cmd" || missing+=("$cmd"); done
-  if (("${#missing[@]}" > 0)) && have apt-get; then
-    if [[ "$EUID" -eq 0 ]]; then APT=(apt-get); elif have sudo; then APT=(sudo apt-get); else
-      log "WARNING: missing OS tools: ${missing[*]} (install with sudo apt-get install git ffmpeg jq)"
-      APT=()
-    fi
-    if (("${#APT[@]}" > 0)); then
-      "${APT[@]}" update
-      DEBIAN_FRONTEND=noninteractive "${APT[@]}" install -y git ffmpeg jq build-essential
-    fi
+  "${APT[@]}" update
+  DEBIAN_FRONTEND=noninteractive "${APT[@]}" install -y "python${PYTHON_VERSION}-venv" python3-venv python3-pip
+fi
+
+# Ensure common command-line tools exist; install only when apt is available.
+missing=()
+for cmd in git ffmpeg jq; do have "$cmd" || missing+=("$cmd"); done
+if (("${#missing[@]}" > 0)) && have apt-get; then
+  if [[ "$EUID" -eq 0 ]]; then APT=(apt-get); elif have sudo; then APT=(sudo apt-get); else
+    log "WARNING: missing OS tools: ${missing[*]} (install with sudo apt-get install git ffmpeg jq)"
+    APT=()
+  fi
+  if (("${#APT[@]}" > 0)); then
+    "${APT[@]}" update
+    DEBIAN_FRONTEND=noninteractive "${APT[@]}" install -y git ffmpeg jq build-essential
   fi
 fi
 
 mkdir -p "$ROOT_DIR"/{artifacts,benchmark,logs}
 
-if [[ ! -x "$VENV_DIR/bin/python" ]]; then
+if [[ -x "$VENV_DIR/bin/python" ]] && "$VENV_DIR/bin/python" -m pip --version >/dev/null 2>&1; then
+  log "Reusing existing virtual environment."
+else
+  if [[ -e "$VENV_DIR" ]]; then
+    QUARANTINE="${VENV_DIR}.incomplete.$(date +%s)"
+    log "Found an incomplete virtual environment; preserving it at $QUARANTINE"
+    mv "$VENV_DIR" "$QUARANTINE"
+  fi
   log "Creating Python virtual environment..."
   "$PYTHON_BIN" -m venv "$VENV_DIR"
-else
-  log "Reusing existing virtual environment."
 fi
 # shellcheck disable=SC1090
 . "$VENV_DIR/bin/activate"
