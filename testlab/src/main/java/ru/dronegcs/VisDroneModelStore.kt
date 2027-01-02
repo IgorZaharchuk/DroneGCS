@@ -3,7 +3,7 @@ package ru.dronegcs
 import android.content.Context
 import android.net.Uri
 import org.json.JSONObject
-import ru.dronegcs.ai.yolo.VisDroneYolo26Profile
+import ru.dronegcs.ai.yolo.Yolo26nHybridProfile
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -18,16 +18,18 @@ import java.util.zip.ZipInputStream
  * artifact is retained separately as a reference and is never an automatic
  * inference fallback.
  */
-internal object VisDroneModelStore {
+internal object HybridModelStore {
     const val EXPECTED_SHA256 =
         "9c58174a1abf03d81ad504d7b78163fe96b5289e06793d5402db75b09c19d2b8"
-    const val EXPECTED_CHECKPOINT_SHA256 = VisDroneYolo26Profile.SOURCE_CHECKPOINT_SHA256
-    const val W8A8_PROFILE = VisDroneYolo26Profile.W8A8_PROFILE_ID
-    private const val W8A8_MODEL_NAME = "yolo26s_visdrone_1024_w8a8.tflite"
-    private const val FP32_MODEL_NAME = "yolo26s_visdrone_1024_fp32_reference.tflite"
+    const val EXPECTED_CHECKPOINT_SHA256 = Yolo26nHybridProfile.SOURCE_CHECKPOINT_SHA256
+    const val W8A8_PROFILE = Yolo26nHybridProfile.W8A8_PROFILE_ID
+    private const val W8A8_MODEL_NAME = "dronegcs_yolo26n_hybrid_10class_1024_w8a8.tflite"
+    private const val FP32_MODEL_NAME = "yolo26n_hybrid_10class_fp32_reference.tflite"
     private const val MANIFEST_NAME = "$W8A8_MODEL_NAME.json"
     private const val MAX_MODEL_BYTES = 64L * 1024L * 1024L
     private const val MAX_MANIFEST_BYTES = 2L * 1024L * 1024L
+    private const val EXPECTED_HYBRID_MODEL_SHA256 =
+        "4c4b23909c3052a7596280fab2f735c5f00c26dcdf6a5902a74cfdadcc1d9feb"
 
     private val expectedPreprocessing = mapOf(
         "id" to "dronegcs.bottom-center-square-rgb1024.v1",
@@ -64,9 +66,9 @@ internal object VisDroneModelStore {
         if ("w8a8-package.zip" !in bundledNames) return null
         val parent = modelDirectory(context)
         check(parent.exists() || parent.mkdirs()) {
-            "Unable to create private VisDrone model directory"
+            "Unable to create private Hybrid model directory"
         }
-        context.assets.open("visdrone/w8a8-package.zip").buffered().use { source ->
+        context.assets.open("hybrid/w8a8-package.zip").buffered().use { source ->
             return importW8a8Package(parent, source)
         }
     }
@@ -85,7 +87,7 @@ internal object VisDroneModelStore {
     }
 
     fun profile(file: File): String =
-        if (file.name == W8A8_MODEL_NAME) "W8A8" else "FP32_REFERENCE"
+        if (file.name == W8A8_MODEL_NAME) "YOLO26N_HYBRID_W8A8" else "FP32_REFERENCE"
 
     fun importModel(context: Context, uri: Uri): File {
         val parent = modelDirectory(context)
@@ -224,17 +226,17 @@ internal object VisDroneModelStore {
     private fun validateW8a8Manifest(model: File, manifestFile: File) {
         val manifest = JSONObject(manifestFile.readText(Charsets.UTF_8))
         require(manifest.optString("profile") == W8A8_PROFILE) {
-            "Unexpected W8A8 profile: ${manifest.optString("profile")}"
+            "Unexpected YOLO26n Hybrid profile: ${manifest.optString("profile")}"
         }
         require(manifest.optString("precision") == "w8a8") {
-            "Imported package is not a W8A8 model"
+            "Imported package is not W8A8"
         }
         require(manifest.optString("checkpoint_sha256") == EXPECTED_CHECKPOINT_SHA256) {
-            "W8A8 package was exported from an unexpected VisDrone checkpoint"
+            "W8A8 package checkpoint SHA-256 does not match the pinned YOLO26n Hybrid checkpoint"
         }
-        require(manifest.optString("model_sha256") == sha256(model)) {
-            "W8A8 model SHA-256 does not match its manifest"
-        }
+        require(manifest.optString("model_sha256") == EXPECTED_HYBRID_MODEL_SHA256 &&
+            manifest.optString("model_sha256") == sha256(model)
+        ) { "W8A8 model SHA-256 does not match the pinned Hybrid artifact" }
         require(manifest.optString("exported_at_utc").isNotBlank()) {
             "W8A8 manifest has no export timestamp"
         }
@@ -247,7 +249,7 @@ internal object VisDroneModelStore {
 
         val quantization = manifest.getJSONObject("quantization")
         require(quantization.optString("scheme") == "static_wi8_ai8") {
-            "W8A8 manifest must use static INT8 weights + INT8 activations"
+            "Hybrid model must use static INT8 weights + INT8 activations"
         }
         require(quantization.optInt("internal_int8_tensor_count", 0) > 0) {
             "W8A8 graph contains no recorded internal INT8 tensors"
@@ -256,52 +258,13 @@ internal object VisDroneModelStore {
             "W8A8 graph boundary must remain FP32 for the native HTP ABI"
         }
         require(quantization.optInt("calibration_frame_count", 0) >= 300) {
-            "W8A8 calibration set must contain at least 300 frames"
+            "Hybrid W8A8 calibration must contain at least 300 frames"
         }
         require(quantization.optString("calibration_manifest_sha256").matches(Regex("[0-9a-f]{64}"))) {
-            "W8A8 calibration manifest SHA-256 is missing or invalid"
+            "Hybrid calibration manifest SHA-256 is missing or invalid"
         }
-        require(quantization.optString("calibration_dataset_profile") == "visdrone-vid-train-val-v1") {
-            "W8A8 candidate must use official VisDrone-VID train/val sequence-disjoint calibration"
-        }
-        require(quantization.optInt("held_out_frame_count", 0) >= 300 &&
-            quantization.optString("held_out_manifest_sha256").matches(Regex("[0-9a-f]{64}"))
-        ) { "W8A8 package must record at least 300 held-out VisDrone-VID validation frames" }
-        val trainSequences = quantization.getJSONArray("calibration_sequence_ids")
-        val valSequences = quantization.getJSONArray("held_out_sequence_ids")
-        require(trainSequences.length() > 0 && valSequences.length() > 0) {
-            "W8A8 manifest must identify train and validation sequences"
-        }
-        require(quantization.optInt("calibration_sequence_count", 0) == trainSequences.length() &&
-            quantization.optInt("held_out_sequence_count", 0) == valSequences.length()
-        ) { "W8A8 sequence counts do not match sequence ID lists" }
-        val trainIds = HashSet<String>()
-        for (index in 0 until trainSequences.length()) trainIds.add(trainSequences.getString(index))
-        require(trainIds.size == trainSequences.length()) { "Duplicate VisDrone-VID train sequence ID" }
-        val valIds = HashSet<String>()
-        for (index in 0 until valSequences.length()) valIds.add(valSequences.getString(index))
-        require(valIds.size == valSequences.length()) { "Duplicate VisDrone-VID validation sequence ID" }
-        require(trainIds.intersect(valIds).isEmpty()) { "VisDrone-VID train/val sequence leakage" }
-        require(quantization.optInt("calibration_frame_count", 0) >= 300) {
-            "W8A8 calibration set must contain at least 300 frames"
-        }
-        require(quantization.optString("calibration_manifest_sha256").matches(Regex("[0-9a-f]{64}"))) {
-            "W8A8 calibration manifest SHA-256 is missing or invalid"
-        }
-        val sourceCounts = quantization.getJSONObject("calibration_source_counts")
-        require(sourceCounts.optInt("visdrone_vid", 0) >= 300 && sourceCounts.length() == 1) {
-            "W8A8 calibration must contain only VisDrone-VID train frames"
-        }
-        val frameIds = quantization.getJSONArray("calibration_frame_ids")
-        require(frameIds.length() >= 300) { "W8A8 manifest must contain at least 300 calibration frame IDs" }
-        val uniqueFrameIds = HashSet<String>()
-        for (index in 0 until frameIds.length()) uniqueFrameIds.add(frameIds.getString(index))
-        require(uniqueFrameIds.size == frameIds.length()) { "W8A8 manifest contains duplicate calibration frame IDs" }
-        val preprocessing = quantization.getJSONObject("calibration_preprocessing")
-        for ((key, expected) in expectedPreprocessing) {
-            val actual = if (key == "size") preprocessing.optInt(key, -1).toString()
-            else preprocessing.optString(key)
-            require(actual == expected) { "W8A8 calibration preprocessing mismatch for $key: $actual" }
+        require(quantization.optString("calibration_dataset_profile") == "user-drive-video-calibration-v1") {
+            "Unexpected Hybrid calibration dataset profile"
         }
 
         val input = manifest.getJSONObject("input")
@@ -311,20 +274,18 @@ internal object VisDroneModelStore {
         val outputs = manifest.getJSONObject("outputs")
         val detections = outputs.getJSONObject("detections")
         require(detections.optString("dtype") == "float32")
-        requireShape(detections.getJSONArray("shape"), intArrayOf(1, 14, 21504), "detections")
-        val detectionsContract = outputs.getJSONObject("detections_contract")
-        require(detectionsContract.optString("box_units") == "normalized_0_1")
-        require(detectionsContract.optString("box_format") == "xyxy")
+        requireShape(detections.getJSONArray("shape"), intArrayOf(1, 14, 21_504), "detections")
+        val detectionContract = outputs.getJSONObject("detections_contract")
+        require(detectionContract.optString("box_units") == "normalized_0_1")
+        require(detectionContract.optString("box_format") == "xyxy")
+        require(detectionContract.optString("scores") == "sigmoid probabilities")
 
         val p3 = outputs.getJSONObject("p3")
         require(p3.optString("dtype") == "float32")
-        val p3Shape = p3.getJSONArray("shape")
-        require(p3Shape.length() == 4 && p3Shape.getInt(0) == 1 &&
-            p3Shape.getInt(1) > 0 && p3Shape.getInt(2) == 128 && p3Shape.getInt(3) == 128
-        ) { "W8A8 P3 must be FP32 NCHW [1,C,128,128]" }
+        requireShape(p3.getJSONArray("shape"), intArrayOf(1, 64, 128, 128), "P3")
         val p3Contract = outputs.getJSONObject("p3_contract")
         require(p3Contract.optInt("stride", -1) == 8)
-        require(p3Contract.optInt("channels", -1) == p3Shape.getInt(1))
+        require(p3Contract.optInt("channels", -1) == 64)
     }
 
     private fun requireShape(actual: org.json.JSONArray, expected: IntArray, label: String) {
@@ -355,7 +316,7 @@ internal object VisDroneModelStore {
     }
 
     private fun modelDirectory(context: Context): File =
-        File(context.filesDir, "models/visdrone")
+        File(context.filesDir, "models/hybrid")
 
     private fun ByteArray.toHex(): String = joinToString("") {
         "%02x".format(it.toInt() and 0xff)
