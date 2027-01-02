@@ -126,3 +126,10 @@
 - Updated audit serialization to use a stable frame identifier fallback (`id`, then manifest-relative image path, then index) and include session labels only when both `source` and `session_id` are actually present. Required calibration image/hash validation and model tensor checks are unchanged.
 - Exporter commit: 29b5fe60cc21844f310d7cef3b76fff43a0a850d on `feature/yolo26n-hybrid-int8-production`. The notebook fetches the exporter from this branch at runtime, so rerun the same notebook to pick up the fix.
 - **Source change committed; no live rerun after this fix.** The 2.82 MiB quantization log confirms the quantizer stage ran, but final exporter success, sidecar generation, packaged artifact, Android compatibility, CI and physical-device validation remain unverified. `main` unchanged.
+
+
+## Colab calibration reuse scan performance — 2027-01-02
+- Diagnosed the apparent pause after checkpoint SHA output: the notebook checksum-verifies every frame in every discovered calibration run, and the previous list comprehension continued scanning older runs even after finding a valid newest run. There was no progress display.
+- Updated the notebook to stop at the first valid run in newest-first order and show a tqdm progress bar while verifying frame hashes. Calibration integrity checks are retained.
+- Notebook commit: e38436eb89e4e76f6ef317327360a87ffcf98476 on `feature/yolo26n-hybrid-int8-production`.
+- GitHub read-back verified valid notebook JSON, one code cell, progress reporting and early-stop logic. **This fixes the scan logic statically; it has not yet been rerun in Colab.** The currently running old notebook cell does not receive this change; rerun the updated notebook to use it. No export or device validation claimed. `main` unchanged.
