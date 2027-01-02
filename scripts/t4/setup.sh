@@ -71,11 +71,10 @@ if ! have nvidia-smi || ! nvidia-smi >/dev/null 2>&1; then
       DEBIAN_FRONTEND=noninteractive "${APT[@]}" install -y ubuntu-drivers-common
       if ! have ubuntu-drivers; then die "ubuntu-drivers command was not installed."; fi
       ubuntu-drivers devices || true
-      if [[ "$EUID" -eq 0 ]]; then
-        ubuntu-drivers install
-      else
-        sudo ubuntu-drivers install
-      fi
+      # ubuntu-drivers install has failed its own root check on this host.
+      # The current ubuntu-drivers output explicitly marks 620-open as recommended
+      # for this T4, so install that package through the already privilege-aware APT array.
+      DEBIAN_FRONTEND=noninteractive "${APT[@]}" install -y nvidia-driver-620-open
       log "Driver packages installed. REBOOT REQUIRED before continuing."
       log "Reboot the server, then run this same setup command again."
       exit 10
