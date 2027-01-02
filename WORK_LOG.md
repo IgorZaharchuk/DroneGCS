@@ -102,5 +102,5 @@
 ## W8A8 exporter failure diagnostics — 2027-01-02
 - The live Colab run reached the exporter subprocess but the notebook surfaced only Python's generic `CalledProcessError`; the child process traceback was not captured in the cell output. The available output does **not** identify the exporter's root cause, and no model artifact is confirmed.
 - Updated the one-cell Colab notebook to stream combined exporter stdout/stderr into the cell and persist the complete output as `exporter.log` in the selected Drive run folder. On failure it prints the last 160 log lines and raises a concise error pointing to the persistent log.
-- Notebook diagnostics commit: `db97fb26f0ec9c1114bed7cbca340c6c9f5e7d8f` on `feature/yolo26n-hybrid-int8-production`.
+- Notebook diagnostics commits: `db97fb26f0ec9c1114bed7cbca340c6c9f5e7d8f` (persist/stream child output) and `8e02b6162661cf0af016ccc387fc69403800c39f` (remove stale partial model/sidecar/intermediate artifacts before retry) on `feature/yolo26n-hybrid-int8-production`.
 - Verified by GitHub read-back that the notebook remains valid nbformat 4 JSON with exactly one code cell and the subprocess logging wrapper in place. **Not yet rerun in Colab; exporter root cause and W8A8 artifact remain unverified.** No Android build or device validation. `main` unchanged.
