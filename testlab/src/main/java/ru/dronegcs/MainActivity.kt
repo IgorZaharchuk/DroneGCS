@@ -51,7 +51,7 @@ class MainActivity : ComponentActivity() {
     private var usbReceiverRegistered = false
     private val usbDevices = androidx.compose.runtime.mutableStateOf<List<UsbDevice>>(emptyList())
     private val fileLoggingEnabled = androidx.compose.runtime.mutableStateOf(false)
-    private val visDroneModelImported = androidx.compose.runtime.mutableStateOf(false)
+    private val hybridModelImported = androidx.compose.runtime.mutableStateOf(false)
     private val fp32ReferenceImported = androidx.compose.runtime.mutableStateOf(false)
     private val archiveExporting = androidx.compose.runtime.mutableStateOf(false)
     private val archiveExecutor = Executors.newSingleThreadExecutor()
@@ -59,19 +59,19 @@ class MainActivity : ComponentActivity() {
     private val modelImportLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             try {
-                val model = VisDroneModelStore.importModel(this, uri)
-                visDroneModelImported.value = VisDroneModelStore.hasW8a8Model(this)
-                fp32ReferenceImported.value = VisDroneModelStore.hasFp32Reference(this)
-                val profile = VisDroneModelStore.profile(model)
-                AppFileLogger.log(this, "visdrone_model_import", "profile=$profile; sha256=${VisDroneModelStore.sha256(model)}; bytes=${model.length()}; source=home")
-                val message = if (profile == "W8A8") {
-                    "VisDrone W8A8 проверена и готова к HTP-тестам"
+                val model = HybridModelStore.importModel(this, uri)
+                hybridModelImported.value = HybridModelStore.hasW8a8Model(this)
+                fp32ReferenceImported.value = HybridModelStore.hasFp32Reference(this)
+                val profile = HybridModelStore.profile(model)
+                AppFileLogger.log(this, "hybrid_model_import", "profile=$profile; sha256=${HybridModelStore.sha256(model)}; bytes=${model.length()}; source=home")
+                val message = if (profile == "YOLO26N_HYBRID_W8A8") {
+                    "YOLO26n Hybrid W8A8 проверена и готова к HTP-тестам"
                 } else {
                     "FP32 reference сохранена отдельно; для live AI нужен W8A8 package"
                 }
                 Toast.makeText(this, message, Toast.LENGTH_LONG).show()
             } catch (error: Throwable) {
-                AppFileLogger.log(this, "visdrone_model_import_failed", error.message ?: error.javaClass.simpleName, "ERROR")
+                AppFileLogger.log(this, "hybrid_model_import_failed", error.message ?: error.javaClass.simpleName, "ERROR")
                 Toast.makeText(this, "Импорт модели отклонён: ${error.message}", Toast.LENGTH_LONG).show()
             }
         }
@@ -97,44 +97,44 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         fileLoggingEnabled.value = AppFileLogger.isEnabled(this)
-        visDroneModelImported.value = VisDroneModelStore.hasW8a8Model(this)
-        fp32ReferenceImported.value = VisDroneModelStore.hasFp32Reference(this)
+        hybridModelImported.value = HybridModelStore.hasW8a8Model(this)
+        fp32ReferenceImported.value = HybridModelStore.hasFp32Reference(this)
         AppFileLogger.log(this, "app_created", "version=0.1.0; device=${Build.MODEL}")
         // A bundled model is installed off the UI thread and validated through
         // the same transactional importer used by the manual ZIP picker.
         Thread({
             try {
-                val installed = VisDroneModelStore.installBundledW8a8(this)
+                val installed = HybridModelStore.installBundledW8a8(this)
                 if (installed != null) {
                     AppFileLogger.log(
                         this,
-                        "visdrone_model_bundled_install",
-                        "profile=W8A8; sha256=${VisDroneModelStore.sha256(installed)}; bytes=${installed.length()}",
+                        "hybrid_model_bundled_install",
+                        "profile=W8A8; sha256=${HybridModelStore.sha256(installed)}; bytes=${installed.length()}",
                     )
                 }
                 mainHandler.post {
-                    visDroneModelImported.value = VisDroneModelStore.hasW8a8Model(this)
-                    fp32ReferenceImported.value = VisDroneModelStore.hasFp32Reference(this)
+                    hybridModelImported.value = HybridModelStore.hasW8a8Model(this)
+                    fp32ReferenceImported.value = HybridModelStore.hasFp32Reference(this)
                 }
             } catch (error: Throwable) {
                 AppFileLogger.log(
                     this,
-                    "visdrone_model_bundled_install_failed",
+                    "hybrid_model_bundled_install_failed",
                     error.message ?: error.javaClass.simpleName,
                     "ERROR",
                 )
             }
-        }, "visdrone-model-install").start()
+        }, "hybrid-model-install").start()
         refreshUsbDevices()
         setContent {
             MaterialTheme {
                 UsbDiagnosticsScreen(
                     devices = usbDevices.value,
                     fileLoggingEnabled = fileLoggingEnabled.value,
-                    visDroneModelImported = visDroneModelImported.value,
+                    hybridModelImported = hybridModelImported.value,
                     fp32ReferenceImported = fp32ReferenceImported.value,
                     archiveExporting = archiveExporting.value,
-                    onImportVisDroneModel = { modelImportLauncher.launch(arrayOf("application/zip", "application/octet-stream", "application/x-tflite", "*/*")) },
+                    onImportYOLO26n HybridModel = { modelImportLauncher.launch(arrayOf("application/zip", "application/octet-stream")) },
                     onFileLoggingChanged = { enabled ->
                         AppFileLogger.setEnabled(this, enabled)
                         fileLoggingEnabled.value = enabled
@@ -176,8 +176,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        visDroneModelImported.value = VisDroneModelStore.hasW8a8Model(this)
-        fp32ReferenceImported.value = VisDroneModelStore.hasFp32Reference(this)
+        hybridModelImported.value = HybridModelStore.hasW8a8Model(this)
+        fp32ReferenceImported.value = HybridModelStore.hasFp32Reference(this)
         refreshUsbDevices()
     }
 
@@ -222,10 +222,10 @@ class MainActivity : ComponentActivity() {
 private fun UsbDiagnosticsScreen(
     devices: List<UsbDevice>,
     fileLoggingEnabled: Boolean,
-    visDroneModelImported: Boolean,
+    hybridModelImported: Boolean,
     fp32ReferenceImported: Boolean,
     archiveExporting: Boolean,
-    onImportVisDroneModel: () -> Unit,
+    onImportYOLO26n HybridModel: () -> Unit,
     onFileLoggingChanged: (Boolean) -> Unit,
     onRefresh: () -> Unit,
     onExportLogs: () -> Unit,
@@ -272,14 +272,14 @@ private fun UsbDiagnosticsScreen(
                 Text(if (archiveExporting) "Создание диагностического ZIP…" else "Скопировать логи в ZIP")
             }
 
-            Button(onClick = onImportVisDroneModel) {
-                Text(if (visDroneModelImported) "W8A8 model imported — replace" else "Import W8A8 package / FP32 reference")
+            Button(onClick = onImportYOLO26n HybridModel) {
+                Text(if (hybridModelImported) "W8A8 model imported — replace" else "Import YOLO26n Hybrid W8A8 ZIP")
             }
             Text(
                 when {
-                    visDroneModelImported -> "Verified 1024 W8A8 model is active for HTP inference."
-                    fp32ReferenceImported -> "FP32 reference is stored separately. Live AI requires a W8A8 .zip package; no FP32 fallback is used."
-                    else -> "Import the calibrated W8A8 .zip package before starting live AI. A FP32 .tflite is reference-only."
+                    hybridModelImported -> "Verified YOLO26n Hybrid 1024 W8A8 model is active for HTP inference."
+                    fp32ReferenceImported -> "Legacy FP32 reference is not used by the Hybrid runtime."
+                    else -> "Import the pinned YOLO26n Hybrid W8A8 .zip package before starting live AI."
                 },
                 style = MaterialTheme.typography.bodySmall,
             )
