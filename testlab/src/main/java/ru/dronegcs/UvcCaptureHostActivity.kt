@@ -521,20 +521,20 @@ class UvcCaptureFragment : CameraFragment() {
     private val modelImportLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null && isAdded) {
             try {
-                val model = VisDroneModelStore.importModel(requireContext(), uri)
-                val profile = VisDroneModelStore.profile(model)
-                AppFileLogger.log(requireContext(), "visdrone_model_import", "profile=$profile; sha256=${VisDroneModelStore.sha256(model)}; bytes=${model.length()}")
+                val model = HybridModelStore.importModel(requireContext(), uri)
+                val profile = HybridModelStore.profile(model)
+                AppFileLogger.log(requireContext(), "hybrid_model_import", "profile=$profile; sha256=${HybridModelStore.sha256(model)}; bytes=${model.length()}")
                 if (profile == "W8A8") {
-                    Toast.makeText(requireContext(), "VisDrone W8A8 проверена и готова к HTP", Toast.LENGTH_LONG).show()
+                    Toast.makeText(requireContext(), "YOLO26n Hybrid W8A8 проверена и готова к HTP", Toast.LENGTH_LONG).show()
                 } else {
                     Toast.makeText(requireContext(), "FP32 reference сохранена отдельно; live inference остаётся только на W8A8", Toast.LENGTH_LONG).show()
                 }
-                if (VisDroneModelStore.hasW8a8Model(requireContext())) {
+                if (HybridModelStore.hasW8a8Model(requireContext())) {
                 } else {
                     aiStatsText.text = "USB AI: FP32 reference сохранена отдельно. Для live inference импортируй W8A8 package (.zip); FP32 fallback отключён."
                 }
             } catch (error: Throwable) {
-                AppFileLogger.log(requireContext(), "visdrone_model_import_failed", error.message ?: error.javaClass.simpleName, "ERROR")
+                AppFileLogger.log(requireContext(), "hybrid_model_import_failed", error.message ?: error.javaClass.simpleName, "ERROR")
                 Toast.makeText(requireContext(), "Импорт модели отклонён: ${error.message}", Toast.LENGTH_LONG).show()
             }
         }
