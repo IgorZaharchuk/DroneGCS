@@ -119,3 +119,10 @@
 - Updated the one-click notebook to read the generated sidecar and refuse packaging unless input [1,3,1024,1024], detections [1,14,21504], and P3 [1,64,128,128] all match exactly.
 - Exporter commit: ee3432cc09d13ca23b0fda119fd99ffc55cca2a2; notebook commit: a4713dd63cc444166cc00f8678e8ad888012b4ae on feature/yolo26n-hybrid-int8-production.
 - GitHub source edits completed. Static source/read-back verification pending; live Colab export, model artifact, Android runtime compatibility, CI and physical-device validation are not verified. main unchanged.
+
+
+## Calibration audit metadata compatibility — 2027-01-02
+- Live Colab run completed W8A8 quantization (reported quantized model size 2.82 MiB) and then failed while assembling the sidecar audit: calibration manifest frame records did not contain the optional `source` field; the exporter also assumed every frame had an `id`.
+- Updated audit serialization to use a stable frame identifier fallback (`id`, then manifest-relative image path, then index) and include session labels only when both `source` and `session_id` are actually present. Required calibration image/hash validation and model tensor checks are unchanged.
+- Exporter commit: 29b5fe60cc21844f310d7cef3b76fff43a0a850d on `feature/yolo26n-hybrid-int8-production`. The notebook fetches the exporter from this branch at runtime, so rerun the same notebook to pick up the fix.
+- **Source change committed; no live rerun after this fix.** The 2.82 MiB quantization log confirms the quantizer stage ran, but final exporter success, sidecar generation, packaged artifact, Android compatibility, CI and physical-device validation remain unverified. `main` unchanged.
