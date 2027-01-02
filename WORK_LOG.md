@@ -111,3 +111,13 @@
 - Updated the UVC capture host model-import callback to use `HybridModelStore` and changed its event label to Hybrid. Fix commit: `1402e93d2fc20af28bf6aa21d6c5b6958e589888`.
 - No APK build or upload occurred in #1863 because Kotlin compilation failed before release signing/build. Re-running CI on the corrected branch is required.
 - `main` unchanged; no merge. Physical device verification not run.
+
+
+## NVIDIA T4 one-click benchmark environment bootstrap — 2027-01-02
+- User clarified that the former A10 server is no longer available. The replacement server has an NVIDIA T4, transferred/reworked contents from the T10 environment, and no installed/configured software environment yet.
+- Created `scripts/t4/setup.sh` and `scripts/t4/README.md` on `feature/t4-one-click-setup`, branched from `feature/yolo26n-hybrid-apk`. The script is re-runnable, targets Ubuntu/Debian and Python 3.10+, creates `~/dronegcs-work` directories and a virtual environment, installs pinned PyTorch 2.6.0/torchvision 0.21.0 CUDA 12.4 wheels, Ultralytics 8.4.90, ai-edge-litert 2.5.0 and Pillow 12.1.0, then records GPU/CUDA/package/disk diagnostics.
+- The script does not download or alter datasets, videos, checkpoints or model exports; it does not change NVIDIA drivers or server/container configuration. It exits with code 2 if PyTorch cannot see CUDA. T4 compute capability 7.5 is checked and reported.
+- One-command invocation from a repository checkout: `bash scripts/t4/setup.sh`. Direct invocation from GitHub is documented in `scripts/t4/README.md`.
+- **Implemented in GitHub:** yes. Branch commits: `80b5835` (script), `0d8b86a` (usage docs), `7766133` (remove unused cache directory), `c06f4e8` (docs alignment).
+- **CI / execution:** not run. Script has not yet been executed on the actual T4 host; package installation and CUDA availability are unverified.
+- **Next:** run the one-command setup on the T4, inspect `~/dronegcs-work/logs/t4-setup-report.txt`, then inventory transferred model/data/video artifacts before downloading or duplicating anything. `main` unchanged; no merge.
