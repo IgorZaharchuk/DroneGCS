@@ -67,7 +67,7 @@ class MainActivity : ComponentActivity() {
                 val message = if (profile == "YOLO26N_HYBRID_W8A8") {
                     "YOLO26n Hybrid W8A8 проверена и готова к HTP-тестам"
                 } else {
-                    "FP32 reference сохранена отдельно; для live AI нужен W8A8 package"
+                    "Сохранена reference-модель; для live AI нужен Hybrid W8A8 ZIP"
                 }
                 Toast.makeText(this, message, Toast.LENGTH_LONG).show()
             } catch (error: Throwable) {
@@ -134,7 +134,7 @@ class MainActivity : ComponentActivity() {
                     hybridModelImported = hybridModelImported.value,
                     fp32ReferenceImported = fp32ReferenceImported.value,
                     archiveExporting = archiveExporting.value,
-                    onImportYOLO26n HybridModel = { modelImportLauncher.launch(arrayOf("application/zip", "application/octet-stream")) },
+                    onImportHybridModel = { modelImportLauncher.launch(arrayOf("application/zip", "application/octet-stream")) },
                     onFileLoggingChanged = { enabled ->
                         AppFileLogger.setEnabled(this, enabled)
                         fileLoggingEnabled.value = enabled
@@ -225,7 +225,7 @@ private fun UsbDiagnosticsScreen(
     hybridModelImported: Boolean,
     fp32ReferenceImported: Boolean,
     archiveExporting: Boolean,
-    onImportYOLO26n HybridModel: () -> Unit,
+    onImportHybridModel: () -> Unit,
     onFileLoggingChanged: (Boolean) -> Unit,
     onRefresh: () -> Unit,
     onExportLogs: () -> Unit,
@@ -272,7 +272,7 @@ private fun UsbDiagnosticsScreen(
                 Text(if (archiveExporting) "Создание диагностического ZIP…" else "Скопировать логи в ZIP")
             }
 
-            Button(onClick = onImportYOLO26n HybridModel) {
+            Button(onClick = onImportHybridModel) {
                 Text(if (hybridModelImported) "W8A8 model imported — replace" else "Import YOLO26n Hybrid W8A8 ZIP")
             }
             Text(
