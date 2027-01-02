@@ -2415,9 +2415,10 @@ std::string initializeFastRpcHtpSession(
         }
         const int expectedGrid = inputSize / 8;
         const auto dimensions = p3Type->Layout().Dimensions();
+        // YOLO26n exports a native 64-channel P3; YOLO26s uses 128.
+        // Accept both widths at 1024 without padding/truncating descriptors.
         if (dimensions.size() != 4 || dimensions[0] != 1 ||
             (dimensions[1] != 64 && dimensions[1] != 128) ||
-            (inputSize == 1024 && dimensions[1] != 128) ||
             dimensions[2] != expectedGrid || dimensions[3] != expectedGrid) {
             return "FAIL | P3 output shape does not match the declared NCHW stride-8 contract";
         }
