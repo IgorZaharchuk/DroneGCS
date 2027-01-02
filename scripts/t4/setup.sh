@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+# One-command bootstrap for the DroneGCS model-comparison workstation (NVIDIA T4).
+# Safe to re-run. Does not download datasets/models or modify repository source.
+set -Eeuo pipefail
+
+ROOT_DIR="${DRONEGCS_WORK_DIR:-$HOME/dronegcs-work}"
+VENV_DIR="${DRONEGCS_VENV_DIR:-$ROOT_DIR/.venv}"
+PYTHON_BIN="${PYTHON_BIN:-python3}"
+TORCH_VERSION="2.6.0"
+TORCHVISION_VERSION="0.21.0"
+ULTRALYTICS_VERSION="8.4.90"
+LITERT_VERSION="2.5.0"
+PILLOW_VERSION="12.1.0"
+
+log() { printf '[DroneGCS-T4] %s\n' "$*"; }
+die() { log "ERROR: $*"; exit 1; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
+log "Work directory: $ROOT_DIR"
+log "Virtual environment: $VENV_DIR"
+
+if [[ ! -f /etc/os-release ]]; then
+  die "Cannot identify OS. This bootstrap supports Ubuntu/Debian."
+fi
+# shellcheck disable=SC1091
+. /etc/os-release
+case "${ID:-}" in
+  ubuntu|debian) ;;
+  *) die "Unsupported OS: ${PRETTY_NAME:-unknown}. Use Ubuntu or Debian." ;;
+esac
+
+if ! have "$PYTHON_BIN"; then
+  die "$PYTHON_BIN not found. Install Python 3.10+ and retry (or set PYTHON_BIN)."
+fi
+PYTHON_VERSION="$("$PYTHON_BIN" -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+PYTHON_MAJOR="${PYTHON_VERSION%.*}"
+PYTHON_MINOR="${PYTHON_VERSION#*.}"
+if (( PYTHON_MAJOR < 3 || (PYTHON_MAJOR == 3 && PYTHON_MINOR < 10) )); then
+  die "Python 3.10+ required; found $PYTHON_VERSION."
+fi
+
+if ! have nvidia-smi; then
+  log "WARNING: nvidia-smi is unavailable. Python setup can continue, but CUDA inference cannot be verified."
+else
+  log "NVIDIA device:"
+  nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader || true
+fi
+
+if ! "$PYTHON_BIN" -m venv --help >/dev/null 2>&1; then
+  log "Python venv module is missing."
+  if have apt-get; then
+    if [[ "$EUID" -eq 0 ]]; then
+      APT=(apt-get)
+    elif have sudo; then
+      APT=(sudo apt-get)
+    else
+      die "Install python3-venv, python3-pip, git, ffmpeg, jq and build-essential, then rerun."
+    fi
+    "${APT[@]}" update
+    DEBIAN_FRONTEND=noninteractive "${APT[@]}" install -y python3-venv python3-pip git ffmpeg jq build-essential
+  else
+    die "Cannot install OS packages automatically; install python3-venv and retry."
+  fi
+else
+  # Ensure common command-line tools exist; install only when apt is available.
+  missing=()
+  for cmd in git ffmpeg jq; do have "$cmd" || missing+=("$cmd"); done
+  if (("${#missing[@]}" > 0)) && have apt-get; then
+    if [[ "$EUID" -eq 0 ]]; then APT=(apt-get); elif have sudo; then APT=(sudo apt-get); else
+      log "WARNING: missing OS tools: ${missing[*]} (install with sudo apt-get install git ffmpeg jq)"
+      APT=()
+    fi
+    if (("${#APT[@]}" > 0)); then
+      "${APT[@]}" update
+      DEBIAN_FRONTEND=noninteractive "${APT[@]}" install -y git ffmpeg jq build-essential
+    fi
+  fi
+fi
+
+mkdir -p "$ROOT_DIR"/{artifacts,benchmark,logs,cache}
+export PIP_CACHE_DIR="$ROOT_DIR/cache/pip"
+mkdir -p "$PIP_CACHE_DIR"
+
+if [[ ! -x "$VENV_DIR/bin/python" ]]; then
+  log "Creating Python virtual environment..."
+  "$PYTHON_BIN" -m venv "$VENV_DIR"
+else
+  log "Reusing existing virtual environment."
+fi
+# shellcheck disable=SC1090
+. "$VENV_DIR/bin/activate"
+
+python -m pip install --upgrade pip setuptools wheel
+log "Installing pinned PyTorch CUDA 12.4 wheels..."
+python -m pip install --no-cache-dir \
+  "torch==$TORCH_VERSION" "torchvision==$TORCHVISION_VERSION" \
+  --index-url https://download.pytorch.org/whl/cu124
+
+log "Installing pinned model and LiteRT tooling..."
+python -m pip install --no-cache-dir \
+  "ultralytics==$ULTRALYTICS_VERSION" \
+  "ai-edge-litert==$LITERT_VERSION" \
+  "Pillow==$PILLOW_VERSION" tqdm
+
+python -m pip check
+
+REPORT="$ROOT_DIR/logs/t4-setup-report.txt"
+{
+  echo "DroneGCS T4 setup report"
+  date -Is
+  echo "Host: $(hostname)"
+  echo "OS: ${PRETTY_NAME:-unknown}"
+  echo "Python: $(python --version 2>&1)"
+  echo "Virtualenv: $VENV_DIR"
+  echo
+  echo "=== NVIDIA ==="
+  if have nvidia-smi; then nvidia-smi; else echo "nvidia-smi unavailable"; fi
+  echo
+  echo "=== PyTorch / CUDA ==="
+  python - <<'PY'
+import torch
+print("torch:", torch.__version__)
+print("torch.version.cuda:", torch.version.cuda)
+print("cuda_available:", torch.cuda.is_available())
+if torch.cuda.is_available():
+    print("device:", torch.cuda.get_device_name(0))
+    print("capability:", torch.cuda.get_device_capability(0))
+    print("total_memory_GiB:", round(torch.cuda.get_device_properties(0).total_memory / 1024**3, 2))
+PY
+  echo
+  echo "=== Python packages ==="
+  python -m pip show ultralytics ai-edge-litert Pillow
+  echo
+  echo "=== Disk ==="
+  df -h "$ROOT_DIR"
+} 2>&1 | tee "$REPORT"
+
+CUDA_OK="$(python -c 'import torch; print("yes" if torch.cuda.is_available() else "no")')"
+if [[ "$CUDA_OK" != "yes" ]]; then
+  log "SETUP INCOMPLETE: packages installed, but PyTorch cannot see CUDA. Check NVIDIA driver/container GPU passthrough."
+  log "Report: $REPORT"
+  exit 2
+fi
+
+CAPABILITY="$(python -c 'import torch; print(".".join(map(str, torch.cuda.get_device_capability(0))))')"
+if [[ "$CAPABILITY" != "7.5" ]]; then
+  log "WARNING: expected T4 compute capability 7.5; detected $CAPABILITY."
+fi
+
+log "SUCCESS: environment installed and CUDA verified."
+log "Activate with: source $VENV_DIR/bin/activate"
+log "Report: $REPORT"
+log "Models/videos were not downloaded or modified; next step is artifact inventory and benchmark preparation."
