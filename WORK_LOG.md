@@ -130,3 +130,13 @@
 - **Implemented in GitHub:** yes. Commits: `9f69153` (driver stage), `98a3555` (documentation).
 - **Execution/verification:** not run on the T4 host. Actual distribution, PCI passthrough, driver installation, reboot and CUDA availability remain unverified.
 - **Correction to prior scope note:** the bootstrap now intentionally installs the NVIDIA driver on Ubuntu when missing; it does not change drivers on Debian or other distributions.
+
+
+### T4 bootstrap fix after first host run — 2027-01-02
+- User ran the installer on the replacement host. The log confirmed the NVIDIA PCI device is visible and identified as Tesla T4 (PCI device ID `10DE:1EB8`).
+- Driver installation stopped because the script invoked `ubuntu-drivers install` without privilege escalation. Updated the Ubuntu path to run it with `sudo` for a normal user or directly when already root.
+- Changed the default workspace from `~/dronegcs-work` to the isolated `~/dronegcs-t4-work`. This avoids reusing a potentially non-portable virtualenv or colliding with files copied from the old T10 home directory. Existing transferred home-directory contents are left untouched. Custom paths remain supported through `DRONEGCS_WORK_DIR` and `DRONEGCS_VENV_DIR`.
+- Updated the README to match the new paths and privileged driver command.
+- **Implemented in GitHub:** yes, commit `9321f78` for the script; README update committed separately in this sequence.
+- **Host execution:** the first attempt reached NVIDIA driver installation and confirmed PCI visibility, but driver installation did not complete. The corrected script has not yet been rerun; driver load, reboot, PyTorch CUDA visibility and benchmark readiness remain unverified.
+- `main` unchanged; no merge.
