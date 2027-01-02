@@ -93,5 +93,5 @@
 - Android CI now downloads the exact user-provided Drive file ID, verifies the original three-entry export ZIP, model/checkpoint/calibration SHA-256 values, toolchain, tensor ABI and W8A8 contract, then normalizes it for the Test Lab APK asset. Production APK remains its minimal shell; this migration targets the full Test Lab APK.
 - Branch: `feature/yolo26n-hybrid-apk`. `main` unchanged; no merge performed.
 - **Implemented in source:** yes, pending CI.
-- **CI/build:** not yet run; APK artifacts not yet confirmed.
+- **CI/build:** Android CI run #1862 (`53291140989`) stopped at the model-bundle validation step before Gradle build. The supplied Drive ID downloaded a 17.1 MB ZIP containing `YOLO26n_Hybrid_10class_Coco__best.tflite`, `YOLO26n_Hybrid_10class_Coco__last.tflite`, `YOLO26n_Hybrid_10class_Coco__epoch_source_validation.json` and `tflite_tensor_report.json`, not the expected 2,394,127-byte export ZIP. No APK artifacts were built. Awaiting the correct Drive link/file ID.
 - **Physical Galaxy Z Fold 7 verification:** not run. HTP graph compilation, live inference, P3 sampling, tracker quality and thermal/performance behaviour remain unverified on device.
