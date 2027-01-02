@@ -78,8 +78,18 @@ def restricted_checkpoint_globals() -> list[type[Any]]:
     from ultralytics.nn.modules.conv import Concat, Conv, DWConv
     from ultralytics.nn.modules.head import Detect
     from ultralytics.nn.tasks import DetectionModel
+    from ultralytics.utils import IterableSimpleNamespace
+    from ultralytics.utils.loss import BboxLoss, E2ELoss, v8DetectionLoss
+    from ultralytics.utils.tal import TaskAlignedAssigner
 
     return [
+        # Exact training-loss/config classes present in this project's checkpoint.
+        torch.nn.BCEWithLogitsLoss,
+        IterableSimpleNamespace,
+        BboxLoss,
+        E2ELoss,
+        v8DetectionLoss,
+        TaskAlignedAssigner,
         DetectionModel,
         set,
         OrderedDict,
