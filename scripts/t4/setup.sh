@@ -39,12 +39,54 @@ if (( PYTHON_MAJOR < 3 || (PYTHON_MAJOR == 3 && PYTHON_MINOR < 10) )); then
   die "Python 3.10+ required; found $PYTHON_VERSION."
 fi
 
-if ! have nvidia-smi; then
-  log "WARNING: nvidia-smi is unavailable. Python setup can continue, but CUDA inference cannot be verified."
-else
-  log "NVIDIA device:"
-  nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader || true
+# Verify that the host exposes the NVIDIA PCI device before attempting driver installation.
+if ! have lspci; then
+  if have apt-get; then
+    if [[ "$EUID" -eq 0 ]]; then APT=(apt-get); elif have sudo; then APT=(sudo apt-get); else
+      die "pciutils/lspci is missing. Install pciutils, then rerun."
+    fi
+    "${APT[@]}" update
+    DEBIAN_FRONTEND=noninteractive "${APT[@]}" install -y pciutils
+  else
+    die "lspci is missing; install pciutils and rerun."
+  fi
 fi
+if ! lspci -nn | grep -qi '10de:'; then
+  die "No NVIDIA PCI device (vendor 10de) is visible to this Linux host. Check VM GPU passthrough/instance assignment before installing a driver."
+fi
+log "NVIDIA PCI device detected:"
+lspci -nn | grep -i '10de:' || true
+
+# A bare Linux image has no NVIDIA kernel driver. On Ubuntu, install the
+# distribution-recommended driver, then stop and require a reboot before
+# installing CUDA-enabled Python packages. Do not guess a driver version.
+if ! have nvidia-smi || ! nvidia-smi >/dev/null 2>&1; then
+  case "${ID:-}" in
+    ubuntu)
+      log "NVIDIA driver is absent or not loaded. Installing Ubuntu's recommended driver..."
+      if [[ "$EUID" -eq 0 ]]; then APT=(apt-get); elif have sudo; then APT=(sudo apt-get); else
+        die "sudo/root is required to install the NVIDIA driver."
+      fi
+      "${APT[@]}" update
+      DEBIAN_FRONTEND=noninteractive "${APT[@]}" install -y ubuntu-drivers-common
+      if ! have ubuntu-drivers; then die "ubuntu-drivers command was not installed."; fi
+      ubuntu-drivers devices || true
+      ubuntu-drivers install
+      log "Driver packages installed. REBOOT REQUIRED before continuing."
+      log "Reboot the server, then run this same setup command again."
+      exit 10
+      ;;
+    debian)
+      die "NVIDIA driver is absent. Debian needs its non-free-firmware/non-free repository configured for the matching kernel; this script will not alter APT sources or guess a driver. Configure the official Debian NVIDIA driver repository, install nvidia-driver, reboot, then rerun."
+      ;;
+    *)
+      die "NVIDIA driver is absent and automatic installation is supported only on Ubuntu. Install the vendor-recommended driver for this distribution, reboot, then rerun."
+      ;;
+  esac
+fi
+
+log "NVIDIA driver is loaded:"
+nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader
 
 if ! "$PYTHON_BIN" -m venv --help >/dev/null 2>&1; then
   log "Python venv module is missing."
