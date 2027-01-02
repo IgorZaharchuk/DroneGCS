@@ -163,7 +163,7 @@ class Yolo26HybridDetector(
         val p3Shape = p3.getJSONArray("shape")
         check(p3Shape.length() == 4 && p3Shape.getInt(0) == 1 &&
             p3Shape.getInt(1) == Yolo26nHybridProfile.P3_CHANNELS && p3Shape.getInt(2) == 128 && p3Shape.getInt(3) == 128
-        ) { "W8A8 P3 output must be [1,C,128,128]" }
+        ) { "YOLO26n Hybrid W8A8 P3 output must be [1,64,128,128]" }
         return true
     }
 
