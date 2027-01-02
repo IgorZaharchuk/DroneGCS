@@ -42,12 +42,14 @@ def validate_source_shapes(detection_shape, p3_shape, imgsz: int) -> None:
             f"Unexpected raw detection shape {tuple(detection_shape)}; "
             f"expected [1,14,{expected_candidates}]"
         )
-    if len(p3_shape) != 4 or p3_shape[0] != 1 or p3_shape[1] <= 0:
-        raise RuntimeError(f"Unexpected P3 rank/shape: {tuple(p3_shape)}")
-    # P3 channel width is architecture-dependent: YOLO26n exposes 64,
-    # while the older YOLO26s VisDrone profile exposes 128. Validate the
-    # stride-8 spatial contract here and preserve the checkpoint's real width.
-    if p3_shape[1] <= 0 or tuple(p3_shape[2:]) != (imgsz // 8, imgsz // 8):
+    if len(p3_shape) != 4 or tuple(p3_shape) != (1, 64, imgsz // 8, imgsz // 8):
+        raise RuntimeError(
+            f"YOLO26n Hybrid P3 contract mismatch: got {tuple(p3_shape)}, "
+            f"expected (1,64,{imgsz // 8},{imgsz // 8})"
+        )
+    # This checkpoint is YOLO26n: P3 is natively 64 channels. Do not
+    # silently accept another architecture or pad/truncate feature channels.
+    if tuple(p3_shape[2:]) != (imgsz // 8, imgsz // 8):
         raise RuntimeError(
             f"Expected NCHW stride-8 P3 grid [1,C,{imgsz // 8},{imgsz // 8}], "
             f"got {tuple(p3_shape)}"
@@ -439,10 +441,11 @@ def main() -> int:
         )
 
     p3_shape = p3_outputs[0]["shape"]
-    if p3_shape != [1, 128, args.imgsz // 8, args.imgsz // 8]:
+    expected_p3_shape = [int(value) for value in p3.shape]
+    if p3_shape != expected_p3_shape or p3_shape != [1, 64, args.imgsz // 8, args.imgsz // 8]:
         raise RuntimeError(
-            f"Exported P3 shape {p3_shape} differs from source NCHW shape "
-            f"{list(p3.shape)}"
+            f"Exported P3 shape {p3_shape} differs from the YOLO26n source "
+            f"contract {expected_p3_shape}; expected [1,64,{args.imgsz // 8},{args.imgsz // 8}]"
         )
     if detection_outputs[0]["shape"] != list(detections.shape):
         raise RuntimeError("Exported detection tensor shape differs from PyTorch source")
