@@ -3,7 +3,7 @@
 # Safe to re-run. Does not download datasets/models or modify repository source.
 set -Eeuo pipefail
 
-ROOT_DIR="${DRONEGCS_WORK_DIR:-$HOME/dronegcs-work}"
+ROOT_DIR="${DRONEGCS_WORK_DIR:-$HOME/dronegcs-t4-work}"
 VENV_DIR="${DRONEGCS_VENV_DIR:-$ROOT_DIR/.venv}"
 PYTHON_BIN="${PYTHON_BIN:-python3}"
 TORCH_VERSION="2.6.0"
@@ -71,7 +71,11 @@ if ! have nvidia-smi || ! nvidia-smi >/dev/null 2>&1; then
       DEBIAN_FRONTEND=noninteractive "${APT[@]}" install -y ubuntu-drivers-common
       if ! have ubuntu-drivers; then die "ubuntu-drivers command was not installed."; fi
       ubuntu-drivers devices || true
-      ubuntu-drivers install
+      if [[ "$EUID" -eq 0 ]]; then
+        ubuntu-drivers install
+      else
+        sudo ubuntu-drivers install
+      fi
       log "Driver packages installed. REBOOT REQUIRED before continuing."
       log "Reboot the server, then run this same setup command again."
       exit 10
