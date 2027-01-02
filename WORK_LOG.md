@@ -103,3 +103,11 @@
 - Android CI run #1863 (`53292546578`) was created and is queued. The workflow was restored to `workflow_dispatch` in a separate commit `b8c715e9d7f80a58be8b26d03960655c6e5e4575`; no further build was triggered by the restoration.
 - Artifact identity, ZIP entries, pinned hashes and ABI are not yet confirmed for this replacement link. CI must pass the model-bundle validation step before Gradle/build can be considered started.
 - `main` unchanged; no merge. Physical Galaxy Z Fold 7 verification not run.
+
+
+### CI #1863 failure and compile fix — 2027-01-02
+- The replacement Drive artifact passed the complete model-bundle validation, resource parity, QAIRT/LiteRT staging, Rust tracker tests and YOLO profile unit tests.
+- CI #1863 (`53292546578`) failed in `:testlab:compileDebugKotlin`: `UvcCaptureHostActivity.kt` still referenced the removed `VisDroneModelStore` at lines 524–532. This was a stale model-import UI reference, not a model ZIP/hash/ABI failure.
+- Updated the UVC capture host model-import callback to use `HybridModelStore` and changed its event label to Hybrid. Fix commit: `1402e93d2fc20af28bf6aa21d6c5b6958e589888`.
+- No APK build or upload occurred in #1863 because Kotlin compilation failed before release signing/build. Re-running CI on the corrected branch is required.
+- `main` unchanged; no merge. Physical device verification not run.
