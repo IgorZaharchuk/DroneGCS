@@ -1,9 +1,7 @@
 name: Android CI
 
 on:
-  push:
-    branches:
-      - feature/yolo26n-hybrid-apk
+  workflow_dispatch:
 permissions:
   contents: read
 
