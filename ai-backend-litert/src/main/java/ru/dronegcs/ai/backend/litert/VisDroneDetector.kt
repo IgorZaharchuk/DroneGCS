@@ -135,7 +135,7 @@ class Yolo26HybridDetector(
             "W8A8 model was exported from an unexpected YOLO26n Hybrid checkpoint"
         }
         val expectedModelSha = manifest.optString("model_sha256")
-        check(expectedModelSha.matches(Regex("[0-9a-f]{64}")) && expectedModelSha == sha256(model)) {
+        check(expectedModelSha == Yolo26nHybridProfile.MODEL_SHA256 && expectedModelSha == sha256(model)) {
             "W8A8 model SHA-256 does not match its sidecar manifest"
         }
         val quantization = manifest.getJSONObject("quantization")
