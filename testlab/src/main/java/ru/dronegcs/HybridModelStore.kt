@@ -28,6 +28,7 @@ internal object HybridModelStore {
     private const val MANIFEST_NAME = "$W8A8_MODEL_NAME.json"
     private const val MAX_MODEL_BYTES = 64L * 1024L * 1024L
     private const val MAX_MANIFEST_BYTES = 2L * 1024L * 1024L
+    private const val MAX_CALIBRATION_BYTES = 2L * 1024L * 1024L
     private const val EXPECTED_HYBRID_MODEL_SHA256 =
         "4c4b23909c3052a7596280fab2f735c5f00c26dcdf6a5902a74cfdadcc1d9feb"
 
@@ -138,15 +139,18 @@ internal object HybridModelStore {
         val manifestTarget = File(parent, MANIFEST_NAME)
         val temporary = File(parent, "$W8A8_MODEL_NAME.importing")
         val manifestTemporary = File(parent, "$MANIFEST_NAME.importing")
+        val calibrationTemporary = File(parent, "calibration_manifest.json.importing")
         val backup = File(parent, "$W8A8_MODEL_NAME.previous")
         val manifestBackup = File(parent, "$MANIFEST_NAME.previous")
         temporary.delete()
         manifestTemporary.delete()
+        calibrationTemporary.delete()
         backup.delete()
         manifestBackup.delete()
 
         var modelEntrySeen = false
         var manifestEntrySeen = false
+        var calibrationEntrySeen = false
         var modelBackedUp = false
         var manifestBackedUp = false
         var newModelInstalled = false
@@ -157,15 +161,20 @@ internal object HybridModelStore {
                     val entry = archive.nextEntry ?: break
                     require(!entry.isDirectory) { "W8A8 package must not contain directory entries" }
                     when (entry.name) {
-                        "model.tflite" -> {
-                            require(!modelEntrySeen) { "Duplicate model.tflite in W8A8 package" }
+                        "model.tflite", W8A8_MODEL_NAME -> {
+                            require(!modelEntrySeen) { "Duplicate model payload in W8A8 package" }
                             modelEntrySeen = true
                             copyBounded(archive, temporary, MAX_MODEL_BYTES)
                         }
-                        "manifest.json" -> {
-                            require(!manifestEntrySeen) { "Duplicate manifest.json in W8A8 package" }
+                        "manifest.json", MANIFEST_NAME -> {
+                            require(!manifestEntrySeen) { "Duplicate model sidecar in W8A8 package" }
                             manifestEntrySeen = true
                             copyBounded(archive, manifestTemporary, MAX_MANIFEST_BYTES)
+                        }
+                        "calibration_manifest.json" -> {
+                            require(!calibrationEntrySeen) { "Duplicate calibration manifest in W8A8 package" }
+                            calibrationEntrySeen = true
+                            copyBounded(archive, calibrationTemporary, MAX_CALIBRATION_BYTES)
                         }
                         else -> error("Unexpected W8A8 package entry: ${entry.name}")
                     }
@@ -182,6 +191,17 @@ internal object HybridModelStore {
                 "W8A8 manifest is empty"
             }
             validateW8a8Manifest(temporary, manifestTemporary)
+            if (calibrationEntrySeen) {
+                val sidecar = JSONObject(manifestTemporary.readText(Charsets.UTF_8))
+                val quantization = sidecar.getJSONObject("quantization")
+                require(quantization.optString("calibration_manifest_sha256") == sha256(calibrationTemporary)) {
+                    "Embedded calibration manifest SHA-256 does not match the model sidecar"
+                }
+                val calibration = JSONObject(calibrationTemporary.readText(Charsets.UTF_8))
+                require(calibration.optString("dataset_profile") == "user-drive-video-calibration-v1" &&
+                    calibration.optInt("frame_count", 0) >= 300
+                ) { "Embedded Hybrid calibration manifest does not match the pinned profile" }
+            }
 
             if (target.exists()) {
                 check(target.renameTo(backup)) { "Unable to preserve the previous W8A8 model" }
@@ -203,10 +223,12 @@ internal object HybridModelStore {
             newManifestInstalled = true
             backup.delete()
             manifestBackup.delete()
+            calibrationTemporary.delete()
             return target
         } catch (error: Throwable) {
             temporary.delete()
             manifestTemporary.delete()
+            calibrationTemporary.delete()
             if (newModelInstalled) target.delete()
             if (newManifestInstalled) manifestTarget.delete()
             if (modelBackedUp && backup.exists()) backup.renameTo(target)
