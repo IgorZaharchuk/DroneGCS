@@ -140,3 +140,12 @@
 - **Implemented in GitHub:** yes, commit `9321f78` for the script; README update committed separately in this sequence.
 - **Host execution:** the first attempt reached NVIDIA driver installation and confirmed PCI visibility, but driver installation did not complete. The corrected script has not yet been rerun; driver load, reboot, PyTorch CUDA visibility and benchmark readiness remain unverified.
 - `main` unchanged; no merge.
+
+
+### T4 driver installer follow-up — 2027-01-02
+- The second host run again reached `ubuntu-drivers devices`, identified Tesla T4 and marked `nvidia-driver-620-open` as recommended, but `ubuntu-drivers install` still failed its root check. The preceding `aplay command not found` diagnostic is unrelated.
+- Replaced the failing `ubuntu-drivers install` wrapper with direct installation of the explicitly recommended package using the script's privilege-aware APT command: `sudo apt-get install -y nvidia-driver-620-open` for a normal user (or apt-get directly as root).
+- Updated setup documentation. The script still stops after driver installation and requires reboot before Python/CUDA setup.
+- **Implemented in GitHub:** yes, script commit `cf2c692`; README updated in a separate commit.
+- **Host execution:** the driver package has not yet been installed/verified; user needs to rerun the updated script. No reboot, `nvidia-smi`, PyTorch CUDA or benchmark verification yet.
+- `main` unchanged; no merge.
