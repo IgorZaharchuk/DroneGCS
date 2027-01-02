@@ -23,7 +23,6 @@ The script is safe to rerun. Defaults:
 - Model/artifact staging: `~/dronegcs-work/artifacts`
 - Benchmark outputs: `~/dronegcs-work/benchmark`
 - Logs: `~/dronegcs-work/logs`
-- Pip cache: `~/dronegcs-work/cache/pip`
 
 Override paths with `DRONEGCS_WORK_DIR` and `DRONEGCS_VENV_DIR`. Override the interpreter with `PYTHON_BIN`.
 
