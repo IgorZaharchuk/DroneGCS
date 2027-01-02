@@ -50,7 +50,7 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
-import ru.dronegcs.ai.backend.litert.VisDroneDetector
+import ru.dronegcs.ai.backend.litert.Yolo26HybridDetector
 import ru.dronegcs.ai.preprocess.VulkanYuvPreprocessor
 import ru.dronegcs.ai.core.Detection
 import ru.dronegcs.ai.core.NormalizedBox
@@ -254,11 +254,11 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         val validationRequest = VulkanYuvPreprocessor.requestSynchronizationValidation()
         AppFileLogger.log(this,"vulkan_sync_validation_request",validationRequest,
             if(validationRequest.startsWith("REQUESTED |") || validationRequest.contains("ACTIVE_SYNC")) "INFO" else "WARN")
-        AppFileLogger.log(this, "capture_ai_lifecycle", "state=created; source=${if (startWithUsb) "usb_uvc" else if (selectedVideoUri == null) "phone_camera" else "video_file"}; model=VisDrone-10-class")
+        AppFileLogger.log(this, "capture_ai_lifecycle", "state=created; source=${if (startWithUsb) "usb_uvc" else if (selectedVideoUri == null) "phone_camera" else "video_file"}; model=YOLO26n Hybrid-10-class")
 
         // One SurfaceView hosts the SurfaceControl child layer; AI keeps its independent cadence.
         statusView = TextView(this).apply {
-            text = "Phone camera AI test\nImport the verified VisDrone model from the Test Lab home screen…"
+            text = "Phone camera AI test\nImport the verified YOLO26n Hybrid model from the Test Lab home screen…"
             setTextColor(Color.WHITE)
             textSize = 10f
             typeface = Typeface.MONOSPACE
@@ -767,15 +767,15 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
     private fun createAiProcessor() {
         if (frameProcessor != null) return
         cvCadence.reset()
-        val modelFile = VisDroneModelStore.modelFile(this@CameraAiTestActivity)
-        if (!VisDroneModelStore.hasW8a8Model(this@CameraAiTestActivity)) {
+        val modelFile = HybridModelStore.modelFile(this@CameraAiTestActivity)
+        if (!HybridModelStore.hasW8a8Model(this@CameraAiTestActivity)) {
             detectorReady = false
-            statusView.text = "Verified VisDrone W8A8 model is missing. Import the model from Test Lab before enabling AI."
+            statusView.text = "Verified YOLO26n Hybrid W8A8 model is missing. Import the model from Test Lab before enabling AI."
             AppFileLogger.log(this@CameraAiTestActivity, "ai_start_rejected", "source=$cameraTimestampSource; reason=verified W8A8 model missing", "WARN")
             return
         }
         val pipeline = SharedAiPipeline(
-            detector = VisDroneDetector(
+            detector = Yolo26HybridDetector(
                 modelPath = modelFile.absolutePath,
                 nativeLibraryDir = applicationInfo.nativeLibraryDir,
                 context = applicationContext,
@@ -960,7 +960,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                             "$cameraModeDiagnostics\n" +
                             "BUFFER display: presented=${displaySubmittedFrames.get()} | dropped=${displayDroppedFrames.get()} | failed=${displayFailedFrames.get()}\n" +
                             "Display latency (received→present submit): ${presentationLatency.snapshot()}\n" +
-                            "VisDrone / HTP: %.1f ms\n".format(inferenceMs) +
+                            "YOLO26n Hybrid / HTP: %.1f ms\n".format(inferenceMs) +
                             "Tracks: ${detections.size} | YOLO boxes: ${result.yoloCandidates.size}\n" +
                             (result.diagnostics ?: "No backend diagnostics") + "\n" +
                             camera2SensorDiagnostics + "\n\n" +
@@ -973,7 +973,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
                 runOnUiThread {
                     detectionOverlay.clearSelection("ai_stopped")
                     detectionOverlay.setDetections(emptyList(), 0, 0)
-                    statusView.text = "${activeSourceLabel()} VisDrone / HTP / BUFFER output stopped: ${error.message}\nRestart the capture source to reinitialize the same hardware path."
+                    statusView.text = "${activeSourceLabel()} YOLO26n Hybrid / HTP / BUFFER output stopped: ${error.message}\nRestart the capture source to reinitialize the same hardware path."
                 }
             },
             stopOnError = true,
@@ -1021,7 +1021,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
         cameraTimestampSource = "VIDEO_PTS"
         cameraModeDiagnostics = "Video file source · MediaCodec YUV_420_888"
         camera2SensorDiagnostics = "Camera2 sensor metadata: not applicable to file source"
-        statusView.text = "Video file AI test\nInitializing VisDrone / BUFFER / HTP before playback…"
+        statusView.text = "Video file AI test\nInitializing YOLO26n Hybrid / BUFFER / HTP before playback…"
         createAiProcessor()
         beginVideoPlayback(uri)
     }
@@ -1162,7 +1162,7 @@ class CameraAiTestActivity : UvcCaptureHostActivity() {
 
     @OptIn(ExperimentalCamera2Interop::class)
     private fun startCamera() {
-        AppFileLogger.log(this, "phone_camera_start", "requested=max_advertised_yuv_420_888; model=VisDrone-10-class")
+        AppFileLogger.log(this, "phone_camera_start", "requested=max_advertised_yuv_420_888; model=YOLO26n Hybrid-10-class")
         val providerFuture = ProcessCameraProvider.getInstance(this)
         providerFuture.addListener({
             try {
@@ -1760,7 +1760,7 @@ private class DetectionOverlayView(context: Context) : View(context) {
             AppFileLogger.log(appContext, "video_overlay_geometry", signature)
         }
 
-        // Match the exact same full-height square crop used by VisDroneDetector.
+        // Match the exact same full-height square crop used by Yolo26HybridDetector.
         val crop = runCatching {
             SourcePixelCrop.fullHeightCenteredSquare(sourceWidth, sourceHeight)
         }.getOrNull()
