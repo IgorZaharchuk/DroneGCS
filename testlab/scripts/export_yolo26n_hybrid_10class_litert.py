@@ -44,8 +44,14 @@ def validate_source_shapes(detection_shape, p3_shape, imgsz: int) -> None:
         )
     if len(p3_shape) != 4 or p3_shape[0] != 1 or p3_shape[1] <= 0:
         raise RuntimeError(f"Unexpected P3 rank/shape: {tuple(p3_shape)}")
-    if tuple(p3_shape) != (1, 128, imgsz // 8, imgsz // 8):
-        raise RuntimeError(f"Expected NCHW stride-8 P3 grid, got {tuple(p3_shape)}")
+    # P3 channel width is architecture-dependent: YOLO26n exposes 64,
+    # while the older YOLO26s VisDrone profile exposes 128. Validate the
+    # stride-8 spatial contract here and preserve the checkpoint's real width.
+    if p3_shape[1] <= 0 or tuple(p3_shape[2:]) != (imgsz // 8, imgsz // 8):
+        raise RuntimeError(
+            f"Expected NCHW stride-8 P3 grid [1,C,{imgsz // 8},{imgsz // 8}], "
+            f"got {tuple(p3_shape)}"
+        )
 
 
 def tensor_dtype_name(dtype: Any) -> str:
