@@ -149,3 +149,13 @@
 - **Implemented in GitHub:** yes, script commit `cf2c692`; README updated in a separate commit.
 - **Host execution:** the driver package has not yet been installed/verified; user needs to rerun the updated script. No reboot, `nvidia-smi`, PyTorch CUDA or benchmark verification yet.
 - `main` unchanged; no merge.
+
+
+### T4 bootstrap fix: missing Python ensurepip/venv package — 2027-01-02
+- Actual T4 host successfully loaded NVIDIA driver 620.85.02; `nvidia-smi` identified Tesla T4 with 15,360 MiB VRAM and loaded NVIDIA kernel modules.
+- Python setup then failed because the minimal Ubuntu image lacked `python3.12-venv`/`ensurepip`. The prior script checked `python -m venv --help`, which is insufficient because help succeeds even when ensurepip is absent.
+- Updated `scripts/t4/setup.sh` to test `import ensurepip` and install the matching `pythonX.Y-venv` package (plus `python3-venv` and `python3-pip`) when needed. A partially created virtualenv is preserved under an `.incomplete.<timestamp>` name before retrying creation.
+- Updated README with the corrected prerequisite detection and current driver package path.
+- **Implemented in GitHub:** yes, script commit `58cd6bdc5d072bcc8148c5372cd9c126b491c273`; README updated in a separate commit immediately after.
+- **Host verification:** NVIDIA driver/module verified by user via `nvidia-smi` and `lsmod`. Python venv fix has not yet been run on the host. PyTorch CUDA visibility, package consistency and benchmark readiness remain unverified.
+- `main` unchanged; no merge.
