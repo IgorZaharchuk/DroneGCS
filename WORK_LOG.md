@@ -12,7 +12,7 @@
 - Older records remain in their previously referenced dated archives. This file is now the active index.
 
 ## Current branch and release discipline
-- Active work branch: `feature/testlab-buffer-output-experimental`.
+- Active work branch: `feature/yolo26n-hybrid-apk` (branched from `feature/testlab-buffer-output-experimental` for the YOLO26n Hybrid APK migration).
 - Draft PR #43 remains unmerged; `main` must not be changed without explicit approval.
 - Test Lab is a diagnostics layer; Production APK retains only its minimal shell.
 - APK versions use `v0.1.x`; increment the patch digit and Android `versionCode` monotonically for each new APK build.
@@ -79,3 +79,19 @@
 - This experiment still performs the existing YUV/YUYV-to-RGBA_8888 conversion into HardwareBuffer. It isolates rotation/scaling/crop geometry; it does not yet test direct native YUV/decoder-buffer overlay.
 - AI crop, detector, tracker, and production APK are unchanged. Existing fixed landscape Activity policy is unchanged.
 - Branch: feature/testlab-buffer-output-experimental. Source implementation only; CI/build not run and Fold 7 physical validation not performed. Next archive must include viewport dimensions, raw_landscape=true, and the video HWC layer row to compare DEVICE/CLIENT.
+
+## YOLO26n Hybrid W8A8 Test Lab APK migration — 2027-01-02
+
+- User-selected artifact: Google Drive file `1k1rIGwfhDzNKdkfztjgdYvAAyaQ_yZKM`, package `DroneGCS_YOLO26n_Hybrid_10class_W8A8_1024.zip`.
+- Pinned model SHA-256: `4c4b23909c3052a7596280fab2f735c5f00c26dcdf6a5902a74cfdadcc1d9feb`; source checkpoint SHA-256: `e8c71ca6321f3bd5eb46e2a4c29e94522e7461a4d60b1e527baab396d55dc5ff`.
+- Model contract: YOLO26n Hybrid 10-class; input `[1,3,1024,1024]`; detections `[1,14,21504]`; P3 `[1,64,128,128]`; FP32 graph boundaries with internal static W8A8.
+- Source class order is pinned as `person, car, bus, truck, two_three_wheeler, airplane, bird, train, boat, animal`. Detection source IDs/labels remain intact. Association/NMS groups person, light vehicle, road vehicles and keeps airplane, bird, train, boat and animal as separate groups.
+- Added `Yolo26nHybridProfile` and unit tests for class order, detection ABI, normalized-coordinate restoration and 64-channel/four-point P3 descriptor size (256 FP32 values per detection).
+- Added `Yolo26HybridDetector` based on the existing Vulkan CHW FP32 → one FastRPC copy → HTP → decode/NMS → P3 → Rust tracker path. The Rust tracker already accepts both 256-value (64-channel) and 512-value (128-channel) descriptors.
+- Native HTP P3 validation previously contained a contradictory 1024-input guard that rejected 64 channels despite also listing 64 as supported. Removed that restriction; 64- and 128-channel stride-8 P3 outputs remain shape-checked and are sampled using the runtime channel count.
+- Test Lab model store now pins the Hybrid checkpoint/model digests and validates the Hybrid sidecar contract. Android import consumes a normalized two-entry ZIP (`model.tflite`, `manifest.json`).
+- Android CI now downloads the exact user-provided Drive file ID, verifies the original three-entry export ZIP, model/checkpoint/calibration SHA-256 values, toolchain, tensor ABI and W8A8 contract, then normalizes it for the Test Lab APK asset. Production APK remains its minimal shell; this migration targets the full Test Lab APK.
+- Branch: `feature/yolo26n-hybrid-apk`. `main` unchanged; no merge performed.
+- **Implemented in source:** yes, pending CI.
+- **CI/build:** not yet run; APK artifacts not yet confirmed.
+- **Physical Galaxy Z Fold 7 verification:** not run. HTP graph compilation, live inference, P3 sampling, tracker quality and thermal/performance behaviour remain unverified on device.
