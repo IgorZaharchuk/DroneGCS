@@ -74,15 +74,15 @@ class Yolo26HybridDetector(
     )
     // Detection tensor is consumed only by the single inference executor.
     private val detectionOutput = FloatArray(
-        VisDroneYolo26Profile.DETECTION_ATTRIBUTES * VisDroneYolo26Profile.DETECTION_CANDIDATES,
+        Yolo26nHybridProfile.DETECTION_ATTRIBUTES * Yolo26nHybridProfile.DETECTION_CANDIDATES,
     )
 
     override val backendName: String =
         "YOLO26n Hybrid W8A8 / independent adaptive detector and confirmed-track cadence"
 
     override fun initialize() {
-        check(!closed) { "VisDrone detector is closed" }
-        check(!initialized) { "VisDrone detector is already initialized" }
+        check(!closed) { "YOLO26n Hybrid detector is closed" }
+        check(!initialized) { "YOLO26n Hybrid detector is already initialized" }
         val model = File(modelPath)
         check(model.isFile && model.length() > 0L) {
             "YOLO26n Hybrid W8A8 model is missing: $modelPath. Import the verified W8A8 model package (.zip) from the Test Lab panel."
@@ -92,7 +92,7 @@ class Yolo26HybridDetector(
         val report = VulkanYuvPreprocessor.initializeFastRpcReducedCopyHtpSessionWithP3(
             modelPath = model.absolutePath,
             nativeLibraryDir = nativeLibraryDir,
-            inputSize = VisDroneYolo26Profile.INPUT_SIZE,
+            inputSize = Yolo26nHybridProfile.INPUT_SIZE,
             vtcmSizeMb = -1,
         )
         check(report.startsWith("PASS | ")) {
@@ -125,13 +125,13 @@ class Yolo26HybridDetector(
             "W8A8 model manifest is missing: ${manifestFile.absolutePath}"
         }
         val manifest = JSONObject(manifestFile.readText(Charsets.UTF_8))
-        check(manifest.optString("profile") == VisDroneYolo26Profile.W8A8_PROFILE_ID) {
+        check(manifest.optString("profile") == Yolo26nHybridProfile.W8A8_PROFILE_ID) {
             "Unexpected YOLO26n Hybrid model profile: ${manifest.optString("profile")}"
         }
         check(manifest.optString("precision") == "w8a8") {
             "The live detector accepts only the W8A8 profile"
         }
-        check(manifest.optString("checkpoint_sha256") == VisDroneYolo26Profile.SOURCE_CHECKPOINT_SHA256) {
+        check(manifest.optString("checkpoint_sha256") == Yolo26nHybridProfile.SOURCE_CHECKPOINT_SHA256) {
             "W8A8 model was exported from an unexpected YOLO26n Hybrid checkpoint"
         }
         val expectedModelSha = manifest.optString("model_sha256")
@@ -162,7 +162,7 @@ class Yolo26HybridDetector(
         check(p3.optString("dtype") == "float32") { "W8A8 P3 output must remain FP32" }
         val p3Shape = p3.getJSONArray("shape")
         check(p3Shape.length() == 4 && p3Shape.getInt(0) == 1 &&
-            p3Shape.getInt(1) > 0 && p3Shape.getInt(2) == 128 && p3Shape.getInt(3) == 128
+            p3Shape.getInt(1) == Yolo26nHybridProfile.P3_CHANNELS && p3Shape.getInt(2) == 128 && p3Shape.getInt(3) == 128
         ) { "W8A8 P3 output must be [1,C,128,128]" }
         return true
     }
@@ -222,7 +222,7 @@ class Yolo26HybridDetector(
      * A READY slot owns its output until detectPrepared consumes it or latest-frame replacement closes it.
      */
     override fun preprocess(frame: VideoFrame, runNeuralInference: Boolean): PreparedAiFrame {
-        check(initialized && !closed) { "VisDrone detector is not initialized" }
+        check(initialized && !closed) { "YOLO26n Hybrid detector is not initialized" }
         val preprocessStartedNs = SystemClock.elapsedRealtimeNanos()
         val preprocessStartedUptimeNs = SystemClock.uptimeNanos()
         val crop = SourcePixelCrop.fullHeightCenteredSquare(
@@ -433,7 +433,7 @@ class Yolo26HybridDetector(
                 width = crop.width,
                 height = crop.height,
                 rotationDegrees = frame.rotationDegrees,
-                inputSize = VisDroneYolo26Profile.INPUT_SIZE,
+                inputSize = Yolo26nHybridProfile.INPUT_SIZE,
                 timestampNs = frame.timestampNs,
                 sequenceNumber = frame.sequenceNumber,
             )
@@ -461,7 +461,7 @@ class Yolo26HybridDetector(
                 width = crop.width,
                 height = crop.height,
                 rotationDegrees = frame.rotationDegrees,
-                inputSize = VisDroneYolo26Profile.INPUT_SIZE,
+                inputSize = Yolo26nHybridProfile.INPUT_SIZE,
                 timestampNs = frame.timestampNs,
                 sequenceNumber = frame.sequenceNumber,
             )
@@ -469,7 +469,7 @@ class Yolo26HybridDetector(
     }
 
     override fun detectPrepared(frame: PreparedAiFrame): InferenceResult {
-        check(initialized && !closed) { "VisDrone detector is not initialized" }
+        check(initialized && !closed) { "YOLO26n Hybrid detector is not initialized" }
         var unwrappedFrame = frame
         while (unwrappedFrame is DelegatingPreparedAiFrame) {
             unwrappedFrame = unwrappedFrame.delegate
@@ -530,13 +530,13 @@ class Yolo26HybridDetector(
         var decodeReport = "SKIPPED"
         val decoded = if (detectorExecuted) {
             runCatching {
-                if (detectionCoordinatesNormalized) VisDroneYolo26Profile.restoreNormalizedDetectionCoordinates(output)
+                if (detectionCoordinatesNormalized) Yolo26nHybridProfile.restoreNormalizedDetectionCoordinates(output)
                 val outputTensor = YoloOutputTensor(
-                    shape = intArrayOf(1,VisDroneYolo26Profile.DETECTION_ATTRIBUTES,VisDroneYolo26Profile.DETECTION_CANDIDATES),
+                    shape = intArrayOf(1,Yolo26nHybridProfile.DETECTION_ATTRIBUTES,Yolo26nHybridProfile.DETECTION_CANDIDATES),
                     values = output,
                 )
-                VisDroneYolo26Profile.validateDetectionOutput(outputTensor)
-                decoder.decodeProfiled(output = outputTensor,transform = VisDroneYolo26Profile.cropTransform())
+                Yolo26nHybridProfile.validateDetectionOutput(outputTensor)
+                decoder.decodeProfiled(output = outputTensor,transform = Yolo26nHybridProfile.cropTransform())
             }.onSuccess { decodeReport = "PASS" }
                 .onFailure { decodeReport = "FAIL | decode: ${it.message ?: it.javaClass.simpleName}" }
                 .getOrNull()
@@ -544,12 +544,12 @@ class Yolo26HybridDetector(
         val decodeWallMs = (SystemClock.elapsedRealtimeNanos() - decodeStartedNs) / 1_000_000.0
         val p3StartedNs = SystemClock.elapsedRealtimeNanos()
         val decodedCandidates = decoded?.trackerCandidates.orEmpty()
-        val p3Points = VisDroneYolo26Profile.p3SamplePoints(decodedCandidates)
+        val p3Points = Yolo26nHybridProfile.p3SamplePoints(decodedCandidates)
         var p3Report = "SKIPPED"
         val p3Descriptors = if (decodedCandidates.isEmpty()) {
             FloatArray(0)
         } else {
-            val features = FloatArray(decodedCandidates.size * VisDroneYolo26Profile.DESCRIPTOR_VALUES_PER_DETECTION)
+            val features = FloatArray(decodedCandidates.size * Yolo26nHybridProfile.DESCRIPTOR_VALUES_PER_DETECTION)
             p3Report = runCatching { VulkanYuvPreprocessor.sampleP3Features(p3Points,features) }
                 .getOrElse { "FAIL | P3 sampling: ${it.message ?: it.javaClass.simpleName}" }
             if (p3Report.startsWith("PASS | ")) features else FloatArray(0)
@@ -661,7 +661,7 @@ class Yolo26HybridDetector(
             append(htpReport).append(";decode=$decodeReport;p3=$p3Report")
             append(";detectorRequested=${prepared.detectorRequested};detectorExecuted=$detectorExecuted;decoderCandidates=${decoded?.candidatesScanned ?: 0}")
             append(";aboveFloor=${decoded?.candidatesAboveThreshold ?: 0};trackerCandidates=${decoded?.trackerCandidates?.size ?: 0};recoveryCandidates=${decoded?.recoveryCandidates?.size ?: 0}")
-            append(";p3Channels=${VisDroneYolo26Profile.P3_CHANNELS};p3Descriptors=${p3Descriptors.size}")
+            append(";p3Channels=${Yolo26nHybridProfile.P3_CHANNELS};p3Descriptors=${p3Descriptors.size}")
             append(";trackerVisibility=RUST_ESTABLISHED_ONLY")
             append(";gmcNativeReturnedPairs=${prepared.gmcValidCount};gmcOutputValidFlags=$gmcOutputValidFlags;gmcFinitePairs=$gmcFinitePairs;gmcNonZeroPairs=$gmcNonZeroPairs;gmcOutputSlots=128;gmcMotionMeanPx=%.2f".format(gmcMotionMagnitudePx))
             append(";gpuParallelFrameSequence=${prepared.frameSequenceNumber};gmcYoloDispatch=concurrent-workers;gmcGpuStages=${prepared.gmcTiming}")
@@ -692,7 +692,7 @@ class Yolo26HybridDetector(
      */
     @Synchronized
     fun resetTrackingState() {
-        check(initialized && !closed) { "VisDrone detector is not initialized" }
+        check(initialized && !closed) { "YOLO26n Hybrid detector is not initialized" }
         synchronized(trackerLock) { requireNotNull(tracker).reset() }
         VulkanYuvPreprocessor.resetGmcHistory()
     }
