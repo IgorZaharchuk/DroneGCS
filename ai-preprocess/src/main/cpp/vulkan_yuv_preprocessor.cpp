@@ -2482,7 +2482,7 @@ std::string initializeFastRpcHtpSession(
         const int expectedCandidates = grid * grid + (grid / 2) * (grid / 2) + (grid / 4) * (grid / 4);
         if (detectionDimensions.size() != 3 || detectionDimensions[0] != 1 ||
             detectionDimensions[1] != 14 || detectionDimensions[2] != expectedCandidates) {
-            return "FAIL | VisDrone detection output must be NCHW [1,14,sum(stride-8/16/32 grids)]";
+            return "FAIL | YOLO detection output must be NCHW [1,14,sum(stride-8/16/32 grids)]";
         }
     }
     auto outputElements = outputType->Layout().NumElements();
