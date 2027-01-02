@@ -17,7 +17,7 @@ data class NativeTrackedDetection(
     val confidence: Float,
     /** Tracker-side class ID: canonical when classGroupIds was supplied, otherwise source class. */
     val classId: Int,
-    /** Original VisDrone source class for matched detections; null for predictions without history. */
+    /** Original model source class for matched detections; null for predictions without history. */
     val sourceClassId: Int? = null,
     /** Canonical association class when a source-to-canonical mapping was supplied. */
     val canonicalClassId: Int? = null,
