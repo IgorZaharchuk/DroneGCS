@@ -112,3 +112,10 @@
 - Commits: exporter `3992ea58621dca48805820247b7e6ab090e6170c`; notebook `929744e307eaa9096dc78b9c95ce320c26329379`.
 - **Important compatibility boundary:** the existing Android VisDrone runtime profile and native HTP initialization currently require 128 P3 channels at 1024 input and use 128-channel descriptors. Therefore this custom YOLO26n export, even if it now succeeds, is not yet Android-runtime compatible. Do not import it into the current VisDrone runtime. Native/runtime profile migration and device validation are separate work.
 - The corrected exporter has not yet been rerun in Colab. No W8A8 artifact, Android build, or physical-device validation is confirmed. `main` unchanged.
+
+## Enforce YOLO26n native P3=64 export ABI — 2027-01-02
+- Fixed the remaining hard-coded [1,128,128,128] check in the LiteRT graph validator. The earlier PyTorch source-shape validator already accepted the YOLO26n width, but the post-conversion LiteRT validator still rejected it; this was the exact remaining blocker after the live Colab traceback.
+- Exporter now requires the intended YOLO26n P3 shape [1,64,imgsz/8,imgsz/8] at source and verifies that the exported LiteRT P3 exactly matches the source tensor and the 64-channel contract. No padding, truncation, or runtime adaptation is performed here.
+- Updated the one-click notebook to read the generated sidecar and refuse packaging unless input [1,3,1024,1024], detections [1,14,21504], and P3 [1,64,128,128] all match exactly.
+- Exporter commit: ee3432cc09d13ca23b0fda119fd99ffc55cca2a2; notebook commit: a4713dd63cc444166cc00f8678e8ad888012b4ae on feature/yolo26n-hybrid-int8-production.
+- GitHub source edits completed. Static source/read-back verification pending; live Colab export, model artifact, Android runtime compatibility, CI and physical-device validation are not verified. main unchanged.
