@@ -18,17 +18,17 @@ curl -fsSL https://raw.githubusercontent.com/IgorZaharchuk/DroneGCS/feature/t4-o
 
 The script is safe to rerun. Defaults:
 
-- Work area: `~/dronegcs-work`
-- Virtual environment: `~/dronegcs-work/.venv`
-- Model/artifact staging: `~/dronegcs-work/artifacts`
-- Benchmark outputs: `~/dronegcs-work/benchmark`
-- Logs: `~/dronegcs-work/logs`
+- Work area: `~/dronegcs-t4-work`
+- Virtual environment: `~/dronegcs-t4-work/.venv`
+- Model/artifact staging: `~/dronegcs-t4-work/artifacts`
+- Benchmark outputs: `~/dronegcs-t4-work/benchmark`
+- Logs: `~/dronegcs-t4-work/logs`
 
 Override paths with `DRONEGCS_WORK_DIR` and `DRONEGCS_VENV_DIR`. Override the interpreter with `PYTHON_BIN`.
 
 ## What it installs
 
-- Detects the NVIDIA PCI device first. On Ubuntu, if the driver is absent or not loaded, installs the distribution-recommended NVIDIA driver using `ubuntu-drivers`, then exits with code 10 and asks for a reboot. Run the same command again after reboot to continue.
+- Detects the NVIDIA PCI device first. On Ubuntu, if the driver is absent or not loaded, installs the distribution-recommended NVIDIA driver using `sudo ubuntu-drivers install` (or directly as root), then exits with code 10 and asks for a reboot. Run the same command again after reboot to continue.
 - On Debian, it deliberately stops if the driver is absent: configure the official non-free driver repository for the installed kernel and install the matching `nvidia-driver` package manually, reboot, then rerun. It never edits APT sources or guesses a driver version.
 - Ubuntu/Debian command-line prerequisites when needed: `pciutils`, git, ffmpeg, jq, build-essential and Python venv support.
 - Python 3.10+ virtual environment.
@@ -36,7 +36,7 @@ Override paths with `DRONEGCS_WORK_DIR` and `DRONEGCS_VENV_DIR`. Override the in
 - Ultralytics 8.4.90.
 - ai-edge-litert 2.5.0 and Pillow 12.1.0.
 
-The T4 is expected to report CUDA compute capability 7.5. The script checks `nvidia-smi`, PyTorch CUDA visibility and device capability, then writes `~/dronegcs-work/logs/t4-setup-report.txt`.
+The T4 is expected to report CUDA compute capability 7.5. The script checks `nvidia-smi`, PyTorch CUDA visibility and device capability, then writes `~/dronegcs-t4-work/logs/t4-setup-report.txt`.
 
 ## Safety and scope
 
