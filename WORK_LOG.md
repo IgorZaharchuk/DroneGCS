@@ -104,3 +104,11 @@
 - Updated the one-cell Colab notebook to stream combined exporter stdout/stderr into the cell and persist the complete output as `exporter.log` in the selected Drive run folder. On failure it prints the last 160 log lines and raises a concise error pointing to the persistent log.
 - Notebook diagnostics commits: `db97fb26f0ec9c1114bed7cbca340c6c9f5e7d8f` (persist/stream child output) and `8e02b6162661cf0af016ccc387fc69403800c39f` (remove stale partial model/sidecar/intermediate artifacts before retry) on `feature/yolo26n-hybrid-int8-production`.
 - Verified by GitHub read-back that the notebook remains valid nbformat 4 JSON with exactly one code cell and the subprocess logging wrapper in place. **Not yet rerun in Colab; exporter root cause and W8A8 artifact remain unverified.** No Android build or device validation. `main` unchanged.
+
+## YOLO26n native P3 width correction — 2027-01-02
+- Live Colab exporter log identified the actual source-contract mismatch: the checkpoint's P3 tensor is `[1,64,128,128]`, while the custom exporter incorrectly hard-coded `[1,128,128,128]`. This is the YOLO26n checkpoint's native P3 width, not a Colab or dependency failure.
+- Updated `validate_source_shapes` to validate NCHW rank, positive channel count, and stride-8 spatial grid while preserving the actual model channel width. The later LiteRT graph validation still compares exported P3 shape against the PyTorch source shape, so an altered or reordered output is not silently accepted.
+- Updated the notebook's stated expected checkpoint contract to P3 `[1,64,128,128]`.
+- Commits: exporter `3992ea58621dca48805820247b7e6ab090e6170c`; notebook `929744e307eaa9096dc78b9c95ce320c26329379`.
+- **Important compatibility boundary:** the existing Android VisDrone runtime profile and native HTP initialization currently require 128 P3 channels at 1024 input and use 128-channel descriptors. Therefore this custom YOLO26n export, even if it now succeeds, is not yet Android-runtime compatible. Do not import it into the current VisDrone runtime. Native/runtime profile migration and device validation are separate work.
+- The corrected exporter has not yet been rerun in Colab. No W8A8 artifact, Android build, or physical-device validation is confirmed. `main` unchanged.
