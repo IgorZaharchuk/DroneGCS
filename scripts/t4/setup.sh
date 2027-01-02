@@ -77,9 +77,7 @@ else
   fi
 fi
 
-mkdir -p "$ROOT_DIR"/{artifacts,benchmark,logs,cache}
-export PIP_CACHE_DIR="$ROOT_DIR/cache/pip"
-mkdir -p "$PIP_CACHE_DIR"
+mkdir -p "$ROOT_DIR"/{artifacts,benchmark,logs}
 
 if [[ ! -x "$VENV_DIR/bin/python" ]]; then
   log "Creating Python virtual environment..."
