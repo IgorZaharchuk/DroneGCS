@@ -28,9 +28,9 @@ Override paths with `DRONEGCS_WORK_DIR` and `DRONEGCS_VENV_DIR`. Override the in
 
 ## What it installs
 
-- Detects the NVIDIA PCI device first. On Ubuntu, if the driver is absent or not loaded, installs the distribution-recommended NVIDIA driver using `sudo ubuntu-drivers install` (or directly as root), then exits with code 10 and asks for a reboot. Run the same command again after reboot to continue.
+- Detects the NVIDIA PCI device first. On Ubuntu, if the driver is absent or not loaded, installs the selected recommended NVIDIA driver package through privileged APT (the current T4 host selected `nvidia-driver-620-open`), then exits with code 10 and asks for a reboot. Run the same command again after reboot to continue.
 - On Debian, it deliberately stops if the driver is absent: configure the official non-free driver repository for the installed kernel and install the matching `nvidia-driver` package manually, reboot, then rerun. It never edits APT sources or guesses a driver version.
-- Ubuntu/Debian command-line prerequisites when needed: `pciutils`, git, ffmpeg, jq, build-essential and Python venv support.
+- Ubuntu/Debian command-line prerequisites when needed: `pciutils`, git, ffmpeg, jq, build-essential and the matching `pythonX.Y-venv` package. The script checks `ensurepip` directly and installs the matching venv package when missing. An incomplete virtualenv from a failed attempt is preserved with an `.incomplete.<timestamp>` suffix before recreation.
 - Python 3.10+ virtual environment.
 - PyTorch 2.6.0 + torchvision 0.21.0 from the CUDA 12.4 wheel index.
 - Ultralytics 8.4.90.
