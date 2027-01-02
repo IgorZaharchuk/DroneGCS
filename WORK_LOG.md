@@ -95,3 +95,11 @@
 - **Implemented in source:** yes, pending CI.
 - **CI/build:** Android CI run #1862 (`53291140989`) stopped at the model-bundle validation step before Gradle build. The supplied Drive ID downloaded a 17.1 MB ZIP containing `YOLO26n_Hybrid_10class_Coco__best.tflite`, `YOLO26n_Hybrid_10class_Coco__last.tflite`, `YOLO26n_Hybrid_10class_Coco__epoch_source_validation.json` and `tflite_tensor_report.json`, not the expected 2,394,127-byte export ZIP. No APK artifacts were built. Awaiting the correct Drive link/file ID.
 - **Physical Galaxy Z Fold 7 verification:** not run. HTP graph compilation, live inference, P3 sampling, tracker quality and thermal/performance behaviour remain unverified on device.
+
+
+### Replacement Hybrid artifact submitted to CI — 2027-01-02
+- User supplied replacement Google Drive file ID: `1mZzaGrUWUJmYbwnEKfcZ5kbzKjLFekOG`.
+- Updated the branch-scoped Android workflow to use this ID and temporarily enabled push only for `feature/yolo26n-hybrid-apk`. Trigger commit: `87cb188cfee2cea48f76d72da56928ede58dc66d`.
+- Android CI run #1863 (`53292546578`) was created and is queued. The workflow was restored to `workflow_dispatch` in a separate commit `b8c715e9d7f80a58be8b26d03960655c6e5e4575`; no further build was triggered by the restoration.
+- Artifact identity, ZIP entries, pinned hashes and ABI are not yet confirmed for this replacement link. CI must pass the model-bundle validation step before Gradle/build can be considered started.
+- `main` unchanged; no merge. Physical Galaxy Z Fold 7 verification not run.
